@@ -1,0 +1,300 @@
+<main class="chat-core-shell">
+  <!-- Top Compact Session & Model Utility Bar -->
+  <header class="chat-core-header">
+    <div class="utility-bar">
+      <div class="utility-left">
+        <label class="sr-only" for="conv-picker">Chọn hội thoại</label>
+        <select
+          id="conv-picker"
+          class="j-select conv-select"
+          #convPick
+          [value]="selected() ?? ''"
+          (change)="select(convPick.value || null)"
+          [disabled]="!conversations().length">
+          @if (!conversations().length) {
+            <option value="">Chưa có hội thoại</option>
+          }
+          @for (item of conversations(); track item.id) {
+            <option [value]="item.id">{{ item.title }}</option>
+          }
+        </select>
+
+        <button
+          type="button"
+          class="j-btn secondary sm"
+          (click)="showNewConv.set(!showNewConv())"
+          [attr.aria-expanded]="showNewConv()">
+          <jarvis-icon name="plus" [size]="14" />
+          <span>Hội thoại mới</span>
+        </button>
+
+        @if (selectedConversation()) {
+          <button
+            type="button"
+            class="icon-danger-btn"
+            (click)="delete()"
+            [disabled]="managing()"
+            title="Xóa hội thoại hiện tại"
+            aria-label="Xóa hội thoại hiện tại">
+            <jarvis-icon name="trash" [size]="14" />
+          </button>
+        }
+      </div>
+
+      <div class="utility-right">
+        <label class="control-inline">
+          <span>Model</span>
+          <select class="j-select" #modelField [value]="model()" (change)="setModel(modelField.value)">
+            <option value="mock-fixed">Mock (Local)</option>
+            <option value="qwen-plus-character">Qwen Plus</option>
+            <option value="qwen-flash-character">Qwen Flash</option>
+          </select>
+        </label>
+
+        <label class="control-inline">
+          <span>Agent</span>
+          <select class="j-select" #deviceField (change)="state.selectDevice(deviceField.value)">
+            @if (!devices().length) {
+              <option value="">Chưa ghép nối Agent</option>
+            }
+            @for (device of devices(); track device.id) {
+              <option [value]="device.id" [selected]="device.id === deviceId()">
+                {{ device.name }} · {{ device.status }}
+              </option>
+            }
+          </select>
+        </label>
+      </div>
+    </div>
+
+    @if (showNewConv() || !conversations().length) {
+      <form class="new-conv-inline" (submit)="$event.preventDefault(); create()">
+        <label class="sr-only" for="conversation-title">Tiêu đề hội thoại mới</label>
+        <input
+          id="conversation-title"
+          class="j-input"
+          maxlength="100"
+          #titleField
+          [value]="title()"
+          (input)="title.set(titleField.value)"
+          placeholder="Đặt tên hội thoại mới…">
+        <button class="j-btn sm" type="submit" [disabled]="!title().trim() || managing()">
+          <jarvis-icon name="plus" [size]="14" />
+          <span>Tạo</span>
+        </button>
+        @if (conversations().length) {
+          <button type="button" class="j-btn secondary sm" (click)="showNewConv.set(false)">Hủy</button>
+        }
+      </form>
+    }
+
+    <!-- Centered AI Core Stage -->
+    <div class="chat-core-center">
+      <div class="chat-orb-wrap">
+        <jarvis-particle-sphere
+          [state]="state.aiState()"
+          size="md"
+          [quality]="state.effectiveSphereMode()" />
+      </div>
+
+      <div class="chat-core-text">
+        <div class="chat-core-title-row">
+          <h1>{{ selectedConversation()?.title ?? 'Trò chuyện với NEXA' }}</h1>
+          <span class="core-state-pill" [attr.data-state]="state.aiState()">
+            <span class="state-dot"></span>
+            {{ state.aiStateInfo().label }}
+          </span>
+        </div>
+        @if (providerStatus(); as status) {
+          <p class="provider-line">
+            <span>{{ status.model }}</span>
+            @if (status.id === 'mock') {
+              · Mock · Sẵn sàng (phản hồi cố định)
+            } @else {
+              · Cloud
+              @if (!status.available) { · Chưa khả dụng · {{ status.reason }} }
+              @else if (!status.lastCheck) { · Đã cấu hình · Chưa kiểm tra }
+              @else if (status.lastCheck?.errorCode; as err) { · Lỗi kiểm tra gần nhất · {{ describe(err) }} }
+              @else { · Khả dụng }
+            }
+          </p>
+        }
+      </div>
+    </div>
+  </header>
+
+  @if (selectedConversation()) {
+    <!-- Centered Transcript Stream -->
+    <div class="messages-scroll" #messagesBox (scroll)="onMessagesScroll()" aria-live="polite">
+      <div class="messages-inner">
+        @for (turn of turns(); track turn.id) {
+          <article class="turn-group" [attr.data-turn-status]="turn.status">
+            <!-- User Prompt -->
+            <div class="msg-row user">
+              <div class="msg-bubble user-bubble">
+                <div class="msg-meta">Bạn</div>
+                <p class="user-text">{{ turn.input }}</p>
+              </div>
+            </div>
+
+            <!-- NEXA Reply / Tool Result -->
+            <div class="msg-row assistant">
+              <div class="assistant-avatar" aria-hidden="true">
+                <span class="mini-core-dot" [attr.data-state]="state.aiState()"></span>
+              </div>
+              <div class="assistant-body">
+                <div class="assistant-head">
+                  <span class="assistant-name">
+                    {{ turn.tool ? 'NEXA · Điều phối công cụ' : 'NEXA · ' + turn.model }}
+                  </span>
+                  <div class="assistant-actions">
+                    @if (turn.reply || turn.toolResult) {
+                      <button type="button" class="mini-btn" (click)="copyTurn(turn)">
+                        <jarvis-icon [name]="copiedTurnId() === turn.id ? 'check' : 'copy'" [size]="13" />
+                        {{ copiedTurnId() === turn.id ? 'Đã sao chép' : 'Sao chép' }}
+                      </button>
+                    }
+                    @if (turn.status === 'SUCCEEDED' || turn.status === 'FAILED') {
+                      <button
+                        type="button"
+                        class="mini-btn"
+                        (click)="replay(turn)"
+                        [disabled]="replayingTurnId() === turn.id">
+                        <jarvis-icon name="speaker" [size]="13" />
+                        Phát lại âm thanh
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                @if (turn.reply) {
+                  <div class="reply-card">
+                    <jarvis-markdown [content]="turn.reply" />
+                  </div>
+                }
+
+                @if (turn.status === 'QUEUED' || turn.status === 'RUNNING') {
+                  <div class="thinking-bar" role="status">
+                    <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span>NEXA đang xử lý…</span>
+                    <button class="j-btn secondary sm" type="button" (click)="cancel(turn)">Hủy lượt</button>
+                  </div>
+                }
+
+                @if (turn.status === 'CANCELLED') {
+                  <p class="turn-muted">Lượt xử lý đã được hủy.</p>
+                }
+
+                @if (turn.errorCode; as code) {
+                  <p class="turn-error" role="alert">
+                    <jarvis-icon name="alert" [size]="14" />
+                    {{ describe(code) }}
+                  </p>
+                }
+
+                @if (currentTool(turn); as tool) {
+                  <jarvis-execution-card [request]="tool" (review)="review(turn)" />
+                }
+
+                @if (turn.toolResult) {
+                  <div class="agent-result-card">
+                    <div class="agent-result-label">
+                      <jarvis-icon name="check" [size]="14" />
+                      <span>{{ turn.provider === 'qwen' && turn.tool?.toolCode === 'browser_read_page' ? 'Nội dung đã đọc' : 'Xác nhận từ Windows Agent' }}</span>
+                    </div>
+                    <jarvis-markdown [content]="turn.toolResult" />
+                  </div>
+                }
+
+                @if (turn.inputTokens !== null && turn.outputTokens !== null) {
+                  <p class="token-line">Tokens: {{ turn.inputTokens }} input · {{ turn.outputTokens }} output</p>
+                }
+              </div>
+            </div>
+          </article>
+        } @empty {
+          <div class="welcome-box">
+            <jarvis-empty-state
+              icon="sparkles"
+              title="Sẵn sàng lắng nghe"
+              description="Đặt câu hỏi hoặc ra lệnh cho Windows Agent. NEXA phản hồi ngay bên dưới." />
+            <div class="prompt-chips">
+              <button type="button" class="chip" (click)="applyPrompt('Mở YouTube cho tôi.')">Mở YouTube cho tôi.</button>
+              <button type="button" class="chip" (click)="applyPrompt('Kiểm tra RAM.')">Kiểm tra RAM.</button>
+              <button type="button" class="chip" (click)="applyPrompt('Đặt âm lượng 40%.')">Đặt âm lượng 40%.</button>
+              <button type="button" class="chip" (click)="applyPrompt('Xin chào Nexa')">Xin chào Nexa</button>
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+
+    <!-- Centered Composer Dock -->
+    <footer class="composer-dock">
+      <div class="composer-inner">
+        <jarvis-voice-controls [device]="deviceId()" [replayTurnId]="latestCompletedTurnId()" />
+
+        @if (loadError()) {
+          <p class="turn-error" role="alert">{{ loadError() }}</p>
+        }
+        @if (error()) {
+          <p class="turn-error" role="alert">{{ error() }}</p>
+        }
+
+        <form class="compose-form" (submit)="$event.preventDefault(); send()">
+          <label class="sr-only" for="chat-message">Tin nhắn</label>
+          <textarea
+            id="chat-message"
+            class="j-textarea"
+            #messageField
+            rows="2"
+            maxlength="1500"
+            [value]="draft()"
+            (input)="draft.set(messageField.value)"
+            (keydown)="enter($event)"
+            placeholder="Nhập lệnh hoặc câu hỏi cho NEXA · Enter để gửi, Shift+Enter xuống dòng"></textarea>
+
+          <div class="compose-footer">
+            <div class="compose-left">
+              @if (provider() === 'qwen') {
+                <label class="consent-check">
+                  <input
+                    type="checkbox"
+                    #cloudConsent
+                    [checked]="consent()"
+                    (change)="consent.set(cloudConsent.checked)">
+                  <span>
+                    Tôi đồng ý gửi nội dung cần thiết tới Alibaba Cloud nếu câu này cần Qwen. Lệnh thiết bị xử lý cục bộ không cần đánh dấu.
+                  </span>
+                </label>
+              } @else {
+                <span class="compose-hint">Enter để gửi · Shift+Enter xuống dòng</span>
+              }
+            </div>
+
+            <button
+              class="j-btn send-btn"
+              type="submit"
+              [disabled]="!draft().trim() || sending() || active()">
+              <jarvis-icon name="send" [size]="15" />
+              {{ sending() ? 'Đang gửi…' : 'Gửi' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </footer>
+  } @else {
+    <div class="no-conv-wrap">
+      <jarvis-empty-state
+        icon="chat"
+        title="Chưa có hội thoại nào"
+        description="Tạo một hội thoại mới ở phía trên để bắt đầu trao đổi với NEXA." />
+    </div>
+  }
+
+  <jarvis-approval-dialog
+    [request]="reviewTool()"
+    [busy]="deciding()"
+    [error]="approvalError()"
+    (decision)="decide($event)" />
+</main>

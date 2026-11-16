@@ -1,0 +1,315 @@
+package dev.jarvis.server.devices;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.jarvis.server.audit.AuditEvents;
+import dev.jarvis.server.audit.AuditEvents.Kind;
+import dev.jarvis.server.tools.ToolResults;
+import dev.jarvis.shared.protocol.AgentProtocol;
+import dev.jarvis.shared.protocol.AgentProtocol.Heartbeat;
+import dev.jarvis.shared.protocol.AgentProtocol.HeartbeatAck;
+import dev.jarvis.shared.protocol.AgentProtocol.Hello;
+import dev.jarvis.shared.protocol.AgentProtocol.Message;
+import dev.jarvis.shared.protocol.ToolProtocol;
+import dev.jarvis.shared.protocol.ApplicationProtocol;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Set;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Component
+public class AgentConnections extends TextWebSocketHandler {
+
+    static final String IDENTITY = AgentConnections.class.getName() + ".identity";
+    private static final CloseStatus REVOKED = new CloseStatus(AgentProtocol.REVOKED, "Device revoked");
+    private static final CloseStatus REPLACED = new CloseStatus(AgentProtocol.REPLACED, "Socket replaced");
+    private static final CloseStatus EXPIRED = new CloseStatus(4008, "Agent heartbeat timed out");
+    private static final long HELLO_TIMEOUT = Duration.ofSeconds(8).toNanos();
+    private static final long HEARTBEAT_TIMEOUT = Duration.ofSeconds(15).toNanos();
+    private static final Logger LOG = LoggerFactory.getLogger(AgentConnections.class);
+
+    private final ObjectMapper json = AgentProtocol.mapper();
+    private final Map<UUID, Connection> connections = new ConcurrentHashMap<>();
+    private final DeviceStore devices;
+    private final AuditEvents audit;
+
+    private final ToolResults toolResults;
+    private final ApplicationEventPublisher events;
+
+    AgentConnections(DeviceStore devices, AuditEvents audit, ToolResults toolResults, ApplicationEventPublisher events) {
+        this.devices = devices;
+        this.audit = audit;
+        this.toolResults = toolResults;
+        this.events = events;
+    }
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) {
+        var identity = (DeviceStore.Identity) session.getAttributes().get(IDENTITY);
+        Connection previous = null;
+        boolean active;
+        synchronized (connections) {
+            active = devices.active(identity.id());
+            if (active) {
+                var socket = new ConcurrentWebSocketSessionDecorator(session, 3000, 8192);
+                previous = connections.put(identity.id(), new Connection(identity, socket));
+            }
+        }
+        if (!active) {
+            close(session, REVOKED);
+        } else if (previous != null) {
+            close(previous.socket, REPLACED);
+            recordDisconnect(previous, Kind.AGENT_DISCONNECTED);
+        }
+    }
+
+    @Override
+    protected void handleTextMessage(WebSocketSession session, TextMessage frame) throws IOException {
+        if (frame.getPayloadLength() > AgentProtocol.MAX_MESSAGE_BYTES) {
+            close(session, CloseStatus.TOO_BIG_TO_PROCESS);
+            return;
+        }
+        Message message;
+        try {
+            message = json.readValue(frame.asBytes(), Message.class);
+        } catch (JsonProcessingException invalid) {
+            close(session, CloseStatus.BAD_DATA);
+            return;
+        }
+
+        var identity = (DeviceStore.Identity) session.getAttributes().get(IDENTITY);
+        if (message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Status status) {
+            var connection = connections.get(identity.id());
+            if (ready(connection) && connection.socket.getId().equals(session.getId())
+                    && connection.capabilities.contains(dev.jarvis.shared.protocol.SpeechProtocol.CAPABILITY)) {
+                events.publishEvent(new SpeechReceipt(identity.id(), connection.id, status));
+                return;
+            }
+            close(session, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        if (message instanceof ApplicationProtocol.Item item) {
+            var connection = connections.get(identity.id());
+            if (ready(connection) && connection.socket.getId().equals(session.getId())) {
+                ApplicationSnapshots.receive(identity.id(), connection.id, item);
+                return;
+            }
+            close(session, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        if (message instanceof ToolProtocol.Accepted || message instanceof ToolProtocol.Result) {
+            var connection = connections.get(identity.id());
+            if (ready(connection) && connection.socket.getId().equals(session.getId())
+                    && toolResults.receive(identity.id(), connection.id, message)) {
+                return;
+            }
+            close(session, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        Connection connection;
+        CloseStatus rejection = null;
+        HeartbeatAck acknowledgement = null;
+        synchronized (connections) {
+            connection = connections.get(identity.id());
+            if (connection == null || !connection.socket.getId().equals(session.getId())) {
+                return;
+            }
+            if (message instanceof Hello hello && !connection.hello) {
+                if (devices.hello(identity, hello.version(), hello.platform())) {
+                    connection.capabilities = Set.copyOf(hello.capabilities());
+                    connection.lastSeen = System.nanoTime();
+                    connection.hello = true;
+                } else {
+                    rejection = REVOKED;
+                }
+            } else if (message instanceof Heartbeat beat && connection.hello && beat.sequence() > connection.sequence) {
+                OffsetDateTime received = OffsetDateTime.now(ZoneOffset.UTC);
+                if (devices.heartbeat(identity.id(), received)) {
+                    connection.sequence = beat.sequence();
+                    connection.lastSeen = System.nanoTime();
+                    acknowledgement = new HeartbeatAck(beat.sequence(), received.toInstant().toString());
+                } else {
+                    rejection = REVOKED;
+                }
+            } else {
+                rejection = CloseStatus.POLICY_VIOLATION;
+            }
+        }
+        if (rejection != null) {
+            close(connection.socket, rejection);
+        } else if (acknowledgement != null) {
+            synchronized (connection.socket) {
+                if (connection.socket.isOpen()) {
+                    connection.socket.sendMessage(new TextMessage(json.writeValueAsString(acknowledgement)));
+                }
+            }
+        }
+    }
+
+    @Override
+    public void handleTransportError(WebSocketSession session, Throwable exception) {
+        disconnected(session);
+        close(session, CloseStatus.SERVER_ERROR);
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        disconnected(session);
+    }
+
+    public boolean online(UUID id) {
+        return ready(connections.get(id));
+    }
+
+    Set<String> onlineCapabilities(UUID id) {
+        var connection = connections.get(id);
+        return ready(connection) ? connection.capabilities : null;
+    }
+
+    public UUID toolConnection(UUID device, String code) {
+        var connection = connections.get(device);
+        return ready(connection) && connection.capabilities.contains(code) ? connection.id : null;
+    }
+
+    public boolean sendTool(UUID device, UUID connectionId, Message message) throws IOException {
+        if (!(message instanceof ToolProtocol.Execute) && !(message instanceof ToolProtocol.Cancel)
+                && !(message instanceof ApplicationProtocol.Refresh)
+                && !(message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Begin)
+                && !(message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Chunk)
+                && !(message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Stop)) {
+            throw new IllegalArgumentException("Only server tool frames may be dispatched");
+        }
+        var connection = connections.get(device);
+        if (connection == null || !connection.id.equals(connectionId)) {
+            return false;
+        }
+        synchronized (connection.socket) {
+            if (connections.get(device) != connection || !ready(connection)) {
+                return false;
+            }
+            try {
+                String payload = json.writeValueAsString(message);
+                if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > AgentProtocol.MAX_MESSAGE_BYTES)
+                    throw new IllegalArgumentException("Agent frame too large");
+                connection.socket.sendMessage(new TextMessage(payload));
+                return true;
+            } catch (IllegalStateException closing) {
+                throw new IOException("Agent socket closed during dispatch", closing);
+            }
+        }
+    }
+
+    private static boolean ready(Connection connection) {
+        return connection != null && connection.hello && !connection.expired(System.nanoTime())
+                && connection.socket.isOpen();
+    }
+
+    public record Disconnected(UUID connectionId) {
+    }
+
+    public record SpeechReceipt(UUID device, UUID connection, dev.jarvis.shared.protocol.SpeechProtocol.Status status) {}
+
+    void revoke(UUID id) {
+        Connection connection;
+        synchronized (connections) {
+            connection = connections.remove(id);
+        }
+        if (connection != null) {
+            close(connection.socket, REVOKED);
+            recordDisconnect(connection, Kind.AGENT_DISCONNECTED);
+        }
+    }
+
+    @Scheduled(fixedDelay = 1000)
+    void expireIdleConnections() {
+        var expired = new ArrayList<Connection>();
+        long now = System.nanoTime();
+        synchronized (connections) {
+            connections.values().removeIf(connection -> {
+                if (!connection.expired(now)) {
+                    return false;
+                }
+                expired.add(connection);
+                return true;
+            });
+        }
+        for (Connection connection : expired) {
+            close(connection.socket, EXPIRED);
+            recordDisconnect(connection, Kind.AGENT_TIMED_OUT);
+        }
+    }
+
+    private void disconnected(WebSocketSession session) {
+        var identity = (DeviceStore.Identity) session.getAttributes().get(IDENTITY);
+        Connection removed = null;
+        synchronized (connections) {
+            var current = connections.get(identity.id());
+            if (current != null && current.socket.getId().equals(session.getId())) {
+                removed = connections.remove(identity.id());
+            }
+        }
+        if (removed != null) {
+            recordDisconnect(removed, Kind.AGENT_DISCONNECTED);
+        }
+    }
+
+    private void recordDisconnect(Connection connection, Kind event) {
+        if (connection.hello) {
+            try {
+                audit.record(event, connection.identity.ownerId(), connection.identity.id());
+            } catch (org.springframework.dao.DataAccessException exception) {
+                LOG.warn("Could not audit Agent disconnect for device {}", connection.identity.id());
+            }
+            try {
+                events.publishEvent(new Disconnected(connection.id));
+            } catch (org.springframework.dao.DataAccessException exception) {
+                LOG.warn("Could not reconcile tools for disconnected device {}", connection.identity.id());
+            }
+        }
+    }
+
+    private static void close(WebSocketSession session, CloseStatus status) {
+        try {
+            if (session.isOpen()) {
+                session.close(status);
+            }
+        } catch (IOException ignored) {
+            // The peer may already have disconnected.
+        }
+    }
+
+    private static final class Connection {
+        final DeviceStore.Identity identity;
+        final WebSocketSession socket;
+        final UUID id = UUID.randomUUID();
+        volatile long lastSeen = System.nanoTime();
+        long sequence;
+        volatile boolean hello;
+        Set<String> capabilities = Set.of();
+
+        Connection(DeviceStore.Identity identity, WebSocketSession socket) {
+            this.identity = identity;
+            this.socket = socket;
+        }
+
+        boolean expired(long now) {
+            return now - lastSeen >= (hello ? HEARTBEAT_TIMEOUT : HELLO_TIMEOUT);
+        }
+    }
+}

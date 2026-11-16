@@ -1,0 +1,84 @@
+package dev.jarvis.shared.protocol;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+public final class ToolProtocol {
+
+    public static final String OPEN_APPLICATION = "open_application";
+    public static final String NOTEPAD = "notepad";
+    public static final Map<String, String> NOTEPAD_ARGUMENTS = Map.of("appKey", NOTEPAD);
+
+    private ToolProtocol() {
+    }
+
+    public record Execute(UUID requestId, String toolCode, Map<String, String> arguments, String expiresAt)
+            implements AgentProtocol.Message {
+        public Execute {
+            Objects.requireNonNull(requestId);
+            if (toolCode == null || !toolCode.matches("[a-z][a-z0-9_]{0,63}") || arguments == null
+                    || arguments.size() > 8 || expiresAt == null || expiresAt.length() > 35) {
+                throw new IllegalArgumentException("Invalid tool execution frame");
+            }
+            arguments = Map.copyOf(arguments);
+            Instant.parse(expiresAt);
+        }
+    }
+
+    public record Accepted(UUID requestId) implements AgentProtocol.Message {
+        public Accepted {
+            Objects.requireNonNull(requestId);
+        }
+    }
+
+    public record Cancel(UUID requestId) implements AgentProtocol.Message {
+        public Cancel {
+            Objects.requireNonNull(requestId);
+        }
+    }
+
+    public record Result(UUID requestId, Output output, Error errorCode) implements AgentProtocol.Message {
+        public Result {
+            Objects.requireNonNull(requestId);
+            if ((output == null) == (errorCode == null)) {
+                throw new IllegalArgumentException("Tool result needs exactly one outcome");
+            }
+        }
+    }
+
+    public record Output(@JsonInclude(JsonInclude.Include.NON_NULL) String appKey,
+                         boolean started, long processId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode data) {
+        public Output(String appKey, boolean started, long processId) {
+            this(appKey, started, processId, null);
+        }
+
+        public Output(JsonNode data) {
+            this(null, false, 0, data);
+        }
+
+        public Output {
+            if (data == null) {
+                if (!ToolCatalog.valid(OPEN_APPLICATION, Map.of("appKey", Objects.requireNonNull(appKey)))
+                        || !started || processId <= 0) {
+                    throw new IllegalArgumentException("Invalid process-start result");
+                }
+            } else if (!data.isObject() || appKey != null || started || processId != 0) {
+                throw new IllegalArgumentException("Invalid structured result");
+            }
+        }
+    }
+
+    public enum Error {
+        VIDEO_NOT_FOUND, PLAYBACK_BLOCKED, PLAYBACK_TIMEOUT, TARGET_CLOSED, BROWSER_IDENTITY_CHANGED, CONTENT_NOT_READY,
+        UNSUPPORTED_TOOL, INVALID_ARGUMENTS, DEADLINE_EXCEEDED, CANCELLED,
+        UNSUPPORTED_PLATFORM, EXECUTABLE_UNAVAILABLE, LAUNCH_FAILED, AUDIO_UNAVAILABLE, NATIVE_ERROR,
+        PATH_BLOCKED, FILE_NOT_FOUND, ACCESS_DENIED, FILE_TYPE_BLOCKED, ALREADY_EXISTS,
+        URL_BLOCKED, BROWSER_UNAVAILABLE, TAB_NOT_FOUND, TAB_LIMIT, NAVIGATION_FAILED, RESPONSE_TOO_LARGE
+    }
+}

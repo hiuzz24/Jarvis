@@ -1,0 +1,277 @@
+package dev.jarvis.agent.connection;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.jarvis.agent.tools.ToolRunner;
+import dev.jarvis.shared.protocol.AgentProtocol;
+import dev.jarvis.shared.protocol.ToolProtocol;
+import dev.jarvis.shared.protocol.ApplicationProtocol;
+import dev.jarvis.agent.tools.InstalledApplications;
+import dev.jarvis.shared.protocol.AgentProtocol.Heartbeat;
+import dev.jarvis.shared.protocol.AgentProtocol.HeartbeatAck;
+import dev.jarvis.shared.protocol.AgentProtocol.Hello;
+import dev.jarvis.shared.protocol.AgentProtocol.Message;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+public final class AgentConnection {
+
+    private final URI url;
+    private static final int MAX_RETRY_MS = 15_000;
+    private final ObjectMapper json = AgentProtocol.mapper();
+    private final HttpClient http;
+    private final Hello hello;
+    private final ToolRunner tools = new ToolRunner();
+    private final dev.jarvis.agent.voice.SpeechPlayback speech = new dev.jarvis.agent.voice.SpeechPlayback();
+    private volatile boolean stopping;
+    private volatile WebSocket socket;
+    private final java.util.concurrent.atomic.AtomicBoolean refreshingApps = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean refreshingBrowsers = new java.util.concurrent.atomic.AtomicBoolean();
+
+    public AgentConnection(HttpClient http, int port, String version, String platform) {
+        this.http = http;
+        this.url = URI.create("ws://127.0.0.1:" + port + "/ws/agent");
+        this.hello = new Hello(version, platform,
+                "Windows".equals(platform) ? dev.jarvis.shared.protocol.ToolCatalog.capabilities() : List.of());
+    }
+
+    public boolean run(String credential) throws InterruptedException {
+        int backoff = 500;
+        while (!stopping) {
+            Result result = connect(credential);
+            if (result == Result.REVOKED) {
+                System.out.println("Credential rejected or revoked. Pair again on the next launch.");
+                return false;
+            }
+            if (result == Result.REPLACED || stopping) {
+                if (!stopping) {
+                    System.out.println("Agent connection replaced by another instance.");
+                }
+                return true;
+            }
+            if (result == Result.WAS_ONLINE) {
+                backoff = 500;
+            }
+            int wait = ThreadLocalRandom.current().nextInt(backoff / 2, backoff + 1);
+            System.out.println("Agent disconnected. Reconnecting in " + wait + " ms.");
+            Thread.sleep(wait);
+            backoff = Math.min(MAX_RETRY_MS, backoff * 2);
+        }
+        return true;
+    }
+
+    private Result connect(String credential) throws InterruptedException {
+        var listener = new Listener();
+        WebSocket connection;
+        try {
+            connection = http.newWebSocketBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    .header("Authorization", "Bearer " + credential)
+                    .buildAsync(url, listener).orTimeout(6, TimeUnit.SECONDS).get();
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof WebSocketHandshakeException denied
+                    && denied.getResponse().statusCode() == 401) {
+                return Result.REVOKED;
+            }
+            return Result.RETRY;
+        }
+        socket = connection;
+        boolean online = false;
+        try {
+            if (stopping) {
+                return Result.RETRY;
+            }
+            send(connection, hello);
+            for (long sequence = 1; !stopping; sequence++) {
+                CompletableFuture<HeartbeatAck> ack = listener.expect(sequence);
+                send(connection, new Heartbeat(sequence, Instant.now().toString()));
+                Object outcome = CompletableFuture.anyOf(ack, listener.closed).get(7, TimeUnit.SECONDS);
+                if (outcome instanceof Integer closeCode) {
+                    return closed(closeCode, online);
+                }
+                if (!online) {
+                    online = true;
+                    System.out.println("Agent online. Heartbeat acknowledged.");
+                }
+                try {
+                    int closeCode = listener.closed.get(AgentProtocol.HEARTBEAT_SECONDS, TimeUnit.SECONDS);
+                    return closed(closeCode, online);
+                } catch (TimeoutException nextHeartbeat) {
+                    // The connection remained open until the next heartbeat.
+                }
+            }
+        } catch (ExecutionException | TimeoutException | JsonProcessingException disconnected) {
+            return closed(listener.closed.getNow(1006), online);
+        } finally {
+            speech.stop();
+            socket = null;
+            connection.abort();
+        }
+        return online ? Result.WAS_ONLINE : Result.RETRY;
+    }
+
+    private void send(WebSocket connection, Message message)
+            throws JsonProcessingException, ExecutionException, InterruptedException, TimeoutException {
+        synchronized (connection) {
+            connection.sendText(json.writeValueAsString(message), true).get(4, TimeUnit.SECONDS);
+        }
+    }
+
+    public void shutdown() {
+        stopping = true;
+        tools.close();
+        speech.close();
+        WebSocket current = socket;
+        if (current != null) {
+            try {
+                current.sendClose(WebSocket.NORMAL_CLOSURE, "Agent stopped").get(800, TimeUnit.MILLISECONDS);
+            } catch (ExecutionException | TimeoutException ignored) {
+                // Abort below if a close frame could not be sent.
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                current.abort();
+            }
+        }
+    }
+
+    private static Result closed(int code, boolean online) {
+        return switch (code) {
+            case AgentProtocol.REVOKED -> Result.REVOKED;
+            case AgentProtocol.REPLACED -> Result.REPLACED;
+            default -> online ? Result.WAS_ONLINE : Result.RETRY;
+        };
+    }
+
+    private enum Result { RETRY, WAS_ONLINE, REVOKED, REPLACED }
+
+    private final class Listener implements WebSocket.Listener {
+        private final StringBuilder text = new StringBuilder();
+        private final CompletableFuture<Integer> closed = new CompletableFuture<>();
+        private volatile Expected expected;
+
+
+        CompletableFuture<HeartbeatAck> expect(long sequence) {
+            var response = new CompletableFuture<HeartbeatAck>();
+            expected = new Expected(sequence, response);
+            return response;
+        }
+
+        @Override
+        public void onOpen(WebSocket webSocket) {
+            webSocket.request(1);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+            if (text.length() + data.length() > AgentProtocol.MAX_MESSAGE_BYTES) {
+                reject(webSocket);
+                return null;
+            }
+            text.append(data);
+            if (last) {
+                try {
+                    byte[] frame = text.toString().getBytes(StandardCharsets.UTF_8);
+                    if (frame.length > AgentProtocol.MAX_MESSAGE_BYTES
+                            || !receive(webSocket, json.readValue(frame, Message.class))) {
+                        reject(webSocket);
+                        return null;
+                    }
+                } catch (IOException invalid) {
+                    reject(webSocket);
+                    return null;
+                } finally {
+                    text.setLength(0);
+                }
+            }
+            webSocket.request(1);
+            return null;
+        }
+
+        private boolean receive(WebSocket connection, Message message) {
+            if (message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Begin
+                    || message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Chunk
+                    || message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Stop) {
+                speech.receive(message, status -> {
+                    try { reply(connection, status); }
+                    catch (Exception disconnected) { connection.abort(); }
+                });
+                return true;
+            }
+            if (message instanceof ApplicationProtocol.Refresh refresh) {
+                boolean browsers = "browsers".equals(refresh.scope());
+                var refreshing = browsers ? refreshingBrowsers : refreshingApps;
+                if (!refreshing.compareAndSet(false, true)) {
+                    try { send(connection, new ApplicationProtocol.Item(refresh.revision(), null, true, "DISCOVERY_BUSY")); }
+                    catch (Exception disconnected) { }
+                    return true;
+                }
+                Thread.ofVirtual().name("jarvis-applications").start(() -> {
+                    try {
+                        var list = browsers ? InstalledApplications.INSTANCE.refreshBrowsers()
+                                : InstalledApplications.INSTANCE.refresh(refresh.portablePath());
+                        for (var app : list) send(connection, new ApplicationProtocol.Item(refresh.revision(), app, false, null));
+                        send(connection, new ApplicationProtocol.Item(refresh.revision(), null, true, null));
+                    } catch (Exception failed) {
+                        try { send(connection, new ApplicationProtocol.Item(refresh.revision(), null, true, "DISCOVERY_FAILED")); }
+                        catch (Exception disconnected) { }
+                    } finally { refreshing.set(false); }
+                });
+                return true;
+            }
+            if (message instanceof ToolProtocol.Execute request) {
+                return tools.submit(request, connection,
+                        () -> socket == connection && !stopping && !connection.isOutputClosed(),
+                        reply -> reply(connection, reply));
+            }
+            if (message instanceof ToolProtocol.Cancel cancel) {
+                tools.cancel(cancel.requestId(), connection);
+                return true;
+            }
+            Expected pending = expected;
+            return message instanceof HeartbeatAck ack && pending != null
+                    && ack.sequence() == pending.sequence() && pending.response().complete(ack);
+        }
+
+        private void reply(WebSocket connection, Message message) throws IOException, InterruptedException {
+            try {
+                send(connection, message);
+            } catch (ExecutionException | TimeoutException disconnected) {
+                throw new IOException("Could not send tool response", disconnected);
+            }
+        }
+
+        private void reject(WebSocket socket) {
+            closed.complete(1007);
+            socket.abort();
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+            closed.complete(statusCode);
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket webSocket, Throwable error) {
+            closed.complete(1006);
+        }
+
+        private record Expected(long sequence, CompletableFuture<HeartbeatAck> response) {
+        }
+    }
+}

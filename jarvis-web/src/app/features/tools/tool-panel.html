@@ -1,0 +1,353 @@
+<section class="tools" lang="vi" [class.command]="commandMode()" [class.j-card]="commandMode()" [attr.aria-label]="commandMode() ? ui.quick : ui.title">
+  @if (commandMode()) {
+    <div class="quick-header">
+      <div>
+        <h2>{{ ui.quick }}</h2>
+        <p class="muted-sub">Gửi trực tiếp lệnh chuẩn xác tới Windows Agent.</p>
+      </div>
+    </div>
+  } @else {
+    <header class="tools-header">
+      <div>
+        <h1>{{ ui.title }}</h1>
+        <p class="muted-sub">Điều khiển ứng dụng, hệ thống, âm thanh, tệp và trình duyệt trên Windows Agent.</p>
+      </div>
+
+      <div class="device-box">
+        @if (devices().length) {
+          <label for="tool-device">{{ ui.device }}</label>
+          <select id="tool-device" class="j-select" (change)="selectDevice(device.value)" #device>
+            @for (entry of devices(); track entry.id) {
+              <option [value]="entry.id" [selected]="entry.id === deviceId()">
+                {{ entry.name }} · {{ deviceLabels[feed.connected() ? entry.status : 'UNAVAILABLE'] }}
+              </option>
+            }
+          </select>
+        } @else {
+          <p class="muted-sub">{{ ui.pair }} <a routerLink="/devices">{{ ui.devices }}</a>.</p>
+        }
+      </div>
+    </header>
+  }
+
+  @if (commandMode()) {
+    @if (devices().length) {
+      <label class="field-label" for="tool-device">{{ ui.device }}</label>
+      <select id="tool-device" class="j-select" (change)="selectDevice(device.value)" #device>
+        @for (entry of devices(); track entry.id) {
+          <option [value]="entry.id" [selected]="entry.id === deviceId()">
+            {{ entry.name }} · {{ deviceLabels[feed.connected() ? entry.status : 'UNAVAILABLE'] }}
+          </option>
+        }
+      </select>
+    } @else {
+      <p class="muted-sub">{{ ui.pair }} <a routerLink="/devices">{{ ui.devices }}</a>.</p>
+    }
+
+    <form class="quick-form" (submit)="$event.preventDefault(); runCommand(command.value)">
+      <label class="field-label" for="quick-command">{{ ui.command }}</label>
+      <div class="quick-actions">
+        <input #command id="quick-command" class="j-input" [placeholder]="ui.openNotepad" autocomplete="off" maxlength="64">
+        <button class="j-btn" type="submit" [disabled]="!deviceId() || busy()">{{ ui.request }}</button>
+      </div>
+    </form>
+  } @else {
+    <!-- Category Filter Tabs -->
+    <nav class="tab-bar" aria-label="Danh mục công cụ">
+      <button type="button" class="tab-btn" [class.active]="activeTab() === 'all'" (click)="activeTab.set('all')">Tất cả</button>
+      <button type="button" class="tab-btn" [class.active]="activeTab() === 'apps'" (click)="activeTab.set('apps')">Ứng dụng đã cài đặt</button>
+      @for (group of groups; track group) {
+        <button type="button" class="tab-btn" [class.active]="activeTab() === group" (click)="activeTab.set(group)">
+          {{ groupLabels[group] }}
+        </button>
+      }
+      <button type="button" class="tab-btn" [class.active]="activeTab() === 'permissions'" (click)="activeTab.set('permissions')">
+        Quyền truy cập
+      </button>
+    </nav>
+
+    @if (permissionError()) {
+      <p class="error-banner" role="alert">{{ permissionError() }}</p>
+    } @else if (deviceId() && permissions() === null) {
+      <p class="loading-status" role="status">{{ ui.loading }}</p>
+      <jarvis-loading-skeleton [rows]="3" [rowHeight]="90" [label]="ui.loading" />
+    } @else if (deviceId() && visibleTools().length === 0) {
+      <p class="muted-sub">{{ ui.needsAgent }}</p>
+    }
+
+    @if (deviceId() && (activeTab() === 'all' || activeTab() === 'apps')) {
+      <jarvis-installed-applications
+        [device]="deviceId()"
+        [online]="deviceOnline()"
+        [permission]="permission('open_application')"
+        (request)="review($event)"
+        (changed)="applicationPermission($event)" />
+    }
+
+    @if (activeTab() === 'permissions' && permissions(); as permList) {
+      <section class="perm-overview j-card" aria-label="Quyền truy cập">
+        <div class="group-head">
+          <h2>{{ ui.permission }}</h2>
+          <span class="j-badge">{{ permList.length }} công cụ</span>
+        </div>
+        <div class="perm-list">
+          @for (tool of visibleTools(); track tool.code) {
+            @if (permission(tool.code); as access) {
+              <div class="perm-row">
+                <div class="perm-info">
+                  <strong>{{ title(tool) }} <span class="mono-id">{{ tool.code }}</span></strong>
+                  <span>{{ permissionExplain(access) }}</span>
+                </div>
+                <div class="perm-controls">
+                  <span
+                    class="j-badge"
+                    [class]="access.mode === 'TRUSTED_SCOPE' ? 'violet' : access.allowed ? 'info' : 'danger'">
+                    {{ modes[access.mode ?? (access.allowed ? 'ALWAYS_ASK' : 'BLOCKED')] }}
+                  </span>
+                  @if (!access.trustedOptions?.length) {
+                    <button
+                      class="j-btn secondary sm"
+                      type="button"
+                      (click)="updatePermission(tool.code)"
+                      [attr.aria-disabled]="permissionBusy() ? 'true' : null">
+                      {{ access.allowed ? ui.disable : ui.enable }}
+                    </button>
+                  }
+                </div>
+              </div>
+            }
+          }
+        </div>
+      </section>
+    }
+
+    @for (group of groups; track group) {
+      @if (showGroup(group)) {
+        <section class="tool-group" [attr.aria-label]="groupLabels[group]">
+          <div class="group-head">
+            <h2>{{ groupLabels[group] }}</h2>
+          </div>
+
+          <div class="tools-grid">
+            @for (tool of visibleTools(); track tool.code) {
+              @if ((tool.category ?? 'Applications') === group) {
+                <article class="card j-card">
+                  <div class="card-top">
+                    <div class="card-title">
+                      <span class="tool-icon" aria-hidden="true">
+                        <jarvis-icon [name]="toolIcon(tool.code)" [size]="17" />
+                      </span>
+                      <div>
+                        <h3>{{ title(tool) }}</h3>
+                        <span class="mono-id">{{ tool.code }}</span>
+                      </div>
+                    </div>
+                    <div class="card-badges">
+                      <span
+                        class="j-badge"
+                        [class]="tool.riskLevel === 'HIGH' ? 'danger' : tool.riskLevel === 'MEDIUM' ? 'warning' : 'info'">
+                        {{ ui.risk }} · {{ risks[tool.riskLevel] }}
+                      </span>
+                      <span class="j-badge" [class]="tool.enabled ? 'success' : ''">
+                        {{ tool.enabled ? ui.enabled : ui.disabled }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p class="muted">{{ description(tool) }}</p>
+
+                  @if (permission(tool.code); as access) {
+                    <div class="perm-strip">
+                      <div class="perm-strip-copy">
+                        <span class="perm-state">
+                          {{ ui.permission }} · {{ modes[access.mode ?? (access.allowed ? 'ALWAYS_ASK' : 'BLOCKED')] }}
+                        </span>
+                        <span class="perm-explain">{{ permissionExplain(access) }}</span>
+                      </div>
+                      @if (!access.trustedOptions?.length) {
+                        <button
+                          class="j-btn secondary sm"
+                          type="button"
+                          (click)="updatePermission(tool.code)"
+                          [attr.aria-disabled]="permissionBusy() ? 'true' : null"
+                          [attr.aria-label]="(access.allowed ? ui.disable : ui.enable) + ' · ' + title(tool)">
+                          {{ access.allowed ? ui.disable : ui.enable }}
+                        </button>
+                      }
+                    </div>
+
+                    @if (access.trustedOptions?.length) {
+                      <details class="tool-settings">
+                        <summary>{{ ui.settings }} · {{ ui.trusted }}</summary>
+                        <div class="trust-box">
+                          <p class="muted-sub">{{ ui.trustHelp }}</p>
+                          @if (access.trustedUrl; as url) {
+                            <p class="trusted-current">{{ ui.scope }} · <strong>{{ url }}</strong></p>
+                          }
+                          <label [for]="tool.code + '-trusted'">{{ ui.scope }}</label>
+                          <select #scope class="j-select" [id]="tool.code + '-trusted'" (change)="selectTrustedUrl(scope.value)">
+                            <option value="" [selected]="!trustedSelection(tool.code)">{{ ui.chooseScope }}</option>
+                            @for (url of access.trustedOptions; track url) {
+                              <option [value]="url" [selected]="url === trustedSelection(tool.code)">{{ url }}</option>
+                            }
+                          </select>
+                          <div class="policy-actions">
+                            <button
+                              class="j-btn secondary sm"
+                              type="button"
+                              (click)="setPolicy(tool.code, 'ALWAYS_ASK')"
+                              [attr.aria-disabled]="permissionBusy() ? 'true' : null">
+                              {{ modes.ALWAYS_ASK }}
+                            </button>
+                            <button
+                              class="j-btn danger sm"
+                              type="button"
+                              (click)="setPolicy(tool.code, 'BLOCKED')"
+                              [attr.aria-disabled]="permissionBusy() ? 'true' : null">
+                              {{ modes.BLOCKED }}
+                            </button>
+                            <button
+                              class="j-btn sm"
+                              type="button"
+                              (click)="setPolicy(tool.code, 'TRUSTED_SCOPE')"
+                              [attr.aria-disabled]="permissionBusy() || !trustedSelection(tool.code) ? 'true' : null">
+                              {{ ui.grantTrust }}
+                            </button>
+                          </div>
+                        </div>
+                      </details>
+                    }
+                  }
+
+                  @if (tool.code === 'open_application') {
+                    <div class="card-actions">
+                      <button
+                        class="j-btn sm"
+                        type="button"
+                        (click)="openNotepad()"
+                        [disabled]="!tool.enabled || busy()">
+                        {{ ui.openNotepad }}
+                      </button>
+                    </div>
+                  }
+
+                  @if (tool.code !== 'open_application' || advancedApplications()) {
+                    <form class="tool-form" novalidate (submit)="$event.preventDefault(); request(tool)">
+                      @for (entry of formFields(tool) | keyvalue; track entry.key) {
+                        <div class="field-group">
+                          <label [for]="tool.code + '-' + entry.key">{{ fieldLabel(entry.key) }}</label>
+                          @if (entry.value.enum; as choices) {
+                            <select
+                              #choice
+                              class="j-select"
+                              [id]="tool.code + '-' + entry.key"
+                              (change)="setField(tool.code, entry.key, choice.value)">
+                              @for (option of choices; track option) {
+                                <option [value]="option" [selected]="option === field(tool.code, entry.key, choices[0])">
+                                  {{ fieldValue(option) }}
+                                </option>
+                              }
+                            </select>
+                          } @else if (entry.key === 'root' && tool.code !== 'register_allowed_root') {
+                            <input
+                              #rootField
+                              class="j-input"
+                              [id]="tool.code + '-root'"
+                              [attr.list]="tool.code + '-roots'"
+                              [value]="field(tool.code, entry.key, 'DOCUMENTS')"
+                              required
+                              (input)="setField(tool.code, entry.key, rootField.value)">
+                            <datalist [id]="tool.code + '-roots'">
+                              <option value="DOCUMENTS">{{ fieldValue('DOCUMENTS') }}</option>
+                              <option value="DOWNLOADS">{{ fieldValue('DOWNLOADS') }}</option>
+                              <option value="DESKTOP">{{ fieldValue('DESKTOP') }}</option>
+                            </datalist>
+                          } @else if (entry.key === 'percent') {
+                            <div class="slider-row">
+                              <input
+                                #slider
+                                [id]="tool.code + '-' + entry.key"
+                                type="range"
+                                min="0"
+                                max="100"
+                                [value]="field(tool.code, entry.key, 30)"
+                                (input)="setField(tool.code, entry.key, slider.value)">
+                              <output class="j-badge info">{{ field(tool.code, entry.key, 30) }}%</output>
+                            </div>
+                          } @else {
+                            <input
+                              #entryField
+                              class="j-input"
+                              [id]="tool.code + '-' + entry.key"
+                              [type]="entry.value.type === 'integer' ? 'number' : 'text'"
+                              [attr.min]="entry.value.minimum"
+                              [attr.max]="entry.value.maximum"
+                              [attr.maxlength]="entry.value.maxLength"
+                              [required]="tool.inputSchema.required.includes(entry.key)"
+                              [attr.placeholder]="fieldPlaceholder(entry.key)"
+                              [value]="field(tool.code, entry.key)"
+                              (input)="setField(tool.code, entry.key, entryField.value)">
+                          }
+                        </div>
+                      }
+
+                      <button class="j-btn sm launch" type="submit" [disabled]="!tool.enabled || busy()">
+                        {{ tool.code === 'open_application' ? ui.openSelected : title(tool) }}
+                      </button>
+                    </form>
+                  }
+                </article>
+              }
+            }
+          </div>
+        </section>
+      }
+    }
+  }
+
+  @if (error()) {
+    <p class="error-banner" role="alert">{{ error() }}</p>
+  }
+
+  @if (active(); as item) {
+    <div class="active-receipt j-card">
+      <p role="status" class="active-line">
+        {{ item.deviceName }} · <strong>{{ labels[item.status] }}</strong>
+        @if (item.execution?.output?.['processId']; as pid) { · {{ ui.process }} {{ pid }} }
+        @if (item.errorCode) { · {{ toolError(item.errorCode) }} }
+        @if (item.status === 'UNCERTAIN') { · {{ ui.uncertain }} }
+      </p>
+      @if (item.trusted) {
+        <p class="muted-sub">Đã thực hiện theo quyền tin cậy. {{ fieldLabel('url') }} · {{ item.arguments['url'] }}</p>
+      }
+      @if (item.execution?.output; as result) {
+        <pre>{{ result | json }}</pre>
+      }
+    </div>
+  }
+
+  @if (!commandMode()) {
+    <section class="history j-card" aria-labelledby="tool-history">
+      <div class="group-head">
+        <h2 id="tool-history">{{ ui.history }}</h2>
+        <a routerLink="/history" class="inline-link">Mở trang Lịch sử đầy đủ →</a>
+      </div>
+      @if (!feed.connected()) {
+        <p class="muted-sub">{{ ui.waiting }}</p>
+      }
+      <div class="history-grid">
+        @for (item of feed.toolHistory(); track item.id) {
+          <jarvis-execution-card class="history-item" [request]="item" (review)="review($event)" />
+        } @empty {
+          <p class="muted-sub">{{ ui.empty }}</p>
+        }
+      </div>
+    </section>
+  }
+</section>
+
+<jarvis-approval-dialog
+  [request]="active()"
+  [busy]="deciding()"
+  [error]="decisionError()"
+  (decision)="decide($event)" />

@@ -1,0 +1,95 @@
+package dev.jarvis.shared.protocol;
+
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.time.Instant;
+import java.util.List;
+
+public final class AgentProtocol {
+
+    public static final int MAX_MESSAGE_BYTES = 4096;
+    public static final int REPLACED = 4001;
+    public static final int REVOKED = 4003;
+    public static final int HEARTBEAT_SECONDS = 4;
+
+    private AgentProtocol() {
+    }
+
+    public static ObjectMapper mapper() {
+        return new ObjectMapper()
+                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+    @JsonSubTypes({
+            @JsonSubTypes.Type(value = Hello.class, name = "agent.hello"),
+            @JsonSubTypes.Type(value = SpeechProtocol.Begin.class, name = "speech.begin"),
+            @JsonSubTypes.Type(value = SpeechProtocol.Chunk.class, name = "speech.chunk"),
+            @JsonSubTypes.Type(value = SpeechProtocol.Stop.class, name = "speech.stop"),
+            @JsonSubTypes.Type(value = SpeechProtocol.Status.class, name = "speech.status"),
+            @JsonSubTypes.Type(value = ApplicationProtocol.Refresh.class, name = "applications.refresh"),
+            @JsonSubTypes.Type(value = ApplicationProtocol.Item.class, name = "applications.item"),
+            @JsonSubTypes.Type(value = Heartbeat.class, name = "agent.heartbeat"),
+            @JsonSubTypes.Type(value = HeartbeatAck.class, name = "agent.heartbeat_ack"),
+            @JsonSubTypes.Type(value = ToolProtocol.Execute.class, name = "tool.execute"),
+            @JsonSubTypes.Type(value = ToolProtocol.Accepted.class, name = "tool.accepted"),
+            @JsonSubTypes.Type(value = ToolProtocol.Result.class, name = "tool.result"),
+            @JsonSubTypes.Type(value = ToolProtocol.Cancel.class, name = "tool.cancel")
+    })
+    public sealed interface Message permits Hello, Heartbeat, HeartbeatAck,
+            ToolProtocol.Execute, ToolProtocol.Accepted, ToolProtocol.Result, ToolProtocol.Cancel,
+            ApplicationProtocol.Refresh, ApplicationProtocol.Item,
+            SpeechProtocol.Begin, SpeechProtocol.Chunk, SpeechProtocol.Stop, SpeechProtocol.Status {
+    }
+
+    public record Hello(String version, String platform, List<String> capabilities) implements Message {
+        public Hello {
+            if (version == null || !version.matches("[A-Za-z0-9][A-Za-z0-9.+_-]{0,31}")
+                    || platform == null || !platform.matches("[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
+                    || capabilities == null || capabilities.size() > 27
+                    || capabilities.stream().anyMatch(value -> value == null || !value.matches("[a-z][a-z0-9._-]{0,31}"))) {
+                throw new IllegalArgumentException("Invalid agent hello");
+            }
+            capabilities = List.copyOf(capabilities);
+        }
+    }
+
+    public record Heartbeat(long sequence, String sentAt) implements Message {
+        public Heartbeat {
+            validateHeartbeat(sequence, sentAt);
+        }
+    }
+
+    public record HeartbeatAck(long sequence, String receivedAt) implements Message {
+        public HeartbeatAck {
+            validateHeartbeat(sequence, receivedAt);
+        }
+    }
+
+    private static void validateHeartbeat(long sequence, String timestamp) {
+        if (sequence < 1 || timestamp == null || timestamp.length() > 35) {
+            throw new IllegalArgumentException("Invalid heartbeat");
+        }
+        Instant.parse(timestamp);
+    }
+
+    public record PairRequest(String code, String name) {
+        @Override
+        public String toString() {
+            return "PairRequest[code=redacted]";
+        }
+    }
+
+    public record PairResponse(java.util.UUID deviceId, String credential) {
+        @Override
+        public String toString() {
+            return "PairResponse[deviceId=" + deviceId + "]";
+        }
+    }
+}

@@ -1,0 +1,240 @@
+<div class="focus-root" [class.drawer-open]="state.conversationDrawerOpen()">
+  <main class="focus-stage" [class.has-outcome]="conciseOutcome() || pendingConsentText() || commandError() || pendingApproval() || state.activeSpeechJob()">
+    <section class="orb-sanctuary" aria-label="Trạng thái trợ lý AI">
+      <div class="orb-presence">
+        <div class="orb-halo" [attr.data-state]="state.aiState()" aria-hidden="true"></div>
+        <jarvis-orb
+          [state]="state.aiState()"
+          size="focus"
+          [quality]="state.effectiveSphereMode()" />
+      </div>
+
+      <p
+        class="assistant-state"
+        role="status"
+        aria-live="polite"
+        [attr.data-state]="state.aiState()">
+        {{ state.aiStateInfo().label }}
+      </p>
+
+      @if (state.activeSpeechJob() || turnActive() || pendingApproval() || state.aiState() === 'offline') {
+        <div class="state-actions">
+          @if (state.activeSpeechJob()) {
+            <button
+              type="button"
+              class="ctx-pill stop"
+              (click)="stopSpeech()"
+              [disabled]="voiceBusy()">
+              <jarvis-icon name="stop" [size]="14" />
+              <span>{{ voiceBusy() ? 'Đang dừng…' : 'Dừng phát' }}</span>
+            </button>
+          } @else if (cancellableTurn()) {
+            <button type="button" class="ctx-pill muted" (click)="cancelActiveTurn()">
+              <jarvis-icon name="x" [size]="14" />
+              <span>Hủy lượt này</span>
+            </button>
+          }
+
+          @if (pendingApproval(); as pending) {
+            <button type="button" class="ctx-pill warn" (click)="openApproval(pending)">
+              <jarvis-icon name="shield" [size]="14" />
+              <span>Yêu cầu xác nhận — Xem &amp; Duyệt</span>
+            </button>
+          }
+
+          @if (state.aiState() === 'offline') {
+            <a routerLink="/devices" class="ctx-pill warn-link">
+              <jarvis-icon name="devices" [size]="14" />
+              <span>Kiểm tra thiết bị</span>
+            </a>
+          }
+        </div>
+      }
+    </section>
+
+    @if (conciseOutcome(); as out) {
+      <section class="outcome-strip" [class.is-error]="out.hasError" aria-live="polite" aria-label="Phản hồi gần nhất">
+        <div class="outcome-body" [class.clamped]="out.isLong && !expandedFullText()">
+          <jarvis-markdown [content]="out.summary" />
+        </div>
+
+        <div class="outcome-actions">
+          <div class="outcome-links">
+            @if (out.isLong) {
+              <button
+                type="button"
+                class="out-link"
+                (click)="state.toggleConversationDrawer(true)">
+                <span>Xem đầy đủ</span>
+              </button>
+            }
+
+            @if (out.tool; as tool) {
+              <button type="button" class="out-link" (click)="openDetail(tool)">
+                <jarvis-icon name="cpu" [size]="13" />
+                <span>Chi tiết</span>
+              </button>
+            }
+
+            @if (out.turn && (out.turn.reply || out.turn.toolResult)) {
+              <button type="button" class="out-link" (click)="copyTurn(out.turn)">
+                <jarvis-icon [name]="copiedTurnId() === out.turn.id ? 'check' : 'copy'" [size]="13" />
+                <span>{{ copiedTurnId() === out.turn.id ? 'Đã chép' : 'Sao chép' }}</span>
+              </button>
+            }
+
+            @if (voiceEnabled() && out.turn && (out.turn.status === 'SUCCEEDED' || out.turn.status === 'FAILED')) {
+              <button
+                type="button"
+                class="out-link"
+                (click)="replaySpeech(out.turn)"
+                [disabled]="replayingTurnId() === out.turn.id">
+                <jarvis-icon name="speaker" [size]="13" />
+                <span>{{ replayingTurnId() === out.turn.id ? 'Đang phát…' : 'Nghe lại' }}</span>
+              </button>
+            }
+          </div>
+
+          <button
+            type="button"
+            class="out-dismiss"
+            (click)="dismissOutcome(out.id)"
+            aria-label="Ẩn phản hồi này">
+            <jarvis-icon name="x" [size]="14" />
+          </button>
+        </div>
+      </section>
+    }
+
+    <section class="composer-wrap" aria-label="Gửi lệnh hoặc trò chuyện với NEXA">
+      @if (pendingConsentText()) {
+        <div class="consent-bar" role="region" aria-label="Xác nhận gửi dữ liệu tới Qwen Cloud">
+          <div class="consent-copy">
+            <jarvis-icon name="sparkles" [size]="15" />
+            <span>Câu hỏi này cần gửi nội dung tới Alibaba Cloud (Qwen) để trả lời.</span>
+          </div>
+          <div class="consent-actions">
+            <button type="button" class="j-btn sm secondary" (click)="cancelCloudConsent()">Hủy</button>
+            <button type="button" class="j-btn sm" (click)="confirmCloudConsent()" [disabled]="sending()">
+              Đồng ý &amp; gửi tới Qwen
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (commandError()) {
+        <div class="composer-error" role="alert">
+          <span>{{ commandError() }}</span>
+          <div class="error-links">
+            @if (commandErrorHasToolLink()) {
+              <a routerLink="/tools">Mở Công cụ</a>
+            }
+            @if (focusTool(); as tool) {
+              <button type="button" class="err-detail-btn" (click)="openDetail(tool)">Chi tiết</button>
+            }
+          </div>
+        </div>
+      }
+
+      <form class="composer-pill" (submit)="$event.preventDefault(); sendCommand()">
+        <div class="quick-anchor">
+          <button
+            #quickBtn
+            id="quick-actions-btn"
+            type="button"
+            class="pill-icon-btn"
+            (click)="toggleQuickActions()"
+            [attr.aria-expanded]="quickActionsOpen()"
+            aria-label="Tác vụ nhanh"
+            title="Tác vụ nhanh">
+            <jarvis-icon name="plus" [size]="18" />
+          </button>
+
+          <jarvis-quick-actions-popover
+            [open]="quickActionsOpen()"
+            [deviceOnline]="state.deviceOnline()"
+            [busy]="sending() || turnActive()"
+            (close)="toggleQuickActions(false)"
+            (pickPrompt)="applyQuickPrompt($event)"
+            (checkSystem)="measureSystem()" />
+        </div>
+
+        <label class="sr-only" for="focus-command">Nhập lệnh hoặc câu hỏi cho NEXA</label>
+        <textarea
+          id="focus-command"
+          #commandField
+          rows="1"
+          [value]="draft()"
+          (input)="draft.set(commandField.value)"
+          (keydown)="onEnter($event)"
+          placeholder="Hỏi NEXA hoặc ra lệnh điều khiển máy tính…"></textarea>
+
+        <div class="pill-right">
+          @if (state.activeSpeechJob()) {
+            <button
+              type="button"
+              class="pill-icon-btn speaking"
+              (click)="stopSpeech()"
+              [disabled]="voiceBusy()"
+              aria-label="Dừng phát giọng nói"
+              title="Dừng phát giọng nói">
+              <jarvis-icon name="stop" [size]="16" />
+            </button>
+          } @else if (voiceEnabled() && latestCompletedTurnId()) {
+            <button
+              type="button"
+              class="pill-icon-btn"
+              (click)="replaySpeech()"
+              [disabled]="replayingTurnId() !== null"
+              aria-label="Nghe lại phản hồi gần nhất"
+              title="Nghe lại phản hồi gần nhất">
+              <jarvis-icon name="speaker" [size]="16" />
+            </button>
+          }
+
+          <button
+            type="submit"
+            id="focus-send-btn"
+            class="send-pill-btn"
+            [disabled]="!draft().trim() || sending() || turnActive()"
+            aria-label="Gửi yêu cầu">
+            <jarvis-icon name="send" [size]="15" />
+            <span>{{ sending() ? 'Đang gửi…' : 'Gửi' }}</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <jarvis-conversation-drawer
+    [open]="state.conversationDrawerOpen()"
+    [conversations]="conversations()"
+    [selectedId]="activeConversationId()"
+    [turns]="turns()"
+    [model]="model()"
+    [managing]="managing()"
+    [voiceEnabled]="voiceEnabled()"
+    [copiedTurnId]="copiedTurnId()"
+    [replayingTurnId]="replayingTurnId()"
+    (close)="state.toggleConversationDrawer(false)"
+    (selectConversation)="selectConversation($event)"
+    (createConversation)="createConversation($event)"
+    (deleteConversation)="deleteConversation()"
+    (changeModel)="setModel($event)"
+    (copyTurn)="copyTurn($event)"
+    (replayTurn)="replaySpeech($event)"
+    (cancelTurn)="cancelTurn($event)"
+    (inspectTool)="openDetail($event)" />
+</div>
+
+<jarvis-execution-detail-sheet
+  [open]="detailTool() !== null"
+  [request]="detailTool()"
+  (closed)="closeDetail()"
+  (requestApproval)="closeDetail(); openApproval($event)" />
+
+<jarvis-approval-dialog
+  [request]="reviewRequest()"
+  [busy]="deciding()"
+  [error]="decisionError()"
+  (decision)="decide($event)" />

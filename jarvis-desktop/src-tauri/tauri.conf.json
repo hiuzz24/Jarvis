@@ -1,0 +1,33 @@
+{
+  "productName": "NEXA",
+  "version": "0.9.1",
+  "identifier": "dev.jarvis.desktop",
+  "build": {
+    "frontendDist": "../angular"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/jarvis.ico"
+    ],
+    "resources": {
+      "../angular/": "angular/",
+      "java/": "java/"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    }
+  }
+}

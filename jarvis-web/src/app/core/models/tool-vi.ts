@@ -1,0 +1,141 @@
+import { HttpErrorResponse } from '@angular/common/http';
+
+import { ActionMode, ToolDefinition, ToolRequest, ToolStatus } from './tool';
+
+export const toolsVi = {
+  title: 'Công cụ', quick: 'Lệnh nhanh', command: 'Lệnh', request: 'Gửi yêu cầu',
+  device: 'Thiết bị', pair: 'Ghép nối Windows Agent trong mục', devices: 'Thiết bị',
+  loading: 'Đang tải công cụ của thiết bị…', needsAgent: 'Cần Windows Agent trực tuyến để dùng công cụ.',
+  permission: 'Quyền truy cập', settings: 'Cài đặt công cụ', trusted: 'Hành động tin cậy',
+  scope: 'Địa chỉ được phép tự mở', chooseScope: 'Chọn địa chỉ', grantTrust: 'Cấp quyền tin cậy',
+  trustHelp: 'NEXA chỉ tự mở đúng địa chỉ đã cấp. Chọn Luôn hỏi hoặc Chặn để thu hồi.',
+  trustUsed: 'NEXA dùng quyền tin cậy bạn đã cấp.',
+  enable: 'Bật quyền', disable: 'Tắt quyền', openNotepad: 'Mở Notepad', openSelected: 'Mở ứng dụng đã chọn',
+  enabled: 'Đã bật', disabled: 'Đã tắt', risk: 'Mức rủi ro', process: 'Mã tiến trình',
+  uncertain: 'Kiểm tra thiết bị trước khi gửi lại yêu cầu.', approved: 'Đã phê duyệt',
+  history: 'Lịch sử thực thi', waiting: 'Đang kết nối để nhận trạng thái…',
+  empty: 'Chưa có lịch sử thực thi', result: 'Dữ liệu từ Agent', review: 'Xem yêu cầu phê duyệt',
+  approval: 'Yêu cầu xác nhận', approve: 'Cho phép', deny: 'Từ chối', close: 'Đóng',
+  tool: 'Công cụ', parameters: 'Thông tin thao tác', approvalExpiry: 'Hạn phê duyệt',
+  confirm: 'Bạn có đồng ý cho NEXA thực hiện thao tác này trên thiết bị đã chọn?',
+  decided: 'Yêu cầu đã có quyết định.', commandHint: 'Nhập “Mở Notepad” hoặc “Open Notepad”.',
+  readPermissions: 'Không thể tải quyền của thiết bị.', loadTools: 'Không thể tải danh sách công cụ.',
+  savePermission: 'Không thể cập nhật quyền truy cập.', createRequest: 'Không thể tạo yêu cầu công cụ.',
+  saveDecision: 'Không thể lưu quyết định phê duyệt.',
+} as const;
+
+export const groupsVi: Readonly<Record<string, string>> = {
+  Applications: 'Ứng dụng', 'System & Audio': 'Hệ thống và âm thanh',
+  'File Manager': 'Tệp và thư mục', Browser: 'Trình duyệt',
+};
+
+const catalog: Readonly<Record<string, readonly [string, string]>> = {
+  open_application: ['Mở ứng dụng', 'Mở phần mềm đã được cài đặt và cho phép trên máy tính.'],
+  get_system_volume: ['Xem âm lượng hiện tại', 'Xem mức âm lượng và trạng thái tắt tiếng của máy tính.'],
+  set_system_volume: ['Đặt mức âm lượng', 'Điều chỉnh âm lượng hệ thống đến mức bạn chọn, từ 0% đến 100%.'],
+  adjust_system_volume: ['Tăng hoặc giảm âm lượng', 'Thay đổi âm lượng theo số điểm phần trăm bạn nhập.'],
+  set_system_mute: ['Bật hoặc tắt tiếng', 'Bật tiếng, tắt tiếng hoặc đảo trạng thái âm thanh hiện tại.'],
+  get_system_metrics: ['Xem thông tin máy tính', 'Kiểm tra mức sử dụng CPU, RAM và thông tin hệ thống.'],
+  get_disk_information: ['Kiểm tra dung lượng ổ đĩa', 'Xem tổng dung lượng và dung lượng còn trống của ổ đĩa.'],
+  get_battery_information: ['Xem thông tin pin', 'Xem phần trăm pin và trạng thái sạc.'],
+  list_allowed_roots: ['Xem thư mục được phép', 'Xem các thư mục NEXA được quyền truy cập.'],
+  register_allowed_root: ['Cấp quyền truy cập thư mục', 'Đề xuất cấp quyền truy cập một thư mục cục bộ.'],
+  list_directory: ['Xem nội dung thư mục', 'Liệt kê tệp và thư mục con ở vị trí đã cấp quyền.'],
+  find_files: ['Tìm kiếm tệp', 'Tìm tệp theo tên trong những thư mục bạn đã cấp quyền.'],
+  open_file: ['Mở tệp', 'Mở tệp văn bản được hỗ trợ trong thư mục đã cấp quyền.'],
+  create_directory: ['Tạo thư mục', 'Tạo thư mục mới bên trong thư mục đã cấp quyền.'],
+  browser_open_url: ['Mở trang web', 'Truy cập địa chỉ website trong trình duyệt do NEXA quản lý.'],
+  browser_open_tab: ['Mở tab mới', 'Mở một tab mới tại địa chỉ đã nhập.'],
+  browser_search_web: ['Tìm kiếm trên Internet', 'Tìm từ khóa trên Google trong trình duyệt NEXA.'],
+  browser_read_page: ['Đọc nội dung trang web', 'Lấy tiêu đề và đoạn văn bản hiển thị trong tab đã chọn.'],
+  browser_list_tabs: ['Xem danh sách tab', 'Xem các tab đang mở trong trình duyệt NEXA.'],
+  browser_close_tab: ['Đóng tab', 'Đóng tab do NEXA quản lý theo mã tab.'],
+};
+
+const values: Readonly<Record<string, string>> = {
+  notepad: 'Notepad', calculator: 'Máy tính', chrome: 'Google Chrome',
+  vscode: 'VS Code', intellij: 'IntelliJ IDEA', google: 'Google',
+  mute: 'Tắt tiếng', unmute: 'Bật tiếng', toggle: 'Đảo trạng thái',
+  DOCUMENTS: 'Tài liệu', DOWNLOADS: 'Tải xuống', DESKTOP: 'Màn hình nền',
+};
+
+const fields: Readonly<Record<string, string>> = {
+  appKey: 'Ứng dụng', percent: 'Mức âm lượng (%)', delta: 'Số điểm phần trăm thay đổi',
+  mode: 'Thao tác âm thanh', drive: 'Ký tự ổ đĩa', root: 'Thư mục gốc', absolutePath: 'Đường dẫn thư mục',
+  path: 'Đường dẫn tương đối', query: 'Từ khóa', extension: 'Phần mở rộng tệp',
+  limit: 'Số kết quả tối đa', folderName: 'Tên thư mục mới', url: 'Địa chỉ', searchEngine: 'Công cụ tìm kiếm',
+  tabId: 'Mã tab',
+};
+
+const placeholders: Readonly<Record<string, string>> = {
+  absolutePath: 'Ví dụ D:\\DuAn', root: 'Ví dụ CUSTOM_DUAN', path: 'Ví dụ BaoCao/ghi-chu.txt',
+  query: 'Nhập từ khóa cần tìm', extension: 'Ví dụ txt', folderName: 'Ví dụ Báo cáo',
+  url: 'Ví dụ https://www.youtube.com/', tabId: 'Nhập mã từ danh sách tab',
+  drive: 'Ví dụ C', delta: 'Ví dụ -5 hoặc 10', limit: 'Ví dụ 8',
+};
+
+export const toolTitle = (tool: ToolDefinition): string => catalog[tool.code]?.[0] ?? tool.name;
+export const toolDescription = (tool: ToolDefinition): string => catalog[tool.code]?.[1] ?? tool.description;
+export const fieldLabel = (key: string): string => fields[key] ?? key;
+export const requiredField = (key: string): string =>
+  'Hãy nhập ' + fieldLabel(key).toLocaleLowerCase('vi') + ' trước khi gửi yêu cầu.';
+export const fieldPlaceholder = (key: string): string | null => placeholders[key] ?? null;
+export const fieldValue = (value: string | number): string => values[String(value)] ?? String(value);
+export const toolName = (item: ToolRequest): string =>
+  item.application ? 'Mở ' + item.application.name : catalog[item.toolCode]?.[0] ?? item.toolCode;
+
+export const toolLabels: Record<ToolStatus, string> = {
+  CREATED: 'Đã tạo', PENDING_APPROVAL: 'Đang chờ xác nhận', QUEUED: 'Đang xếp hàng', RUNNING: 'Đang thực hiện',
+  SUCCEEDED: 'Thành công', FAILED: 'Thất bại', DENIED: 'Đã từ chối', EXPIRED: 'Quá thời gian',
+  CANCELLED: 'Đã hủy', UNCERTAIN: 'Chưa xác định kết quả',
+};
+
+export const actionModes: Record<ActionMode, string> = {
+  ALWAYS_ASK: 'Luôn hỏi', TRUSTED_SCOPE: 'Tin cậy theo phạm vi', BLOCKED: 'Chặn',
+};
+export const risks = { LOW: 'Thấp', MEDIUM: 'Trung bình', HIGH: 'Cao' };
+export const deviceLabels = {
+  ONLINE: 'Trực tuyến', OFFLINE: 'Ngoại tuyến', REVOKED: 'Đã thu hồi', UNAVAILABLE: 'Không khả dụng',
+};
+
+const errors: Readonly<Record<string, string>> = {
+  UNKNOWN_TOOL: 'Công cụ này chưa được hỗ trợ.', TOOL_DISABLED: 'Công cụ đã tắt.',
+  INVALID_ARGUMENTS: 'Thông tin nhập chưa đúng định dạng của công cụ.',
+  DEVICE_NOT_FOUND: 'Không tìm thấy thiết bị.', DEVICE_REVOKED: 'Thiết bị đã bị thu hồi quyền.',
+  DEVICE_REQUIRED: 'Hãy chọn thiết bị trước khi gửi yêu cầu.',
+  AGENT_OFFLINE: 'Thiết bị ngoại tuyến.', AGENT_UNSUPPORTED: 'Agent trên thiết bị chưa hỗ trợ công cụ này.',
+  PERMISSION_REQUIRED: 'Công cụ đang bị chặn. Hãy bật quyền trên thiết bị trước.',
+  INVALID_TRUSTED_SCOPE: 'Địa chỉ này không nằm trong danh sách có thể cấp quyền tin cậy.',
+  TRUST_REVOKED: 'Quyền tin cậy đã bị thu hồi hoặc thay đổi.',
+  APPROVAL_REQUIRED: 'Yêu cầu cần được phê duyệt.', APPROVAL_EXPIRED: 'Yêu cầu đã hết hạn phê duyệt.',
+  QUEUE_EXPIRED: 'Yêu cầu đã chờ quá lâu trong hàng đợi.', RESULT_TIMEOUT: 'Đã quá thời gian chờ Agent trả kết quả.',
+  DISPATCH_UNAVAILABLE: 'Không thể gửi yêu cầu đến Agent.', DISPATCH_IO: 'Kết nối bị gián đoạn khi gửi yêu cầu.',
+  AGENT_DISCONNECTED: 'Agent đã ngắt kết nối.', SERVER_RESTARTED: 'Server đã khởi động lại.',
+  EXECUTABLE_UNAVAILABLE: 'Không tìm thấy ứng dụng đã cài đặt.', START_FAILED: 'Không thể mở ứng dụng.',
+  LAUNCH_FAILED: 'Windows không mở được ứng dụng.', AUDIO_UNAVAILABLE: 'Thiết bị âm thanh không khả dụng.',
+  NATIVE_ERROR: 'Windows báo lỗi khi thực hiện thao tác.', UNSUPPORTED_PLATFORM: 'Nền tảng này chưa được hỗ trợ.',
+  UNSUPPORTED_TOOL: 'Agent chưa hỗ trợ công cụ này.', DEADLINE_EXCEEDED: 'Yêu cầu đã quá thời gian.',
+  FILE_NOT_FOUND: 'Không tìm thấy tệp hoặc thư mục.', FILE_TYPE_BLOCKED: 'Loại tệp này không được phép mở.',
+  ALREADY_EXISTS: 'Tệp hoặc thư mục đã tồn tại.', RESPONSE_TOO_LARGE: 'Kết quả vượt quá dung lượng cho phép.',
+  ACCESS_DENIED: 'Windows từ chối quyền truy cập.', PATH_BLOCKED: 'Đường dẫn nằm ngoài phạm vi được phép.',
+  NOT_FOUND: 'Không tìm thấy tài nguyên.', IO_FAILED: 'Không thể đọc hoặc ghi tài nguyên.',
+  BROWSER_UNAVAILABLE: 'Không thể khởi động trình duyệt.', URL_BLOCKED: 'Địa chỉ web bị chặn.',
+  NAVIGATION_FAILED: 'Không thể tải trang web.', BROWSER_TIMEOUT: 'Trình duyệt đã chờ quá lâu.',
+  NAVIGATION_HTTP_ERROR: 'Agent nhận phản hồi web lỗi hoặc chưa xác nhận được địa chỉ đích.',
+  VOLUME_NOT_CONFIRMED: 'Âm lượng thực tế chưa đạt mức yêu cầu.',
+  UNVERIFIED_AGENT_RESULT: 'Chưa có kết quả xác nhận từ Agent.',
+  UNVERIFIED_ACTION_CLAIM: 'NEXA đã chặn lời xác nhận thao tác vì chưa có kết quả từ Agent.',
+  TAB_NOT_FOUND: 'Không tìm thấy tab.', TAB_LIMIT: 'Đã đạt số tab tối đa.',
+  TIMEOUT: 'Thao tác đã quá thời gian.', CANCELLED: 'Thao tác đã bị hủy.',
+};
+export const toolError = (code: string): string => errors[code] ?? `Công cụ gặp lỗi (mã ${code}).`;
+export const knownToolError = (code: string): string | undefined => errors[code];
+
+export function toolHttpError(error: unknown, fallback: string): string {
+  if (!(error instanceof HttpErrorResponse)) return fallback;
+  const code = error.error?.code;
+  if (typeof code === 'string') return toolError(code);
+  if (error.status === 0 || error.status >= 500) return 'Không thể kết nối NEXA. Hãy kiểm tra Server.';
+  if (error.status === 401 || error.status === 403) return 'Phiên đăng nhập hoặc quyền truy cập đã hết hiệu lực.';
+  return fallback;
+}

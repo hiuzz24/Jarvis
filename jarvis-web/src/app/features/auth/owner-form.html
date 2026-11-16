@@ -1,0 +1,54 @@
+<main class="auth-shell">
+  <section class="auth-card j-card">
+    <header class="auth-header">
+      <div class="brand-badge">
+        <span class="dot"></span>
+        <span>NEXA</span>
+      </div>
+      <h1>{{ setup ? 'Thiết lập tài khoản Owner' : 'Đăng nhập vào NEXA' }}</h1>
+      <p class="subtitle">
+        {{ setup
+          ? 'Tạo tài khoản quản trị duy nhất để điều khiển Windows Agent an toàn.'
+          : 'Kết nối và điều phối trợ lý AI cục bộ trên máy tính Windows của bạn.' }}
+      </p>
+    </header>
+
+    <form [formGroup]="form" (ngSubmit)="submit()">
+      <div class="field">
+        <label for="username">Username</label>
+        <input
+          id="username"
+          class="j-input"
+          formControlName="username"
+          autocomplete="username"
+          maxlength="64"
+          placeholder="owner"
+          required>
+      </div>
+
+      <div class="field">
+        <label for="password">Password</label>
+        <input
+          id="password"
+          class="j-input"
+          type="password"
+          formControlName="password"
+          maxlength="72"
+          required
+          [attr.autocomplete]="setup ? 'new-password' : 'current-password'"
+          [attr.aria-describedby]="setup ? 'password-help' : null">
+        @if (setup) {
+          <p id="password-help" class="help">Dùng ít nhất 12 ký tự và tối đa 72 byte UTF-8.</p>
+        }
+      </div>
+
+      @if (error()) {
+        <p class="error-banner" role="alert">{{ error() }}</p>
+      }
+
+      <button class="j-btn submit-btn" type="submit" [disabled]="form.invalid || busy()">
+        {{ busy() ? 'Vui lòng chờ…' : setup ? 'Create Owner' : 'Sign in' }}
+      </button>
+    </form>
+  </section>
+</main>

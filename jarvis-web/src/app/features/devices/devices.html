@@ -1,0 +1,66 @@
+<main class="devices-page">
+  <header class="page-head">
+    <div>
+      <h1>Devices</h1>
+      <p class="sub">Quản lý ghép nối, trạng thái trực tuyến và thu hồi quyền truy cập Windows Agent.</p>
+    </div>
+    <button type="button" class="j-btn" (click)="addDevice()">Add Device</button>
+  </header>
+
+  <section class="device-list j-card" aria-label="Paired devices">
+    @if (!feed.connected()) {
+      <p class="empty" role="status">Waiting for device status…</p>
+    } @else if (!feed.devices().length) {
+      <p class="empty">No devices paired.</p>
+    }
+    @for (device of feed.devices(); track device.id) {
+      <article class="device">
+        <div class="device-title">
+          <div>
+            <h2>{{ device.name }}</h2>
+            <span class="device-id">{{ device.id }}</span>
+          </div>
+          <jarvis-status [value]="feed.connected() || device.status === 'REVOKED' ? device.status : 'UNAVAILABLE'" />
+        </div>
+        <dl>
+          <div><dt>Version</dt><dd>{{ device.version ?? '—' }}</dd></div>
+          <div><dt>Platform</dt><dd>{{ device.platform ?? 'Windows' }}</dd></div>
+          <div><dt>Last heartbeat</dt><dd>{{ (device.lastHeartbeatAt | date:'medium') ?? '—' }}</dd></div>
+        </dl>
+        @if (device.status !== 'REVOKED') {
+          <button type="button" class="j-btn secondary sm" (click)="confirmRevoke(device)">Revoke Device</button>
+        }
+      </article>
+    }
+  </section>
+</main>
+
+<dialog #pairingDialog class="j-dialog" aria-labelledby="pairing-title" (close)="pairing.set(null)">
+  <h2 id="pairing-title">Pair a Desktop Agent</h2>
+  <p class="dlg-sub">Start the Agent in PowerShell and enter this code when prompted.</p>
+  @if (pairingBusy()) {
+    <p role="status">Generating code…</p>
+  } @else if (pairing(); as code) {
+    @if (expired()) {
+      <p role="status">This code expired. Generate a new one to continue.</p>
+    } @else {
+      <output class="pair-code" aria-label="Pairing code">{{ code.code }}</output>
+      <p class="dlg-sub">Expires at {{ code.expiresAt | date:'mediumTime' }}</p>
+    }
+  }
+  @if (pairingError()) { <p class="error" role="alert">{{ pairingError() }}</p> }
+  <div class="dialog-actions">
+    <button type="button" class="j-btn" (click)="generateCode()" [disabled]="pairingBusy()">Generate New Code</button>
+    <button type="button" class="j-btn secondary" (click)="closePairing()">Close</button>
+  </div>
+</dialog>
+
+<dialog #revokeDialog class="j-dialog" aria-labelledby="revoke-title" (close)="revokeTarget.set(null)">
+  <h2 id="revoke-title">Revoke device access</h2>
+  <p class="dlg-sub">{{ revokeTarget()?.name }} will disconnect and must pair again to reconnect.</p>
+  @if (revokeError()) { <p class="error" role="alert">{{ revokeError() }}</p> }
+  <div class="dialog-actions">
+    <button type="button" class="j-btn secondary" (click)="closeRevoke()" [disabled]="revokeBusy()">Cancel</button>
+    <button type="button" class="j-btn danger" (click)="revoke()" [disabled]="revokeBusy()">Revoke Device</button>
+  </div>
+</dialog>

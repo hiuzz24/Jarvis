@@ -1,0 +1,16 @@
+{
+  "name": "jarvis-session-01-e2e",
+  "private": true,
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "test": "node session-01.cjs",
+    "test:session02": "node session-02.cjs",
+    "test:session03": "node session-03.cjs"
+  },
+  "devDependencies": {
+    "node-pty": "1.1.0",
+    "playwright-core": "1.65.0"
+  }
+}
