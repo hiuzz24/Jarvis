@@ -5,10 +5,12 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { finalize } from 'rxjs';
 
 import { AuthService, requestError } from '../../core/services/auth-service';
+import { WorkspaceState } from '../../core/services/workspace-state';
+import { NexaSilkEntityComponent } from '../../shared/silk-entity';
 
 @Component({
   selector: 'jarvis-owner-form',
-  imports: [ReactiveFormsModule],
+  imports: [ReactiveFormsModule, NexaSilkEntityComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './owner-form.html',
   styleUrl: './owner-form.scss',
@@ -17,6 +19,7 @@ export class OwnerForm {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly destroy = inject(DestroyRef);
+  readonly state = inject(WorkspaceState);
 
   readonly setup = inject(ActivatedRoute).snapshot.data['setup'] === true;
   readonly busy = signal(false);
@@ -29,22 +32,40 @@ export class OwnerForm {
   submit(): void {
     if (this.form.invalid || this.busy()) return;
     const credentials = this.form.getRawValue();
-    if (this.setup && (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(credentials.username.trim()) ||
-        [...credentials.password].length < 12 || new TextEncoder().encode(credentials.password).length > 72)) {
-      this.error.set('Use a 3–64 character username and a password of at least 12 characters and at most 72 UTF-8 bytes.');
+    if (
+      this.setup &&
+      (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(credentials.username.trim()) ||
+        [...credentials.password].length < 12 ||
+        new TextEncoder().encode(credentials.password).length > 72)
+    ) {
+      this.error.set(
+        'Dùng tên người dùng 3–64 ký tự và mật khẩu từ 12 ký tự đến tối đa 72 byte UTF-8.',
+      );
       return;
     }
 
     this.error.set('');
     this.busy.set(true);
     const request = this.setup ? this.auth.setup(credentials) : this.auth.login(credentials);
-    request.pipe(takeUntilDestroyed(this.destroy), finalize(() => {
-      this.busy.set(false);
-      this.form.controls.password.reset();
-    })).subscribe({
-      next: () => void this.router.navigate([this.setup ? '/login' : '/']),
-      error: (error: unknown) => this.error.set(requestError(error,
-        this.setup ? 'Could not set up the Owner account.' : 'Invalid username or password.')),
-    });
+    request
+      .pipe(
+        takeUntilDestroyed(this.destroy),
+        finalize(() => {
+          this.busy.set(false);
+          this.form.controls.password.reset();
+        }),
+      )
+      .subscribe({
+        next: () => void this.router.navigate([this.setup ? '/login' : '/']),
+        error: (error: unknown) =>
+          this.error.set(
+            requestError(
+              error,
+              this.setup
+                ? 'Không thể khởi tạo tài khoản chủ nhân.'
+                : 'Thông tin đăng nhập không hợp lệ hoặc máy chủ đang ngoại tuyến.',
+            ),
+          ),
+      });
   }
 }

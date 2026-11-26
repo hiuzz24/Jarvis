@@ -1,0 +1,7 @@
+# Frozen before qwen-plus evaluation; distinct from the Character datasets.
+ACTION|get_battery_information|Tôi cần biết phần trăm năng lượng còn lại của laptop ngay lúc này.
+ACTION|get_system_metrics|Cho tôi con số RAM còn khả dụng và phần trăm đang dùng trên máy này.
+ACTION|youtube_entities|Tìm trên YouTube vài video về rừng ngập mặn, chỉ đưa danh sách thôi.
+ACTION|youtube_entities+browser_open_in|Kiếm video về chế tác thủy tinh trên YouTube bằng Brave, rồi mở ngẫu nhiên một kết quả.
+CHAT||Giải thích tác dụng của bộ nhớ RAM; tôi chỉ đang học, không cần kiểm tra thiết bị.
+CLARIFICATION||Chạy chương trình kia giúp tôi, tên của nó thì tôi chưa nói.

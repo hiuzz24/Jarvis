@@ -57,6 +57,7 @@ class ToolExecutionIntegrationTest {
     @Autowired
     JdbcClient jdbc;
     @Autowired ToolRequests requests;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean ApplicationCatalog applications;
     @Autowired ToolPermissions permissions;
     @Autowired PlatformTransactionManager transactions;
 
@@ -205,6 +206,47 @@ class ToolExecutionIntegrationTest {
             assertEquals(200, owner.mutate("PUT", policy, Map.of("mode", "BLOCKED"), null).statusCode());
             assertEquals(403, create(website(device, youtube), UUID.randomUUID()).statusCode());
             assertTrue(detail(id).path("trusted").asBoolean());
+        }
+    }
+
+    @Test
+    void browserGrantPersistsAfterAgentReconnectAndCanBeRevoked() throws Exception {
+        var device=pair();
+        String code="browser_open_in", appId="a".repeat(64), fingerprint="b".repeat(64);
+        var entry=new dev.jarvis.shared.protocol.ApplicationProtocol.Entry(appId,"Brave","Brave Software, Inc.",
+                "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+                "EXE","fixture",fingerprint,true,true,"","");
+        org.mockito.Mockito.doReturn(entry).when(applications).find(device.id(),appId,fingerprint);
+        String policy="/devices/"+device.id()+"/permissions/"+code+"/policy";
+        var capabilities=List.of(dev.jarvis.shared.protocol.ToolCatalog.BROWSER_NAVIGATION,
+                dev.jarvis.shared.protocol.ToolCatalog.BROWSER_MODES,dev.jarvis.shared.protocol.ToolCatalog.BROWSER_TASKS);
+        String firstUrl="https://www.youtube.com/results?search_query=first";
+        var first=Map.of("deviceId",device.id(),"toolCode",code,"arguments",
+                Map.of("browser","brave","mode","normal","applicationId",appId,"fingerprint",fingerprint,"url",firstUrl));
+        try (var socket=connect(device,capabilities)) {
+            var pending=body(create(first,UUID.randomUUID()));
+            assertEquals("PENDING_APPROVAL",pending.path("status").asText());
+            String trust="/approvals/"+pending.path("approval").path("id").asText()+"/trust";
+            assertEquals(403,owner.send("POST",trust,null,null,null).get().statusCode());
+            assertEquals(200,owner.mutate("POST",trust,null,null).statusCode());
+            assertEquals(409,owner.mutate("POST",trust,null,null).statusCode());
+            var execute=assertInstanceOf(ToolProtocol.Execute.class,socket.frames.poll(4,TimeUnit.SECONDS));
+            socket.send(new ToolProtocol.Accepted(execute.requestId()));
+            socket.send(new ToolProtocol.Result(execute.requestId(),new ToolProtocol.Output(JSON.valueToTree(Map.of(
+                    "url",firstUrl,"browser","brave","applicationId",appId,"launchPid",123L))),null));
+            awaitStatus(execute.requestId(),"SUCCEEDED",5);
+        }
+        try (var socket=connect(device,capabilities)) {
+            var later=Map.of("deviceId",device.id(),"toolCode",code,"arguments",
+                    Map.of("browser","brave","mode","normal","applicationId",appId,"fingerprint",fingerprint,
+                            "url","https://www.youtube.com/results?search_query=later"));
+            var trusted=body(create(later,UUID.randomUUID()));
+            assertTrue(trusted.path("trusted").asBoolean());
+            assertTrue(trusted.path("approval").isNull());
+            assertEquals(200,owner.mutate("PUT",policy,Map.of("mode","ALWAYS_ASK"),null).statusCode());
+            assertEquals("PENDING_APPROVAL",body(create(later,UUID.randomUUID())).path("status").asText());
+            assertEquals(1,jdbc.sql("SELECT count(*) FROM audit_events WHERE device_id=? AND event_type='TOOL_SCOPE_GRANTED'")
+                    .param(device.id()).query(Integer.class).single());
         }
     }
 

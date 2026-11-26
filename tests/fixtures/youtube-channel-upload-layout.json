@@ -1,0 +1,158 @@
+{
+  "metadata": {
+    "channelMetadataRenderer": {
+      "externalId": "UCc_gMV4N9vJtpy7GcMUHaVw",
+      "title": "Trực Tiếp Game",
+      "vanityChannelUrl": "http://www.youtube.com/@tructiepgame-official"
+    }
+  },
+  "selected": {
+    "selected": true,
+    "content": {
+      "richGridRenderer": {
+        "contents": [
+          {
+            "richItemRenderer": {
+              "content": {
+                "lockupViewModel": {
+                  "contentId": "c-yjx9kWWuE",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                    "lockupMetadataViewModel": {
+                      "title": {
+                        "content": "FUTURE BOSSES MUST WATCH THIS: THE NATIONAL BUDGET PC FOR 9 MILLION INCLUDING MONITOR, KEYBOARD, ..."
+                      }
+                    }
+                  },
+                  "rendererContext": {
+                    "commandContext": {
+                      "onTap": {
+                        "innertubeCommand": {
+                          "watchEndpoint": {
+                            "videoId": "c-yjx9kWWuE"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "richItemRenderer": {
+              "content": {
+                "lockupViewModel": {
+                  "contentId": "dqcfu6UXZT4",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                    "lockupMetadataViewModel": {
+                      "title": {
+                        "content": "THE WORLD'S FIRST \"GRAVEYARD\" PC !!! This Mad Scientist is truly crazy =)))"
+                      }
+                    }
+                  },
+                  "rendererContext": {
+                    "commandContext": {
+                      "onTap": {
+                        "innertubeCommand": {
+                          "watchEndpoint": {
+                            "videoId": "dqcfu6UXZT4"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "richItemRenderer": {
+              "content": {
+                "lockupViewModel": {
+                  "contentId": "5qYoTkzHUt8",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                    "lockupMetadataViewModel": {
+                      "title": {
+                        "content": "VU TEACHES ME LOCAL AI INTRO - \"HOME-MADE\" ARTIFICIAL INTELLIGENCE AND THE RESULT... =)))))"
+                      }
+                    }
+                  },
+                  "rendererContext": {
+                    "commandContext": {
+                      "onTap": {
+                        "innertubeCommand": {
+                          "watchEndpoint": {
+                            "videoId": "5qYoTkzHUt8"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "richItemRenderer": {
+              "content": {
+                "lockupViewModel": {
+                  "contentId": "IDr8yIjYlyk",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                    "lockupMetadataViewModel": {
+                      "title": {
+                        "content": "MY UNFORGETTABLE MID-AUTUMN FESTIVAL WITH VU..."
+                      }
+                    }
+                  },
+                  "rendererContext": {
+                    "commandContext": {
+                      "onTap": {
+                        "innertubeCommand": {
+                          "watchEndpoint": {
+                            "videoId": "IDr8yIjYlyk"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "richItemRenderer": {
+              "content": {
+                "lockupViewModel": {
+                  "contentId": "8qT4IxLpSBU",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                    "lockupMetadataViewModel": {
+                      "title": {
+                        "content": "BUILDING A $24,000 PC FOR A WEALTHY CLIENT AT TTGSHOP!!!"
+                      }
+                    }
+                  },
+                  "rendererContext": {
+                    "commandContext": {
+                      "onTap": {
+                        "innertubeCommand": {
+                          "watchEndpoint": {
+                            "videoId": "8qT4IxLpSBU"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

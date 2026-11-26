@@ -70,12 +70,13 @@ class AiWorker {
                     throw new InterruptedException();
                 }
                 var reply = turns.respond(work);
-                turns.complete(id, reply);
+                turns.complete(work, reply);
             }
         } catch (InterruptedException cancelled) {
             Thread.interrupted();
             turns.fail(id, "PROCESSING_INTERRUPTED");
         } catch (AiProvider.Failure failure) {
+            LOG.info("AI turn {} rejected code={} diagnostic={}", id, failure.code(), failure.diagnostic());
             turns.fail(id, failure.code());
         } catch (RuntimeException failure) {
             LOG.warn("AI turn {} could not complete", id);

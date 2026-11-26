@@ -25,6 +25,6 @@ export function speechStatus(job: SpeechJob | undefined): string {
   return (states[job.status] ?? job.status) + (job.errorCode ? ' · ' + speechError(job.errorCode) : '');
 }
 export function speechError(code: string): string {
-  const errors: Record<string,string> = { TTS_CONFIG_INVALID:'Kiểm tra API Host và key TTS Singapore trên Server', TTS_AUTH:'TTS không xác thực được key', TTS_QUOTA:'Đã hết quota TTS', TTS_RATE_LIMIT_OR_QUOTA:'Đã chạm giới hạn hoặc quota TTS', TTS_LOCAL_RATE_LIMIT:'Đã chạm giới hạn NEXA: 6 lượt/phút, 60 lượt/ngày', SPEECH_CONTENT_WITHHELD:'Không đọc nội dung có dữ liệu nhạy cảm', AGENT_OFFLINE_OR_UNSUPPORTED:'Agent ngoại tuyến hoặc cần cập nhật', AGENT_OFFLINE:'Agent ngoại tuyến', PLAYBACK_UNAVAILABLE:'Windows không mở được thiết bị phát mặc định', TTS_TIMEOUT:'Cloud TTS quá thời gian chờ' };
+  const errors: Record<string,string> = { TTS_CONFIG_INVALID:'Kiểm tra API Host và key TTS Singapore trên Server', TTS_AUTH:'TTS không xác thực được key', TTS_QUOTA:'Đã hết quota TTS', TTS_RATE_LIMIT_OR_QUOTA:'Đã chạm giới hạn hoặc quota TTS', TTS_LOCAL_RATE_LIMIT:'Đã chạm giới hạn JARVIS: 6 lượt/phút, 60 lượt/ngày', SPEECH_CONTENT_WITHHELD:'Không đọc nội dung có dữ liệu nhạy cảm', AGENT_OFFLINE_OR_UNSUPPORTED:'Agent ngoại tuyến hoặc cần cập nhật', AGENT_OFFLINE:'Agent ngoại tuyến', PLAYBACK_UNAVAILABLE:'Windows không mở được thiết bị phát mặc định', TTS_TIMEOUT:'Cloud TTS quá thời gian chờ' };
   return errors[code] ?? 'Không phát được âm thanh (' + code + '). Chat và công cụ vẫn giữ kết quả riêng.';
 }

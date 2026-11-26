@@ -1,0 +1,21 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync('jarvis-agent/src/main/java/dev/jarvis/agent/tools/YouTubeEntities.java','utf8');
+const extract=source.split('private static final String EXTRACT = """')[1].split('""";')[0].trim();
+const id='UC'+'a'.repeat(22), other='UC'+'b'.repeat(22);
+const legacy=(videoId,owner=id)=>({richItemRenderer:{content:{videoRenderer:{videoId,title:{simpleText:'legacy'},ownerText:{runs:[{navigationEndpoint:{browseEndpoint:{browseId:owner}}}]}}}}});
+const modern=(videoId,endpoint=videoId,type='LOCKUP_CONTENT_TYPE_VIDEO')=>({richItemRenderer:{content:{lockupViewModel:{contentId:videoId,contentType:type,metadata:{lockupMetadataViewModel:{title:{content:'modern'}}},rendererContext:{commandContext:{onTap:{innertubeCommand:{watchEndpoint:{videoId:endpoint}}}}}}}}});
+const fixture=items=>({metadata:{channelMetadataRenderer:{externalId:id,title:'Synthetic Channel'}},contents:{twoColumnBrowseResultsRenderer:{tabs:[{tabRenderer:{selected:false,content:{richGridRenderer:{contents:[modern('WRONGTAB001')]}}}},{tabRenderer:{selected:true,content:{richGridRenderer:{contents:items}}}}]}}});
+const run=(data,path='/channel/'+id+'/videos')=>JSON.parse(JSON.stringify(vm.runInNewContext('('+extract+')()', {window:{ytInitialData:data},location:{pathname:path,origin:'https://www.youtube.com',href:'https://www.youtube.com'+path},URL,decodeURIComponent})));
+let result=run(fixture([modern('abcdefghijk'),legacy('12345678901'),legacy('FOREIGN0001',other),modern('BADMATCH001','DIFFERENT01'),modern('PLAYLIST001','PLAYLIST001','LOCKUP_CONTENT_TYPE_PLAYLIST'),{richShelfRenderer:{contents:[modern('SHELF000001')]}}]));
+assert.deepEqual(result.uploads.map(v=>v.id),['abcdefghijk','12345678901']);
+assert.ok(result.uploads.every(v=>v.channelId===id));
+assert.equal(run(fixture([modern('abcdefghijk')]),'/results').uploads.length,0);
+const live=JSON.parse(fs.readFileSync('tests/fixtures/youtube-channel-upload-layout.json','utf8').replace(/^\uFEFF/,''));
+result=run({metadata:live.metadata,contents:{twoColumnBrowseResultsRenderer:{tabs:[{tabRenderer:live.selected}]}}},'/channel/'+live.metadata.channelMetadataRenderer.externalId+'/videos');
+assert.ok(result.uploads.length>=5);
+const first=live.selected.content.richGridRenderer.contents[0].richItemRenderer.content.lockupViewModel;
+assert.equal(result.uploads[0].id,first.contentId);
+assert.equal(result.uploads[0].channelId,live.metadata.channelMetadataRenderer.externalId);
+
+console.log('CHANNEL_EXTRACTION_PASS modern,legacy,order,foreignOwner,mismatchedEndpoint,playlist,shelf,wrongTab,liveSnapshot');
+console.log('FIRST_VERIFIED_UPLOAD',result.uploads[0].id,result.uploads[0].title);

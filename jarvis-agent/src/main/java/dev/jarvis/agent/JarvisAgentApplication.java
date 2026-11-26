@@ -48,7 +48,8 @@ public final class JarvisAgentApplication {
             String version = JarvisAgentApplication.class.getPackage().getImplementationVersion();
             var connection = new AgentConnection(http, port, version == null ? "0.0.1" : version, platform);
             Thread main = Thread.currentThread();
-            try (WakeWordTray wakeWord = "Windows".equals(platform) ? WakeWordTray.start(main::interrupt) : null) {
+            try (WakeWordTray wakeWord = "Windows".equals(platform) ? WakeWordTray.start(main::interrupt,connection::wakeActivated,connection::voiceBusy) : null) {
+                connection.attachWakeWord(wakeWord);
                 Thread shutdown = new Thread(() -> {
                     if (wakeWord != null) {
                         wakeWord.close();

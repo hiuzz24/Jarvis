@@ -22,6 +22,7 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
 
@@ -37,11 +38,13 @@ class AgentTasks {
     private final ToolRequests requests;
     private final ToolHistory history;
     private final dev.jarvis.server.devices.AgentConnections agents;
+    private final SemanticRuns runs;
+    private final VerifiedVideoLists videoLists;
     private final int maxSteps;
     private final int timeoutSeconds;
 
     AgentTasks(JdbcClient jdbc, ObjectMapper json, ChatStore chat, ApplicationCatalog applications,
-            ToolRegistry registry, ToolRequests requests, ToolHistory history, dev.jarvis.server.devices.AgentConnections agents,
+            ToolRegistry registry, ToolRequests requests, ToolHistory history, dev.jarvis.server.devices.AgentConnections agents, SemanticRuns runs, VerifiedVideoLists videoLists,
             @Value("${jarvis.tasks.max-steps:5}") int maxSteps, @Value("${jarvis.tasks.timeout-seconds:300}") int timeoutSeconds) {
         this.jdbc = jdbc;
         this.json = json;
@@ -51,6 +54,8 @@ class AgentTasks {
         this.requests = requests;
         this.history = history;
         this.agents = agents;
+        this.runs = runs;
+        this.videoLists = videoLists;
         this.maxSteps = Math.clamp(maxSteps, 1, 5);
         this.timeoutSeconds = Math.clamp(timeoutSeconds, 30, 600);
     }
@@ -59,10 +64,11 @@ class AgentTasks {
         return jdbc.sql("SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE id=?)").param(id).query(Boolean.class).single();
     }
 
-    void start(ChatStore.Row row, TaskIntent.Plan plan) {
+    void start(ChatStore.Row row, TaskPlan plan) {
         long planning = System.nanoTime();
+        int offset = exists(row.id()) ? steps(row.id()).size() : 0;
         if (row.device() == null) {
-            chat.state(row, ChatStore.State.FAILED, "DEVICE_REQUIRED", null);
+            reject(row, "DEVICE_REQUIRED", "Hãy chọn thiết bị Windows.");
             return;
         }
         if (plan.clarify() || plan.steps().isEmpty()) {
@@ -70,7 +76,7 @@ class AgentTasks {
                     "Chưa nhận diện được một thao tác trong câu. Hãy nêu rõ thao tác và đích.");
             return;
         }
-        if (plan.steps().size() > maxSteps) {
+        if (plan.steps().size() + offset > maxSteps) {
             reject(row, "TASK_STEP_LIMIT", "Mỗi tác vụ có tối đa " + maxSteps + " bước.");
             return;
         }
@@ -78,7 +84,7 @@ class AgentTasks {
             reject(row, "CHANNEL_NOT_VERIFIED", "Chưa xác minh được kênh YouTube theo tên. Hãy gửi URL kênh chính xác.");
             return;
         }
-        List<TaskIntent.Step> resolved = new ArrayList<>();
+        List<TaskPlan.Step> resolved = new ArrayList<>();
         for (var step : plan.steps()) {
             if (registry.list().stream().noneMatch(tool -> tool.code().equals(step.code()) && tool.enabled())) {
                 reject(row, "TASK_TOOL_UNAVAILABLE", "Công cụ trong kế hoạch hiện không khả dụng.");
@@ -86,12 +92,30 @@ class AgentTasks {
             }
             if (step.appQuery() != null || step.code().equals("browser_open_in")) {
                 try {
+                    String requestedBrowser = step.args() == null ? "" : step.args().path("browser").asText();
+                    if (step.args() != null && step.args().path("_inheritBrowser").asBoolean()) {
+                        String pinnedId = step.args().path("_evidenceId").asText();
+                        if (!pinnedId.isEmpty()) {
+                            var evidenceOpt = videoLists.find(row, UUID.fromString(pinnedId));
+                            var opened = evidenceOpt.flatMap(evidence -> videoLists.lastOpened(row, evidence));
+                            if (opened.isPresent()) {
+                                requestedBrowser = opened.get().path("browser").asText(requestedBrowser);
+                            } else if (evidenceOpt.isPresent()) {
+                                String searchBrowser = evidenceOpt.get().result().path("_browser").asText("");
+                                if (!searchBrowser.isEmpty()) requestedBrowser = searchBrowser;
+                            }
+                        }
+                    }
                     var snapshot = step.appQuery() == null
-                            ? applications.browserSnapshot(row.owner(), row.device(), step.args().path("browser").asText())
+                            ? applications.browserSnapshot(row.owner(), row.device(), requestedBrowser)
                             : applications.snapshot(row.owner(), row.device(), false, null);
                     if (snapshot.loading()) {
                         if (row.createdAt().isBefore(OffsetDateTime.now().minusSeconds(95)))
                             reject(row, "BROWSER_RESOLUTION_TIMEOUT", "Danh sách ứng dụng chưa sẵn sàng.");
+                        else {
+                            runs.defer(row.id(), plan);
+                            if (row.status() != ChatStore.State.QUEUED) chat.state(row, ChatStore.State.QUEUED, null, row.tool());
+                        }
                         return;
                     }
                     if (snapshot.error() != null) {
@@ -105,11 +129,16 @@ class AgentTasks {
                             return;
                         }
                         var app = matches.getFirst();
-                        resolved.add(new TaskIntent.Step(step.code(), json.createObjectNode()
+                        resolved.add(new TaskPlan.Step(step.code(), json.createObjectNode()
                                 .put("applicationId", app.id()).put("fingerprint", app.fingerprint()), null));
                     } else {
                         var args = (ObjectNode) step.args().deepCopy();
-                        String browser = args.path("browser").asText();
+                        String browser = requestedBrowser;
+                        args.put("browser", browser);
+                        if (args.has("_select") && agents.toolConnection(row.device(), "youtube_entities") == null) {
+                            reject(row, "AGENT_UNSUPPORTED", "Cần Agent hỗ trợ kết quả YouTube đã xác minh.");
+                            return;
+                        }
                         long started = System.nanoTime();
                         var selection = dev.jarvis.server.tools.BrowserResolver.select(browser, snapshot.applications());
                         LOG.info("Task {} browser resolution {} ms result {}", row.id(),
@@ -133,7 +162,7 @@ class AgentTasks {
                         }
                         if (agents.toolConnection(row.device(), ToolCatalog.BROWSER_MODES) != null) {
                             String url = args.path("url").asText();
-                            boolean normal = plan.steps().size() == 1
+                            boolean normal = args.has("_select") || plan.steps().size() == 1
                                     && dev.jarvis.shared.protocol.BrowserDestination.navigation(url);
                             if (normal && !"https://www.youtube.com/".equals(url)
                                     && agents.toolConnection(row.device(), ToolCatalog.BROWSER_NAVIGATION) == null) {
@@ -142,7 +171,7 @@ class AgentTasks {
                             }
                             args.put("mode", normal ? "normal" : "managed");
                         }
-                        resolved.add(new TaskIntent.Step(step.code(), args, null));
+                        resolved.add(new TaskPlan.Step(step.code(), args, null));
                     }
                 } catch (ResponseStatusException unavailable) {
                     var code = unavailable.getBody().getProperties();
@@ -153,34 +182,30 @@ class AgentTasks {
             } else resolved.add(step);
         }
 
-        var previousContext = recent(row);
-        if (resolved.getFirst().code().equals("youtube_find") && (previousContext == null
-                || !previousContext.path("url").asText().startsWith("https://www.youtube.com/"))) {
-            if (resolved.size() >= maxSteps) {
-                reject(row, "TASK_STEP_LIMIT", "Tác vụ cần thêm bước mở YouTube và vượt giới hạn.");
-                return;
-            }
-            resolved.addFirst(new TaskIntent.Step("browser_open_url", json.createObjectNode()
-                    .put("url", "https://www.youtube.com/"), null));
-        }
         for (var step : resolved) {
             var candidate = (ObjectNode) step.args().deepCopy();
-            if (step.code().startsWith("youtube_")) candidate.put("tabId", "00000000-0000-0000-0000-000000000000");
+            candidate.remove(List.of("_select", "_reference", "_inheritBrowser", "_browser", "_playbackRequested", "_fromPosition", "_recentVideo", "_evidenceId", "_continue", "_reviewStep", "_selectedTitle"));
+            if (managedYouTube(step.code())) candidate.put("tabId", "00000000-0000-0000-0000-000000000000");
             if (ToolCatalog.arguments(step.code(), candidate) == null) {
                 reject(row, "TASK_ARGUMENTS_INVALID", "Tham số trong kế hoạch không hợp lệ.");
                 return;
             }
         }
-        jdbc.sql("INSERT INTO agent_tasks(id,state,deadline,deterministic) VALUES (?,'READY',clock_timestamp()+? * interval '1 second',?)")
+        // Consumes a deferred plan atomically with persistence of its steps.
+        runs.stage(row.id(), "EXECUTING");
+        if (offset == 0) jdbc.sql("INSERT INTO agent_tasks(id,state,deadline,deterministic) VALUES (?,'READY',clock_timestamp()+? * interval '1 second',?)")
                 .params(row.id(), timeoutSeconds, plan.deterministic()).update();
-        UUID dependency = null;
+        UUID dependency = offset == 0 ? null : steps(row.id()).getLast().id();
         for (int position = 0; position < resolved.size(); position++) {
             var step = resolved.get(position);
+            if (step.args().has("_fromPosition")) ((ObjectNode)step.args()).put("_fromPosition", step.args().path("_fromPosition").asInt()+offset);
+            if (offset > 0) ((ObjectNode)step.args()).put("_reviewStep",true);
+            if (plan.continueAfterTools() && position == resolved.size()-1) ((ObjectNode)step.args()).put("_continue",true);
             UUID id = UUID.randomUUID();
             jdbc.sql("""
                     INSERT INTO agent_task_steps(id,task_id,position,tool_code,arguments,dependency)
                     VALUES (?,?,?,?,CAST(? AS jsonb),?)
-                    """).params(id, row.id(), position, step.code(), step.args().toString()).param(dependency).update();
+                    """).params(id, row.id(), position + offset, step.code(), step.args().toString()).param(dependency).update();
             dependency = id;
         }
         LOG.info("Task {} planning ms={} receivedToPlanMs={}", row.id(), (System.nanoTime()-planning)/1_000_000,
@@ -189,6 +214,11 @@ class AgentTasks {
     }
 
     private void reject(ChatStore.Row row, String code, String reason) {
+        runs.stage(row.id(), "DONE");
+        if (exists(row.id())) {
+            finish(row, "FAILED", code);
+            return;
+        }
         chat.message(row.id(), row.conversation(), "REPLY", reason);
         chat.state(row, ChatStore.State.FAILED, code, null);
     }
@@ -207,7 +237,19 @@ class AgentTasks {
             return;
         }
         ObjectNode arguments = (ObjectNode) next.arguments().deepCopy();
-        if (next.code().startsWith("youtube_")) {
+        String reference = arguments.path("_reference").asText();
+        String selector = arguments.path("_select").asText();
+        int fromPosition = arguments.path("_fromPosition").asInt(-1);
+        String evidenceId = arguments.path("_evidenceId").asText();
+        arguments.remove(List.of("_select", "_reference", "_inheritBrowser", "_browser", "_playbackRequested", "_fromPosition", "_recentVideo", "_evidenceId", "_continue", "_reviewStep", "_selectedTitle"));
+        String contextError = resolveIntelligence(row, steps, arguments, reference, selector, fromPosition, evidenceId);
+        JsonNode selectedTitle = arguments.remove("_selectedTitle");
+        if (contextError != null) {
+            updateStep(next, "FAILED", null, null, contextError);
+            finish(row, "FAILED", contextError);
+            return;
+        }
+        if (managedYouTube(next.code())) {
             JsonNode context = context(row, steps, next.code());
             if (context == null) {
                 updateStep(next, "FAILED", null, null, "BROWSER_CONTEXT_REQUIRED");
@@ -217,6 +259,14 @@ class AgentTasks {
             arguments.put("tabId", context.path("tabId").asText());
             if (next.code().equals("youtube_media") && arguments.path("action").asText().equals("play"))
                 arguments.put("url", context.path("url").asText());
+        }
+        if (next.arguments().path("_reviewStep").asBoolean() && steps.stream().anyMatch(previous ->
+                previous.position() < next.position() && previous.code().equals(next.code())
+                && previous.state().equals("SUCCEEDED") && previous.requestId()!=null
+                && history.get(row.owner(),previous.requestId()).arguments().equals(arguments))) {
+            updateStep(next, "FAILED", null, null, "REPEATED_VERIFIED_STEP");
+            finish(row, "FAILED", "REPEATED_VERIFIED_STEP");
+            return;
         }
         boolean deterministic = jdbc.sql("SELECT deterministic FROM agent_tasks WHERE id=?").param(row.id()).query(Boolean.class).single();
         long policyStarted = System.nanoTime();
@@ -229,8 +279,20 @@ class AgentTasks {
             return;
         }
         var tool = proposed.request();
+        if (!evidenceId.isEmpty()) LOG.info("Task {} toolRequest={} videoEvidence={}", row.id(), tool.id(), evidenceId);
+        LOG.info("Semantic turn {} POLICY_EVALUATED request {}", row.id(), tool.id());
         boolean approval = tool.status() == ToolState.PENDING_APPROVAL;
         String state = approval ? "WAITING_APPROVAL" : "RUNNING";
+        if (next.arguments().path("_continue").asBoolean()) arguments.put("_continue",true);
+        if (next.arguments().has("_playbackRequested")) {
+            arguments.set("_playbackRequested", next.arguments().get("_playbackRequested"));
+        }
+        if (next.code().equals("youtube_entities") && next.arguments().has("_browser")) {
+            arguments.set("_browser", next.arguments().get("_browser"));
+        }
+        if (selectedTitle != null && selectedTitle.isTextual()) {
+            arguments.set("_selectedTitle", selectedTitle);
+        }
         jdbc.sql("""
                 UPDATE agent_task_steps SET request_id=?,arguments=CAST(? AS jsonb),state=?,permission=?,updated_at=clock_timestamp()
                 WHERE id=?
@@ -253,14 +315,17 @@ class AgentTasks {
             if (expired(row.id())) cancel(row, "TIMED_OUT");
             return;
         }
+        LOG.info("Semantic turn {} APPROVAL_RESOLVED request {} status {}", row.id(), tool.id(), tool.status());
+        if (tool.execution() != null) LOG.info("Semantic turn {} TOOL_DISPATCHED request {}", row.id(), tool.id());
         boolean verified = ChatText.verified(tool);
+        if (verified) LOG.info("Semantic turn {} TOOL_RESULT_VERIFIED request {}", row.id(), tool.id());
         String code = verified ? null : tool.errorCode() == null ? tool.status().name() : tool.errorCode();
         LOG.info("Task {} step {} request {} status {} verified {} error {} elapsedMs {}", row.id(), current.id(),
                 tool.id(), tool.status(), verified, code,
                 java.time.Duration.between(current.updatedAt(), OffsetDateTime.now()).toMillis());
         updateStep(current, verified ? "SUCCEEDED" : tool.status() == ToolState.UNCERTAIN ? "REQUIRES_RECONCILIATION" : "FAILED",
                 tool.trusted() ? "TRUSTED_SCOPE" : tool.status() == ToolState.DENIED ? "DENIED" : "APPROVED",
-                verified ? safeResult(tool) : null, code);
+                verified ? safeResult(current, tool) : null, code);
         if (!verified) {
             finish(row, tool.status() == ToolState.UNCERTAIN ? "REQUIRES_RECONCILIATION" : "FAILED", code);
         } else if (current.position() + 1 == steps.size()) {
@@ -271,12 +336,93 @@ class AgentTasks {
         }
     }
 
-    private static JsonNode safeResult(ToolHistory.View tool) {
+    void reconcileCurrent(ChatStore.Row row) { reconcile(row, history.get(row.owner(), row.tool())); }
+    void finalizeReview(ChatStore.Row row) {
+        runs.stage(row.id(), "DONE");
+        chat.state(row, ChatStore.State.SUCCEEDED, null, row.tool());
+    }
+
+    private static JsonNode safeResult(StepView step, ToolHistory.View tool) {
         var output = (ObjectNode) tool.execution().output().deepCopy();
+        if (List.of("get_system_metrics", "get_battery_information", "get_process_memory", "youtube_entities").contains(tool.toolCode())) {
+            if (step.arguments().has("_browser")) output.set("_browser", step.arguments().get("_browser"));
+            return output;
+        }
         // Persist only the facts used by orchestration and final summaries.
         output.retain(List.of("tabId", "url", "videoId", "state", "advancedMs", "processId",
                 "applicationId", "cpuPercent", "usedBytes", "currentVolume", "drive", "usableBytes", "status", "browser", "launchPid"));
+        if ("browser_open_in".equals(tool.toolCode()) && step.arguments().has("_selectedTitle")) {
+            output.set("_selectedTitle", step.arguments().get("_selectedTitle"));
+        }
         return output;
+    }
+
+    private static boolean managedYouTube(String code) {
+        return code.equals("youtube_find") || code.equals("youtube_media");
+    }
+
+    private String resolveIntelligence(ChatStore.Row row, List<StepView> steps, ObjectNode args, String reference, String selector, int fromPosition, String evidenceId) {
+        var pinned = evidenceId.isEmpty() ? Optional.<VerifiedVideoLists.Evidence>empty() : videoLists.find(row,UUID.fromString(evidenceId));
+        if (!selector.isEmpty()) {
+            var local = steps.reversed().stream().filter(step -> step.code().equals("youtube_entities") && step.position() == fromPosition)
+                    .findFirst();
+            var result = local.isPresent() ? local.get().verifiedResult() : pinned.map(VerifiedVideoLists.Evidence::result).orElse(null);
+            String exclude = null;
+            if (selector.equals("randomOther")) {
+                exclude = pinned.flatMap(evidence -> videoLists.lastOpened(row,evidence))
+                        .map(previous -> previous.path("url").asText(null)).orElse(null);
+            }
+            var chosen = fromPosition >= 0 && local.isEmpty() ? null : YouTubeSelection.resolveItem(result, selector, exclude);
+            String url = chosen == null ? null : chosen.url();
+            if (url == null || !(ToolCatalog.videoUrl(url) || dev.jarvis.shared.protocol.BrowserDestination.channelUrl(url))) {
+                return !evidenceId.isEmpty() && pinned.isEmpty() ? "YOUTUBE_CONTEXT_EXPIRED" : "YOUTUBE_SELECTION_REQUIRED";
+            }
+            args.put("url", url);
+            if (chosen.title() != null && !chosen.title().isBlank()) {
+                args.put("_selectedTitle", chosen.title());
+            }
+        }
+        switch (reference) {
+            case "channel" -> {
+                var context = pinned.map(VerifiedVideoLists.Evidence::result).orElse(null);
+                String id = context == null ? "" : context.path("channel").path("id").asText();
+                if (!id.matches("UC[A-Za-z0-9_-]{22}")) return "YOUTUBE_CHANNEL_CONTEXT_REQUIRED";
+                args.put("channel", id);
+            }
+            case "memory", "process" -> {
+                var context = reference.equals("memory") ? steps.reversed().stream()
+                        .filter(step -> step.code().equals("get_system_metrics") && step.verifiedResult() != null)
+                        .map(StepView::verifiedResult).findFirst().orElse(null) : null;
+                if (context == null) context = recentEvidence(row, "get_process_memory",
+                        reference.equals("memory") ? "get_system_metrics" : "get_process_memory");
+                if (context == null) return "SYSTEM_CONTEXT_REQUIRED";
+                if (reference.equals("process")) {
+                    if (context.path("processes").size() != 1) return "SYSTEM_CONTEXT_REQUIRED";
+                    args.set("name", context.path("processes").path(0).path("name"));
+                }
+            }
+            default -> { }
+        }
+        return null;
+    }
+
+    private JsonNode recentEvidence(ChatStore.Row row, String code, String alternative) {
+        return jdbc.sql("""
+                SELECT result FROM (
+                    SELECT s.verified_result AS result,s.updated_at
+                      FROM agent_task_steps s JOIN ai_requests a ON a.id=s.task_id
+                      WHERE a.conversation_id=? AND a.device_id=? AND a.id<>? AND s.tool_code IN (?,?)
+                    UNION ALL
+                    SELECT CASE WHEN r.status='SUCCEEDED' AND e.accepted_at IS NOT NULL THEN e.output END,r.created_at
+                      FROM ai_requests a JOIN tool_requests r ON r.id=a.tool_request_id
+                      JOIN tools t ON t.id=r.tool_id LEFT JOIN tool_executions e ON e.request_id=r.id
+                      WHERE a.conversation_id=? AND a.device_id=? AND a.id<>? AND t.code IN (?,?)
+                        AND NOT EXISTS(SELECT 1 FROM agent_tasks task WHERE task.id=a.id)
+                ) scoped WHERE updated_at>=clock_timestamp()-interval '15 minutes'
+                ORDER BY updated_at DESC LIMIT 1
+                """).params(row.conversation(), row.device(), row.id(), code, alternative,
+                            row.conversation(), row.device(), row.id(), code, alternative)
+                .query((rs, n) -> read(rs.getString(1))).optional().orElse(null);
     }
 
     private JsonNode context(ChatStore.Row row, List<StepView> steps, String code) {
@@ -329,6 +475,12 @@ class AgentTasks {
 
     private void finish(ChatStore.Row row, String terminal, String error) {
         var steps = steps(row.id());
+        if (terminal.equals("SUCCEEDED") && steps.stream().anyMatch(step ->
+                step.arguments().path("_playbackRequested").asBoolean() && step.verifiedResult() != null
+                && step.verifiedResult().has("launchPid"))) {
+            terminal = "FAILED";
+            error = "PLAYBACK_NOT_VERIFIED";
+        }
         long verified = steps.stream().filter(step -> step.state().equals("SUCCEEDED")).count();
         String finalState = terminal.equals("FAILED") && verified > 0 ? "PARTIALLY_SUCCEEDED" : terminal;
         jdbc.sql("UPDATE agent_task_steps SET state='SKIPPED',updated_at=clock_timestamp() WHERE task_id=? AND state='READY'")
@@ -339,30 +491,55 @@ class AgentTasks {
             if (step.state().equals("SUCCEEDED")) summary.add(describe(step));
         }
         if (!finalState.equals("SUCCEEDED")) {
+            boolean notFound = steps.stream().anyMatch(s -> "youtube_entities".equals(s.code())
+                    && s.verifiedResult() != null && "NOT_FOUND".equals(s.verifiedResult().path("status").asText()));
+            boolean ambiguousChannel = steps.stream().anyMatch(s -> "youtube_entities".equals(s.code())
+                    && s.verifiedResult() != null && "AMBIGUOUS_CHANNEL".equals(s.verifiedResult().path("status").asText()));
             summary.add(switch (finalState) {
                 case "CANCELLED" -> "Đã hủy các bước còn lại.";
                 case "TIMED_OUT" -> "Tác vụ đã hết thời gian.";
                 case "REQUIRES_RECONCILIATION" -> "Chưa xác định được kết quả bước đã gửi. Các bước sau đã dừng.";
-                default -> List.of("PLAYBACK_BLOCKED", "PLAYBACK_TIMEOUT", "TARGET_CLOSED").contains(error)
+                default -> "PERMISSION_REQUIRED".equals(error)
+                        ? "Công cụ chưa được bật trên thiết bị này. Hãy bật quyền trong Tools rồi gửi lại yêu cầu."
+                        : "YOUTUBE_SELECTION_REQUIRED".equals(error)
+                        ? (notFound ? "Không tìm thấy video phù hợp trên YouTube để mở."
+                            : ambiguousChannel ? "Cần xác định đúng kênh YouTube trước khi mở video."
+                            : "Chưa mở video hoặc kênh. Hãy chọn một mục trong kết quả YouTube đã xác minh.")
+                        : "YOUTUBE_CONTEXT_EXPIRED".equals(error)
+                        ? "Danh sách video đã hết hạn. Hãy tìm lại trước khi chọn video."
+                        : "YOUTUBE_CHANNEL_CONTEXT_REQUIRED".equals(error)
+                        ? "Chưa có kênh YouTube đã xác minh trong cuộc trò chuyện này. Hãy nêu tên kênh."
+                        : "CONTENT_NOT_READY".equals(error)
+                        ? "Không đọc được danh sách video từ trang YouTube (trang yêu cầu đăng nhập/xác nhận độ tuổi hoặc cấu trúc kết quả chưa sẵn sàng)."
+                        : "SYSTEM_CONTEXT_REQUIRED".equals(error)
+                        ? "Hãy nêu rõ RAM hoặc tên tiến trình cần kiểm tra."
+                        : List.of("PLAYBACK_BLOCKED", "PLAYBACK_TIMEOUT", "TARGET_CLOSED", "PLAYBACK_NOT_VERIFIED").contains(error)
                         ? "Chưa xác minh được video đã phát. Bạn có thể mở liên kết YouTube đã tìm thấy trong trình duyệt thường."
                         : "Bước tiếp theo chưa hoàn tất" + (error == null ? "." : " (" + error + ").");
             });
         }
-        chat.message(row.id(), row.conversation(), "TOOL_RESULT", String.join(" ", summary));
+        chat.taskSummary(row.id(), row.conversation(), String.join(" ", summary));
         var chatState = finalState.equals("SUCCEEDED") ? ChatStore.State.SUCCEEDED
                 : finalState.equals("CANCELLED") ? ChatStore.State.CANCELLED : ChatStore.State.FAILED;
-        chat.state(row, chatState, error, row.tool());
+        if (chatState == ChatStore.State.SUCCEEDED && steps.getLast().arguments().path("_continue").asBoolean()
+                && runs.exists(row.id()) && java.util.Set.of("qwen","gemini").contains(row.provider())) {
+            runs.stage(row.id(), "REVIEW");
+            chat.state(row, ChatStore.State.QUEUED, null, row.tool());
+        } else {
+            runs.stage(row.id(), "DONE");
+            chat.state(row, chatState, error, row.tool());
+            LOG.info("Semantic turn {} FINAL_RESPONSE_CREATED", row.id());
+        }
         LOG.info("Task {} final {} elapsedMs={}", row.id(), finalState,
                 java.time.Duration.between(row.createdAt(), OffsetDateTime.now()).toMillis());
     }
 
     private String describe(StepView step) {
         var result = step.verifiedResult();
+        String intelligence = IntelligenceAnswer.format(step.code(), result);
+        if (intelligence != null) return intelligence;
         return switch (step.code()) {
-            case "browser_open_in", "browser_open_url" -> result.has("launchPid")
-                    ? "Đã gửi địa chỉ trang tới "  + result.path("browser").asText() + "."
-                    : "Đã xác minh điều hướng trang web"
-                    + (result.has("browser") ? " bằng " + result.path("browser").asText() : "") + ".";
+            case "browser_open_in", "browser_open_url" -> IntelligenceAnswer.browserNavigation(result);
             case "youtube_find" -> "Đã tìm thấy video công khai.";
             case "youtube_media" -> switch (result.path("state").asText()) {
                 case "PLAYING_VERIFIED" -> "Đã xác minh video đang phát.";
@@ -372,8 +549,6 @@ class AgentTasks {
                 default -> "Đã bật tiếng video.";
             };
             case "open_application" -> "Agent đã khởi chạy ứng dụng, mã tiến trình " + result.path("processId").asLong() + ".";
-            case "get_system_metrics" -> String.format(java.util.Locale.ROOT, "RAM đang dùng %.1f GB, CPU %.0f%%.",
-                    result.path("usedBytes").asLong() / 1073741824.0, result.path("cpuPercent").asDouble());
             case "set_system_volume", "get_system_volume" -> "Âm lượng Windows là " + result.path("currentVolume").asInt() + "%.";
             default -> registry.list().stream().filter(tool -> tool.code().equals(step.code())).findFirst()
                     .map(tool -> "Đã xác minh bước " + tool.name() + ".").orElse("Đã xác minh một bước.");
@@ -400,7 +575,7 @@ class AgentTasks {
                 WHERE c.owner_id=? AND t.id=?
                 """).params(owner,id).query((rs,n) -> new TaskView(id, rs.getObject("conversation_id",UUID.class),
                         rs.getString("content"), rs.getInt("plan_version"), rs.getString("state"), rs.getString("result"),
-                        time(rs,"deadline"), time(rs,"created_at"), time(rs,"updated_at"), steps(id)))
+                        time(rs,"deadline"), time(rs,"created_at"), time(rs,"updated_at"), steps(id),runs.goal(id)))
                 .optional().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"Task not found."));
     }
 
@@ -422,7 +597,7 @@ class AgentTasks {
     }
 
     record TaskView(UUID id, UUID conversationId, String input, int planVersion, String state, String result,
-                    OffsetDateTime deadline, OffsetDateTime createdAt, OffsetDateTime updatedAt, List<StepView> steps) {}
+                    OffsetDateTime deadline, OffsetDateTime createdAt, OffsetDateTime updatedAt, List<StepView> steps, JsonNode goal) {}
     record StepView(UUID id, int position, String code, JsonNode arguments, UUID dependency, String state,
                     UUID requestId, String permission, JsonNode verifiedResult, String errorCode,
                     OffsetDateTime createdAt, OffsetDateTime updatedAt) {}

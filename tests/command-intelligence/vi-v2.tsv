@@ -1,0 +1,18 @@
+# Expected route | Independently authored Vietnamese utterances
+get_battery_information|Pin máy đang là bao nhiêu?|Pin máy còn bao nhiêu phần trăm?|Pin hiện tại?|Laptop còn bao nhiêu pin?|Tình trạng pin hiện tại?|Máy có đang sạc không?|Máy đang cắm sạc à?|Máy này có pin không?|Thiết bị đang cắm nguồn không?|Alo Pin còn bao nhiêu?|Pin máy tính?
+get_system_metrics|RAM đang sử dụng bao nhiêu?|RAM đang dùng bao nhiêu?|Máy đang dùng bao nhiêu RAM?|Còn bao nhiêu RAM trống?|RAM sử dụng bao nhiêu phần trăm?|Kiểm tra bộ nhớ máy tính.|Tổng RAM là bao nhiêu?|RAM còn đủ chạy IntelliJ không?|Xem CPU đang dùng bao nhiêu|RAM còn trống không?
+get_process_memory:1|App nào đang sử dụng nhiều RAM nhất?|Ứng dụng nào ăn RAM nhất?|Process nào ngốn bộ nhớ nhất?|Tiến trình nào chiếm RAM nhiều nhất?
+get_process_memory:5|Cho tôi xem top 5 app chiếm RAM.|Top 5 tiến trình RAM|Top 5 app dùng RAM.
+get_process_memory:10|Top 10 ứng dụng chiếm bộ nhớ|Top 10 process dùng RAM
+get_process_memory:10,chrome|Chrome dùng bao nhiêu RAM?|Chrome đang dùng bao nhiêu RAM?
+get_process_memory:10,idea64|IntelliJ dùng bao nhiêu RAM?
+get_process_memory:10,msedge|Edge đang dùng bao nhiêu RAM?
+get_process_memory+ref|Cho tôi top 5.|Ứng dụng nào dùng nhiều nhất?|Ứng dụng đó đang dùng bao nhiêu RAM?|Top 10.
+get_system_metrics+get_battery_information|Kiểm tra CPU, RAM và pin.|Kiểm tra RAM và pin.|Xem pin và RAM.
+get_system_metrics+get_process_memory|Kiểm tra RAM rồi cho biết ứng dụng nào chiếm nhiều nhất.|Kiểm tra RAM rồi tìm process dùng nhiều nhất.
+youtube_entities|Tìm kênh Trực Tiếp Game.|Tìm kênh Khoa Pug.|Tìm kênh @GoogleDevelopers.|Tìm video Garrymod của kênh Trực Tiếp Game.|Tìm video tutorial Java thuộc kênh Google for Developers.|Tìm kênh đó.|Tìm video mới nhất.|Tìm video cũ nhất của kênh này.
+youtube_entities+browser_open_in|Mở YouTube ở Brave và tìm kênh Trực Tiếp Game mở video Garrymod.|Mở YouTube ở Brave và tìm kiếm kênh Trực Tiếp Game Garrymod và mở video đầu tiên.|Truy cập kênh Trực Tiếp Game.|Mở video Garrymod ở Brave.|Tìm video hướng dẫn Java và mở video thứ hai.|Mở YouTube rồi tìm video Java và mở video đầu tiên.
+browser_open_in|Mở video đầu tiên.|Mở video thứ hai.|Mở video thứ ba.|Mở video vừa tìm.|Mở video đó ở Edge.|Mở video đầu tiên của kênh này.|Vào kênh đó.
+none|Đừng mở video.|Đừng mở, chỉ tìm.|Làm sao xem RAM?|Đừng mở video, chỉ kiểm tra RAM.|Không cần đọc pin.|Tại sao không mở video đó?|Nếu mở video ở Edge thì sao?|Giải thích cách hoạt động của pin.|Giảm RAM|Tôi không muốn bạn mở kênh.
+youtube_entities+browser_open_in|Tìm kênh Trực Tiếp Game và mở video đầu tiên.
+clarify|Mở video đầu tiên của kênh X.

@@ -1,0 +1,506 @@
+package dev.jarvis.server.chat;
+
+import dev.jarvis.shared.protocol.*;
+import dev.jarvis.server.tools.ToolRegistry;
+import com.fasterxml.jackson.databind.*;
+import org.junit.jupiter.api.Test;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class SemanticPlansTest {
+    static final ObjectMapper JSON=AgentProtocol.mapper();
+    static List<ToolRegistry.Tool> tools() {
+        return List.of("get_battery_information","get_system_metrics","open_application","set_system_volume","youtube_entities","browser_open_in")
+                .stream().map(code->new ToolRegistry.Tool(UUID.randomUUID(),code,code,"Capability "+code,
+                        ToolCatalog.get(code).inputSchema(),"MEDIUM",true,JSON.createArrayNode(),30)).toList();
+    }
+    private final SemanticPlans plans=new SemanticPlans(JSON);
+    static String envelope(String steps) { return "{\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":"+steps+"}"; }
+    @Test void validatesTypedPlanWithoutSeeingUserInput() {
+        var decision=plans.parse(envelope("[{\"id\":\"battery\",\"tool\":\"get_battery_information\",\"arguments\":{},\"dependsOn\":[]}]"),tools());
+        assertEquals("get_battery_information",decision.plan().steps().getFirst().code());
+        assertFalse(decision.plan().deterministic());
+    }
+    @Test void validatesProvenanceAndResolvesOnlyMachineSelectors() {
+        var parsed=plans.parse(envelope("""
+            [{"id":"search","tool":"youtube_entities","arguments":{"query":"A previously unseen topic"},"dependsOn":[]},
+             {"id":"open","tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["search"],
+              "resultReference":{"source":"search","kind":"videos","selection":"INDEX","index":2},"playbackRequested":true}]
+            """),tools());
+        assertEquals("2",parsed.plan().steps().getLast().args().path("_select").asText());
+        assertEquals(0,parsed.plan().steps().getLast().args().path("_fromPosition").asInt());
+        assertThrows(AiProvider.Failure.class,()->plans.parse(envelope("""
+            [{"id":"open","tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":[],
+              "resultReference":{"source":"invented","kind":"videos","selection":"RANDOM"}}]
+            """),tools()));
+    }
+    @Test void rejectsUnknownToolExtraFieldsDuplicateKeysAndOutOfRangeArguments() {
+        for(String raw:List.of(
+            envelope("[{\"id\":\"x\",\"tool\":\"shell\",\"arguments\":{},\"dependsOn\":[]}]"),
+            envelope("[{\"id\":\"x\",\"tool\":\"set_system_volume\",\"arguments\":{\"percent\":150},\"dependsOn\":[]}]"),
+            envelope("[{\"id\":\"x\",\"tool\":\"get_system_metrics\",\"arguments\":{\"_reference\":\"memory\"},\"dependsOn\":[]}]"),
+            envelope("[{\"id\":\"x\",\"tool\":\"get_system_metrics\",\"arguments\":{},\"dependsOn\":[\"x\"]}]"),
+            "{\"requestType\":\"CHAT\",\"requestType\":\"ACTION\",\"message\":\"x\",\"steps\":[]}",
+            "{\"requestType\":\"NO_ACTION\",\"message\":\"x\",\"steps\":[],\"grantPermission\":true}")) {
+            assertThrows(AiProvider.Failure.class,()->plans.parse(raw,tools()),raw);
+        }
+    }
+    @Test void compactReferenceBindsOnlyToAdjacentVerifiedSearch() {
+        var proposal = envelope("""
+            [{"tool":"youtube_entities","arguments":{"query":"turbine maintenance"}},
+             {"tool":"browser_open_in","arguments":{"browser":"brave"},
+              "resultReference":{"source":"previous","selection":"RANDOM"},"playbackRequested":true}]
+            """);
+        var step = plans.parse(proposal,tools()).plan().steps().getLast();
+        assertEquals(0,step.args().path("_fromPosition").asInt(-1));
+        assertEquals("random",step.args().path("_select").asText());
+        assertTrue(step.args().path("_playbackRequested").asBoolean());
+        var wrong=proposal.replace("youtube_entities","get_system_metrics").replace("{\"query\":\"turbine maintenance\"}","{}");
+        assertEquals("REFERENCE_SOURCE@/steps/1/resultReference/source",assertThrows(AiProvider.Failure.class,()->plans.parse(wrong,tools())).diagnostic());
+    }
+
+    @Test void formatRepairDoesNotFixOrDispatchInvalidArguments() {
+        String action = envelope("[{\"tool\":\"set_system_volume\",\"arguments\":{\"percent\":25}}]");
+        assertNotNull(plans.parse("```json\n"+action+"\n```",tools()).plan());
+        var invalid = action.replace("25","250");
+        assertEquals("TOOL_ARGUMENTS@/steps/0/arguments",assertThrows(AiProvider.Failure.class,
+                ()->plans.parse("```json\n"+invalid+"\n```",tools())).diagnostic());
+    }
+
+    @Test void repairsOnlyMissingOuterBraceThenValidatesEverything() {
+        String valid = envelope("[{\"tool\":\"youtube_entities\",\"arguments\":{\"channel\":\"A multiword channel\",\"view\":\"uploads\"}},{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\"},\"resultReference\":{\"source\":\"previous\",\"selection\":\"INDEX\",\"index\":1},\"playbackRequested\":true}]");
+        var plan = plans.parse(valid.substring(0,valid.length()-1),tools()).plan();
+        assertEquals("A multiword channel",plan.steps().getFirst().args().path("channel").asText());
+        assertEquals("1",plan.steps().getLast().args().path("_select").asText());
+        assertThrows(AiProvider.Failure.class, () -> plans.parse(
+            valid.substring(0,valid.length()-1).replace("\"index\":1","\"index\":100"),tools()));
+        assertThrows(AiProvider.Failure.class, () -> plans.parse(valid.substring(0,valid.length()-2),tools()));
+        assertThrows(AiProvider.Failure.class, () -> plans.parse(valid.substring(0,valid.length()-1)+" trailing",tools()));
+        assertThrows(AiProvider.Failure.class, () -> plans.parse(
+            "{\"requestType\":\"ACTION\",\"message\":\"unfinished ]",tools()));
+    }
+
+    @Test void firstVideoSelectorUsesFirstVerifiedItem() throws Exception {
+        var result=JSON.readTree("{\"status\":\"FOUND\",\"videos\":[{\"url\":\"https://www.youtube.com/watch?v=abcdefghijk\"},{\"url\":\"https://www.youtube.com/watch?v=12345678901\"}]}");
+        assertEquals("https://www.youtube.com/watch?v=abcdefghijk",YouTubeSelection.resolve(result,"1"));
+        assertEquals("https://www.youtube.com/watch?v=12345678901",YouTubeSelection.resolve(result,"2"));
+    }
+
+    @Test void recentOrdinalUsesInternalReferenceAndAllowsJavaToResolveBrowser() {
+        String input = """
+                {"version":2,"requestType":"ACTION","message":"","steps":[{
+                  "tool":"browser_open_in","arguments":{},
+                  "resultReference":{"source":"recent","selection":"INDEX","index":2}
+                }]}
+                """;
+        var args = plans.parse(input,tools()).plan().steps().getFirst().args();
+        assertEquals("2",args.path("_select").asText());
+        assertTrue(args.path("_recentVideo").asBoolean());
+        assertTrue(args.path("_inheritBrowser").asBoolean());
+        assertFalse(args.has("_evidenceId"));
+        assertThrows(AiProvider.Failure.class,()->plans.parse(input.replace("\"version\":2","\"version\":200"),tools()));
+        assertThrows(AiProvider.Failure.class,()->plans.parse(input.replace("\"arguments\":{}","\"arguments\":{\"_evidenceId\":\"fake\"}"),tools()));
+    }
+
+    @Test void diagnosticShapeOmitsUntrustedValues() {
+        String proposal = envelope("[{\"tool\":\"youtube_entities\",\"arguments\":{\"query\":\"private text\",\"secret-field\":\"private value\"}}]");
+        String shape = plans.diagnosticShape(proposal,tools()).toString();
+        assertFalse(shape.contains("private"));
+        assertFalse(shape.contains("secret-field"));
+        assertTrue(shape.contains("query"));
+    }
+
+    @Test void nonActionsNeverContainExecutableSteps() {
+        assertNull(plans.parse("{\"requestType\":\"CLARIFICATION\",\"message\":\"Bạn muốn chọn ứng dụng nào?\",\"steps\":[]}",tools()).plan());
+        assertThrows(AiProvider.Failure.class,()->plans.parse("{\"requestType\":\"CHAT\",\"message\":\"hello\",\"steps\":[{}]}",tools()));
+    }
+    @Test void productionSourcesCannotDependOnLegacyLanguageParsers() throws Exception {
+        var root=java.nio.file.Path.of("src/main/java");
+        for(var file:java.nio.file.Files.walk(root).filter(p->p.toString().endsWith(".java")).toList()) {
+            String source=java.nio.file.Files.readString(file);
+            for(String legacy:List.of("TaskIntent","AdvancedIntents","CommandLanguage","SystemIntent","SystemQuestion","YouTubeIntent","CommandDiagnosis","AudioIntent","opensNotepad"))
+                assertFalse(source.contains(legacy),file+" references "+legacy);
+        }
+    }
+
+    private static final String RESULT_SEARCH = """
+        {"version":3,"requestType":"ACTION","message":"","goal":{
+          "action":"SEARCH","browser":"brave","searchTarget":"trực tiếp game team đụt",
+          "searchContext":"youtube","output":"OPEN_RESULTS","allowOpenVideo":false,
+          "allowPlayback":false,"ambiguous":false},"steps":[
+          {"tool":"youtube_entities","arguments":{"query":"trực tiếp game team đụt"}},
+          {"tool":"browser_open_in","arguments":{"browser":"brave"}}
+        ]}
+        """;
+
+    @Test void redundantYouTubeLookupBecomesOneBrowserSearch() {
+        String linked = RESULT_SEARCH
+                .replace("{\"tool\":\"youtube_entities\"", "{\"id\":\"lookup\",\"tool\":\"youtube_entities\"")
+                .replace("{\"tool\":\"browser_open_in\"", "{\"dependsOn\":[\"lookup\"],\"tool\":\"browser_open_in\"");
+        for (String proposal : List.of(RESULT_SEARCH, linked,
+                RESULT_SEARCH.replace("trực tiếp game team đụt", "A new query & a + sign"))) {
+            var decision = plans.proposal(proposal, tools());
+            var plan = decision.plan();
+            assertEquals(1, plan.steps().size());
+            var step = plan.steps().getFirst();
+            assertEquals("browser_open_in", step.code());
+            assertEquals("brave", step.args().path("browser").asText());
+            var url = java.net.URI.create(step.args().path("url").asText());
+            assertEquals("www.youtube.com", url.getHost());
+            assertEquals("/results", url.getPath());
+            assertEquals("search_query=" + decision.goal().path("searchTarget").asText(),
+                    java.net.URLDecoder.decode(url.getRawQuery(), java.nio.charset.StandardCharsets.UTF_8));
+            assertFalse(plan.continueAfterTools());
+        }
+    }
+
+    @Test void resultSearchCannotRewriteQueriesOrGainAdditionalActions() {
+        for (String proposal : List.of(
+                RESULT_SEARCH.replace("\"query\":\"trực tiếp game team đụt\"", "\"query\":\"different\""),
+                RESULT_SEARCH.replace("\"arguments\":{\"browser\":\"brave\"}", "\"arguments\":{\"browser\":\"edge\"}"),
+                RESULT_SEARCH.replace("\"arguments\":{\"browser\":\"brave\"}", "\"arguments\":{\"browser\":\"brave\",\"url\":\"https://example.com/\"}"),
+                RESULT_SEARCH.replace("\"tool\":\"browser_open_in\"", "\"tool\":\"browser_open_in\",\"playbackRequested\":true"),
+                RESULT_SEARCH.replace("\"tool\":\"browser_open_in\"", "\"tool\":\"browser_open_in\",\"resultReference\":{\"source\":\"previous\"}"),
+                RESULT_SEARCH.replace("\"tool\":\"browser_open_in\"", "\"tool\":\"browser_open_in\",\"dependsOn\":[\"missing\"]"),
+                RESULT_SEARCH.replace("\"version\":3", "\"version\":3,\"continueAfterTools\":true"),
+                RESULT_SEARCH.replace("\"allowOpenVideo\":false", "\"allowOpenVideo\":true"),
+                RESULT_SEARCH.replace("\"tool\":\"youtube_entities\"", "\"tool\":\"get_battery_information\""))) {
+            assertThrows(AiProvider.Failure.class, () -> plans.proposal(proposal, tools()), proposal);
+        }
+    }
+
+    @Test void multiStepSearchAndOpenFirstVideoWorksForOpenVideoAndSearchGoalWithQueryPreservation() {
+        String request = "mở youtube ở brave và tìm trực tiếp game ghost of tsushima và mở video đầu tiên";
+        for (String header : List.of(
+                "\"action\":\"OPEN_VIDEO\",\"browser\":\"brave\",\"searchTarget\":\"game ghost of tsushima\",\"searchContext\":\"youtube\",\"output\":\"OPEN_VIDEO\",\"allowOpenVideo\":true,\"allowPlayback\":false,\"ambiguous\":false",
+                "\"action\":\"SEARCH\",\"browser\":\"brave\",\"searchTarget\":\"game ghost of tsushima\",\"searchContext\":\"youtube\",\"output\":\"OPEN_RESULTS\",\"allowOpenVideo\":true,\"allowPlayback\":false,\"ambiguous\":false")) {
+            String proposal = """
+                    {"version":3,"requestType":"ACTION","message":"","goal":{%s},"steps":[
+                      {"id":"lookup","tool":"youtube_entities","arguments":{"query":"game ghost of tsushima"},"dependsOn":[]},
+                      {"id":"open","tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["lookup"],
+                       "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}
+                    ]}
+                    """.formatted(header);
+            var decision = plans.proposal(proposal, tools(), request);
+            assertEquals("trực tiếp game ghost of tsushima", decision.goal().path("searchTarget").asText());
+            var plan = decision.plan();
+            assertEquals(2, plan.steps().size());
+            var searchStep = plan.steps().getFirst();
+            assertEquals("youtube_entities", searchStep.code());
+            assertEquals("trực tiếp game ghost of tsushima", searchStep.args().path("query").asText());
+            assertEquals("brave", searchStep.args().path("_browser").asText());
+            var openStep = plan.steps().getLast();
+            assertEquals("browser_open_in", openStep.code());
+            assertEquals("brave", openStep.args().path("browser").asText());
+            assertEquals("1", openStep.args().path("_select").asText());
+            assertEquals(0, openStep.args().path("_fromPosition").asInt());
+            assertFalse(openStep.args().path("_playbackRequested").asBoolean());
+        }
+    }
+
+    @Test void supportsNthRandomOtherAndTitleSelectionAcrossVerifiedResults() throws Exception {
+        String byTitle = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"TITLE","title":"Director's Cut"}}
+                ]}
+                """;
+        var openTitle = plans.proposal(byTitle, tools(), "Tìm Ghost of Tsushima và mở video Director's Cut").plan().steps().getLast();
+        assertEquals("title:Director's Cut", openTitle.args().path("_select").asText());
+
+        String randomOther = byTitle.replace("\"selection\":\"TITLE\",\"title\":\"Director's Cut\"",
+                "\"selection\":\"RANDOM_OTHER\"");
+        var openRandom = plans.proposal(randomOther, tools()).plan().steps().getLast();
+        assertEquals("randomOther", openRandom.args().path("_select").asText());
+
+        var evidence = JSON.readTree("""
+                {"status":"FOUND","videos":[
+                  {"url":"https://www.youtube.com/watch?v=11111111111","title":"Unrelated Guide"},
+                  {"url":"https://www.youtube.com/watch?v=22222222222","title":"Ghost of Tsushima Director's Cut Walkthrough"}
+                ]}
+                """);
+        var resolved = YouTubeSelection.resolveItem(evidence, "title:Director's Cut", null);
+        assertNotNull(resolved);
+        assertEquals("https://www.youtube.com/watch?v=22222222222", resolved.url());
+        assertEquals("Ghost of Tsushima Director's Cut Walkthrough", resolved.title());
+    }
+
+    @Test void googleTopResultAutoOpenIsRejectedAsUnsupportedCapability() {
+        String googleOpen = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Minecraft",
+                  "searchContext":"google","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"Minecraft"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                """;
+        var err = assertThrows(AiProvider.Failure.class, () -> plans.proposal(googleOpen, tools()));
+        assertEquals("CAPABILITY_UNSUPPORTED", err.diagnostic());
+    }
+
+    @Test void normalizesRealWorldGeminiFlashLiteUnionSchemaAndSyntheticDependenciesSafely() {
+        // Reproduces exact redacted proposal shapes observed on release 1036:
+        // d0957257 -> DEPENDENCY + browser_open_in union fields (incl. placeholder url)
+        String promptGhost = "mở youtube ở brave và tìm trực tiếp game ghost of tsushima và mở video đầu tiên";
+        for (String depJson : List.of(
+                "",
+                ",\"dependsOn\":[]",
+                ",\"dependsOn\":[\"1\"]",
+                ",\"dependsOn\":[\"previous\"]",
+                ",\"dependsOn\":[\"youtube_entities\"]",
+                ",\"dependsOn\":[\"step_1\"]",
+                ",\"dependsOn\":[\"#0\"]")) {
+            for (String urlField : List.of(
+                    "",
+                    ",\"url\":\"\"",
+                    ",\"url\":\"https://www.youtube.com/\"",
+                    ",\"url\":\"https://www.youtube.com/results?search_query=game+ghost+of+tsushima\"")) {
+                String proposal = """
+                        {"version":3,"requestType":"ACTION","message":"","goal":{
+                          "action":"OPEN_VIDEO","browser":"brave","searchTarget":"game ghost of tsushima",
+                          "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                         "steps":[
+                          {"tool":"youtube_entities","arguments":{"query":"game ghost of tsushima","channel":"","order":"relevance","browser":"brave"}},
+                          {"tool":"browser_open_in"%s,"arguments":{"browser":"brave","query":"game ghost of tsushima","channel":"","order":"relevance"%s},
+                           "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}
+                        ]}
+                        """.formatted(depJson, urlField);
+                var decision = plans.proposal(proposal, tools(), promptGhost);
+                assertEquals("trực tiếp game ghost of tsushima", decision.goal().path("searchTarget").asText());
+                assertEquals(2, decision.plan().steps().size());
+                assertEquals("trực tiếp game ghost of tsushima", decision.plan().steps().getFirst().args().path("query").asText());
+                var open = decision.plan().steps().getLast();
+                assertEquals("brave", open.args().path("browser").asText());
+                assertEquals("1", open.args().path("_select").asText());
+                assertEquals(0, open.args().path("_fromPosition").asInt());
+                assertFalse(open.args().has("query"));
+                assertFalse(open.args().has("order"));
+                assertFalse(open.args().has("channel"));
+            }
+        }
+
+        // 9f939aeb -> TOOL_ARGUMENTS@/steps/1/arguments with 6 leaked union/reference keys + playback
+        String promptTeamDut = "mở youtube ở brave và tìm trực tiếp game team đụt và phát video đầu tiên";
+        String proposal9f9 = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"game team đụt",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":true,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"game team đụt"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave","query":"trực tiếp game team đụt","channel":"","view":"","order":"relevance","source":"previous","selection":"INDEX"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":true}
+                ]}
+                """;
+        var decision9f9 = plans.proposal(proposal9f9, tools(), promptTeamDut);
+        assertEquals("trực tiếp game team đụt", decision9f9.goal().path("searchTarget").asText());
+        var open9f9 = decision9f9.plan().steps().getLast();
+        assertEquals("brave", open9f9.args().path("browser").asText());
+        assertEquals("1", open9f9.args().path("_select").asText());
+        assertTrue(open9f9.args().path("_playbackRequested").asBoolean());
+        assertEquals(0, open9f9.args().path("_fromPosition").asInt());
+    }
+
+    @Test void enforcesDependencyProvenanceAndRejectsAmbiguousConflictingOrCircularPlans() {
+        // Missing/blank step ID + omitted dependsOn with explicit step source -> normalized cleanly
+        var blankIdOmittedDep = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"id":"lookup","tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"id":"","tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"lookup","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                """;
+        var normalized = plans.proposal(blankIdOmittedDep, tools()).plan();
+        assertEquals(0, normalized.steps().getLast().args().path("_fromPosition").asInt());
+
+        // Duplicate step ID -> STEP_ID
+        assertEquals("STEP_ID", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"id":"dup","tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"id":"dup","tool":"browser_open_in","arguments":{"browser":"brave"},"resultReference":{"source":"dup","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+
+        // Contradictory dependsOn vs resultReference (explicit step mismatch) -> DEPENDENCY
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"id":"stepA","tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"id":"stepB","tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"id":"open","tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["stepA"],
+                  "resultReference":{"source":"stepB","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+
+        // Explicit id on step 0 + wrong dependsOn on step 1 -> DEPENDENCY
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"id":"lookup","tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["wrong"],
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+
+        // Recent source with non-empty dependsOn -> DEPENDENCY
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"id":"lookup","tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["lookup"],
+                  "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+
+        // Self-dependency even with synthetic alias id="1" -> DEPENDENCY
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"id":"1","tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["1"],
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+
+        // Nonexistent dependency on single step -> DEPENDENCY
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.parse(
+                envelope("[{\"tool\":\"get_system_metrics\",\"arguments\":{},\"dependsOn\":[\"missing\"]}]"), tools())).diagnostic());
+
+        // Multiple possible result sources with ambiguous "previous" or omitted dependsOn -> DEPENDENCY
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"id":"s0","tool":"youtube_entities","arguments":{"query":"A"}},
+                 {"id":"s1","tool":"youtube_entities","arguments":{"query":"B"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+        assertEquals("DEPENDENCY", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"id":"s0","tool":"youtube_entities","arguments":{"query":"A"}},
+                 {"id":"s1","tool":"youtube_entities","arguments":{"query":"B"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"s0","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+        // Disambiguated with both dependsOn and matching source across multiple lookups -> PASS
+        var disambiguated = plans.proposal(envelopeWithGoal("""
+                [{"id":"s0","tool":"youtube_entities","arguments":{"query":"A"}},
+                 {"id":"s1","tool":"youtube_entities","arguments":{"query":"B"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["s0"],
+                  "resultReference":{"source":"s0","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools()).plan();
+        assertEquals(0, disambiguated.steps().getLast().args().path("_fromPosition").asInt());
+
+        // Literal watch or external URL alongside resultReference -> REFERENCE_WITH_LITERAL_URL
+        for (String badUrl : List.of("https://www.youtube.com/watch?v=abcdefghijk", "https://example.com/")) {
+            assertEquals("REFERENCE_WITH_LITERAL_URL", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                    [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                     {"tool":"browser_open_in","arguments":{"browser":"brave","url":"%s"},
+                      "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                    """.formatted(badUrl)), tools())).diagnostic());
+        }
+
+        // Conflicting browser between goal and youtube_entities step -> BROWSER_IDENTITY_CONFLICT
+        assertEquals("BROWSER_IDENTITY_CONFLICT", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima","browser":"edge"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools())).diagnostic());
+    }
+
+    @Test void diagnosticShapeMarksUnionSchemaKeysWithoutLeakingUntrustedValues() {
+        String raw = envelope("""
+                [{"id":"s0","tool":"youtube_entities","arguments":{"query":"secret query value","custom-x":"hidden"}},
+                 {"tool":"browser_open_in","dependsOn":["1"],"arguments":{"browser":"brave","query":"secret query value","url":""},"resultReference":{"source":"previous","selection":"INDEX","index":1}}]
+                """);
+        var shape = plans.diagnosticShape(raw, tools());
+        String encoded = shape.toString();
+        assertFalse(encoded.contains("secret"));
+        assertFalse(encoded.contains("hidden"));
+        assertFalse(encoded.contains("custom-x"));
+        assertTrue(shape.path("steps").get(0).path("hasId").asBoolean());
+        assertEquals(1, shape.path("steps").get(1).path("dependsOnCount").asInt());
+        assertTrue(encoded.contains("<union:query>"));
+        assertTrue(encoded.contains("<unknown>"));
+    }
+
+    @Test void openSiteNormalizesHomepageAndRejectsScopedOrForeignUrlHijack() {
+        for (String site : List.of("youtube", "google")) {
+            String withoutUrl = """
+                    {"version":3,"requestType":"ACTION","message":"","goal":{
+                      "action":"OPEN","browser":"brave","searchTarget":"",
+                      "searchContext":"%s","output":"OPEN_SITE","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},
+                     "steps":[{"tool":"browser_open_in","arguments":{"browser":"brave","url":""}}]}
+                    """.formatted(site);
+            var step = plans.proposal(withoutUrl, tools(), "mở " + site + " ở brave").plan().steps().getFirst();
+            assertEquals("browser_open_in", step.code());
+            assertEquals("brave", step.args().path("browser").asText());
+            assertEquals("https://www." + site + ".com/", step.args().path("url").asText());
+        }
+
+        // Foreign watch URL or searchTarget contradiction in OPEN_SITE rejected
+        String watchHijack = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN","browser":"brave","searchTarget":"",
+                  "searchContext":"youtube","output":"OPEN_SITE","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},
+                 "steps":[{"tool":"browser_open_in","arguments":{"browser":"brave","url":"https://www.youtube.com/watch?v=abcdefghijk"}}]}
+                """;
+        assertEquals("SEARCH_DESTINATION", assertThrows(AiProvider.Failure.class, () -> plans.proposal(watchHijack, tools())).diagnostic());
+    }
+
+    @Test void rejectsHallucinatedChannelSplitExtractedFromSearchPhraseWhilePreservingExplicitChannelLookup() {
+        String request = "mở youtube ở brave và tìm trực tiếp game team đụt và phát video đầu tiên";
+        // Reproduces exact Turn 3d067797 split: query="game", channel="team đụt"
+        String split3d0 = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"trực tiếp game team đụt",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":true,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"game","channel":"team đụt"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":true}
+                ]}
+                """;
+        assertEquals("CHANNEL_SCOPE_CONFLICT",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(split3d0, tools(), request)).diagnostic());
+
+        // Reproduces Turn a849db4c split: query="trực tiếp game team đụt", channel="game team đụt"
+        String splitA84 = split3d0.replace("\"query\":\"game\",\"channel\":\"team đụt\"",
+                "\"query\":\"trực tiếp game team đụt\",\"channel\":\"game team đụt\"");
+        assertEquals("CHANNEL_SCOPE_CONFLICT",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(splitA84, tools(), request)).diagnostic());
+    }
+
+    @Test void toleratesGeminiIndexTitleEchoAndPropagatesPlaybackFlag() throws Exception {
+        String followUpWithEchoTitle = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Trực Tiếp Game Ep 2",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"browser_open_in","arguments":{"browser":"brave","limit":0,"percent":0,"query":"","url":""},
+                   "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":2,"title":"Trực Tiếp Game Ep 2"}}
+                ]}
+                """;
+        var followStep = plans.proposal(followUpWithEchoTitle, tools(), "mở video thứ 2").plan().steps().getFirst();
+        assertEquals("2", followStep.args().path("_select").asText());
+        assertFalse(followStep.args().path("_playbackRequested").asBoolean());
+
+        String playOmittedStepFlag = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"game team đụt",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":true,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"game team đụt"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave","url":""},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                """;
+        var playSteps = plans.proposal(playOmittedStepFlag, tools(),
+                "mở youtube ở brave và tìm trực tiếp game team đụt và phát video đầu tiên").plan().steps();
+        assertEquals("trực tiếp game team đụt", playSteps.getFirst().args().path("query").asText());
+        assertTrue(playSteps.getLast().args().path("_playbackRequested").asBoolean());
+
+        String conflictingRandomTitle = followUpWithEchoTitle.replace("\"selection\":\"INDEX\",\"index\":2", "\"selection\":\"RANDOM\"");
+        assertThrows(AiProvider.Failure.class, () -> plans.proposal(conflictingRandomTitle, tools()));
+    }
+
+    private static String envelopeWithGoal(String steps) {
+        return """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":%s}
+                """.formatted(steps);
+    }
+}

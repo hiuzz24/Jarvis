@@ -1,0 +1,15 @@
+# intent / execution route | independent paraphrases covering reported mechanisms
+get_battery_information|pin máy tôi đang có bao nhiêu %|Pin máy tôi đang có bao nhiêu %?|Máy còn mấy phần trăm pin?|Máy tôi còn bao nhiêu pin?|Battery còn mấy %?|Pin máy đang là bao nhiêu?|Pin của máy tính của tôi hiện tại còn bao nhiêu phần trăm?|Pin laptop mình còn mấy %?|Tình trạng pin như thế nào?|Xem pin giúp tôi.|Xem phần trăm battery cho mình.|Máy còn bao nhiêu % pin?
+get_system_metrics|Xem lượng RAM đang sử dụng.|RAM hiện tại đang dùng bao nhiêu?|Máy đang sử dụng mấy GB RAM?|Máy còn bao nhiêu RAM khả dụng?|Xem lượng bộ nhớ đang dùng.|RAM hiện tại đang sử dụng mấy phần trăm?|Máy tính tôi đang dùng bao nhiêu GiB RAM?
+get_process_memory:5|Top 5 ứng dụng ngốn RAM.|Cho tôi xem top 5 app chiếm RAM.
+any:brave|mở youtube ở brave tìm kênh trực tiếp game garrymod và bật 1 video bất kỳ|Mở YouTube ở Brave tìm kênh Trực Tiếp Game Garrymod và bật một video bất kỳ.|Mở YouTube bằng Brave và tìm kiếm kênh Trực Tiếp Game Garrymod và mở video nào cũng được.
+any:edge|Mở YouTube ở Edge tìm kênh Kênh Kiến Thức vật lý và mở video bất kỳ.
+first:brave|Mở YouTube ở Brave và tìm kiếm kênh Trực Tiếp Game Garrymod và mở video đầu tiên.
+entity:brave|Mở Brave vào YouTube tìm Garrymod của Trực Tiếp Game.|Mở YouTube bằng Brave tìm kênh Kênh Kiến Thức.|Mở YouTube ở Brave tìm video về Java của kênh Inside Java.
+entity:default|Tìm một video Garry's Mod của kênh đó.|Tìm video mới nhất của kênh đó.
+select:any|Bật video nào cũng được.|Mở video bất kỳ.|Bật một video bất kỳ.|Mở video bất kỳ của kênh vừa tìm.
+select:1|Mở video đầu tiên.
+select:2|Mở video thứ hai.
+select:single|Bật video đó|Mở video vừa tìm.
+none|Làm sao xem pin?|Đừng kiểm tra pin.|Làm sao kiểm tra RAM?|Đừng mở Brave.|Nếu tôi mở YouTube thì sao?|Tôi muốn biết cách bật video.|Không được thay đổi âm lượng.|Chỉ tìm thôi, đừng mở.|Mở app đó|Bật Wi-Fi|Đừng mở video.|Hướng dẫn tôi bật một video bất kỳ.|Pin iPhone 16 giá bao nhiêu?|Pin máy tôi có chai không?|Giảm RAM.
+set_system_volume:20|Alo set âm lượng về 20% cho tôi.|Set âm lượng về 20%.

@@ -29,9 +29,11 @@ class DeviceEvents {
 
     private final ToolHistory tools;
     private final ChatChanges chats;
+    private final VoiceBridge voice;
 
     DeviceEvents(SessionRepository<? extends Session> sessions, DeviceStatus statuses, ToolHistory tools,
-            ChatChanges chats) {
+            ChatChanges chats,VoiceBridge voice) {
+        this.voice=voice;
         this.sessions = sessions;
         this.statuses = statuses;
         this.tools = tools;
@@ -74,6 +76,8 @@ class DeviceEvents {
                 var devices = snapshots.computeIfAbsent(stream.ownerId, statuses::list);
                 var history = histories.computeIfAbsent(stream.ownerId, tools::list);
                 boolean sent = false;
+                var voiceSnapshot=voice.list(stream.ownerId);
+                if(!voiceSnapshot.equals(stream.lastVoice)){stream.emitter.send(SseEmitter.event().name("voice.status").data(voiceSnapshot));stream.lastVoice=voiceSnapshot;sent=true;}
                 if (!devices.equals(stream.last)) {
                     stream.emitter.send(SseEmitter.event().name("agent.status").data(devices).reconnectTime(1500));
                     stream.last = devices;
@@ -137,6 +141,7 @@ class DeviceEvents {
         List<DeviceStatus.View> last;
         List<ToolHistory.View> lastTools;
         long lastChatRevision = -1;
+        List<VoiceBridge.View> lastVoice=List.of();
         List<ChatChanges.TaskStatus> lastTasks = List.of();
         long lastSpeechRevision = -1;
         int idleTicks;

@@ -64,7 +64,18 @@ public class ToolResults {
     }
 
     static String resultFailure(ToolHistory.View tool, com.fasterxml.jackson.databind.JsonNode output) {
+        if (output.has("sampledAt")) {
+            var sample = java.time.Instant.parse(output.path("sampledAt").asText());
+            var dispatched = tool.execution().dispatchedAt().toInstant();
+            if (sample.isBefore(dispatched.minusSeconds(120)) || sample.isAfter(java.time.Instant.now().plusSeconds(120))) {
+                return "STALE_EVIDENCE";
+            }
+        }
         return switch (tool.toolCode()) {
+            case "get_process_memory" -> output.path("processes").size() <= tool.arguments().path("limit").asInt()
+                    && processNamesAgree(tool, output) ? null : "PROCESS_RESULT_MISMATCH";
+            case "youtube_entities" -> output.path("order").asText().equals(tool.arguments().path("order").asText("relevance"))
+                    && youtubeScopeAgrees(tool, output) ? null : "YOUTUBE_RESULT_MISMATCH";
             case "set_system_volume" -> output.path("currentVolume").asInt(-1) == tool.arguments().path("percent").asInt(-2)
                     ? null : "VOLUME_NOT_CONFIRMED";
             case "browser_open_url", "browser_open_tab", "browser_search_web" -> {
@@ -101,6 +112,30 @@ public class ToolResults {
             }
             default -> null;
         };
+    }
+
+    private static boolean processNamesAgree(ToolHistory.View tool, com.fasterxml.jackson.databind.JsonNode result) {
+        if (!tool.arguments().has("name")) return true;
+        String target = withoutExtension(tool.arguments().path("name").asText());
+        for (var process : result.path("processes")) {
+            if (!target.equals(withoutExtension(process.path("name").asText()))) return false;
+        }
+        return true;
+    }
+
+    private static String withoutExtension(String name) {
+        return name.toLowerCase(java.util.Locale.ROOT).replaceFirst("[.]exe$", "");
+    }
+
+    private static boolean youtubeScopeAgrees(ToolHistory.View tool, com.fasterxml.jackson.databind.JsonNode result) {
+        var channel = result.path("channel");
+        String target = tool.arguments().path("channel").asText();
+        if (target.isEmpty()) return channel.isEmpty() && result.path("channels").isEmpty();
+        if (channel.isEmpty()) return !result.path("status").asText().equals("FOUND");
+        String field = target.startsWith("@") ? "handle" : target.matches("UC[A-Za-z0-9_-]{22}") ? "id" : "title";
+        if (field.equals("id")) return target.equals(channel.path(field).asText());
+        if (target.strip().equalsIgnoreCase(channel.path(field).asText())) return true;
+        return false;
     }
 
     @EventListener

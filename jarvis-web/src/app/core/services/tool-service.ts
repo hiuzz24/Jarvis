@@ -41,8 +41,8 @@ export class ToolService {
       { deviceId, toolCode, arguments: args }, { 'Idempotency-Key': key });
   }
 
-  decide(approval: string, allow: boolean) {
+  decide(approval: string, allow: boolean | 'trust') {
     return this.auth.mutate<ToolRequest>('POST',
-      '/api/v1/approvals/' + encodeURIComponent(approval) + '/' + (allow ? 'approve' : 'deny'));
+      '/api/v1/approvals/' + encodeURIComponent(approval) + '/' + (allow === 'trust' ? 'trust' : allow ? 'approve' : 'deny'));
   }
 }

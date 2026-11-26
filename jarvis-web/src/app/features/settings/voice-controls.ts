@@ -12,7 +12,7 @@ import { JarvisIcon } from '../../shared/icon';
   imports: [JarvisIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="voice-bar" [class.speaking]="isSpeaking()" [class.failed]="isFailed()" aria-label="NEXA Voice Response">
+    <div class="voice-bar" [class.speaking]="isSpeaking()" [class.failed]="isFailed()" aria-label="JARVIS Voice Response">
       <div class="voice-left">
         @if (isSpeaking()) {
           <div class="wave" aria-hidden="true">

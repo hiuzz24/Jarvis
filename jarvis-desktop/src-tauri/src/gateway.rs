@@ -1,97 +1,649 @@
 use axum::{
-    body::Body,
+    body::{to_bytes, Body},
     extract::State,
-    http::{header, HeaderMap, Request, StatusCode},
+    http::{header, HeaderMap, Method, Request, StatusCode, Uri},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{any, get},
+    routing::{any, get, post},
     Router,
 };
-use std::{net::TcpListener, path::PathBuf, sync::{Arc, atomic::{AtomicU8, Ordering}}, time::Duration};
+use std::{
+    collections::hash_map::RandomState,
+    fs,
+    hash::{BuildHasher, Hasher},
+    net::TcpListener,
+    path::PathBuf,
+    process,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Wry};
 use tower_http::services::{ServeDir, ServeFile};
 
 pub const ORIGIN: &str = "http://127.0.0.1:8080";
 const HOST: &str = "127.0.0.1:8080";
-const API: &str = "http://127.0.0.1:8081";
+const API_DEFAULT_PORT: u16 = 8081;
 
-pub fn serve(listener: TcpListener, assets: PathBuf, ready: Arc<AtomicU8>) {
+pub const STARTING: u8 = 0;
+pub const READY: u8 = 1;
+pub const FAILED: u8 = 2;
+
+#[derive(Clone)]
+pub struct UiPreferences {
+    pub theme: String,
+    pub motion: String,
+    pub ambient_position: String,
+    pub always_listening_opt_in: bool,
+    pub background_operation: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: "ethereal".to_string(),
+            motion: "auto".to_string(),
+            ambient_position: "bottom-center".to_string(),
+            always_listening_opt_in: false,
+            background_operation: false,
+        }
+    }
+}
+
+fn prefs_path() -> PathBuf {
+    let base = std::env::var_os("JARVIS_DESKTOP_PREFS_DIR")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"D:\jarvis\.local"));
+    base.join("NEXA").join("ui-preferences.json")
+}
+
+pub fn load_preferences() -> UiPreferences {
+    let path = prefs_path();
+    let Ok(raw) = fs::read_to_string(path) else {
+        return UiPreferences::default();
+    };
+    parse_preferences(&raw).unwrap_or_default()
+}
+
+pub fn save_preferences(prefs: &UiPreferences) {
+    let path = prefs_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let json = preferences_json(prefs);
+    let _ = fs::write(path, json);
+}
+
+fn extract_json_str(body: &str, key: &str) -> Option<String> {
+    let needle = format!(r#""{key}""#);
+    let idx = body.find(&needle)?;
+    let rest = &body[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if !after.starts_with('"') {
+        return None;
+    }
+    let inner = &after[1..];
+    let end = inner.find('"')?;
+    Some(inner[..end].to_string())
+}
+
+fn extract_json_bool(body: &str, key: &str) -> Option<bool> {
+    let needle = format!(r#""{key}""#);
+    let idx = body.find(&needle)?;
+    let rest = &body[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if after.starts_with("true") {
+        Some(true)
+    } else if after.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn parse_preferences(body: &str) -> Option<UiPreferences> {
+    let mut prefs = UiPreferences::default();
+    if let Some(t) = extract_json_str(body, "theme") {
+        if matches!(t.as_str(), "ethereal" | "humanized" | "monochrome") {
+            prefs.theme = t;
+        }
+    }
+    if let Some(m) = extract_json_str(body, "motion") {
+        if matches!(m.as_str(), "auto" | "high" | "reduced") {
+            prefs.motion = m;
+        }
+    }
+    if let Some(p) = extract_json_str(body, "ambientPosition") {
+        if matches!(p.as_str(), "bottom-center" | "bottom-right" | "free-float") {
+            prefs.ambient_position = p;
+        }
+    }
+    if let Some(v) = extract_json_bool(body, "alwaysListeningOptIn") {
+        prefs.always_listening_opt_in = v;
+    }
+    if let Some(v)=extract_json_bool(body,"backgroundOperation"){prefs.background_operation=v;}
+    Some(prefs)
+}
+
+fn preferences_json(prefs: &UiPreferences) -> String {
+    format!(
+        r#"{{"theme":"{}","motion":"{}","ambientPosition":"{}","alwaysListeningOptIn":{},"backgroundOperation":{}}}"#,
+        prefs.theme, prefs.motion, prefs.ambient_position, prefs.always_listening_opt_in,prefs.background_operation
+    )
+}
+
+fn api_base() -> String {
+    let port = std::env::var("JARVIS_DESKTOP_API_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(API_DEFAULT_PORT);
+    format!("http://127.0.0.1:{port}")
+}
+
+fn generate_desktop_token() -> String {
+    let h1 = RandomState::new().build_hasher().finish();
+    let mut hasher2 = RandomState::new().build_hasher();
+    hasher2.write_u32(process::id());
+    if let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        hasher2.write_u128(d.as_nanos());
+    }
+    let h2 = hasher2.finish();
+    format!("{h1:016x}{h2:016x}")
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    ab.iter().zip(bb.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[derive(Clone)]
+pub struct DesktopState {
+    pub client: reqwest::Client,
+    pub ready: Arc<AtomicU8>,
+    pub assets: PathBuf,
+    pub resources: PathBuf,
+    pub app: AppHandle<Wry>,
+    pub tray: crate::TrayUi,
+    pub prefs: Arc<Mutex<UiPreferences>>,
+    pub token: Arc<String>,
+    pub api: Arc<String>,
+}
+
+pub fn serve(
+    listener: TcpListener,
+    assets: PathBuf,
+    resources: PathBuf,
+    ready: Arc<AtomicU8>,
+    app: AppHandle<Wry>,
+    tray: crate::TrayUi,
+    prefs: Arc<Mutex<UiPreferences>>,
+) {
     tauri::async_runtime::spawn(async move {
-        let result = run(listener, assets, ready).await;
+        let result = run(listener, assets, resources, ready, app, tray, prefs).await;
         if let Err(error) = result {
             eprintln!("Desktop gateway stopped: {error}");
         }
     });
 }
 
-async fn run(listener: TcpListener, assets: PathBuf, ready: Arc<AtomicU8>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(
+    listener: TcpListener,
+    assets: PathBuf,
+    resources: PathBuf,
+    ready: Arc<AtomicU8>,
+    app: AppHandle<Wry>,
+    tray: crate::TrayUi,
+    prefs: Arc<Mutex<UiPreferences>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()?;
+    let fallback = ServeFile::new(assets.join("index.html"));
+    let state = DesktopState {
+        client,
+        ready,
+        assets: assets.clone(),
+        resources,
+        app,
+        tray,
+        prefs,
+        token: Arc::new(generate_desktop_token()),
+        api: Arc::new(api_base()),
+    };
     let app = Router::new()
         .route("/_desktop/start", get(startup))
+        .route("/_desktop/retry", post(retry_startup))
+        .route("/_desktop/version", get(version_meta))
+        .route("/_desktop/window", post(window_mode))
+        .route("/_desktop/preferences", get(get_preferences).post(post_preferences))
         .route("/api/v1/{*path}", any(proxy))
-        .fallback_service(ServeDir::new(&assets).fallback(ServeFile::new(assets.join("index.html"))))
+        .fallback_service(ServeDir::new(&assets).fallback(fallback))
         .layer(axum::middleware::from_fn(local_only))
-        .with_state((client, ready));
+        .with_state(state);
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-pub const STARTING: u8 = 0;
-pub const READY: u8 = 1;
-pub const FAILED: u8 = 2;
-
-async fn startup(State((_, ready)): State<(reqwest::Client, Arc<AtomicU8>)>) -> Response {
-    let (refresh, message) = match ready.load(Ordering::Acquire) {
-        READY => return Redirect::to("/").into_response(),
-        FAILED => ("", "Không khởi động được Server hoặc Windows Agent. Xem nhật ký launcher, sau đó thoát NEXA từ khay hệ thống và mở lại."),
-        _ => (r#"<meta http-equiv="refresh" content="1">"#, "Đang kiểm tra Server, PostgreSQL và Windows Agent…"),
+async fn startup(State(state): State<DesktopState>) -> Response {
+    let status = state.ready.load(Ordering::Acquire);
+    if status == READY {
+        return Redirect::to("/").into_response();
+    }
+    let failed = status == FAILED;
+    let refresh = if failed {
+        ""
+    } else {
+        r#"<meta http-equiv="refresh" content="1">"#
     };
-    let mut response = Html(format!(
-        r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">{refresh}<title>NEXA</title></head><body><main><h1>NEXA</h1><p role="status">{message}</p></main></body></html>"#
-    )).into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    let headline = if failed {
+        "Không thể kết nối tới NEXA"
+    } else {
+        "Đang khởi động NEXA…"
+    };
+    let subtitle = if failed {
+        "Chưa kết nối được Core Server (cổng 8081) hoặc Windows Agent. Kiểm tra PostgreSQL và nhật ký trong .local\\runtime rồi thử lại."
+    } else {
+        "Đang đồng bộ PostgreSQL, Core Server và Windows Agent…"
+    };
+    let badge_text = if failed { "Mất kết nối" } else { "Đang chuẩn bị" };
+    let badge_class = if failed { "badge err" } else { "badge" };
+    let silk_class = if failed { "silk-halo err" } else { "silk-halo" };
+    let action_block = if failed {
+        format!(
+            r#"<div class="actions">
+          <form method="post" action="/_desktop/retry?token={token}"><button class="btn primary" type="submit">Thử kết nối lại</button></form>
+          <a class="btn secondary" href="/_desktop/start">Kiểm tra lại</a>
+        </div>"#,
+            token = state.token
+        )
+    } else {
+        r#"<div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div>"#.to_string()
+    };
+
+    let html = format!(
+        r##"<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {refresh}
+  <title>NEXA · Khởi động</title>
+  <style>
+    :root {{ color-scheme: dark; }}
+    * {{ box-sizing: border-box; }}
+    html, body {{ margin: 0; min-height: 100%; background: #090a0e; color: #e2e2ec; font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }}
+    body {{ display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 50% 35%, rgba(169, 154, 245, 0.06), transparent 60%), #090a0e; }}
+    .card {{
+      width: min(440px, 100%);
+      padding: 36px 28px 32px;
+      border-radius: 24px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(15, 17, 24, 0.8);
+      box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.78);
+      display: grid;
+      justify-items: center;
+      text-align: center;
+      gap: 14px;
+    }}
+    .silk-wrap {{ position: relative; width: 76px; height: 76px; display: grid; place-items: center; margin-bottom: 4px; }}
+    .silk-halo {{ position: absolute; inset: -12px; border-radius: 9999px; background: radial-gradient(circle, rgba(184, 167, 236, 0.24), rgba(144, 209, 223, 0.08) 58%, transparent 74%); filter: blur(10px); animation: breathe 4s ease-in-out infinite; }}
+    .silk-halo.err {{ background: radial-gradient(circle, rgba(248, 113, 113, 0.24), transparent 70%); animation: none; }}
+    @keyframes breathe {{ 0%, 100% {{ transform: scale(0.96); opacity: 0.75; }} 50% {{ transform: scale(1.06); opacity: 1; }} }}
+    .badge {{
+      display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 9999px;
+      border: 1px solid rgba(169, 154, 245, 0.3); background: rgba(169, 154, 245, 0.12);
+      color: #cabeff; font-size: 11px; font-weight: 500; letter-spacing: 0.04em;
+    }}
+    .badge.err {{ border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.14); color: #fecaca; }}
+    .brand {{ margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.18em; color: #e7e0f2; }}
+    h1 {{ margin: 0; font-size: 18px; font-weight: 300; color: #e2e2ec; }}
+    .msg {{ margin: 0; font-size: 13px; line-height: 1.55; color: #c9c4d3; opacity: 0.78; }}
+    .progress-track {{ width: 100%; height: 3px; border-radius: 9999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin-top: 6px; }}
+    .progress-bar {{ width: 42%; height: 100%; border-radius: 9999px; background: linear-gradient(90deg, #a99af5, #90d1df); animation: slide 1.4s ease-in-out infinite; }}
+    @keyframes slide {{ 0% {{ transform: translateX(-110%); }} 100% {{ transform: translateX(250%); }} }}
+    .actions {{ display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 6px; }}
+    .btn {{ display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 16px; border-radius: 10px; font: inherit; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; }}
+    .btn.primary {{ border: none; background: linear-gradient(135deg, #a99af5, #91cfd8); color: #090a0e; }}
+    .btn.secondary {{ border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06); color: #e2e2ec; }}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="silk-wrap" aria-hidden="true">
+      <div class="{silk_class}"></div>
+      <svg width="56" height="56" viewBox="0 0 32 32" fill="none">
+        <defs>
+          <linearGradient id="sa" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#E7E0F2" stop-opacity="0.96"/>
+            <stop offset="52%" stop-color="#B8A7EC" stop-opacity="0.92"/>
+            <stop offset="100%" stop-color="#91CFD8" stop-opacity="0.88"/>
+          </linearGradient>
+          <linearGradient id="sb" x1="100%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#91CFD8" stop-opacity="0.9"/>
+            <stop offset="100%" stop-color="#B8A7EC" stop-opacity="0.82"/>
+          </linearGradient>
+        </defs>
+        <path d="M7 23C7 16 11 10 18 8C14 13 14 19 19 23C15 25 10 26 7 23Z" fill="url(#sa)"/>
+        <path d="M12 9C15 5 21 6 25 10C21 13 19 17 21 22C17 20 13 17 12 9Z" fill="url(#sb)"/>
+      </svg>
+    </div>
+    <p class="brand">NEXA</p>
+    <span class="{badge_class}">{badge_text}</span>
+    <h1>{headline}</h1>
+    <p class="msg" role="status">{subtitle}</p>
+    {action_block}
+  </main>
+</body>
+</html>"##
+    );
+
+    let mut response = Html(html).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
     response
 }
+
+fn valid_desktop_token(state: &DesktopState, headers: &HeaderMap, uri: Option<&Uri>) -> bool {
+    if headers
+        .get("x-jarvis-desktop-token")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|val| constant_time_eq(val, state.token.as_str()))
+    {
+        return true;
+    }
+    if let Some(u) = uri {
+        if let Some(q) = u.query() {
+            return q.split('&').any(|pair| {
+                pair.strip_prefix("token=")
+                    .is_some_and(|val| constant_time_eq(val, state.token.as_str()))
+            });
+        }
+    }
+    false
+}
+
+async fn retry_startup(
+    State(state): State<DesktopState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !valid_desktop_token(&state, &headers, Some(&uri)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if state
+        .ready
+        .compare_exchange(FAILED, STARTING, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        crate::spawn_startup_check(
+            state.app.clone(),
+            state.resources.clone(),
+            state.ready.clone(),
+            state.tray.status.clone(),
+        );
+    }
+    Redirect::to("/_desktop/start").into_response()
+}
+
+async fn version_meta(State(state): State<DesktopState>, req_headers: HeaderMap) -> Response {
+    let status_label = match state.ready.load(Ordering::Acquire) {
+        READY => "ready",
+        FAILED => "failed",
+        _ => "starting",
+    };
+    let meta_path = state.assets.join("build-meta.json");
+    let body = fs::read_to_string(&meta_path).unwrap_or_else(|_| {
+        format!(
+            r#"{{"application":"NEXA","brand":"NEXA","version":"2.0.0-sentient","buildId":"dev-fallback","multiWindow":true,"status":"{status_label}"}}"#
+        )
+    });
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    let is_same_origin = req_headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        == Some("same-origin");
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    headers.insert("x-jarvis-desktop-shell", header::HeaderValue::from_static("1"));
+    headers.insert(
+        "x-jarvis-desktop-status",
+        header::HeaderValue::from_static(status_label),
+    );
+    let ambient_vis = crate::AMBIENT_OPEN.load(Ordering::Acquire);
+    if is_same_origin {
+        headers.insert(
+            "x-jarvis-ambient-visible",
+            header::HeaderValue::from_static(if ambient_vis { "1" } else { "0" }),
+        );
+        if let Ok(tok) = header::HeaderValue::from_str(state.token.as_str()) {
+            headers.insert("x-jarvis-desktop-token", tok);
+        }
+    }
+    response
+}
+
+fn query_param<'a>(uri: &'a Uri, key: &str) -> Option<&'a str> {
+    uri.query()?.split('&').find_map(|pair| {
+        let mut it = pair.splitn(2, '=');
+        if it.next() == Some(key) {
+            it.next()
+        } else {
+            None
+        }
+    })
+}
+
+async fn window_mode(
+    State(state): State<DesktopState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !valid_desktop_token(&state, &headers, None) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mode = query_param(&uri, "mode").unwrap_or("workspace");
+    let pos_default = state
+        .prefs
+        .lock()
+        .map(|p| p.ambient_position.clone())
+        .unwrap_or_else(|_| "bottom-center".to_string());
+    let pos = query_param(&uri, "pos").unwrap_or(pos_default.as_str());
+    let w = query_param(&uri, "w")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(384.);
+    let h = query_param(&uri, "h")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(154.);
+
+    let label = match mode {
+        "exit" => {state.app.exit(0);"exit"}
+        "voice" => {
+            crate::open_ambient(&state.app,384.,154.,pos,false);
+            "voice"
+        }
+        "ambient" => {
+            crate::open_ambient(&state.app, w, h, pos, true);
+            "ambient"
+        }
+        "ambient-hide" => {
+            crate::hide_window(&state.app, crate::AMBIENT);
+            "ambient-hide"
+        }
+        "ambient-resize" => {
+            crate::resize_ambient(&state.app, w, h, pos);
+            "ambient-resize"
+        }
+        "compact" => {
+            crate::open_ambient(&state.app, 384., 154., pos, true);
+            "compact"
+        }
+        "settings" => {
+            crate::open_workspace(&state.app, Some("/settings"));
+            "settings"
+        }
+        "hide" => {
+            crate::hide_window(&state.app, crate::AMBIENT);
+            crate::hide_window(&state.app, crate::MAIN);
+            "hide"
+        }
+        _ => {
+            crate::open_workspace(&state.app, None);
+            "workspace"
+        }
+    };
+
+    let body = format!(r#"{{"mode":"{label}"}}"#);
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn get_preferences(State(state): State<DesktopState>) -> Response {
+    let body = state
+        .prefs
+        .lock()
+        .map(|p| preferences_json(&p))
+        .unwrap_or_else(|_| preferences_json(&UiPreferences::default()));
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn post_preferences(
+    State(state): State<DesktopState>,
+    headers: HeaderMap,
+    request: Request<Body>,
+) -> Response {
+    if !valid_desktop_token(&state, &headers, None) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), 2048).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let next = parse_preferences(text).unwrap_or_default();
+    save_preferences(&next);
+    let _ = state
+        .tray
+        .always_listening
+        .set_checked(next.always_listening_opt_in);
+    let body = preferences_json(&next);
+    if let Ok(mut guard) = state.prefs.lock() {
+        *guard = next;
+    }
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
 async fn local_only(request: Request<Body>, next: axum::middleware::Next) -> Response {
     let headers = request.headers();
-    if headers.get(header::HOST).and_then(|value| value.to_str().ok()) != Some(HOST)
-        || headers.get(header::ORIGIN).is_some_and(|origin| origin != ORIGIN)
-        || headers.get("sec-fetch-site").is_some_and(|site| site == "cross-site")
-    {
+    let host_ok = headers.get(header::HOST).and_then(|v| v.to_str().ok()) == Some(HOST);
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let sec_fetch = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let is_safe = matches!(*request.method(), Method::GET | Method::HEAD);
+
+    let origin_ok = if is_safe {
+        origin.is_none_or(|o| o == ORIGIN)
+    } else {
+        origin == Some(ORIGIN)
+    };
+    let fetch_site_ok = if is_safe {
+        sec_fetch.is_none_or(|s| s == "same-origin" || s == "none")
+    } else {
+        sec_fetch == Some("same-origin")
+    };
+
+    if !host_ok || !origin_ok || !fetch_site_ok {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = next.run(request).await;
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
-    ));
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+        ),
+    );
     response
 }
 
-async fn proxy(State((client, ready)): State<(reqwest::Client, Arc<AtomicU8>)>, request: Request<Body>) -> Response {
-    if ready.load(Ordering::Acquire) != READY {
+async fn proxy(State(state): State<DesktopState>, request: Request<Body>) -> Response {
+    if state.ready.load(Ordering::Acquire) != READY {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let (parts, body) = request.into_parts();
     let Some(path) = parts.uri.path_and_query() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let response = client
-        .request(parts.method, format!("{API}{path}"))
-        .headers(filtered(&parts.headers, &["accept", "content-type", "cookie", "origin",
-            "x-csrf-token", "x-xsrf-token", "idempotency-key", "last-event-id"]))
+    let response = state
+        .client
+        .request(parts.method, format!("{}{path}", state.api))
+        .headers(filtered(
+            &parts.headers,
+            &[
+                "accept",
+                "content-type",
+                "cookie",
+                "origin",
+                "x-csrf-token",
+                "x-xsrf-token",
+                "idempotency-key",
+                "last-event-id",
+            ],
+        ))
         .body(reqwest::Body::wrap_stream(body.into_data_stream()))
-        .send().await;
+        .send()
+        .await;
     let Ok(upstream) = response else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let status = upstream.status();
-    let headers = filtered(upstream.headers(), &["content-type", "cache-control", "set-cookie", "retry-after"]);
+    let headers = filtered(
+        upstream.headers(),
+        &["content-type", "cache-control", "set-cookie", "retry-after"],
+    );
     let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
     *response.status_mut() = status;
-    // Preserve backend status and the multiple Set-Cookie headers.
     *response.headers_mut() = headers;
     response
 }
@@ -105,4 +657,3 @@ fn filtered(headers: &HeaderMap, allowed: &[&'static str]) -> HeaderMap {
     }
     result
 }
-

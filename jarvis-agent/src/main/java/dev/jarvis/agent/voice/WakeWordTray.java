@@ -48,6 +48,7 @@ public final class WakeWordTray implements AutoCloseable {
     private MenuItem status;
     private CheckboxMenuItem toggle;
     private JDialog popup;
+    private java.util.function.Consumer<java.util.UUID> activation;
 
     private WakeWordTray(boolean configured, BooleanSupplier desktop, WakeWordController.OpenCapture capture) {
         this.configured = configured;
@@ -55,11 +56,14 @@ public final class WakeWordTray implements AutoCloseable {
                 state -> EventQueue.invokeLater(() -> render(state)));
     }
 
-    public static WakeWordTray start(Runnable exit) {
+    public static WakeWordTray start(Runnable exit) { return start(exit,null,()->false); }
+
+    public static WakeWordTray start(Runnable exit,java.util.function.Consumer<java.util.UUID> activation,BooleanSupplier busy) {
         Path model = Path.of(System.getProperty("jarvis.wake.model",
                 Path.of(".local", "wake-models", SherpaWakeWordDetector.MODEL).toString()));
-        return start(SherpaWakeWordDetector.available(model), WindowsDesktop::unlocked,
+        var tray=start(SherpaWakeWordDetector.available(model), ()->WindowsDesktop.unlocked()&&!busy.getAsBoolean(),
                 MicrophoneCapture.using(() -> new SherpaWakeWordDetector(model)), exit);
+        tray.activation=activation; return tray;
     }
 
     static WakeWordTray start(boolean configured, BooleanSupplier desktop, WakeWordController.OpenCapture capture,
@@ -79,7 +83,7 @@ public final class WakeWordTray implements AutoCloseable {
         menu.add(status);
 
         toggle = new CheckboxMenuItem("Always Listening");
-        toggle.addItemListener(event -> setEnabled(toggle.getState()));
+        toggle.addItemListener(event -> {if(activation==null)setEnabled(toggle.getState());else {toggle.setState(enabled.get());icon.displayMessage("NEXA","Configure Always Listening in NEXA Settings.",TrayIcon.MessageType.INFO);}});
         menu.add(toggle);
         var dashboard = new MenuItem("Open Angular Dashboard");
         dashboard.addActionListener(event -> openDashboard());
@@ -101,6 +105,9 @@ public final class WakeWordTray implements AutoCloseable {
             System.out.println("NEXA Wake Word tray is unavailable.");
         }
     }
+
+    public void configure(boolean listen) { EventQueue.invokeLater(()->setEnabled(listen)); }
+    public void relinquish() { try {worker.submit(controller::stop).get(2,TimeUnit.SECONDS);} catch(Exception unavailable){throw new IllegalStateException("Wake microphone could not release",unavailable);} }
 
     synchronized void setEnabled(boolean listen) {
         if (closed.get() || icon == null) {
@@ -154,7 +161,7 @@ public final class WakeWordTray implements AutoCloseable {
         icon.setImage(micImage(color));
         if (state == WakeWordController.State.ACTIVATED) {
             Toolkit.getDefaultToolkit().beep();
-            showPopup();
+            if(activation!=null) activation.accept(java.util.UUID.randomUUID()); else showPopup();
         } else if (popup != null) {
             popup.setVisible(false);
         }

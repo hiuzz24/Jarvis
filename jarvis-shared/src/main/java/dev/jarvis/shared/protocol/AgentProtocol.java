@@ -28,6 +28,10 @@ public final class AgentProtocol {
 
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
     @JsonSubTypes({
+            @JsonSubTypes.Type(value=VoiceProtocol.Control.class,name="voice.control"),
+            @JsonSubTypes.Type(value=VoiceProtocol.Start.class,name="voice.start"),
+            @JsonSubTypes.Type(value=VoiceProtocol.Stop.class,name="voice.stop"),
+            @JsonSubTypes.Type(value=VoiceProtocol.Event.class,name="voice.event"),
             @JsonSubTypes.Type(value = Hello.class, name = "agent.hello"),
             @JsonSubTypes.Type(value = SpeechProtocol.Begin.class, name = "speech.begin"),
             @JsonSubTypes.Type(value = SpeechProtocol.Chunk.class, name = "speech.chunk"),
@@ -43,6 +47,7 @@ public final class AgentProtocol {
             @JsonSubTypes.Type(value = ToolProtocol.Cancel.class, name = "tool.cancel")
     })
     public sealed interface Message permits Hello, Heartbeat, HeartbeatAck,
+            VoiceProtocol.Control, VoiceProtocol.Start, VoiceProtocol.Stop, VoiceProtocol.Event,
             ToolProtocol.Execute, ToolProtocol.Accepted, ToolProtocol.Result, ToolProtocol.Cancel,
             ApplicationProtocol.Refresh, ApplicationProtocol.Item,
             SpeechProtocol.Begin, SpeechProtocol.Chunk, SpeechProtocol.Stop, SpeechProtocol.Status {
@@ -52,7 +57,7 @@ public final class AgentProtocol {
         public Hello {
             if (version == null || !version.matches("[A-Za-z0-9][A-Za-z0-9.+_-]{0,31}")
                     || platform == null || !platform.matches("[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
-                    || capabilities == null || capabilities.size() > 27
+                    || capabilities == null || capabilities.size() > 32
                     || capabilities.stream().anyMatch(value -> value == null || !value.matches("[a-z][a-z0-9._-]{0,31}"))) {
                 throw new IllegalArgumentException("Invalid agent hello");
             }

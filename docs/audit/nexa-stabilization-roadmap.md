@@ -1,0 +1,22 @@
+# Lộ trình ổn định NEXA
+
+Tài liệu đề xuất để Owner duyệt. Baseline kiểm tra là 1038/V14. Không triển khai thay đổi trong audit. Các phase độc lập khi có thể, có acceptance trước khi mở rộng phạm vi.
+
+| Phase | Phạm vi và phụ thuộc | Acceptance gates | Rollback |
+|---|---|---|---|
+| P0. Một kết quả hiển thị và completion đúng | `AgentTasks`, `IntelligenceAnswer`, API task/turn, `search-results.ts`, `search-presentation.ts`, `task-summary.ts`, Ambient/TTS. Dựa verified list và receipt đang có. | Fixture F trên nhiều loại list, cả dashboard/ambient dùng một selected ID, title và URL. Text không lẫn candidate #5. 2/2 + PID chỉ tính submitted, playback unknown. Legacy partial/failed vẫn đọc được. | Đọc field mới ở dạng additive, có UI fallback legacy riêng. Có thể quay JAR/UI theo cùng release, kiểm compatibility và giữ DB. |
+| P0. Provenance và AV follow-up song song | `start-dev.ps1`, `dev-runtime.ps1`, bundle inventory, dependencies, report Kaspersky và backup `backup-20261119-082840-773`. Cần artifact/AV audit được phép. | Có timestamp/file hash/agent event hoặc ghi INCONCLUSIVE, backup verify, reproducible source/build inputs và artifact attestation. Staged installer chỉ Owner approve. | Bảo toàn bộ 1037/1038, snapshot và receipts. Không khôi phục/exclude artifact đáng ngờ; dùng nguồn đã xác minh nếu cần phục hồi. |
+| P1. Context explicit và query fidelity | `AiTurns`, `SemanticRuns`, `VerifiedVideoLists`, `SearchQuerySource`, `SemanticPrompt`, `workspace-state.ts`. Phụ thuộc P0 có IDs/evidence đi xuyên. | Fresh home sau failed/success không kế thừa query. Correction/follow-up đưa đúng source turn và consent revision, stale HTTP không đổi turn. Kiểm span nguyên văn, không dấu/xen Anh/đa vế và channel tách ý định. | Tiếp tục nhận v3, shadow comparison chỉ ghi diagnostics đã lọc. Rollback đọc context cũ theo flag, no dual execute. |
+| P1. Contract hẹp và một ledger | `GeminiPlanSchema`, `SemanticPlans`, `GoalPolicy`, `ToolCatalog`, `AgentTasks`, `ToolResults`. Phụ thuộc P0 projection và P1 context intent. | Dùng cùng intent contract Gemini/Qwen. Java sinh links/metadata. 100% cases quan trọng về deny/revoke/replay; parser không chuyển quyền; SSRF/public URL invariants giữ; corpus holdout so với 1038. Verify unsupported routes báo đúng. | Adapter cũ đọc được pending plans, giữ cả fail-safe policy. Disable path mới, quay release version cùng manifest. Chỉ xóa các alias sau khi đo adoption. |
+| P2. Bounded observation review | `AiTurns`, `SemanticRuns`, `AgentTasks`, provider budget/router. Phụ thuộc P1, chỉ sandbox/read-only ban đầu. | Replay/evidence TTL, per-round authorized goal, abort/timeout, prompt injection, fail/retry chưa nhân đôi effect. Tối đa rounds/calls và đo latency/tokens với ngân sách Owner. | Tắt review mới; giữ serial plan. Không tự retry side effect có kết cục unknown. |
+| P2. Owner profile UAT và feasibility | `ManagedBrowser`, `BrowserProfiles`, tests browser/native. Phân tích extension riêng nếu có acceptance cần active tab. | Phân biệt public managed order, native launch, tab/profile thực nhận, playback thật. Có gesture/allowlist/TTL, no cookies/tokens. Chấm riêng từng mức. | Giữ native URL + isolated managed fallback có policy. Extension thử nghiệm có thể gỡ độc lập. |
+
+## Chỉ số và điều kiện phát hành
+
+- Dashboard audit dùng correlation turn → plan → step → approval → dispatch → receipt → projection. Log shape, status, reason và ID đã lọc, tránh raw prompt, profile và credential.
+- Gate rõ theo thứ tự intent, plan, scope, tool và goal. Đo lỗi bằng tỷ lệ và từng nguyên nhân. Không coi tổng test pass thay cho owner UAT.
+- Bộ fixture gồm transcript mới, provider variants, context switch, mixed-language, resolver object type, observation rỗng hoặc consent change. Browser proof và Owner proof là hai mục.
+- Trước một release: so active, snapshot source/manifest/JAR/assets/DB, kiểm SHA/provenance, sandbox Owner confirmation, xem recovery mark. Cùng V14 có thể quay JAR/UI/manifest mà không hạ schema. DB snapshot chứa dữ liệu tại thời điểm cũ. Chỉ khôi phục DB khi có lý do riêng và đã xem hậu quả cho lượt mới. Kiểm verify hashes, health và tool policy sau rollback khi Owner duyệt.
+- Không mở cuộc gọi AI thật khi chưa có ngân sách/ủy quyền tương ứng. Báo cáo cuối mỗi gate phải ghi PASS/PARTIAL/INCONCLUSIVE theo đúng evidence.
+
+Thứ tự xử lý đề xuất là **kết quả hiển thị và completion → context/query → hợp đồng planner → review giới hạn**. Provenance/AV đi song song. [Kiểm thử](nexa-testing-gap-analysis.md) · [Bảo mật](nexa-security-follow-up.md)

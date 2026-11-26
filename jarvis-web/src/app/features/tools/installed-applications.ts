@@ -105,7 +105,7 @@ interface Snapshot {
 
         <div class="auto-body">
           <p class="muted">
-            Cho phép NEXA mở các ứng dụng thông thường đã được xác minh trên thiết bị này mà không cần hỏi xác nhận mỗi lần.
+            Cho phép JARVIS mở các ứng dụng thông thường đã được xác minh trên thiết bị này mà không cần hỏi xác nhận mỗi lần.
           </p>
           <div class="bar">
             <button class="j-btn secondary sm" type="button" (click)="policy('ALWAYS_ASK')" [disabled]="saving()">

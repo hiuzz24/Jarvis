@@ -271,7 +271,7 @@ async function main() {
     count = requests.length;
     for (let cycle = 0; cycle < 10; cycle++) {
       await nav('Chat').click();
-      await page.getByRole('heading', { name: 'Chat', exact: true }).waitFor();
+      await page.getByRole('heading', { name: baseline ? 'Chat' : 'Trò chuyện với JARVIS', exact: true }).waitFor();
       await nav(baseline ? 'Tools' : 'Công cụ').click();
       await card.waitFor();
     }
@@ -294,10 +294,16 @@ async function main() {
       await request();
       await history.getByRole('button', { name: 'Xem yêu cầu phê duyệt' }).click();
       await page.getByRole('dialog').getByRole('button', { name: decision, exact: true }).click();
-      await history.locator('[data-state=' + status + ']').waitFor();
+      await history.locator('article[data-state=' + status + ']').waitFor();
     }
     assert.deepEqual(errors, []);
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    const ownerMenu = page.locator('#owner-menu-btn');
+    if (await ownerMenu.count()) {
+      await ownerMenu.click();
+      await page.getByRole('menuitem', { name: 'Đăng xuất' }).click();
+    } else {
+      await page.getByRole('button', { name: 'Sign out' }).click();
+    }
     await page.waitForURL('**/login');
     const signedOut = await measure();
     assert.equal(signedOut.sseOpened, 1);

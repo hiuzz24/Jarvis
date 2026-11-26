@@ -164,3 +164,15 @@ Dừng Agent bằng **System Tray → Exit**. Với bản cũ chưa có biểu t
 Script kiểm tra Agent cũ đã thoát và JAR có thể ghi, sao lưu bản cũ vào `.local\agent-backups`, cài bản mới rồi khởi động. Xác nhận dòng **Agent online. Heartbeat acknowledged.** hoặc trạng thái **ONLINE** trong Devices. Để khôi phục, dừng Agent và truyền đường dẫn bản sao lưu vào cùng tùy chọn `-InstallJar`. Credential DPAPI và cấu hình hiện có được dùng lại.
 
 [Báo cáo Wake Word và giấy phép model](docs/sessions/session-wake-word.md)
+
+### Ngân sách token AI
+
+NEXA mặc định không giới hạn tổng token Cloud theo ngày (`JARVIS_AI_LIMITS_CLOUD_TOKENS_PER_DAY=0`). Usage vẫn được ghi nhận; giới hạn tốc độ và độ dài phản hồi vẫn có hiệu lực. Có thể đặt biến này thành số dương (tối đa 1000000) rồi khởi động lại Server để áp ngân sách ngày. Quota, Free Quota Only và tính phí của Alibaba được quản lý riêng tại nhà cung cấp.
+
+## Candidate Session 10.2.7: Gemini
+
+Candidate bổ sung Google Gemini bên cạnh Qwen, với model Chat/Planner độc lập và fallback khi provider xác nhận hết quota ngày. Gemini mặc định OFF. Chỉ dùng project Free Tier chưa liên kết Billing và xác nhận rõ trong Settings; ứng dụng không thể kiểm tra Billing chỉ bằng API key. Consent Qwen không thay cho consent Google.
+
+Sau khi candidate được nghiệm thu/cài đặt, chạy `scripts/set-gemini-key.ps1` để nhập key qua SecureString và lưu bằng Windows DPAPI cho cùng Windows user chạy backend. Có thể dùng `GEMINI_API_KEY` phạm vi User; không đưa key vào source, argument dòng lệnh hay frontend. Giữ `GEMINI_PROJECT_REF` ổn định khi xoay key trong cùng project.
+
+Chỉ stage tại `.local/session-10-2-7-gemini-auto-fallback`; bản đang chạy không được tự nâng cấp. Xem `docs/sessions/session-10-2-7-gemini-auto-fallback.md` cho mức nghiệm thu, giới hạn live, migration V13 và rollback V12.

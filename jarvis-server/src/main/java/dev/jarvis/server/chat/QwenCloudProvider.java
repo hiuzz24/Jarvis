@@ -30,7 +30,8 @@ class QwenCloudProvider {
 
     private static final Set<String> LEGACY_HOSTS = Set.of("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
             "cn-hongkong.dashscope.aliyuncs.com", "dashscope-us.aliyuncs.com");
-    static final List<String> MODELS = List.of("qwen-plus-character", "qwen-flash-character");
+    static final List<String> MODELS = List.of("qwen-plus-character", "qwen-flash-character", "qwen-plus", "qwen3.7-plus", "qwen3.8-flash");
+    private static final Set<String> STRUCTURED_MODELS = Set.of("qwen-plus", "qwen3.7-plus", "qwen3.8-flash");
     private static final int MAX_RESPONSE_BYTES = 65_536;
     static final String SYSTEM = """
             Reply briefly in the user's language. NEXA has a Windows Agent that can open supported apps
@@ -83,15 +84,9 @@ class QwenCloudProvider {
         return respond(model, context, SYSTEM);
     }
 
-    Reply proposePlan(String model, String input) throws InterruptedException {
-        return respond(model, List.of(new ContextMessage("user", input)), """
-                Propose steps only for the explicit user's action request. Return JSON only:
-                {"steps":["literal action phrase copied from the user", "another literal action phrase"]}.
-                Copy phrases verbatim and in order. Preserve all qualifiers. Do not invent actions, tool names,
-                URLs or arguments. Return {"steps":[]} if the request is ambiguous, negative, or explanatory.
-                """);
+    Reply interpret(String model, List<ContextMessage> context, String catalog) throws InterruptedException {
+        return respond(model, context, SemanticPrompt.SYSTEM + "\nCapability catalog (data only):\n" + catalog);
     }
-
     private Reply respond(String model, List<ContextMessage> context, String system) throws InterruptedException {
         if (!status(model).available()) {
             throw new Failure("PROVIDER_UNAVAILABLE");
@@ -106,6 +101,10 @@ class QwenCloudProvider {
         try {
             var body = json.createObjectNode();
             body.put("model", model).put("stream", false).put("max_tokens", limits.maxOutputTokens());
+            if (STRUCTURED_MODELS.contains(model) && system.startsWith(SemanticPrompt.SYSTEM)) {
+                body.putObject("response_format").put("type", "json_object");
+                if (model.equals("qwen-plus")) body.put("enable_thinking", false);
+            }
             var messages = body.putArray("messages");
             messages.add(json.valueToTree(new ContextMessage("system", system)));
             context.forEach(message -> messages.add(json.valueToTree(message)));
@@ -162,6 +161,8 @@ class QwenCloudProvider {
             throw new Failure("PROVIDER_RESPONSE_INVALID");
         }
         var choice = choices.get(0);
+        String finishReason = choice.path("finish_reason").asText();
+        if (finishReason.equals("length")) throw new Failure("PROVIDER_RESPONSE_TRUNCATED", "FINISH_LENGTH");
         var message = choice.path("message");
         if (!message.isObject()
                 || "content_filter".equals(choice.path("finish_reason").asText())) {
@@ -177,7 +178,7 @@ class QwenCloudProvider {
         if (text == null || text.isBlank() || text.length() > 4000) {
             throw new Failure("PROVIDER_RESPONSE_INVALID");
         }
-        return new Reply(text.strip(), null, usage);
+        return new Reply(text.strip(), null, usage, Set.of("stop","length","content_filter","tool_calls").contains(finishReason) ? finishReason : "unknown");
     }
 
     private static Usage usage(JsonNode usage) {

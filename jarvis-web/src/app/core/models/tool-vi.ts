@@ -8,8 +8,8 @@ export const toolsVi = {
   loading: 'Đang tải công cụ của thiết bị…', needsAgent: 'Cần Windows Agent trực tuyến để dùng công cụ.',
   permission: 'Quyền truy cập', settings: 'Cài đặt công cụ', trusted: 'Hành động tin cậy',
   scope: 'Địa chỉ được phép tự mở', chooseScope: 'Chọn địa chỉ', grantTrust: 'Cấp quyền tin cậy',
-  trustHelp: 'NEXA chỉ tự mở đúng địa chỉ đã cấp. Chọn Luôn hỏi hoặc Chặn để thu hồi.',
-  trustUsed: 'NEXA dùng quyền tin cậy bạn đã cấp.',
+  trustHelp: 'JARVIS chỉ tự mở đúng địa chỉ đã cấp. Chọn Luôn hỏi hoặc Chặn để thu hồi.',
+  trustUsed: 'JARVIS dùng quyền tin cậy bạn đã cấp.',
   enable: 'Bật quyền', disable: 'Tắt quyền', openNotepad: 'Mở Notepad', openSelected: 'Mở ứng dụng đã chọn',
   enabled: 'Đã bật', disabled: 'Đã tắt', risk: 'Mức rủi ro', process: 'Mã tiến trình',
   uncertain: 'Kiểm tra thiết bị trước khi gửi lại yêu cầu.', approved: 'Đã phê duyệt',
@@ -17,7 +17,7 @@ export const toolsVi = {
   empty: 'Chưa có lịch sử thực thi', result: 'Dữ liệu từ Agent', review: 'Xem yêu cầu phê duyệt',
   approval: 'Yêu cầu xác nhận', approve: 'Cho phép', deny: 'Từ chối', close: 'Đóng',
   tool: 'Công cụ', parameters: 'Thông tin thao tác', approvalExpiry: 'Hạn phê duyệt',
-  confirm: 'Bạn có đồng ý cho NEXA thực hiện thao tác này trên thiết bị đã chọn?',
+  confirm: 'Bạn có đồng ý cho JARVIS thực hiện thao tác này trên thiết bị đã chọn?',
   decided: 'Yêu cầu đã có quyết định.', commandHint: 'Nhập “Mở Notepad” hoặc “Open Notepad”.',
   readPermissions: 'Không thể tải quyền của thiết bị.', loadTools: 'Không thể tải danh sách công cụ.',
   savePermission: 'Không thể cập nhật quyền truy cập.', createRequest: 'Không thể tạo yêu cầu công cụ.',
@@ -38,18 +38,23 @@ const catalog: Readonly<Record<string, readonly [string, string]>> = {
   get_system_metrics: ['Xem thông tin máy tính', 'Kiểm tra mức sử dụng CPU, RAM và thông tin hệ thống.'],
   get_disk_information: ['Kiểm tra dung lượng ổ đĩa', 'Xem tổng dung lượng và dung lượng còn trống của ổ đĩa.'],
   get_battery_information: ['Xem thông tin pin', 'Xem phần trăm pin và trạng thái sạc.'],
-  list_allowed_roots: ['Xem thư mục được phép', 'Xem các thư mục NEXA được quyền truy cập.'],
+  get_process_memory: ['Đọc RAM theo tiến trình', 'Xem mức dùng bộ nhớ làm việc của các tiến trình Windows.'],
+  list_allowed_roots: ['Xem thư mục được phép', 'Xem các thư mục JARVIS được quyền truy cập.'],
   register_allowed_root: ['Cấp quyền truy cập thư mục', 'Đề xuất cấp quyền truy cập một thư mục cục bộ.'],
   list_directory: ['Xem nội dung thư mục', 'Liệt kê tệp và thư mục con ở vị trí đã cấp quyền.'],
   find_files: ['Tìm kiếm tệp', 'Tìm tệp theo tên trong những thư mục bạn đã cấp quyền.'],
   open_file: ['Mở tệp', 'Mở tệp văn bản được hỗ trợ trong thư mục đã cấp quyền.'],
   create_directory: ['Tạo thư mục', 'Tạo thư mục mới bên trong thư mục đã cấp quyền.'],
-  browser_open_url: ['Mở trang web', 'Truy cập địa chỉ website trong trình duyệt do NEXA quản lý.'],
+  browser_open_url: ['Mở trang web', 'Truy cập địa chỉ website trong trình duyệt do JARVIS quản lý.'],
+  browser_open_in: ['Mở trang trong trình duyệt chỉ định', 'Mở liên kết hoặc trang tìm kiếm bằng trình duyệt đã chọn.'],
   browser_open_tab: ['Mở tab mới', 'Mở một tab mới tại địa chỉ đã nhập.'],
-  browser_search_web: ['Tìm kiếm trên Internet', 'Tìm từ khóa trên Google trong trình duyệt NEXA.'],
+  browser_search_web: ['Tìm kiếm trên Internet', 'Tìm từ khóa trên Google trong trình duyệt JARVIS.'],
   browser_read_page: ['Đọc nội dung trang web', 'Lấy tiêu đề và đoạn văn bản hiển thị trong tab đã chọn.'],
-  browser_list_tabs: ['Xem danh sách tab', 'Xem các tab đang mở trong trình duyệt NEXA.'],
-  browser_close_tab: ['Đóng tab', 'Đóng tab do NEXA quản lý theo mã tab.'],
+  browser_list_tabs: ['Xem danh sách tab', 'Xem các tab đang mở trong trình duyệt JARVIS.'],
+  browser_close_tab: ['Đóng tab', 'Đóng tab do JARVIS quản lý theo mã tab.'],
+  youtube_entities: ['Tìm kênh và video YouTube', 'Tìm kiếm và quan sát danh sách kênh hoặc video công khai trên YouTube.'],
+  youtube_find: ['Tìm video trên YouTube', 'Tìm video phù hợp trong phiên trình duyệt được quản lý.'],
+  youtube_media: ['Điều khiển phát video YouTube', 'Phát, tạm dừng hoặc tắt tiếng video trong phiên được quản lý.'],
 };
 
 const values: Readonly<Record<string, string>> = {
@@ -64,7 +69,7 @@ const fields: Readonly<Record<string, string>> = {
   mode: 'Thao tác âm thanh', drive: 'Ký tự ổ đĩa', root: 'Thư mục gốc', absolutePath: 'Đường dẫn thư mục',
   path: 'Đường dẫn tương đối', query: 'Từ khóa', extension: 'Phần mở rộng tệp',
   limit: 'Số kết quả tối đa', folderName: 'Tên thư mục mới', url: 'Địa chỉ', searchEngine: 'Công cụ tìm kiếm',
-  tabId: 'Mã tab',
+  tabId: 'Mã tab', browser: 'Trình duyệt', channel: 'Kênh YouTube', view: 'Chế độ xem', order: 'Thứ tự sắp xếp',
 };
 
 const placeholders: Readonly<Record<string, string>> = {
@@ -121,13 +126,29 @@ const errors: Readonly<Record<string, string>> = {
   NOT_FOUND: 'Không tìm thấy tài nguyên.', IO_FAILED: 'Không thể đọc hoặc ghi tài nguyên.',
   BROWSER_UNAVAILABLE: 'Không thể khởi động trình duyệt.', URL_BLOCKED: 'Địa chỉ web bị chặn.',
   NAVIGATION_FAILED: 'Không thể tải trang web.', BROWSER_TIMEOUT: 'Trình duyệt đã chờ quá lâu.',
+  CONTENT_NOT_READY: 'Không đọc được danh sách kết quả từ YouTube (trang yêu cầu xác nhận hoặc cấu trúc chưa sẵn sàng).',
   NAVIGATION_HTTP_ERROR: 'Agent nhận phản hồi web lỗi hoặc chưa xác nhận được địa chỉ đích.',
   VOLUME_NOT_CONFIRMED: 'Âm lượng thực tế chưa đạt mức yêu cầu.',
   UNVERIFIED_AGENT_RESULT: 'Chưa có kết quả xác nhận từ Agent.',
-  UNVERIFIED_ACTION_CLAIM: 'NEXA đã chặn lời xác nhận thao tác vì chưa có kết quả từ Agent.',
+  UNVERIFIED_ACTION_CLAIM: 'JARVIS đã chặn lời xác nhận thao tác vì chưa có kết quả từ Agent.',
   TAB_NOT_FOUND: 'Không tìm thấy tab.', TAB_LIMIT: 'Đã đạt số tab tối đa.',
-  TIMEOUT: 'Thao tác đã quá thời gian.', CANCELLED: 'Thao tác đã bị hủy.',
+  YOUTUBE_SELECTION_REQUIRED: 'Chưa chọn được video hoặc kênh phù hợp trong kết quả YouTube đã xác minh.',
+  YOUTUBE_CONTEXT_REQUIRED: 'Chưa có danh sách video YouTube đã xác minh trong hội thoại.',
+  YOUTUBE_CONTEXT_EXPIRED: 'Danh sách video đã hết hạn. Hãy tìm lại trước khi chọn.',
+  YOUTUBE_CHANNEL_CONTEXT_REQUIRED: 'Chưa có kênh YouTube đã xác minh trong hội thoại này.',
+  SYSTEM_CONTEXT_REQUIRED: 'Cần thông tin RAM hoặc tên tiến trình trước khi thực hiện bước tiếp theo.',
+  DEPENDENCY_UNVERIFIED: 'Bước trước đó chưa hoàn tất nên bước này đã dừng.',
+  BROWSER_NOT_INSTALLED: 'Không tìm thấy trình duyệt được yêu cầu trên máy.',
+  BROWSER_AMBIGUOUS: 'Có nhiều bản cài đặt trình duyệt phù hợp.',
+  BROWSER_IDENTITY_CHANGED: 'Danh tính ứng dụng trình duyệt đã thay đổi. Hãy quét lại ứng dụng.',
+  PLAYBACK_NOT_VERIFIED: 'Đã mở liên kết nhưng chưa xác minh được trạng thái phát video.',
+  PLAYBACK_BLOCKED: 'Trình phát video bị chặn hoặc chưa thể phát tự động.',
+  PLAYBACK_TIMEOUT: 'Quá thời gian chờ xác minh phát video.',
+  TARGET_CLOSED: 'Trang hoặc trình duyệt đã đóng trước khi hoàn tất xác minh.',
+  TIMEOUT: 'Thao tác đã quá thời gian.', CANCELLED: 'Thao tác đã bị hủy.', TIMED_OUT: 'Tác vụ đã hết thời gian.',
+  REQUIRES_RECONCILIATION: 'Chưa xác định được kết quả bước đã gửi. Các bước sau đã dừng.',
 };
+export const toolTitleByCode = (code: string): string => catalog[code]?.[0] ?? code;
 export const toolError = (code: string): string => errors[code] ?? `Công cụ gặp lỗi (mã ${code}).`;
 export const knownToolError = (code: string): string | undefined => errors[code];
 
@@ -135,7 +156,7 @@ export function toolHttpError(error: unknown, fallback: string): string {
   if (!(error instanceof HttpErrorResponse)) return fallback;
   const code = error.error?.code;
   if (typeof code === 'string') return toolError(code);
-  if (error.status === 0 || error.status >= 500) return 'Không thể kết nối NEXA. Hãy kiểm tra Server.';
+  if (error.status === 0 || error.status >= 500) return 'Không thể kết nối JARVIS. Hãy kiểm tra Server.';
   if (error.status === 401 || error.status === 403) return 'Phiên đăng nhập hoặc quyền truy cập đã hết hiệu lực.';
   return fallback;
 }

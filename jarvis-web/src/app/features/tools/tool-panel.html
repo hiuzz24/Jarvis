@@ -3,7 +3,7 @@
     <div class="quick-header">
       <div>
         <h2>{{ ui.quick }}</h2>
-        <p class="muted-sub">Gửi trực tiếp lệnh chuẩn xác tới Windows Agent.</p>
+        <p class="muted-sub">Chuyển yêu cầu sang Chat để AI hiểu và đề xuất thao tác.</p>
       </div>
     </div>
   } @else {
@@ -47,7 +47,7 @@
     <form class="quick-form" (submit)="$event.preventDefault(); runCommand(command.value)">
       <label class="field-label" for="quick-command">{{ ui.command }}</label>
       <div class="quick-actions">
-        <input #command id="quick-command" class="j-input" [placeholder]="ui.openNotepad" autocomplete="off" maxlength="64">
+        <input #command id="quick-command" class="j-input" [placeholder]="ui.openNotepad" autocomplete="off" maxlength="1500">
         <button class="j-btn" type="submit" [disabled]="!deviceId() || busy()">{{ ui.request }}</button>
       </div>
     </form>

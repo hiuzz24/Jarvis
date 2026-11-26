@@ -26,7 +26,7 @@ function createWindowsHarness(session, hostname) {
   const databasePort = Number(process.env.JARVIS_E2E_DB_PORT ?? 55433);
   assert.ok(Number.isInteger(databasePort) && databasePort > 0 && databasePort <= 65535);
   const schema = session + '_e2e_' + randomUUID().replaceAll('-', '');
-  const { QWEN_API_KEY, QWEN_TTS_API_KEY, DASHSCOPE_API_KEY, OPENROUTER_API_KEY, ...childEnv } = process.env;
+  const { QWEN_API_KEY, QWEN_TTS_API_KEY, DASHSCOPE_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, ...childEnv } = process.env;
   const dbEnv = {
     ...childEnv,
     QWEN_API_KEY,
@@ -35,7 +35,7 @@ function createWindowsHarness(session, hostname) {
     SPRING_DATASOURCE_USERNAME: 'jarvis',
     SPRING_DATASOURCE_PASSWORD: databasePassword,
     SPRING_FLYWAY_SCHEMAS: schema,
-    JARVIS_BROWSER_ORIGINS: webUrl + ',' + base,
+    JARVIS_BROWSER_ORIGINS: webUrl + ',' + base + (process.env.JARVIS_E2E_DESKTOP === 'true' ? ',http://127.0.0.1:8080' : ''),
   };
   fs.mkdirSync(local, { recursive: true });
   const testRun = fs.mkdtempSync(path.join(local, 'e2e-' + session + '-'));

@@ -26,7 +26,18 @@ async function main() {
     browser = await chromium.launch({ executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: false });
     const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
     const errors = []; page.on('pageerror', e => errors.push(e.message));
-    const nav = name => page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name, exact: true });
+    const nav = name => ({ click: async () => {
+      const menu = page.locator('#nav-menu-btn');
+      const legacy = page.getByRole('navigation', { name: 'Main navigation' });
+      await menu.or(legacy).first().waitFor();
+      if (await menu.count()) {
+        await menu.click();
+        const label = ({ Devices: 'Thiết bị Agent', Chat: 'Trò chuyện', Tools: 'Công cụ' })[name] ?? name;
+        await page.getByRole('dialog', { name: 'Điều hướng JARVIS' }).getByRole('link', { name: label, exact: true }).click();
+      } else {
+        await legacy.getByRole('link', { name, exact: true }).click();
+      }
+    } });
     const password = randomUUID();
     const login = async () => { await page.getByLabel('Username').fill('s06-owner'); await page.getByLabel('Password', { exact: true }).fill(password); };
     async function api(method, endpoint, data, key) {
@@ -74,19 +85,25 @@ async function main() {
     await page.getByRole('button', { name: 'Tự mở ứng dụng thông thường', exact: true }).click();
     await until(async () => (await api('GET', '/devices/' + device + '/permissions')).body.find(p => p.toolCode === 'open_application').mode === 'TRUSTED_SCOPE', 'application trust');
     await nav('Chat').click();
-    await page.getByLabel('Conversation title').fill('Session 06'); await page.getByRole('button', { name: 'New Conversation' }).click();
+    const titleInput = page.locator('#conversation-title');
+    if (!(await titleInput.isVisible())) {
+      await page.getByRole('button', { name: 'Hội thoại mới', exact: true }).click();
+    }
+    await titleInput.fill('Session 06');
+    await page.locator('.new-conv-inline button[type="submit"]').click();
     await page.getByRole('heading', { name: 'Session 06', exact: true }).waitFor();
-    await page.getByLabel('AI Model').selectOption('qwen-plus-character');
+    await page.locator('.utility-right select').first().selectOption('qwen-plus-character');
     const conversation = new URL(page.url()).searchParams.get('conversation');
     const pathMessages = '/conversations/' + conversation + '/messages';
     const messages = async () => (await api('GET', pathMessages)).body;
     async function send(text, expected = ['SUCCEEDED', 'FAILED'], duplicate = false, consent = false) {
       const previous = await messages();
-      await page.getByLabel('Message', { exact: true }).fill(text);
+      const msgBox = page.getByLabel('Tin nhắn', { exact: true });
+      await msgBox.fill(text);
       if (consent) await page.getByRole('checkbox').check();
-      await until(() => page.getByRole('button', { name: 'Send', exact: true }).isEnabled(), 'Chat ready to submit');
-      await page.getByLabel('Message', { exact: true }).press('Enter');
-      if (duplicate) await page.getByLabel('Message', { exact: true }).press('Enter');
+      await until(() => page.locator('button.send-btn').isEnabled(), 'Chat ready to submit');
+      await msgBox.press('Enter');
+      if (duplicate) await msgBox.press('Enter');
       let result;
       await until(async () => { result = (await messages())[previous.length]; return result && expected.includes(result.status); }, 'Chat ' + text, 100000);
       assert.equal((await messages()).length, previous.length + 1);
@@ -163,7 +180,7 @@ async function main() {
       }
     }
     // Exactly one real general Chat call; it may legitimately fail credentials/quota.
-    await page.getByLabel('AI Model').selectOption('qwen-plus-character');
+    await page.locator('.utility-right select').first().selectOption('qwen-plus-character');
     turn = await send('Giải thích Spring Boot bằng một câu tiếng Việt ngắn.', ['SUCCEEDED', 'FAILED'], false, true);
     const provider = (await api('GET', '/ai/providers/status')).body.providers.find(p => p.model === 'qwen-plus-character');
     evidence.chatCloud = { status: turn.status, error: turn.errorCode, lastCheck: provider.lastCheck };

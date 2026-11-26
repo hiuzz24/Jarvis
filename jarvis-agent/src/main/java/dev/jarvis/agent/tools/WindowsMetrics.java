@@ -35,7 +35,8 @@ final class WindowsMetrics {
                 .put("logicalProcessors", os.getAvailableProcessors()).put("cpuModel", cpu)
                 .put("totalBytes", total).put("availableBytes", free).put("usedBytes", total - free)
                 .put("usedPercent", percent(total - free, total))
-                .put("os", os.getName() + " " + os.getVersion() + " (" + os.getArch() + ")");
+                .put("os", os.getName() + " " + os.getVersion() + " (" + os.getArch() + ")")
+                .put("sampledAt", java.time.Instant.now().toString());
     }
 
     JsonNode disk(String drive) throws IOException {
@@ -58,7 +59,10 @@ final class WindowsMetrics {
         int flags = Byte.toUnsignedInt(power.batteryFlags);
         boolean available = flags != 255 && (flags & 128) == 0;
         var output = WindowsTools.JSON.objectNode().put("available", available);
-        output.putNull("reason").putNull("percent").putNull("charging").putNull("remainingSeconds");
+        output.putNull("reason").putNull("percent").putNull("charging").putNull("remainingSeconds")
+                .putNull("acConnected").put("sampledAt", java.time.Instant.now().toString());
+        int ac = Byte.toUnsignedInt(power.ac);
+        if (ac == 0 || ac == 1) output.put("acConnected", ac == 1);
         if (!available) return output.put("reason", flags == 255 ? "UNKNOWN" : "NO_BATTERY");
         int charge = Byte.toUnsignedInt(power.percent);
         if (charge <= 100) output.put("percent", charge);

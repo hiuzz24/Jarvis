@@ -23,23 +23,15 @@ final class ChatText {
                     + "da (?:duoc )?(?:mo|dat|chinh|dieu chinh|thay doi|khoi chay|chay))\\b");
     private static final Pattern DEVICE_TARGET = Pattern.compile(
             "\\b(?:am luong|volume|windows|youtube|trinh duyet|browser|website|tab|trang web|"
-                    + "ung dung|app|application|notepad|intellij|file|folder|tep|thu muc|lenh|command)\\b");
+                    + "ung dung|app|application|notepad|intellij|file|folder|tep|thu muc|lenh|command|task manager|ram|pin|cpu|tien trinh)\\b");
+    private static final Pattern ACTION_PROMISE = Pattern.compile(
+            "\\b(?:(?:toi|minh|nexa|jarvis) (?:se|dang) (?:yeu cau|gui|mo|chinh|dieu chinh|thuc hien|kiem tra)|"
+            + "(?:i will|i'll) (?:ask|send|open|set|adjust|run))\\b");
     private static final Pattern VOLUME_STATE_CLAIM = Pattern.compile(
             "\\b(?:am luong (?:cua ban )?(?:hien|bay gio)|(?:your |system )?volume (?:is now|is set|was set))\\b");
     private static final Pattern DIRECT_COMPLETION = Pattern.compile(
             "^(?:(?:toi |minh |jarvis |nexa )?da (?:thuc hien|hoan tat|mo|dat|chinh|dieu chinh|thay doi|chay)"
                     + "|(?:i |we |jarvis |nexa )(?:have |ve )?(?:opened|set|adjusted|launched|executed)|done)\\b");
-
-    private static final Set<String> NOTEPAD_COMMANDS = Set.of(
-            "open notepad", "please open notepad", "open notepad please", "jarvis, open notepad", "nexa, open notepad",
-            "mở notepad", "mở notepad giúp tôi", "mở notepad cho tôi", "hãy mở notepad",
-            "jarvis, mở notepad", "nexa, mở notepad", "jarvis, mở notepad giúp tôi");
-
-    static boolean opensNotepad(String input) {
-        String normalized = Normalizer.normalize(input.strip(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
-                .replaceAll("[ \t]+", " ").replaceFirst("[.!]$", "");
-        return NOTEPAD_COMMANDS.contains(normalized);
-    }
 
     private ChatText() {
     }
@@ -50,6 +42,11 @@ final class ChatText {
 
     static boolean containsCredential(String text) {
         return SECRET.matcher(text).find();
+    }
+
+    static boolean promisesDeviceAction(String text) {
+        String plain = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFKD).replaceAll("\\p{M}+", "").replace('đ', 'd');
+        return DEVICE_TARGET.matcher(plain).find() && ACTION_PROMISE.matcher(plain).find();
     }
 
     static boolean claimsDeviceAction(String text) {
@@ -110,16 +107,8 @@ final class ChatText {
                 return "Agent xác nhận đã khởi chạy " + output.path("name").asText() + " (PID "
                         + output.path("processId").asLong() + ").";
             }
-            if ("get_battery_information".equals(tool.toolCode())) {
-                if ("NO_BATTERY".equals(output.path("reason").asText()))
-                    return vi ? "Windows báo thiết bị không có pin." : "Windows reports no battery.";
-                var percent = output.path("percent");
-                if (!output.path("available").asBoolean() || !percent.isIntegralNumber()
-                        || percent.asInt(-1) < 0 || percent.asInt(-1) > 100)
-                    return vi ? "Windows chưa cung cấp được phần trăm pin." : "Windows did not report a battery percentage.";
-                String level = (vi ? "Pin còn " : "Battery: ") + percent.asInt() + "%";
-                return output.path("charging").asBoolean() ? level + (vi ? ", đang sạc." : ", charging.") : level + ".";
-            }
+            String intelligence = IntelligenceAnswer.format(tool.toolCode(), output);
+            if (intelligence != null) return intelligence;
             if ("set_system_volume".equals(tool.toolCode())) {
                 int percent = output.path("currentVolume").asInt();
                 return vi ? "Windows xác nhận âm lượng " + percent + "%."

@@ -20,6 +20,8 @@ public final class ToolCatalog {
     private static final Map<String, Definition> TOOLS = new LinkedHashMap<>();
 
     static {
+        add("get_process_memory", "System & Audio", "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10},\"name\":{\"type\":\"string\",\"maxLength\":64,\"pattern\":\"^[A-Za-z0-9_. -]+$\"}},\"required\":[\"limit\"],\"additionalProperties\":false}", "{\"metric\":\"string\",\"sampledAt\":\"string\",\"unreadableCount\":\"integer\",\"processes\":\"array\"}");
+        add("youtube_entities", "Browser", "{\"type\":\"object\",\"properties\":{\"channel\":{\"type\":\"string\",\"maxLength\":100},\"query\":{\"type\":\"string\",\"maxLength\":100},\"view\":{\"type\":\"string\",\"enum\":[\"uploads\"]},\"order\":{\"type\":\"string\",\"enum\":[\"relevance\",\"latest\",\"oldest\"]}},\"required\":[],\"additionalProperties\":false}", "{\"channel\":\"object\",\"channels\":\"array\",\"videos\":\"array\",\"status\":\"string\",\"provider\":\"string\",\"sampledAt\":\"string\",\"order\":\"string\"}");
         add("browser_open_in", "Browser", "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"normal\",\"managed\"]},\"url\":{\"type\":\"string\",\"format\":\"public-https\",\"maxLength\":600,\"pattern\":\"^https://.+$\"},\"browser\":{\"type\":\"string\",\"enum\":[\"brave\",\"edge\",\"chrome\",\"firefox\"]},\"applicationId\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"},\"fingerprint\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"url\",\"browser\",\"applicationId\",\"fingerprint\"],\"additionalProperties\":false}", "{\"url\":\"string\",\"browser\":\"string\",\"applicationId\":\"string\",\"tabId\":\"string\",\"status\":\"integer\"}");
         add("youtube_find", "Browser", "{\"type\":\"object\",\"properties\":{\"tabId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f-]{36}$\"},\"query\":{\"type\":\"string\",\"maxLength\":150}},\"required\":[\"tabId\"],\"additionalProperties\":false}", "{\"tabId\":\"string\",\"videoId\":\"string\",\"url\":\"string\"}");
         add("youtube_media", "Browser", "{\"type\":\"object\",\"properties\":{\"tabId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f-]{36}$\"},\"action\":{\"type\":\"string\",\"enum\":[\"play\",\"pause\",\"resume\",\"mute\",\"unmute\"]},\"url\":{\"type\":\"string\",\"format\":\"public-https\",\"maxLength\":600,\"pattern\":\"^https://.+$\"}},\"required\":[\"tabId\",\"action\"],\"additionalProperties\":false}", "{\"tabId\":\"string\",\"state\":\"string\",\"url\":\"string\",\"advancedMs\":\"integer\"}");
@@ -72,6 +74,8 @@ public final class ToolCatalog {
 
     public static String capability(String code, Map<String, String> arguments) {
         if ("browser_open_in".equals(code) && arguments.containsKey("mode")) {
+            if ("normal".equals(arguments.get("mode")) && (videoUrl(arguments.get("url"))
+                    || BrowserDestination.channelUrl(arguments.get("url")))) return "youtube_entities";
             return "normal".equals(arguments.get("mode")) && !BrowserDestination.YOUTUBE.equals(arguments.get("url"))
                     ? BROWSER_NAVIGATION : BROWSER_MODES;
         }
@@ -146,6 +150,9 @@ public final class ToolCatalog {
         if (tool == null || args == null) return false;
         if (ToolProtocol.OPEN_APPLICATION.equals(code) && (args.size() != 1 || !args.containsKey("appKey"))) return false;
         var schema = tool.inputSchema();
+        if ("youtube_entities".equals(code) && (args.containsKey("view")
+                ? !args.containsKey("channel") || args.containsKey("query")
+                : !args.containsKey("channel") && !args.containsKey("query"))) return false;
         for (JsonNode key : schema.path("required")) if (!args.containsKey(key.asText())) return false;
         for (var entry : args.entrySet()) {
             if (!validValue(schema.path("properties").path(entry.getKey()), entry.getValue())) return false;
@@ -217,6 +224,15 @@ public final class ToolCatalog {
     }
 
     public static boolean validOutput(String code, JsonNode output) {
+        if ("youtube_entities".equals(code)) return IntelligenceEvidence.youtube(output);
+        if ("get_process_memory".equals(code)) return IntelligenceEvidence.processes(output);
+        if (output != null && output.isObject()
+                && ("get_battery_information".equals(code) || "get_system_metrics".equals(code))) {
+            if (!IntelligenceEvidence.system(code, output)) return false;
+            var legacy = (com.fasterxml.jackson.databind.node.ObjectNode) output.deepCopy();
+            legacy.remove(java.util.List.of("sampledAt", "acConnected"));
+            output = legacy;
+        }
         if ("browser_open_in".equals(code) && output != null && output.has("launchPid")) {
             return output.size() == 4 && output.path("launchPid").isIntegralNumber()
                     && output.path("launchPid").asLong() > 0 && output.path("browser").isTextual()

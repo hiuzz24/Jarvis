@@ -528,7 +528,7 @@ export class ExecutionHistory implements OnInit {
     }
   }
 
-  decide(allow: boolean): void {
+  decide(allow: boolean | 'trust'): void {
     const approval = this.reviewRequest()?.approval;
     if (!approval || this.deciding()) return;
     this.deciding.set(true);

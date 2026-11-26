@@ -20,6 +20,7 @@ import java.util.concurrent.*;
 
 @Service
 public class SpeechService {
+    @org.springframework.beans.factory.annotation.Autowired private dev.jarvis.server.chat.CloudConsents cloudConsents;
     private final JdbcClient jdbc;
     private final AgentConnections agents;
     private final TtsProvider provider;
@@ -198,6 +199,8 @@ public class SpeechService {
             text = SpeechText.prepare(text,ttsKey,chatKey);
             if (text == null) throw new TtsProvider.Failure("SPEECH_CONTENT_WITHHELD");
             if (!reserve(running,text.length())) throw new TtsProvider.Failure("TTS_LOCAL_RATE_LIMIT");
+            UUID owner=jdbc.sql("SELECT owner_id FROM devices WHERE id=?").param(job.deviceId()).query(UUID.class).single();
+            if(cloudConsents.get(owner,"qwen").mode()==dev.jarvis.server.chat.CloudConsents.Mode.NEVER)throw new TtsProvider.Failure("CLOUD_CONSENT_DENIED");
             var audio = provider.synthesize(text,settings.voice(),settings.speed());
             jdbc.sql("UPDATE speech_jobs SET usage=CAST(? AS jsonb) WHERE id=?")
                     .param(audio.usage().toString()).param(running.id).update();

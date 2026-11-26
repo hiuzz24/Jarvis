@@ -1,0 +1,92 @@
+{
+  "session": "11B",
+  "canonicalSourcePath": "docs/design/stitch-reference/stitch_nexa_desktop_ai_companion/full_body_standing_adorable_chibi_anime_cat_girl_nexa_as_a_desktop_pet/screen.png",
+  "referenceSheetPath": "docs/design/stitch-reference/stitch_nexa_desktop_ai_companion/master_character_reference_sheet_for_nexa_the_anime_cat_girl_ai_companion/screen.png",
+  "assets": {
+    "originalPng": {
+      "file": "nexa-chibi-original.png",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 874466,
+      "sha256": "C839CE0AF04D063628E67B32AB5FECE82A1091D992C3F89681AAB658B35416B9",
+      "format": "RGB 24-bit PNG (opaque dark background)"
+    },
+    "transparentPng": {
+      "file": "nexa-chibi-transparent.png",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 834616,
+      "sha256": "A2039101E4BB6631B3BAFDB0E34DBB8A1F66F7EBB74A811E2B02AF7912578B8D",
+      "format": "RGBA 32-bit PNG",
+      "zeroAlphaPixels": 693254,
+      "featheredEdgePixels": 2017,
+      "opaqueCharacterPixels": 353305
+    },
+    "runtimeWebp": {
+      "file": "nexa-chibi.webp",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 116352,
+      "sha256": "DC63F65427B6371D3C1805590C7682FE703D276E8251B977EAEB3ECFAAA65F51",
+      "format": "RGBA WebP",
+      "zeroAlphaPixels": 693254
+    }
+  },
+  "processingMethod": "Connected-component flood fill of exterior background RGB~(19,20,24) + 2 enclosed outer hair-loop pockets, keeping all interior black outfit/boots opaque, with 2px Euclidean-distance alpha ramp & RGB background decontamination.",
+  "pixelChecks": {
+    "pngCorner00": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "pngHairPocketL": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "pngHairPocketR": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "pngBetweenLegs": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "pngJacketChest": [
+      29,
+      26,
+      35,
+      255
+    ],
+    "pngJacketSkirt": [
+      2,
+      0,
+      6,
+      255
+    ],
+    "pngBootsL": [
+      234,
+      201,
+      166,
+      255
+    ],
+    "webpCorner00": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "webpJacketChest": [
+      28,
+      25,
+      33,
+      255
+    ]
+  }
+}

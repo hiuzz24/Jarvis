@@ -1,0 +1,5 @@
+# expected type | required tools (+ separates) | synthetic utterance
+ACTION|get_battery_information|Jarvis ơi xem pin còn bao nhiêu.
+ACTION|get_system_metrics|Máy đang ngốn RAM thế nào?
+ACTION|youtube_entities+browser_open_in|Mở YouTube trong Brave, tìm video về lịch sử hàng không rồi bật ngẫu nhiên một cái.
+CHAT||Giải thích RAM khác dung lượng ổ đĩa như thế nào, đừng thao tác.

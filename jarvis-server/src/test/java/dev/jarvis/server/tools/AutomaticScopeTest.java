@@ -5,6 +5,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AutomaticScopeTest {
+    @Test void browserSearchGrantMatchesOnlyItsServiceFingerprintAndNativeMode() {
+        var json = AgentProtocol.mapper();
+        var request = json.createObjectNode().put("browser","brave").put("mode","normal")
+                .put("applicationId","a".repeat(64)).put("fingerprint","b".repeat(64))
+                .put("url","https://www.youtube.com/results?search_query=private+query");
+        var scope = AutomaticScope.browserGrant(request);
+        assertNotNull(scope);
+        assertFalse(scope.toString().contains("private"));
+        assertTrue(AutomaticScope.matches("browser_open_in",scope,
+                request.deepCopy().put("url","https://www.youtube.com/results?search_query=tr%E1%BB%B1c+ti%E1%BA%BFp")));
+        for (var incompatible : java.util.List.of(
+                request.deepCopy().put("browser","edge"), request.deepCopy().put("mode","managed"),
+                request.deepCopy().put("fingerprint","c".repeat(64)),
+                request.deepCopy().put("url","https://www.google.com/search?q=topic"),
+                request.deepCopy().put("url","https://www.youtube.com/watch?v=abcdefghijk"),
+                request.deepCopy().put("url","https://www.youtube.com/results?search_query=topic&x=1"))) {
+            assertFalse(AutomaticScope.matches("browser_open_in",scope,incompatible));
+        }
+    }
+
     @Test void allowsOnlyExplicitReadOnlyToolsAndAbsoluteVolumeWithinOwnerRange() throws Exception {
         var json=AgentProtocol.mapper();var empty=json.createObjectNode();
         var range=json.readTree("{\"minPercent\":20,\"maxPercent\":60}");

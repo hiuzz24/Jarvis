@@ -22,6 +22,7 @@ final class WindowsTools implements AutoCloseable {
     private final WindowsFiles files = new WindowsFiles(applications);
     private final WindowsAudio audio = new WindowsAudio();
     private final WindowsMetrics metrics = new WindowsMetrics();
+    private final WindowsProcessMemory processes = new WindowsProcessMemory();
     private final ManagedBrowser browser = new ManagedBrowser();
     private final Map<String, Operation> operations = Map.ofEntries(
             Map.entry("get_system_volume", (a, permit) -> audio.volume(null, null, null)),
@@ -31,6 +32,8 @@ final class WindowsTools implements AutoCloseable {
             Map.entry("get_system_metrics", (a, permit) -> metrics.system()),
             Map.entry("get_disk_information", (a, permit) -> metrics.disk(a.get("drive"))),
             Map.entry("get_battery_information", (a, permit) -> metrics.battery()),
+            Map.entry("get_process_memory", (a, permit) -> processes.snapshot(Integer.parseInt(a.get("limit")), a.get("name"), permit)),
+            Map.entry("youtube_entities", (a, permit) -> browser.entities(a, permit)),
             Map.entry("list_allowed_roots", (a, permit) -> files.listRoots()),
             Map.entry("register_allowed_root", files::registerRoot),
             Map.entry("list_directory", (a, permit) -> files.list(a, permit)),

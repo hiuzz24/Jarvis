@@ -1,728 +1,847 @@
+import { VoiceSessionService } from '../../core/services/voice-session-service';
+import { CloudConsentPanel } from './cloud-consent-panel';
 import { DatePipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { concatMap, finalize, from, toArray } from 'rxjs';
 
 import { ActionMode, ToolPermission } from '../../core/models/tool';
 import { toolLabels, toolName } from '../../core/models/tool-vi';
-import { requestError } from '../../core/services/auth-service';
+import { AuthService, requestError } from '../../core/services/auth-service';
 import { DeviceFeed } from '../../core/services/device-feed';
 import { SpeechService, VoiceSettings } from '../../core/services/speech-service';
 import { ToolService } from '../../core/services/tool-service';
-import { WorkspaceState } from '../../core/services/workspace-state';
-import { JarvisIcon } from '../../shared/icon';
-import { ParticleSphere } from '../../shared/particle-sphere';
-import { StatusIndicator } from '../../shared/status-indicator';
+import {
+  AmbientPosition,
+  MotionPreference,
+  ThemeVariant,
+  WorkspaceState,
+} from '../../core/services/workspace-state';
+import { JarvisIcon, JarvisIconName } from '../../shared/icon';
+import { NexaSilkEntityComponent } from '../../shared/silk-entity';
+import { NexaSettingsRowComponent, NexaSwitchComponent } from '../../shared/ui/nexa-settings-row';
 import { InstalledApplications } from '../tools/installed-applications';
+import { GeminiSettings } from './gemini-settings';
 import { VoiceControls } from './voice-controls';
+
+type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'diagnostics';
 
 @Component({
   selector: 'jarvis-settings',
   imports: [
     DatePipe,
     FormsModule,
+    GeminiSettings,
     InstalledApplications,
     JarvisIcon,
-    ParticleSphere,
+    NexaSettingsRowComponent,
+    NexaSilkEntityComponent,
+    NexaSwitchComponent,
     RouterLink,
-    StatusIndicator,
     VoiceControls,
+    CloudConsentPanel,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <main class="settings-page" lang="vi">
-      <header class="page-head">
-        <div>
-          <h1>Cài đặt</h1>
-          <p class="sub">Quản lý AI Cloud, Voice Response, quy tắc tự động thực hiện và thiết bị Windows Agent.</p>
-        </div>
+    <div class="settings-backdrop" lang="vi">
+      <div class="settings-window nx-glass" role="region" aria-label="Cài đặt NEXA">
+        <header class="win-head">
+          <span class="win-title">Cài đặt NEXA</span>
+          <a routerLink="/" class="nx-icon-btn" aria-label="Đóng Cài đặt" title="Quay lại Workspace">
+            <jarvis-icon name="x" [size]="16" />
+          </a>
+        </header>
 
-        <label class="agent-picker">
-          <span>Windows Agent</span>
-          <select class="j-select" #device [value]="deviceId()" (change)="state.selectDevice(device.value)">
-            @for (item of devices(); track item.id) {
-              <option [value]="item.id">{{ item.name }} · {{ item.status }}</option>
+        <div class="win-body">
+          <!-- Left 240px Navigation Column -->
+          <nav class="win-nav" aria-label="Danh mục cài đặt">
+            @for (tab of categories; track tab.id) {
+              <button
+                type="button"
+                class="nav-item"
+                [class.active]="activeTab() === tab.id"
+                (click)="activeTab.set(tab.id)">
+                <jarvis-icon [name]="tab.icon" [size]="15" />
+                <span>{{ tab.label }}</span>
+              </button>
             }
-          </select>
-        </label>
-      </header>
+          </nav>
 
-      <!-- Section 1: AI & Cloud -->
-      <section class="panel j-card" aria-labelledby="ai-cloud-title">
-        <div class="section-head">
-          <div class="title-with-icon">
-            <jarvis-icon name="sparkles" [size]="18" />
-            <div>
-              <h2 id="ai-cloud-title">AI &amp; Cloud</h2>
-              <p class="sub">Trạng thái các nhà cung cấp AI và mô hình mặc định trên Server.</p>
-            </div>
-          </div>
-          <span class="j-badge" [class]="state.qwenSummary().configured ? 'success' : 'warning'">
-            {{ state.qwenSummary().configured ? 'Qwen Cloud sẵn sàng' : 'Chế độ Mock / Cục bộ' }}
-          </span>
-        </div>
+          <!-- Right Scrollable Content Pane -->
+          <main class="win-content">
+            @if (notice()) {
+              <p class="banner ok" role="status">{{ notice() }}</p>
+            }
+            @if (error()) {
+              <p class="banner err" role="alert">{{ error() }}</p>
+            }
 
-        <div class="providers-grid">
-          @for (p of state.providers(); track p.model) {
-            <article class="sub-card">
-              <div class="sub-card-top">
-                <strong>{{ p.model }}</strong>
-                <span class="j-badge" [class]="p.available ? 'success' : 'warning'">
-                  {{ p.available ? 'Khả dụng' : 'Chưa khả dụng' }}
-                </span>
-              </div>
-              <p class="sub-meta">
-                Nhà cung cấp: {{ p.id === 'mock' ? 'Mock (Phát triển)' : 'Alibaba Qwen Cloud' }}
-                @if (p.model === state.defaultModel()) { · Mặc định }
-              </p>
-              @if (p.reason) {
-                <p class="sub-meta">{{ p.reason }}</p>
-              }
-              @if (p.lastCheck; as chk) {
-                <p class="sub-meta">
-                  Kiểm tra gần nhất: {{ chk.at | date:'HH:mm:ss dd/MM' }} · {{ chk.latencyMs }} ms
-                  @if (chk.errorCode) { · Lỗi: {{ chk.errorCode }} }
-                </p>
-              }
-            </article>
-          } @empty {
-            <p class="sub-meta">Đang tải thông tin mô hình AI…</p>
-          }
-        </div>
-        <p class="privacy-note">
-          Khóa API bí mật được lưu an toàn trong biến môi trường phía Server và không bao giờ hiển thị trên giao diện trình duyệt.
-        </p>
-      </section>
+            <!-- 1. AI VÀ MÔ HÌNH -->
+            @if (activeTab() === 'ai') {
+              <section class="panel-group" aria-labelledby="tab-ai-h">
+                <header class="panel-intro">
+                  <h2 id="tab-ai-h">AI và mô hình</h2>
+                  <p>Cấu hình Google Gemini, Alibaba Qwen và chính sách dự phòng thực tế trên Server.</p>
+                </header>
 
-      @if (deviceId()) {
-        <!-- Section 2: Voice Response -->
-        <section id="voice" class="panel j-card" aria-labelledby="voice-title">
-          <div class="section-head">
-            <div class="title-with-icon">
-              <jarvis-icon name="speaker" [size]="18" />
-              <div>
-                <h2 id="voice-title">NEXA Voice Response</h2>
-                <p class="sub">Tổng hợp giọng nói tiếng Việt qua Alibaba Cloud TTS và phát trực tiếp trên loa Windows Agent.</p>
-              </div>
-            </div>
-            <span class="j-badge" [class]="savedVoiceEnabled() ? 'success' : ''">
-              {{ savedVoiceEnabled() ? 'Đang bật' : 'Đang tắt' }}
-            </span>
-          </div>
+                <nexa-cloud-consent-panel />
+                <jarvis-gemini-settings />
 
-          @if (!configured()) {
-            <p class="error-banner" role="alert">Server chưa có API Host hoặc khóa TTS Singapore hợp lệ.</p>
-          }
-
-          <form class="voice-form" (submit)="$event.preventDefault(); saveVoice()">
-            <div class="toggle-grid">
-              <label class="check-card">
-                <input type="checkbox" name="enabled" [(ngModel)]="voice.enabled">
-                <div>
-                  <strong>Bật Voice Response</strong>
-                  <span>Cho phép tạo và phát phản hồi giọng nói trên Agent đã chọn.</span>
-                </div>
-              </label>
-
-              <label class="check-card">
-                <input type="checkbox" name="automatic" [(ngModel)]="voice.automatic">
-                <div>
-                  <strong>Tự động phát sau mỗi phản hồi mới</strong>
-                  <span>Không tự phát lại các lượt cũ khi tải lại trang hoặc kết nối lại SSE.</span>
-                </div>
-              </label>
-            </div>
-
-            <div class="form-grid">
-              <label class="field">
-                <span>Nội dung phát</span>
-                <select class="j-select" name="content" [(ngModel)]="voice.includeChat">
-                  <option [ngValue]="false">Chỉ phản hồi công cụ</option>
-                  <option [ngValue]="true">Công cụ và hội thoại AI</option>
-                </select>
-              </label>
-
-              <label class="field">
-                <span>Giọng tiếng Việt</span>
-                <select class="j-select" name="voice" [(ngModel)]="voice.voice">
-                  @for (item of voices(); track item.id) {
-                    <option [value]="item.id">{{ item.name }}</option>
+                <div class="sub-block">
+                  <h3 class="sub-heading">Alibaba Qwen &amp; Danh mục mô hình Backend</h3>
+                  @for (p of qwenAndMockProviders(); track p.model) {
+                    <nexa-settings-row
+                      [title]="p.model"
+                      [description]="p.id === 'mock' ? 'Mô hình phát triển nội bộ' : 'Alibaba Cloud Qwen'"
+                      [badge]="p.available ? 'Khả dụng' : 'Chưa khả dụng'"
+                      [badgeTone]="p.available ? 'success' : 'warning'">
+                      @if (p.model === state.defaultModel()) {
+                        <span class="j-badge info">Mặc định</span>
+                      }
+                    </nexa-settings-row>
+                  } @empty {
+                    <p class="muted-note">Đang tải danh sách nhà cung cấp từ backend…</p>
                   }
-                </select>
-              </label>
-
-              <label class="field">
-                <span>Tốc độ đọc (0.5 – 2.0)</span>
-                <input class="j-input" name="speed" type="number" min="0.5" max="2" step="0.1" [(ngModel)]="voice.speed">
-              </label>
-
-              <label class="field">
-                <span>Âm lượng phát (%)</span>
-                <input class="j-input" name="volume" type="number" min="0" max="100" [(ngModel)]="voice.volume">
-              </label>
-            </div>
-
-            <p class="privacy-note">
-              Chỉ đọc phản hồi mới sau khi lưu. Nội dung chứa mẫu khóa bảo mật hoặc dữ liệu nhạy cảm sẽ tự động được giữ lại.
-            </p>
-
-            <div class="actions">
-              <button class="j-btn" type="submit" [disabled]="voiceBusy()">
-                {{ voiceBusy() ? 'Đang lưu…' : 'Lưu Voice Response' }}
-              </button>
-              <button
-                class="j-btn secondary"
-                type="button"
-                [disabled]="!savedVoiceEnabled() || voiceBusy() || !online()"
-                (click)="testVoice()">
-                <jarvis-icon name="play" [size]="14" />
-                Phát thử giọng đã lưu
-              </button>
-            </div>
-          </form>
-
-          <jarvis-voice-controls [device]="deviceId()" />
-
-          <p class="usage-line">
-            Hôm nay: <strong>{{ usage().calls }}</strong> lượt gọi TTS · {{ usage().characters }} ký tự ·
-            {{ usage().inputTokens }} input / {{ usage().outputTokens }} output tokens
-            (Giới hạn Server: 6 lượt/phút, 60 lượt/ngày, 600 ký tự/lượt).
-          </p>
-        </section>
-
-        <!-- Section 3: Automatic Execution -->
-        <section class="panel j-card" aria-labelledby="automatic-title">
-          <div class="section-head">
-            <div class="title-with-icon">
-              <jarvis-icon name="shield-check" [size]="18" />
-              <div>
-                <h2 id="automatic-title">Tự động thực hiện</h2>
-                <p class="sub">Gửi lệnh một lần. NEXA tự thực hiện đúng phạm vi bạn đã cấp, rồi chờ Windows Agent xác nhận kết quả.</p>
-              </div>
-            </div>
-            <button
-              class="j-btn danger sm"
-              type="button"
-              [disabled]="busy() || !trustedCount()"
-              (click)="revokeAll()">
-              Tắt tự thực thi · Thu hồi mọi quyền tin cậy
-            </button>
-          </div>
-
-          <div class="mode-legend">
-            <div class="legend-item">
-              <span class="j-badge info">Luôn hỏi</span>
-              <p>Mọi thao tác đều tạo hộp thoại chờ Owner bấm Cho phép hoặc Từ chối.</p>
-            </div>
-            <div class="legend-item">
-              <span class="j-badge violet">Tin cậy theo phạm vi</span>
-              <p>Tự động thực thi ngay trong phạm vi chính xác bạn đã cấp; ngoài phạm vi vẫn hỏi xác nhận.</p>
-            </div>
-            <div class="legend-item">
-              <span class="j-badge danger">Chặn</span>
-              <p>Policy Engine từ chối ngay yêu cầu, không bao giờ gửi xuống Windows Agent.</p>
-            </div>
-          </div>
-
-          <p class="sub-meta">
-            Hiện có <strong>{{ trustedCount() }}</strong> công cụ có quyền tin cậy. Không cấp tự động cho shell, executable tùy ý, sửa tệp hoặc thư mục mới.
-          </p>
-
-          <div class="scopes">
-            @for (item of scopeTools; track item.code) {
-              <article class="sub-card">
-                <div class="sub-card-top">
-                  <strong>{{ item.name }}</strong>
-                  <span class="j-badge" [class]="modeClass(permission(item.code))">
-                    {{ modeText(permission(item.code)) }}
-                  </span>
                 </div>
-
-                @if (item.code === 'set_system_volume') {
-                  <div class="range-inputs">
-                    <label class="field">
-                      <span>Âm lượng tối thiểu (%)</span>
-                      <input class="j-input" type="number" min="0" max="100" [(ngModel)]="minimum">
-                    </label>
-                    <label class="field">
-                      <span>Âm lượng tối đa (%)</span>
-                      <input class="j-input" type="number" min="0" max="100" [(ngModel)]="maximum">
-                    </label>
-                  </div>
-                  <p class="sub-meta">Chỉ mức tuyệt đối trong khoảng này được tự thực hiện. Tăng/giảm tương đối và mute vẫn cần xác nhận.</p>
-                }
-
-                <div class="actions">
-                  <button class="j-btn sm" type="button" [disabled]="busy()" (click)="policy(item.code, 'TRUSTED_SCOPE')">
-                    Cấp phạm vi tự động
-                  </button>
-                  <button class="j-btn secondary sm" type="button" [disabled]="busy()" (click)="policy(item.code, 'ALWAYS_ASK')">
-                    Luôn hỏi
-                  </button>
-                  <button class="j-btn secondary sm" type="button" [disabled]="busy()" (click)="policy(item.code, 'BLOCKED')">
-                    Chặn
-                  </button>
-                </div>
-              </article>
+              </section>
             }
-          </div>
 
-          <article class="sub-card">
-            <div class="sub-card-top">
-              <strong>Tùy chọn Trình duyệt · Website tin cậy</strong>
-              <span class="j-badge" [class]="modeClass(permission('browser_open_url'))">
-                {{ modeText(permission('browser_open_url')) }}
-                @if (permission('browser_open_url')?.trustedUrl; as u) { · {{ u }} }
-              </span>
-            </div>
-            <p class="sub-meta">Kiểm soát mở trình duyệt tự động: chỉ địa chỉ được chọn mới có thể tự mở không cần xác nhận lại.</p>
-            <label class="field">
-              <span>Chỉ tự mở đúng địa chỉ này</span>
-              <select class="j-select" [(ngModel)]="website">
-                @for (url of permission('browser_open_url')?.trustedOptions ?? []; track url) {
-                  <option [value]="url">{{ url }}</option>
+            <!-- 2. GIỌNG NÓI -->
+            @if (activeTab() === 'voice') {
+              <section class="panel-group" aria-labelledby="tab-voice-h">
+                <header class="panel-intro">
+                  <h2 id="tab-voice-h">Giọng nói</h2>
+                  <p>Wake word cục bộ, micro đầu vào và cấu hình phản hồi giọng nói (TTS) trên Windows Agent.</p>
+                </header>
+
+                <nexa-settings-row
+                  title="Always Listening (Wake Word &quot;Nexa&quot;)"
+                  description="Dùng mô hình offline sherpa-onnx trên Windows Agent; chỉ bật khi Owner chủ động đồng ý. Thực thi đồng bộ qua Agent Tray."
+                  [badge]="state.alwaysListeningOptIn() ? 'Đã cho phép opt-in' : 'Đang tắt'"
+                  [badgeTone]="state.alwaysListeningOptIn() ? 'info' : ''">
+                  <nexa-switch
+                    ariaLabel="Cho phép Always Listening"
+                    [checked]="voiceSession.enabled()"
+                    (checkedChange)="voiceSession.configure($event,voiceSession.background())" />
+                </nexa-settings-row>
+
+                <nexa-settings-row
+                  title="Nhận dạng tiếng Việt offline (Vosk)"
+                  description="Agent cần model vosk-model-small-vn-0.4. Chỉ nhận dạng sau kích hoạt; transcript lỗi được báo rõ, không thay bằng RMS."
+                  badge="Chưa khả dụng"
+                  badgeTone="warning">
+                </nexa-settings-row>
+
+                <label>Chạy nền khi đóng Workspace <input type="checkbox" [checked]="voiceSession.background()" (change)="voiceSession.configure(voiceSession.enabled(),$any($event.target).checked)" /></label>
+                <p role="status">{{voiceSession.notice()}}</p>
+                @if (deviceId()) {
+                  <form class="voice-form" (submit)="$event.preventDefault(); saveVoice()">
+                    <nexa-settings-row
+                      title="Bật Voice Response (Qwen TTS)"
+                      [description]="configured() ? 'Đọc phản hồi bằng giọng tiếng Việt qua loa Windows Agent.' : 'Server chưa cấu hình API Host/key TTS hợp lệ.'"
+                      [badge]="savedVoiceEnabled() ? 'Đang bật' : 'Đang tắt'"
+                      [badgeTone]="savedVoiceEnabled() ? 'success' : ''">
+                      <input type="checkbox" name="enabled" aria-label="Bật Voice Response" [(ngModel)]="voice.enabled" />
+                    </nexa-settings-row>
+
+                    <nexa-settings-row
+                      title="Tự động phát sau mỗi phản hồi mới"
+                      description="Không tự phát lại lịch sử cũ khi khởi động lại hoặc kết nối lại SSE.">
+                      <input type="checkbox" name="automatic" aria-label="Tự động phát" [(ngModel)]="voice.automatic" />
+                    </nexa-settings-row>
+
+                    <div class="voice-selects">
+                      <label class="field">
+                        <span>Nội dung đọc</span>
+                        <select class="nx-select" name="content" [(ngModel)]="voice.includeChat">
+                          <option [ngValue]="false">Chỉ kết quả công cụ</option>
+                          <option [ngValue]="true">Công cụ và hội thoại AI</option>
+                        </select>
+                      </label>
+
+                      <label class="field">
+                        <span>Giọng đọc từ backend</span>
+                        <select class="nx-select" name="voice" [(ngModel)]="voice.voice">
+                          @for (v of voices(); track v.id) {
+                            <option [value]="v.id">{{ v.name }}</option>
+                          } @empty {
+                            <option value="longanhuan_v3.1">Chưa nạp danh sách giọng TTS</option>
+                          }
+                        </select>
+                      </label>
+
+                      <label class="field">
+                        <span>Tốc độ (0.5 – 2.0)</span>
+                        <input class="nx-input" name="speed" type="number" min="0.5" max="2" step="0.1" [(ngModel)]="voice.speed" />
+                      </label>
+
+                      <label class="field">
+                        <span>Âm lượng (%)</span>
+                        <input class="nx-input" name="volume" type="number" min="0" max="100" [(ngModel)]="voice.volume" />
+                      </label>
+                    </div>
+
+                    <div class="row-actions">
+                      <button class="nx-btn sm" type="submit" [disabled]="voiceBusy()">
+                        {{ voiceBusy() ? 'Đang lưu…' : 'Lưu Voice Response' }}
+                      </button>
+                      <button
+                        class="nx-btn secondary sm"
+                        type="button"
+                        [disabled]="!savedVoiceEnabled() || voiceBusy() || !online()"
+                        (click)="testVoice()">
+                        Phát thử giọng đã lưu
+                      </button>
+                    </div>
+                  </form>
+
+                  <jarvis-voice-controls [device]="deviceId()" />
+
+                  <p class="muted-note">
+                    Hôm nay: <strong>{{ usage().calls }}</strong> lượt TTS · {{ usage().characters }} ký tự (giới hạn 6 lượt/phút, 60 lượt/ngày).
+                  </p>
+                } @else {
+                  <div class="empty-callout">
+                    <span>Hãy ghép nối ít nhất một Windows Agent để cấu hình và phát giọng nói.</span>
+                    <button type="button" class="nx-btn secondary sm" (click)="activeTab.set('devices')">
+                      Đi tới Thiết bị
+                    </button>
+                  </div>
                 }
-              </select>
-            </label>
-            <div class="actions">
-              <button class="j-btn sm" type="button" [disabled]="busy() || !website" (click)="policy('browser_open_url', 'TRUSTED_SCOPE')">
-                Cấp quyền website
-              </button>
-              <button class="j-btn secondary sm" type="button" [disabled]="busy()" (click)="policy('browser_open_url', 'ALWAYS_ASK')">
-                Thu hồi · Luôn hỏi
-              </button>
-              <button class="j-btn secondary sm" type="button" [disabled]="busy()" (click)="policy('browser_open_url', 'BLOCKED')">
-                Chặn
-              </button>
-            </div>
-          </article>
+              </section>
+            }
 
-          <jarvis-installed-applications
-            [device]="deviceId()"
-            [online]="online()"
-            [permission]="permission('open_application')"
-            (changed)="permissionChanged($event)"
-            (request)="notice.set('Đã gửi yêu cầu. Xem trạng thái và phê duyệt trong Công cụ hoặc Lịch sử thực thi.')" />
+            <!-- 3. QUYỀN RIÊNG TƯ VÀ BẢO MẬT -->
+            @if (activeTab() === 'privacy') {
+              <section class="panel-group" aria-labelledby="tab-privacy-h">
+                <header class="panel-intro">
+                  <h2 id="tab-privacy-h">Quyền riêng tư và bảo mật</h2>
+                  <p>Tách bạch đồng thuận Cloud AI theo từng nhà cung cấp với chính sách thực thi công cụ Windows.</p>
+                </header>
 
-          <div class="auto-history">
-            <h3>Lịch sử hành động tự động gần đây</h3>
-            <div class="auto-history-list">
-              @for (item of automaticHistory().slice(0, 6); track item.id) {
-                <div class="auto-hist-row">
-                  <span>{{ name(item) }}</span>
-                  <span class="j-badge">{{ labels[item.status] }}</span>
+                <div class="sub-block">
+                  <h3 class="sub-heading">Đồng thuận gửi dữ liệu Cloud AI</h3>
+                  <nexa-settings-row
+                    title="Google Gemini API"
+                    description="Backend yêu cầu xác nhận rõ ràng cho từng lượt gửi nội dung và ngữ cảnh tới Google (chưa có Persistent Always Allow phía server)."
+                    badge="Hỏi mỗi lần"
+                    badgeTone="info">
+                    <select class="nx-select mini-sel" aria-label="Chính sách Cloud Consent Gemini" disabled>
+                      <option selected>Hỏi mỗi lần (Bắt buộc bởi Backend)</option>
+                      <option>Luôn cho phép (Chưa hỗ trợ Server)</option>
+                      <option>Không cho phép (Tắt Gemini ở AI)</option>
+                    </select>
+                  </nexa-settings-row>
+
+                  <nexa-settings-row
+                    title="Alibaba Qwen API"
+                    description="Tách biệt hoàn toàn với Gemini; mọi lượt dùng Qwen Cloud đều yêu cầu cloudConsent hợp lệ."
+                    badge="Hỏi mỗi lần"
+                    badgeTone="info">
+                    <select class="nx-select mini-sel" aria-label="Chính sách Cloud Consent Qwen" disabled>
+                      <option selected>Hỏi mỗi lần (Bắt buộc bởi Backend)</option>
+                      <option>Luôn cho phép (Chưa hỗ trợ Server)</option>
+                      <option>Không cho phép</option>
+                    </select>
+                  </nexa-settings-row>
                 </div>
-              } @empty {
-                <p class="sub-meta">Chưa có hành động tự động.</p>
-              }
-            </div>
-          </div>
-        </section>
-      } @else {
-        <section class="panel j-card">
-          <p class="sub-meta">Ghép nối Windows Agent trước khi cấu hình Tự động thực hiện và Voice Response.</p>
-          <a routerLink="/devices" class="j-btn sm">Đi tới Quản lý thiết bị</a>
-        </section>
-      }
 
-      <!-- Section 4: Devices -->
-      <section class="panel j-card" aria-labelledby="devices-settings-title">
-        <div class="section-head">
-          <div class="title-with-icon">
-            <jarvis-icon name="devices" [size]="18" />
-            <div>
-              <h2 id="devices-settings-title">Thiết bị Windows Agent</h2>
-              <p class="sub">Danh sách Agent đã ghép nối, trạng thái kết nối và khả năng công cụ được hỗ trợ.</p>
-            </div>
-          </div>
-          <a routerLink="/devices" class="j-btn secondary sm">Ghép nối / Thu hồi thiết bị</a>
+                @if (deviceId()) {
+                  <div class="sub-block">
+                    <div class="sec-inline-head">
+                      <h3 class="sub-heading">Phạm vi tự động hóa Windows ({{ trustedCount() }} quyền tin cậy)</h3>
+                      <button
+                        class="nx-btn danger sm"
+                        type="button"
+                        [disabled]="busy() || !trustedCount()"
+                        (click)="revokeAll()">
+                        Thu hồi mọi quyền tin cậy
+                      </button>
+                    </div>
+                    <p class="muted-note">
+                      Thao tác rủi ro cao hoặc ngoài phạm vi luôn yêu cầu xác nhận trực tiếp từ Owner; không tự cấp Allow All.
+                    </p>
+
+                    @for (item of scopeTools; track item.code) {
+                      <nexa-settings-row
+                        [title]="item.name"
+                        [description]="item.code === 'set_system_volume' ? 'Mức tuyệt đối trong khoảng ' + minimum + '% – ' + maximum + '%' : 'Áp dụng cho thiết bị ' + (state.selectedDevice()?.name ?? '')"
+                        [badge]="modeText(permission(item.code))"
+                        [badgeTone]="modeClass(permission(item.code))">
+                        <div class="policy-btns">
+                          <button type="button" class="nx-btn secondary sm" [disabled]="busy()" (click)="policy(item.code, 'ALWAYS_ASK')">
+                            Luôn hỏi
+                          </button>
+                          <button type="button" class="nx-btn secondary sm" [disabled]="busy()" (click)="policy(item.code, 'TRUSTED_SCOPE')">
+                            Tin cậy
+                          </button>
+                          <button type="button" class="nx-btn danger sm" [disabled]="busy()" (click)="policy(item.code, 'BLOCKED')">
+                            Chặn
+                          </button>
+                        </div>
+                      </nexa-settings-row>
+                    }
+
+                    <div class="volume-range">
+                      <label class="field">
+                        <span>Âm lượng tin cậy tối thiểu (%)</span>
+                        <input class="nx-input" type="number" min="0" max="100" [(ngModel)]="minimum" />
+                      </label>
+                      <label class="field">
+                        <span>Âm lượng tin cậy tối đa (%)</span>
+                        <input class="nx-input" type="number" min="0" max="100" [(ngModel)]="maximum" />
+                      </label>
+                    </div>
+
+                    <nexa-settings-row
+                      title="Website tin cậy cho công cụ mở URL chung"
+                      [description]="'Chỉ mở tự động đúng URL đã duyệt trên Agent'"
+                      [badge]="modeText(permission('browser_open_url'))"
+                      [badgeTone]="modeClass(permission('browser_open_url'))">
+                      <select class="nx-select mini-sel" aria-label="Chọn website tin cậy" [(ngModel)]="website">
+                        @for (u of permission('browser_open_url')?.trustedOptions ?? []; track u) {
+                          <option [value]="u">{{ u }}</option>
+                        }
+                      </select>
+                      <button
+                        type="button"
+                        class="nx-btn sm"
+                        [disabled]="busy() || !website"
+                        (click)="policy('browser_open_url', 'TRUSTED_SCOPE')">
+                        Cấp quyền
+                      </button>
+                      <button
+                        type="button"
+                        class="nx-btn secondary sm"
+                        [disabled]="busy()"
+                        (click)="policy('browser_open_url', 'ALWAYS_ASK')">
+                        Luôn hỏi
+                      </button>
+                    </nexa-settings-row>
+
+                    <nexa-settings-row
+                      title="Quyền trình duyệt chỉ định"
+                      [description]="namedBrowserScope()"
+                      [badge]="modeText(permission('browser_open_in'))">
+                      <button type="button" class="nx-btn secondary sm" [disabled]="busy()" (click)="policy('browser_open_in','ALWAYS_ASK')">Luôn hỏi</button>
+                      <button type="button" class="nx-btn danger sm" [disabled]="busy()" (click)="policy('browser_open_in','BLOCKED')">Chặn</button>
+                    </nexa-settings-row>
+
+                    <jarvis-installed-applications
+                      [device]="deviceId()"
+                      [online]="online()"
+                      [permission]="permission('open_application')"
+                      (changed)="permissionChanged($event)"
+                      (request)="notice.set('Đã gửi yêu cầu mở ứng dụng.')" />
+                  </div>
+                }
+
+                <div class="session-footer">
+                  <div>
+                    <strong>Phiên đăng nhập chủ nhân</strong>
+                    <p class="muted-note">{{ state.owner()?.username ?? 'Owner' }} · Phiên CSRF &amp; Cookie HttpOnly</p>
+                  </div>
+                  <button type="button" class="nx-btn danger sm" (click)="logout()">Đăng xuất</button>
+                </div>
+              </section>
+            }
+
+            <!-- 4. THIẾT BỊ -->
+            @if (activeTab() === 'devices') {
+              <section class="panel-group" aria-labelledby="tab-devices-h">
+                <header class="panel-intro">
+                  <div class="sec-inline-head">
+                    <div>
+                      <h2 id="tab-devices-h">Thiết bị</h2>
+                      <p>Danh sách Windows Agent đã ghép nối từ backend và trạng thái kết nối thực tế.</p>
+                    </div>
+                    <a routerLink="/devices" class="nx-btn secondary sm">Ghép nối / Thu hồi chi tiết</a>
+                  </div>
+                </header>
+
+                @for (dev of devices(); track dev.id) {
+                  <nexa-settings-row
+                    [title]="dev.name"
+                    [description]="'Nền tảng: ' + (dev.platform ?? 'Windows') + ' · Phiên bản: ' + (dev.version ?? '—') + ' · Heartbeat: ' + ((dev.lastHeartbeatAt | date:'dd/MM HH:mm:ss') ?? 'Chưa có')"
+                    [badge]="feed.connected() ? dev.status : 'OFFLINE'"
+                    [badgeTone]="feed.connected() && dev.status === 'ONLINE' ? 'success' : 'warning'">
+                    <button
+                      type="button"
+                      class="nx-btn secondary sm"
+                      [disabled]="dev.id === deviceId()"
+                      (click)="state.selectDevice(dev.id)">
+                      {{ dev.id === deviceId() ? 'Đang chọn' : 'Chọn làm mặc định' }}
+                    </button>
+                  </nexa-settings-row>
+                } @empty {
+                  <div class="empty-callout">
+                    <span>Chưa có Windows Agent nào được ghép nối.</span>
+                    <a routerLink="/devices" class="nx-btn sm">Ghép nối Agent</a>
+                  </div>
+                }
+              </section>
+            }
+
+            <!-- 5. GIAO DIỆN -->
+            @if (activeTab() === 'appearance') {
+              <section class="panel-group" aria-labelledby="tab-appearance-h">
+                <header class="panel-intro">
+                  <h2 id="tab-appearance-h">Giao diện</h2>
+                  <p>Tùy biến bảng màu, chuyển động của Silk Entity và vị trí cửa sổ Ambient nổi.</p>
+                </header>
+
+                <div class="theme-grid">
+                  @for (t of themes; track t.id) {
+                    <button
+                      type="button"
+                      class="theme-card nx-glass-subtle"
+                      [class.selected]="state.themeVariant() === t.id"
+                      (click)="state.setThemeVariant(t.id)">
+                      <span class="theme-title">{{ t.label }}</span>
+                      <span class="theme-sub">{{ t.sub }}</span>
+                    </button>
+                  }
+                </div>
+
+                <nexa-settings-row
+                  title="Giảm chuyển động (Reduced Motion)"
+                  description="Tối giản sóng thở Silk Entity và chuyển đổi nhanh theo cài đặt Windows hoặc lựa chọn thủ công."
+                  [badge]="state.reducedMotion() ? 'Đang bật' : 'Tiêu chuẩn'">
+                  <select
+                    class="nx-select mini-sel"
+                    aria-label="Chế độ chuyển động"
+                    [value]="state.motionPreference()"
+                    (change)="state.setSphereQuality($any($event.target).value)">
+                    <option value="auto">Tự động theo hệ thống</option>
+                    <option value="high">Chuyển động đầy đủ</option>
+                    <option value="reduced">Giảm chuyển động</option>
+                  </select>
+                </nexa-settings-row>
+
+                <nexa-settings-row
+                  title="Vị trí cửa sổ Ambient"
+                  description="Vị trí neo mặc định của cửa sổ trợ lý giọng nói trên màn hình Windows."
+                  [badge]="state.ambientPosition()">
+                  <select
+                    class="nx-select mini-sel"
+                    aria-label="Vị trí cửa sổ Ambient"
+                    [value]="state.ambientPosition()"
+                    (change)="state.setAmbientPosition($any($event.target).value)">
+                    <option value="bottom-center">Giữa dưới (Bottom Center)</option>
+                    <option value="bottom-right">Góc dưới phải (Bottom Right)</option>
+                    <option value="free-float">Lơ lửng tự do (Free Float)</option>
+                  </select>
+                </nexa-settings-row>
+
+                <div class="silk-preview">
+                  <nexa-silk-entity
+                    size="md"
+                    [state]="state.aiState()"
+                    [reduced]="state.reducedMotion()" />
+                  <div>
+                    <strong>Xem trước Silk Entity</strong>
+                    <p class="muted-note">{{ state.aiStateInfo().label }} · Đã lưu bền vững qua khởi động lại</p>
+                  </div>
+                </div>
+              </section>
+            }
+
+            <!-- 6. CHẨN ĐOÁN -->
+            @if (activeTab() === 'diagnostics') {
+              <section class="panel-group" aria-labelledby="tab-diag-h">
+                <header class="panel-intro">
+                  <div class="sec-inline-head">
+                    <div>
+                      <h2 id="tab-diag-h">Chẩn đoán</h2>
+                      <p>Telemetry hệ thống, trạng thái Agent, Build Parity và lịch sử thực thi gần nhất.</p>
+                    </div>
+                    <button type="button" class="nx-btn secondary sm" (click)="state.loadBuildMeta()">
+                      Làm mới Manifest
+                    </button>
+                  </div>
+                </header>
+
+                <nexa-settings-row
+                  title="NEXA Core Server &amp; Event Stream"
+                  [description]="'Môi trường: ' + (state.isDesktopShell() ? 'Tauri Desktop WebView2 (127.0.0.1:8080)' : 'Trình duyệt Web')"
+                  [badge]="feed.connected() ? 'SSE Đã kết nối' : 'Đang kết nối lại'"
+                  [badgeTone]="feed.connected() ? 'success' : 'warning'">
+                </nexa-settings-row>
+
+                <nexa-settings-row
+                  title="Windows Native Agent"
+                  [description]="state.selectedDevice()?.name ?? 'Chưa chọn hoặc chưa ghép nối Agent'"
+                  [badge]="online() ? 'ONLINE' : 'OFFLINE'"
+                  [badgeTone]="online() ? 'success' : 'warning'">
+                </nexa-settings-row>
+
+                <nexa-settings-row
+                  title="Build &amp; Asset Parity"
+                  [description]="'Build ID: ' + (state.buildMeta()?.buildId ?? 'ng serve / dev') + ' · Main: ' + (state.buildMeta()?.mainJs ?? 'local')"
+                  [badge]="state.buildMeta()?.brand ?? 'NEXA'"
+                  badgeTone="info">
+                </nexa-settings-row>
+
+                <nexa-settings-row
+                  title="Model thực tế &amp; Fallback"
+                  [description]="'Mặc định: ' + state.defaultModel() + ' · Lần chạy cuối: ' + (state.latestTurn()?.actualModel ?? 'Chưa có')"
+                  [badge]="state.geminiConfigured() ? 'Gemini Sẵn sàng' : 'Gemini Chưa cấu hình'">
+                </nexa-settings-row>
+
+                <div class="sub-block">
+                  <h3 class="sub-heading">Lịch sử yêu cầu công cụ gần đây ({{ feed.toolHistory().length }})</h3>
+                  @for (req of feed.toolHistory().slice(0, 6); track req.id) {
+                    <nexa-settings-row
+                      [title]="name(req)"
+                      [description]="(req.createdAt | date:'dd/MM HH:mm:ss') + ' · ' + req.deviceName"
+                      [badge]="labels[req.status]"
+                      [badgeTone]="req.status === 'SUCCEEDED' ? 'success' : req.status === 'FAILED' || req.status === 'DENIED' ? 'danger' : 'info'">
+                    </nexa-settings-row>
+                  } @empty {
+                    <p class="muted-note">Chưa có yêu cầu công cụ nào trong phiên.</p>
+                  }
+                </div>
+              </section>
+            }
+          </main>
         </div>
-
-        <div class="providers-grid">
-          @for (dev of devices(); track dev.id) {
-            <article class="sub-card" [class.selected-dev]="dev.id === deviceId()">
-              <div class="sub-card-top">
-                <strong>{{ dev.name }}</strong>
-                <jarvis-status [value]="feed.connected() ? dev.status : 'UNAVAILABLE'" />
-              </div>
-              <p class="sub-meta">
-                Nền tảng: {{ dev.platform ?? 'Windows' }} · Phiên bản: {{ dev.version ?? '—' }}
-              </p>
-              <p class="sub-meta">
-                Heartbeat: {{ (dev.lastHeartbeatAt | date:'dd/MM/yyyy HH:mm:ss') ?? '—' }}
-              </p>
-              @if (dev.capabilities?.length) {
-                <p class="sub-meta">Hỗ trợ {{ dev.capabilities!.length }} capability công cụ</p>
-              }
-              <div class="actions">
-                <button
-                  type="button"
-                  class="j-btn secondary sm"
-                  [disabled]="dev.id === deviceId()"
-                  (click)="state.selectDevice(dev.id)">
-                  {{ dev.id === deviceId() ? 'Đang chọn làm mặc định' : 'Chọn làm Agent mặc định' }}
-                </button>
-              </div>
-            </article>
-          } @empty {
-            <p class="sub-meta">Chưa có Windows Agent nào được ghép nối.</p>
-          }
-        </div>
-      </section>
-
-      <!-- Section 5: Appearance & Particle Sphere -->
-      <section class="panel j-card" aria-labelledby="appearance-title">
-        <div class="section-head">
-          <div class="title-with-icon">
-            <jarvis-icon name="dashboard" [size]="18" />
-            <div>
-              <h2 id="appearance-title">Giao diện &amp; Particle Sphere AI Core</h2>
-              <p class="sub">Tùy chỉnh tông nền tối desktop và chế độ hiển thị hiệu ứng lõi hạt Particle Sphere.</p>
-            </div>
-          </div>
-          <span class="j-badge info">
-            {{ state.themeVariant() === 'graphite' ? 'Graphite Slate' : 'Deep Navy' }}
-          </span>
-        </div>
-
-        <div class="appearance-grid">
-          <article class="sub-card">
-            <div class="sub-card-top">
-              <strong>Bảng màu Dark Mode</strong>
-            </div>
-            <p class="sub-meta">Giữ độ tương phản cao, bề mặt trung tính sạch và tối ưu đọc chữ tiếng Việt.</p>
-            <div class="actions">
-              <button
-                type="button"
-                class="j-btn sm"
-                [class.secondary]="state.themeVariant() !== 'navy'"
-                (click)="state.setThemeVariant('navy')">
-                Deep Navy (Mặc định)
-              </button>
-              <button
-                type="button"
-                class="j-btn sm"
-                [class.secondary]="state.themeVariant() !== 'graphite'"
-                (click)="state.setThemeVariant('graphite')">
-                Graphite Slate
-              </button>
-            </div>
-          </article>
-
-          <article class="sub-card sphere-pref-card">
-            <div class="sphere-pref-copy">
-              <div class="sub-card-top">
-                <strong>Chất lượng Particle Sphere</strong>
-                <span class="j-badge" [class]="state.effectiveSphereMode() === 'reduced' ? 'warning' : 'violet'">
-                  {{ state.effectiveSphereMode() === 'reduced' ? 'Giảm chuyển động' : '60fps' }}
-                </span>
-              </div>
-              <p class="sub-meta">
-                Tự động tạm dừng khi ẩn tab hoặc ngoài khung hình; tôn trọng cài đặt prefers-reduced-motion của Windows.
-              </p>
-              <div class="actions">
-                <button
-                  type="button"
-                  class="j-btn sm"
-                  [class.secondary]="state.sphereQuality() !== 'auto'"
-                  (click)="state.setSphereQuality('auto')">
-                  Tự động theo hệ thống
-                </button>
-                <button
-                  type="button"
-                  class="j-btn sm"
-                  [class.secondary]="state.sphereQuality() !== 'high'"
-                  (click)="state.setSphereQuality('high')">
-                  Chất lượng cao
-                </button>
-                <button
-                  type="button"
-                  class="j-btn sm"
-                  [class.secondary]="state.sphereQuality() !== 'reduced'"
-                  (click)="state.setSphereQuality('reduced')">
-                  Tiết kiệm / Giảm chuyển động
-                </button>
-              </div>
-            </div>
-            <jarvis-particle-sphere
-              [state]="state.aiState()"
-              size="md"
-              [quality]="state.effectiveSphereMode()" />
-          </article>
-        </div>
-      </section>
-
-      @if (notice()) {
-        <p class="notice-banner" role="status">{{ notice() }}</p>
-      }
-      @if (error()) {
-        <p class="error-banner" role="alert">{{ error() }}</p>
-      }
-    </main>
+      </div>
+    </div>
   `,
   styles: `
-    .settings-page {
-      display: grid;
-      gap: 1.25rem;
-      max-width: 1320px;
-      margin-inline: auto;
-    }
-
-    .page-head {
+    :host {
       display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 1rem;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
     }
 
-    h1 {
-      margin: 0;
-      font-size: var(--text-2xl);
-      font-weight: 700;
-    }
-
-    .sub {
-      margin: 0.25rem 0 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
-    }
-
-    .agent-picker {
-      min-width: 260px;
-      display: grid;
-      gap: 0.3rem;
-    }
-
-    .agent-picker span {
-      font-size: var(--text-xs);
-      font-weight: 600;
-      color: var(--text-secondary);
-    }
-
-    .panel {
-      padding: 1.25rem 1.35rem;
-      display: grid;
-      gap: 1rem;
-    }
-
-    .section-head {
+    .settings-backdrop {
+      flex: 1;
+      min-height: 0;
       display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 0.75rem;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      overflow: hidden;
     }
 
-    .title-with-icon {
+    .settings-window {
+      width: min(960px, 100%);
+      height: min(720px, calc(100dvh - 88px));
+      border-radius: 1.5rem;
+      border: 1px solid var(--nx-border);
+      background: var(--nx-glass);
+      box-shadow: var(--nx-shadow-window);
       display: flex;
-      align-items: flex-start;
-      gap: 0.7rem;
+      flex-direction: column;
+      overflow: hidden;
     }
 
-    .title-with-icon jarvis-icon {
-      color: var(--accent-primary);
-      margin-top: 0.2rem;
-    }
-
-    h2 {
-      margin: 0;
-      font-size: var(--text-lg);
-      font-weight: 650;
-    }
-
-    h3 {
-      margin: 0 0 0.5rem;
-      font-size: var(--text-sm);
-      font-weight: 620;
-    }
-
-    .providers-grid,
-    .scopes {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-      gap: 0.85rem;
-    }
-
-    .sub-card {
-      padding: 0.95rem 1rem;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--surface-2);
-      display: grid;
-      gap: 0.55rem;
-      align-content: start;
-    }
-
-    .sub-card.selected-dev {
-      border-color: rgba(56, 189, 248, 0.38);
-    }
-
-    .sub-card-top {
+    .win-head {
+      height: 48px;
+      padding: 0 1.25rem;
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 0.5rem;
+      border-bottom: 1px solid var(--nx-border-faint);
+      background: rgba(14, 16, 23, 0.72);
     }
 
-    .sub-meta,
-    .privacy-note,
-    .usage-line {
-      margin: 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+    .win-title {
+      font-family: var(--nx-font-display);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--nx-text);
     }
 
-    .mode-legend {
+    .win-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+
+    .win-nav {
+      width: 240px;
+      flex-shrink: 0;
+      padding: 0.75rem;
+      border-right: 1px solid var(--nx-border-faint);
+      background: rgba(10, 12, 18, 0.56);
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      align-content: start;
+      gap: 0.25rem;
+      overflow-y: auto;
+    }
+
+    .nav-item {
+      width: 100%;
+      padding: 0.58rem 0.8rem;
+      border-radius: 0.75rem;
+      border: 0;
+      background: transparent;
+      color: var(--nx-text-secondary);
+      font-family: var(--nx-font-sans);
+      font-size: 0.78rem;
+      font-weight: 520;
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .nav-item:hover {
+      background: rgba(255, 255, 255, 0.055);
+      color: var(--nx-text);
+    }
+
+    .nav-item.active {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--nx-text);
+    }
+
+    .win-content {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 1.5rem 1.75rem;
+      display: grid;
+      align-content: start;
+      gap: 1rem;
+    }
+
+    @media (max-width: 780px) {
+      .win-body {
+        flex-direction: column;
+      }
+      .win-nav {
+        width: 100%;
+        border-right: 0;
+        border-bottom: 1px solid var(--nx-border-faint);
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        padding: 0.55rem 0.75rem;
+      }
+      .nav-item {
+        width: auto;
+        white-space: nowrap;
+      }
+    }
+
+    .panel-group {
+      display: grid;
+      gap: 0.9rem;
+    }
+
+    .panel-intro h2 {
+      margin: 0;
+      font-family: var(--nx-font-display);
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--nx-text);
+    }
+
+    .panel-intro p {
+      margin: 0.2rem 0 0;
+      font-size: 0.76rem;
+      color: var(--nx-text-muted);
+    }
+
+    .sub-block {
+      display: grid;
+      gap: 0.45rem;
+      margin-top: 0.55rem;
+    }
+
+    .sub-heading {
+      margin: 0.35rem 0 0.1rem;
+      font-family: var(--nx-font-display);
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--nx-text-muted);
+    }
+
+    .sec-inline-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       gap: 0.75rem;
+      flex-wrap: wrap;
     }
 
-    .legend-item {
-      padding: 0.75rem 0.9rem;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--surface-2);
-      display: grid;
-      gap: 0.35rem;
-      justify-items: start;
-    }
-
-    .legend-item p {
-      margin: 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+    .mini-sel {
+      min-width: 205px;
+      padding: 0.38rem 0.65rem;
+      font-size: 0.76rem;
     }
 
     .voice-form {
       display: grid;
-      gap: 1rem;
+      gap: 0.45rem;
     }
 
-    .toggle-grid {
+    .voice-selects,
+    .volume-range {
+      padding: 0.85rem 0.1rem;
+      border-bottom: 1px solid var(--nx-border-faint);
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 0.75rem;
-    }
-
-    .check-card {
-      display: flex;
-      align-items: flex-start;
-      gap: 0.65rem;
-      padding: 0.85rem;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--surface-2);
-      cursor: pointer;
-    }
-
-    .check-card strong {
-      display: block;
-      font-size: var(--text-sm);
-    }
-
-    .check-card span {
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
-    }
-
-    .form-grid,
-    .range-inputs {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 0.75rem;
     }
 
     .field {
       display: grid;
-      gap: 0.35rem;
+      gap: 0.3rem;
     }
 
     .field span {
-      font-size: var(--text-xs);
-      font-weight: 600;
-      color: var(--text-secondary);
+      font-size: 0.72rem;
+      color: var(--nx-text-secondary);
     }
 
-    .actions {
+    .row-actions,
+    .policy-btns {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.5rem;
-    }
-
-    .auto-history-list {
-      display: grid;
       gap: 0.45rem;
     }
 
-    .auto-hist-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0.5rem 0.75rem;
-      border-radius: var(--radius-sm);
-      background: var(--surface-2);
-      font-size: var(--text-xs);
-    }
-
-    .appearance-grid {
+    .theme-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-      gap: 0.75rem;
-    }
-
-    .sphere-pref-card {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-    }
-
-    .sphere-pref-copy {
-      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 0.65rem;
-      min-width: 0;
     }
 
-    .notice-banner {
-      margin: 0;
-      padding: 0.75rem 1rem;
-      border-radius: var(--radius-md);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      background: var(--accent-primary-soft);
-      color: #bae6fd;
-      font-size: var(--text-sm);
+    @media (max-width: 600px) {
+      .theme-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
-    .error-banner {
+    .theme-card {
+      padding: 0.85rem 0.75rem;
+      border-radius: 0.875rem;
+      border: 1px solid var(--nx-border);
+      display: grid;
+      gap: 0.2rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .theme-card.selected {
+      border-color: var(--nx-lavender);
+      background: color-mix(in srgb, var(--nx-lavender) 14%, transparent);
+    }
+
+    .theme-title {
+      font-size: 0.8rem;
+      font-weight: 560;
+      color: var(--nx-text);
+    }
+
+    .theme-sub {
+      font-size: 0.69rem;
+      color: var(--nx-text-muted);
+    }
+
+    .silk-preview {
+      padding: 0.85rem 0.1rem;
+      border-bottom: 1px solid var(--nx-border-faint);
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+    }
+
+    .empty-callout,
+    .session-footer {
+      padding: 0.85rem 0.1rem;
+      border-top: 1px solid var(--nx-border-faint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      font-size: 0.78rem;
+      color: var(--nx-text-secondary);
+    }
+
+    .muted-note {
       margin: 0;
-      padding: 0.75rem 1rem;
-      border-radius: var(--radius-md);
-      border: 1px solid rgba(248, 113, 113, 0.35);
-      background: var(--danger-soft);
+      font-size: 0.74rem;
+      color: var(--nx-text-muted);
+    }
+
+    .banner {
+      margin: 0;
+      padding: 0.58rem 0.85rem;
+      border-radius: 0.75rem;
+      font-size: 0.76rem;
+    }
+
+    .banner.ok {
+      background: var(--nx-success-soft);
+      color: var(--nx-success);
+    }
+
+    .banner.err {
+      background: var(--nx-danger-soft);
       color: #fecaca;
-      font-size: var(--text-sm);
     }
   `,
 })
 export class Settings {
+  private readonly auth = inject(AuthService);
+  private readonly router = inject(Router);
   readonly feed = inject(DeviceFeed);
+  readonly voiceSession=inject(VoiceSessionService);
   readonly state = inject(WorkspaceState);
   private readonly tools = inject(ToolService);
   private readonly speech = inject(SpeechService);
   private readonly destroy = inject(DestroyRef);
 
+  readonly activeTab = signal<SettingsTabId>('ai');
+  readonly categories: { id: SettingsTabId; label: string; icon: JarvisIconName }[] = [
+    { id: 'ai', label: 'AI và mô hình', icon: 'sparkles' },
+    { id: 'voice', label: 'Giọng nói', icon: 'mic' },
+    { id: 'privacy', label: 'Quyền riêng tư và bảo mật', icon: 'shield-check' },
+    { id: 'devices', label: 'Thiết bị', icon: 'devices' },
+    { id: 'appearance', label: 'Giao diện', icon: 'sliders' },
+    { id: 'diagnostics', label: 'Chẩn đoán', icon: 'cpu' },
+  ];
+
+  readonly themes: { id: ThemeVariant; label: string; sub: string }[] = [
+    { id: 'ethereal', label: 'Ethereal Minimal', sub: 'Mặc định' },
+    { id: 'humanized', label: 'Humanized', sub: 'Tông ấm' },
+    { id: 'monochrome', label: 'Monochrome', sub: 'Đơn sắc' },
+  ];
+
   readonly devices = this.state.devices;
   readonly deviceId = this.state.selectedDeviceId;
   readonly online = this.state.deviceOnline;
+  readonly qwenAndMockProviders = computed(() =>
+    this.state.providers().filter((p) => p.id !== 'gemini'),
+  );
+
   readonly permissions = signal<ToolPermission[]>([]);
-  readonly trustedCount = computed(() => this.permissions().filter((p) => p.mode === 'TRUSTED_SCOPE').length);
-  readonly automaticHistory = computed(() =>
-    this.feed.toolHistory().filter((t) => t.deviceId === this.deviceId() && t.trusted),
+  readonly trustedCount = computed(
+    () => this.permissions().filter((p) => p.mode === 'TRUSTED_SCOPE').length,
   );
   readonly busy = signal(false);
   readonly voiceBusy = signal(false);
@@ -755,7 +874,9 @@ export class Settings {
     { code: 'set_system_volume', name: 'Đặt âm lượng trong phạm vi' },
   ];
 
-  private readonly permissionRevision = computed(() => this.state.selectedDevice()?.permissionRevision);
+  private readonly permissionRevision = computed(
+    () => this.state.selectedDevice()?.permissionRevision,
+  );
 
   constructor() {
     this.speech
@@ -781,12 +902,14 @@ export class Settings {
             p.find((item) => item.toolCode === 'browser_open_url')?.trustedOptions?.[0] ??
             '';
           const volume = p.find((item) => item.toolCode === 'set_system_volume')?.trustedScope;
-          this.minimum = volume?.['minPercent'] ?? 0;
-          this.maximum = volume?.['maxPercent'] ?? 60;
+          const min = volume?.['minPercent'];
+          this.minimum = typeof min === 'number' ? min : 0;
+          const max = volume?.['maxPercent'];
+          this.maximum = typeof max === 'number' ? max : 60;
         },
         error: (e) => this.fail(e),
       });
-      const voice = this.speech.settings(id).subscribe({
+      const vSub = this.speech.settings(id).subscribe({
         next: (s) => {
           this.voice = { ...s };
           this.savedVoiceEnabled.set(s.enabled);
@@ -795,7 +918,7 @@ export class Settings {
       });
       cleanup(() => {
         sub.unsubscribe();
-        voice.unsubscribe();
+        vSub.unsubscribe();
       });
     });
 
@@ -815,23 +938,32 @@ export class Settings {
     return this.permissions().find((p) => p.toolCode === code);
   }
 
-  permissionChanged(value: ToolPermission) {
-    this.permissions.update((items) => items.map((p) => (p.toolCode === value.toolCode ? value : p)));
+  permissionChanged(value: ToolPermission): void {
+    this.permissions.update((items) =>
+      items.map((p) => (p.toolCode === value.toolCode ? value : p)),
+    );
   }
 
-  modeText(value: ToolPermission | undefined) {
+  namedBrowserScope(): string {
+    const scope = this.permission('browser_open_in')?.trustedScope;
+    if (!scope) return 'Cấp quyền theo phạm vi trong hộp thoại duyệt thao tác.';
+    const site = scope['searchSite'];
+    return String(scope['browser']) + ' · ' + (site ? 'Tìm kiếm trên ' + site : String(scope['url']));
+  }
+
+  modeText(value: ToolPermission | undefined): string {
     return value?.mode === 'TRUSTED_SCOPE'
-      ? 'Tự động trong phạm vi đã cấp'
+      ? 'Tin cậy theo phạm vi'
       : value?.allowed
         ? 'Luôn hỏi'
-        : 'Đã chặn';
+        : 'Chặn';
   }
 
-  modeClass(value: ToolPermission | undefined) {
+  modeClass(value: ToolPermission | undefined): string {
     return value?.mode === 'TRUSTED_SCOPE' ? 'violet' : value?.allowed ? 'info' : 'danger';
   }
 
-  policy(code: string, mode: ActionMode) {
+  policy(code: string, mode: ActionMode): void {
     if (this.busy()) return;
     const scope: Record<string, number> =
       code === 'set_system_volume' ? { minPercent: this.minimum, maxPercent: this.maximum } : {};
@@ -840,10 +972,7 @@ export class Settings {
       !window.confirm(
         'Cấp quyền tự thực hiện ' +
           (this.scopeTools.find((t) => t.code === code)?.name ?? this.website) +
-          ' trên thiết bị này? ' +
-          (code === 'set_system_volume'
-            ? `Chỉ từ ${this.minimum}% đến ${this.maximum}%.`
-            : 'Bạn có thể thu hồi bất kỳ lúc nào.'),
+          ' trên thiết bị này?',
       )
     ) {
       return;
@@ -868,7 +997,7 @@ export class Settings {
       });
   }
 
-  revokeAll() {
+  revokeAll(): void {
     if (this.busy()) return;
     this.busy.set(true);
     const id = this.deviceId();
@@ -885,12 +1014,12 @@ export class Settings {
       });
   }
 
-  saveVoice() {
+  saveVoice(): void {
     if (this.voiceBusy()) return;
     if (
       this.voice.enabled &&
       !window.confirm(
-        'Cho phép gửi phản hồi mới tới Alibaba Cloud TTS và phát qua loa Agent? TTS có chi phí riêng; nội dung có thể được người xung quanh nghe thấy.',
+        'Cho phép gửi phản hồi mới tới Alibaba Cloud TTS và phát qua loa Windows Agent?',
       )
     ) {
       return;
@@ -907,23 +1036,37 @@ export class Settings {
           this.voice = { ...s };
           this.savedVoiceEnabled.set(s.enabled);
           this.state.updateVoiceSettings(s);
-          this.notice.set('Đã lưu Voice Response.');
+          this.notice.set('Đã lưu cấu hình Voice Response.');
         },
         error: (e) => this.fail(e),
       });
   }
 
-  testVoice() {
+  testVoice(): void {
     this.speech
       .test(this.deviceId())
       .pipe(takeUntilDestroyed(this.destroy))
       .subscribe({
-        next: () => this.notice.set('Đã gửi yêu cầu phát thử.'),
+        next: () => this.notice.set('Đã gửi yêu cầu phát thử giọng nói.'),
         error: (e) => this.fail(e),
       });
   }
 
-  private fail(error: unknown) {
+  logout(): void {
+    this.auth
+      .logout()
+      .pipe(takeUntilDestroyed(this.destroy))
+      .subscribe({
+        next: () => {
+          this.state.clearSession();
+          this.feed.disconnect();
+          void this.router.navigate(['/login']);
+        },
+        error: (e) => this.fail(e),
+      });
+  }
+
+  private fail(error: unknown): void {
     this.error.set(requestError(error, 'Không cập nhật được cài đặt.'));
   }
 }

@@ -63,4 +63,50 @@ class AdvancedWindowsToolsTest {
         assertThrows(ToolFailure.class,
                 () -> WindowsMetrics.cpuPercent(new WindowsMetrics.Ticks(10, 20), new WindowsMetrics.Ticks(10, 20)));
     }
+
+    @Test
+    void filtersAdsAndPrioritizesStandardVideosUnlessShortsExplicitlyRequested() throws Exception {
+        var json = AgentProtocol.mapper();
+        var records = json.readTree("""
+                [
+                  {"id":"adVideo0001","title":"Sponsored Product Ad","ad":true,"shortVideo":false},
+                  {"id":"shortVid001","title":"Quick Clip","ad":false,"shortVideo":true},
+                  {"id":"watchVid001","title":"Full Ghost of Tsushima Livestream","ad":false,"shortVideo":false},
+                  {"id":"watchVid002","title":"Part 2 Gameplay","ad":false,"shortVideo":false}
+                ]
+                """);
+        var standard = YouTubeEntities.filterVideos(records, null, "trực tiếp game ghost of tsushima");
+        assertEquals(2, standard.size());
+        assertEquals("watchVid001", standard.getFirst().path("id").asText());
+        assertEquals("watchVid002", standard.get(1).path("id").asText());
+
+        var withShorts = YouTubeEntities.filterVideos(records, null, "ghost of tsushima shorts");
+        assertEquals(3, withShorts.size());
+        assertEquals("shortVid001", withShorts.getFirst().path("id").asText());
+
+        var payload = WindowsTools.JSON.objectNode()
+                .put("provider", "YOUTUBE_BROWSER").put("order", "relevance").put("status", "FOUND")
+                .put("sampledAt", java.time.Instant.now().toString());
+        payload.putObject("channel");
+        payload.putArray("channels");
+        var arr = payload.putArray("videos");
+        standard.forEach(arr::add);
+        assertTrue(ToolCatalog.validOutput("youtube_entities", payload));
+
+        // Genuine empty search page vs sign-in gate vs unreadable extraction failure
+        var emptyPromo = json.readTree("{\"diagnostics\":{\"hasSearchRenderer\":true,\"hasBrowseRenderer\":false,\"hasSignInPromo\":false,\"estimatedResults\":\"0\",\"domWatchCount\":0}}");
+        assertDoesNotThrow(() -> YouTubeEntities.validateExtraction(emptyPromo, 0, 0, "search"));
+
+        var ageGate = json.readTree("{\"diagnostics\":{\"hasSearchRenderer\":true,\"hasBrowseRenderer\":false,\"hasSignInPromo\":true,\"estimatedResults\":\"0\",\"domWatchCount\":0}}");
+        assertEquals(ToolProtocol.Error.CONTENT_NOT_READY,
+                assertThrows(ToolFailure.class, () -> YouTubeEntities.validateExtraction(ageGate, 0, 0, "search")).code);
+
+        var missedDom = json.readTree("{\"diagnostics\":{\"hasSearchRenderer\":true,\"hasBrowseRenderer\":false,\"hasSignInPromo\":false,\"estimatedResults\":\"100\",\"domWatchCount\":4}}");
+        assertEquals(ToolProtocol.Error.CONTENT_NOT_READY,
+                assertThrows(ToolFailure.class, () -> YouTubeEntities.validateExtraction(missedDom, 0, 0, "search")).code);
+
+        var badShell = json.readTree("{\"diagnostics\":{\"hasSearchRenderer\":false,\"hasBrowseRenderer\":false,\"hasSignInPromo\":false,\"estimatedResults\":\"\",\"domWatchCount\":0}}");
+        assertEquals(ToolProtocol.Error.CONTENT_NOT_READY,
+                assertThrows(ToolFailure.class, () -> YouTubeEntities.validateExtraction(badShell, 0, 0, "search")).code);
+    }
 }

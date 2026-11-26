@@ -17,6 +17,7 @@ public final class SpeechPlayback implements AutoCloseable {
             Thread.ofPlatform().daemon().name("speech-timeouts").factory());
     private final Set<UUID> seen = new LinkedHashSet<>();
     private Transfer current;
+    public synchronized boolean active(){return current!=null;}
     private JDialog controls;
 
     public synchronized void receive(AgentProtocol.Message message, Consumer<SpeechProtocol.Status> reply) {

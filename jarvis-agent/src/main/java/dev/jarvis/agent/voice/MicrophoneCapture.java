@@ -51,7 +51,7 @@ final class MicrophoneCapture implements WakeWordController.Capture {
             return null;
         }
         var format = new AudioFormat(WakeWordDetector.SAMPLE_RATE, 16, 1, true, false);
-        TargetDataLine line = AudioSystem.getTargetDataLine(format);
+        TargetDataLine line = AudioInput.line(format);
         WakeWordDetector.Stream stream = null;
         boolean started = false;
         try {

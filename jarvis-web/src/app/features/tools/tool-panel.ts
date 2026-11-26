@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { finalize, Observable } from 'rxjs';
 
 import {
@@ -72,6 +72,7 @@ export class ToolPanel implements OnInit {
   private readonly api = inject(ToolService);
   private readonly destroy = inject(DestroyRef);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly dialog = viewChild.required(ApprovalDialog);
   private readonly receipt = signal<ToolRequest | null>(null);
   private readonly permissionSnapshot = signal<{ deviceId: string; entries: ToolPermission[] } | null>(null);
@@ -211,7 +212,7 @@ export class ToolPanel implements OnInit {
   permissionExplain(access: ToolPermission): string {
     const mode = access.mode ?? (access.allowed ? 'ALWAYS_ASK' : 'BLOCKED');
     if (mode === 'TRUSTED_SCOPE') {
-      return 'Cho phép NEXA tự thực hiện công cụ này trong phạm vi đã xác minh.';
+      return 'Cho phép JARVIS tự thực hiện công cụ này trong phạm vi đã xác minh.';
     }
     if (mode === 'ALWAYS_ASK') {
       return 'Luôn yêu cầu Owner xác nhận qua hộp thoại trước khi gửi tới Windows Agent.';
@@ -287,13 +288,8 @@ export class ToolPanel implements OnInit {
   }
 
   runCommand(command: string): void {
-    if (command === 'Mở Notepad' || command === 'Open Notepad') {
-      this.openNotepad();
-    } else {
-      this.error.set(this.ui.commandHint);
-    }
+    if (command.trim()) void this.router.navigate(['/chat'], { state: { draft: command.trim() } });
   }
-
   openNotepad(): void {
     this.submit(openApplication, { appKey: 'notepad' });
   }
@@ -362,7 +358,7 @@ export class ToolPanel implements OnInit {
     if (this.active()?.status === 'PENDING_APPROVAL') this.dialog().show();
   }
 
-  decide(allow: boolean): void {
+  decide(allow: boolean | 'trust'): void {
     const approval = this.active()?.approval;
     if (!approval || this.deciding()) return;
     this.deciding.set(true);

@@ -66,7 +66,7 @@ class TaskIntentTest {
             assertEquals("https://www.youtube.com/results?search_query=tr%E1%BB%B1c%20ti%E1%BA%BFp%20game",
                     steps.getFirst().args().path("url").asText());
         }
-        assertEquals(List.of("channel_unresolved"), codes("Mở YouTube ở Brave và truy cập kênh Trực Tiếp Game."));
+        assertEquals(List.of("youtube_entities", "browser_open_in"), codes("Mở YouTube ở Brave và truy cập kênh Trực Tiếp Game."));
         var address = TaskIntent.parse("Mở YouTube ở Brave và truy cập https://example.org.").steps();
         assertEquals(2, address.size());
         assertEquals("https://example.org", address.getLast().args().path("url").asText());

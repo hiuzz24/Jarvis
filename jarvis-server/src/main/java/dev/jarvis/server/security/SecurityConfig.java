@@ -55,7 +55,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/devices/**",
                                 "/api/v1/tools", "/api/v1/tools/**", "/api/v1/tool-requests",
                                 "/api/v1/tool-requests/**", "/api/v1/approvals/**", "/api/v1/conversations",
-                                "/api/v1/conversations/**", "/api/v1/ai/**", "/api/v1/speech/catalog").hasRole("OWNER")
+                                "/api/v1/conversations/**", "/api/v1/ai/**", "/api/v1/speech/catalog", "/api/v1/cloud-consents/**", "/api/v1/cloud-consents", "/api/v1/voice/**").hasRole("OWNER")
                         .anyRequest().denyAll())
                 .build();
     }

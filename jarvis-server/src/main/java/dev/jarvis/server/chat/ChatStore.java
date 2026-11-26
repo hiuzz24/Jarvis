@@ -24,7 +24,7 @@ class ChatStore {
             JOIN messages u ON u.request_id=r.id AND u.kind='USER'
             LEFT JOIN messages m ON m.request_id=r.id AND m.kind='REPLY'
             LEFT JOIN messages t ON t.request_id=r.id AND t.kind='TOOL_RESULT'
-            LEFT JOIN ai_usage b ON b.request_id=r.id
+            LEFT JOIN LATERAL (SELECT sum(input_tokens)::integer AS input_tokens,sum(output_tokens)::integer AS output_tokens FROM ai_usage WHERE request_id=r.id) b ON true
             """;
     private final JdbcClient jdbc;
     private final ToolHistory tools;
@@ -36,6 +36,19 @@ class ChatStore {
 
     void lockOwner(UUID owner) {
         jdbc.sql("SELECT id FROM users WHERE id=? FOR UPDATE").param(owner).query(UUID.class).single();
+    }
+
+    void geminiScope(UUID id,GeminiPreferences.Scope scope,com.fasterxml.jackson.databind.ObjectMapper json){
+        try{jdbc.sql("UPDATE ai_requests SET cloud_scope=CAST(? AS jsonb) WHERE id=? AND provider='gemini'")
+            .params(json.writeValueAsString(scope),id).update();}
+        catch(java.io.IOException invalid){throw new IllegalStateException(invalid);}
+    }
+    GeminiPreferences.Scope geminiScope(UUID id,com.fasterxml.jackson.databind.ObjectMapper json){
+        String raw=jdbc.sql("SELECT cloud_scope::text FROM ai_requests WHERE id=? AND provider='gemini'").param(id).query(String.class).single();
+        try{return json.readValue(raw,GeminiPreferences.Scope.class);}catch(java.io.IOException invalid){throw new AiProvider.Failure("CLOUD_CONSENT_REQUIRED");}
+    }
+    void actualModel(UUID id,String model){
+        jdbc.sql("UPDATE ai_requests SET actual_model=? WHERE id=? AND status='RUNNING'").params(model,id).update();
     }
 
     void changed(UUID owner, UUID conversation) {
@@ -95,9 +108,9 @@ class ChatStore {
     UUID enqueue(UUID conversation, UUID key, String provider, String model, UUID device, String input, boolean consent) {
         UUID id = UUID.randomUUID();
         jdbc.sql("""
-                INSERT INTO ai_requests(id,conversation_id,client_request_id,provider,model,device_id,cloud_consent,status)
-                VALUES (?,?,?,?,?,?,?,'QUEUED')
-                """).params(id, conversation, key, provider, model).param(device).param(consent).update();
+                INSERT INTO ai_requests(id,conversation_id,client_request_id,provider,model,device_id,cloud_consent,status,cloud_scope)
+                VALUES (?,?,?,?,?,?,?,'QUEUED',CASE WHEN ?='gemini' THEN '{}'::jsonb ELSE NULL END)
+                """).params(id, conversation, key, provider, model).param(device).param(consent).param(provider).update();
         message(id, conversation, "USER", input);
         if (device != null) {
             jdbc.sql("UPDATE speech_jobs SET status='STOPPED',updated_at=clock_timestamp() WHERE device_id=? AND status IN ('QUEUED','SYNTHESIZING','SENDING','RECEIVING','SPEAKING')")
@@ -117,14 +130,14 @@ class ChatStore {
     }
 
     Turn view(Row row) {
-        if (row.tool() == null && "qwen".equals(row.provider()) && row.reply() != null
+        if (row.tool() == null && java.util.Set.of("qwen","gemini").contains(row.provider()) && row.reply() != null
                 && ChatText.claimsDeviceAction(row.reply())) {
             return new Turn(row.id(), row.provider(), row.model(), State.FAILED, "UNVERIFIED_ACTION_CLAIM",
-                    row.input(), null, null, row.createdAt(), row.inputTokens(), row.outputTokens(), null);
+                    row.input(), null, null, row.createdAt(), row.inputTokens(), row.outputTokens(), null, row.actualModel());
         }
         return new Turn(row.id(), row.provider(), row.model(), row.status(), row.error(), row.input(), row.reply(),
                 row.result(), row.createdAt(), row.inputTokens(), row.outputTokens(),
-                row.tool() == null ? null : tools.get(row.owner(), row.tool()));
+                row.tool() == null ? null : tools.get(row.owner(), row.tool()),row.actualModel());
     }
 
     Optional<UUID> next() {
@@ -152,7 +165,7 @@ class ChatStore {
                 FROM ai_requests r JOIN messages u ON u.request_id=r.id AND u.kind='USER'
                 JOIN messages m ON m.request_id=r.id AND m.kind='REPLY'
                 WHERE r.conversation_id=? AND r.provider=? AND r.status='SUCCEEDED'
-                  AND (r.provider <> 'qwen' OR r.cloud_consent)
+                  AND (r.provider = 'mock' OR r.cloud_consent)
                   AND NOT EXISTS(SELECT 1 FROM agent_tasks a WHERE a.id=r.id)
                   AND r.tool_request_id IS NULL AND r.created_at < ?
                 ORDER BY r.created_at DESC,r.id DESC LIMIT ?
@@ -195,6 +208,12 @@ class ChatStore {
         }
     }
 
+    void taskSummary(UUID request, UUID conversation, String content) {
+        String bounded = content.length() > 4000 ? content.substring(0,4000) : content;
+        jdbc.sql("INSERT INTO messages(id,conversation_id,request_id,kind,content) VALUES (?,?,?,'TOOL_RESULT',?) ON CONFLICT(request_id,kind) DO UPDATE SET content=EXCLUDED.content,created_at=clock_timestamp()")
+                .params(UUID.randomUUID(),conversation,request,bounded).update();
+    }
+
     void message(UUID request, UUID conversation, String kind, String content) {
         jdbc.sql("INSERT INTO messages(id,conversation_id,request_id,kind,content) VALUES (?,?,?,?,?)")
                 .params(UUID.randomUUID(), conversation, request, kind, content).update();
@@ -212,7 +231,7 @@ class ChatStore {
                 row.getString("error_code"), row.getObject("tool_request_id", UUID.class), row.getString("input"),
                 row.getString("reply"), row.getString("tool_result"), row.getObject("created_at", OffsetDateTime.class),
                 row.getBoolean("cloud_consent"),
-                row.getObject("input_tokens", Integer.class), row.getObject("output_tokens", Integer.class));
+                row.getObject("input_tokens", Integer.class), row.getObject("output_tokens", Integer.class),row.getString("actual_model"));
     }
 
     enum State { QUEUED, RUNNING, WAITING_TOOL, SUCCEEDED, FAILED, CANCELLED }
@@ -220,10 +239,10 @@ class ChatStore {
     }
     record Turn(UUID id, String provider, String model, State status, String errorCode, String input, String reply,
                 String toolResult, OffsetDateTime createdAt, Integer inputTokens, Integer outputTokens,
-                ToolHistory.View tool) {
+                ToolHistory.View tool,String actualModel) {
     }
     record Row(UUID id, UUID conversation, UUID owner, UUID device, String provider, String model, State status,
                String error, UUID tool, String input, String reply, String result, OffsetDateTime createdAt, boolean consent,
-               Integer inputTokens, Integer outputTokens) {
+               Integer inputTokens, Integer outputTokens,String actualModel) {
     }
 }

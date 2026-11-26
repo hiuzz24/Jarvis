@@ -37,6 +37,12 @@ public final class AgentConnection {
     private final Hello hello;
     private final ToolRunner tools = new ToolRunner();
     private final dev.jarvis.agent.voice.SpeechPlayback speech = new dev.jarvis.agent.voice.SpeechPlayback();
+    private dev.jarvis.agent.voice.WakeWordTray wakeWord;
+    private final dev.jarvis.agent.voice.VoiceCapture voice = new dev.jarvis.agent.voice.VoiceCapture(this::emitVoice,()->this.socket!=null&&!this.stopping&&!speech.active());
+    public void attachWakeWord(dev.jarvis.agent.voice.WakeWordTray tray){wakeWord=tray;}
+    public boolean voiceBusy(){return voice.active()||speech.active();}
+    public void wakeActivated(java.util.UUID id){emitVoice(new dev.jarvis.shared.protocol.VoiceProtocol.Event(id,"ACTIVATED",""));voice.start(id,()->{if(wakeWord!=null)wakeWord.relinquish();});}
+    private void emitVoice(dev.jarvis.shared.protocol.VoiceProtocol.Event event){var s=socket;if(s!=null)try{send(s,event);}catch(Exception failed){voice.cancel(null);}}
     private volatile boolean stopping;
     private volatile WebSocket socket;
     private final java.util.concurrent.atomic.AtomicBoolean refreshingApps = new java.util.concurrent.atomic.AtomicBoolean();
@@ -46,7 +52,7 @@ public final class AgentConnection {
         this.http = http;
         this.url = URI.create("ws://127.0.0.1:" + port + "/ws/agent");
         this.hello = new Hello(version, platform,
-                "Windows".equals(platform) ? dev.jarvis.shared.protocol.ToolCatalog.capabilities() : List.of());
+                "Windows".equals(platform) ? java.util.stream.Stream.concat(dev.jarvis.shared.protocol.ToolCatalog.capabilities().stream(),java.util.stream.Stream.of(dev.jarvis.shared.protocol.VoiceProtocol.CAPABILITY)).toList() : List.of());
     }
 
     public boolean run(String credential) throws InterruptedException {
@@ -118,6 +124,7 @@ public final class AgentConnection {
             return closed(listener.closed.getNow(1006), online);
         } finally {
             speech.stop();
+            voice.cancel(null);if(wakeWord!=null)wakeWord.configure(false);
             socket = null;
             connection.abort();
         }
@@ -135,6 +142,7 @@ public final class AgentConnection {
         stopping = true;
         tools.close();
         speech.close();
+        voice.close();
         WebSocket current = socket;
         if (current != null) {
             try {
@@ -203,6 +211,9 @@ public final class AgentConnection {
         }
 
         private boolean receive(WebSocket connection, Message message) {
+            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Control control){if(wakeWord!=null)wakeWord.configure(control.enabled());return true;}
+            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Start start){voice.start(start.id(),()->{if(wakeWord!=null)wakeWord.relinquish();});return true;}
+            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Stop stop){voice.cancel(stop.id());return true;}
             if (message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Begin
                     || message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Chunk
                     || message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Stop) {

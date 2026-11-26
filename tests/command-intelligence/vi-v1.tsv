@@ -1,0 +1,42 @@
+# intent[:slot(s)] | Vietnamese utterances with the same expected route
+set_system_volume:20|Set âm lượng về 20%.|Alo set âm lượng về 20% cho tôi.|Jarvis, chỉnh âm lượng máy tính xuống mức 20%.|Đặt volume thành 20.|Cho âm lượng về hai mươi phần trăm.|Ê Jarvis, để loa ở mức 20% nhé.|Nexa chỉnh âm lượng xuống còn 20.|Giảm âm lượng xuống còn 20%.|Set volume 20|Để tiếng loa ở 20 phần trăm|Hãy đặt âm lượng máy tính của tôi về 20|Alo, Nexa, đặt loa ở mức 20.
+set_system_volume:40|Jarvis chỉnh volume thành 40.|set âm lượng về bốn mươi|cho loa về 40%|chinh am luong may tinh xuong muc 40|Điều chỉnh âm lượng về 40 phần trăm.
+set_system_volume:30|Cho tiếng loa về 30%.|chỉnh âm lượng máy xuống ba mươi|chỉnh volume 30|Này, đặt âm lượng lên mức 30 nhé|Đặt loa thành 30 phần trăm với
+set_system_volume:50|Đặt âm lượng ở mức 50.|Set volume năm mươi phần trăm|Để loa ở mức năm mươi|Cho âm lượng máy về 50|Alo đặt volume về 50% nhé
+set_system_volume:100|Đặt volume một trăm|Cho âm lượng lên mức 100%
+set_system_volume:0|Đặt âm lượng về 0|Set volume không phần trăm
+set_system_volume:25|Đặt âm lượng hai mươi lăm phần trăm|Cho volume thành 25
+adjust_system_volume:10|Tăng âm lượng thêm 10 điểm phần trăm.|Tăng tiếng loa thêm mười điểm phần trăm|Tăng volume 10 điểm phần trăm
+adjust_system_volume:-5|Giảm âm lượng bớt 5 điểm phần trăm.|Giảm volume năm điểm phần trăm
+set_system_mute:mute|Tắt tiếng.|Nexa tắt tiếng nhé|tat tieng|mute
+set_system_mute:unmute|Bật lại tiếng.|bật tiếng|bat lai tieng|unmute
+set_system_mute:toggle|Đảo tắt tiếng.
+get_system_volume|Âm lượng hiện tại là bao nhiêu?|Âm lượng hiện tại|Xem volume|Cho tôi biết âm lượng hiện tại bao nhiêu|Kiểm tra âm lượng
+get_system_metrics|Kiểm tra RAM.|Cho tôi biết CPU đang dùng bao nhiêu.|Xem thông tin hệ thống.|Cho tôi xem dung lượng bộ nhớ còn trống.|Kiểm tra CPU|RAM đang sử dụng bao nhiêu?|kiem tra ram|Alo kiểm tra CPU nhé|Xem hệ thống|Kiểm tra thông tin máy tính|CPU và RAM|Tôi còn bao nhiêu RAM?|Máy tôi đang sử dụng bao nhiêu RAM?
+get_disk_information:C|Kiểm tra ổ C.|Xem ổ đĩa C|Ổ C còn bao nhiêu dung lượng?|Xem dung lượng ổ C
+get_disk_information:D|Kiểm tra dung lượng ổ D|kiem tra o d|Xem ổ D
+get_battery_information|Kiểm tra dung lượng pin.|Xem trạng thái pin|Máy tính còn bao nhiêu pin?|pin còn bao nhiêu|Kiểm tra phần trăm pin
+browser_open_url:youtube|Mở YouTube.|alo jarvis mở youtube đi|Mở You Tube|truy cập youtube|Mở YT cho tôi|Mở trang YouTube|Visit YouTube please
+browser_open_in:brave|Mở YouTube bằng Brave.|Mở Brave và vào YouTube.|Alo mở YouTube ở Brave cho tôi.|mở youtube o brave|Mở Brave vào YouTube|Vào YouTube bằng Brave|Mở YouTube bằng Brave nhé
+browser_open_in:edge|Mở YouTube ở Edge.|Mở Edge rồi mở YouTube.|Vào YouTube bằng Microsoft Edge
+browser_open_in:edge,Java|Mở YouTube ở Edge rồi tra Java.|Tìm Java trên YouTube|Mở Edge rồi tìm Java trên YouTube
+browser_open_in:brave,Trực Tiếp Game|Vào YouTube bằng Brave và tìm Trực Tiếp Game.|Mở YouTube ở Brave và tìm Trực Tiếp Game.|Mở YouTube ở Brave và truy cập Trực Tiếp Game
+browser_open_in:brave,Java|Mở YouTube bằng Brave và tìm Java.|Mở Brave, vào YouTube và tìm Java.
+browser_open_in:edge,Java và Kotlin|Tìm Java và Kotlin trên YouTube.
+browser_open_url:github|Mở GitHub|Mở trang Git Hub|Visit GitHub please
+open_application:notepad|Khởi chạy Notepad.|Mở Notepad|Jarvis, open Notepad
+open_application:calculator|Mở Calculator.|Mở máy tính|Mở ứng dụng máy tính.
+open_application:intellij|Mở IntelliJ.
+app:IntelliJ|Mở IDE IntelliJ cho tôi.
+app:VS Code|Alo bật VS Code.|Bật VS Code
+open_application:vscode|Mở phần mềm VS Code
+plan:open_application,get_system_metrics|Mở IntelliJ rồi kiểm tra RAM.|Bật IntelliJ rồi kiểm tra CPU|Mở IDE IntelliJ và kiểm tra RAM
+plan:get_system_metrics,get_disk_information|Kiểm tra CPU, RAM và ổ C.|Xem RAM và CPU và ổ D.|Kiểm tra CPU và RAM và ổ C.
+plan:browser_open_url,youtube_find,youtube_media|Mở YouTube và bật 1 video tùy chọn.|Mở YouTube rồi phát một video bất kỳ.
+plan:youtube_find,youtube_media|Tìm một video hướng dẫn Angular rồi phát.
+plan:youtube_media|Dừng video đang phát.|Tạm dừng video.|Tiếp tục phát video.|Phát video đầu tiên.
+plan:youtube_entities|Tìm kênh Trực Tiếp Game.|Tìm video mới nhất của kênh Trực Tiếp Game.
+plan:youtube_entities,browser_open_in|Truy cập kênh Trực Tiếp Game.|Mở YouTube ở Brave và truy cập kênh Trực Tiếp Game.|Mở YouTube, tìm kênh Trực Tiếp Game rồi mở kênh.
+plan:browser_open_in|Vào kênh đó.|Mở video đầu tiên của kênh này.
+clarify|Đặt âm lượng 120%.|Đặt âm lượng 150%.|Chỉnh âm lượng về -5|Giảm âm lượng 20%|Tăng âm lượng thêm 20%|Đặt volume khoảng 30 hay 40|Mở diu túp bằng bờ rây|Mở Code|Mở YouTube hoặc GitHub|Mở IntelliJ rồi tóm tắt dữ liệu tùy ý.|Mở Edge, tìm tài liệu Spring Boot và tóm tắt.|Kiểm tra RAM rồi cho tôi biết có đủ để chạy IntelliJ không.
+none|Đừng chỉnh âm lượng.|Làm sao để tăng âm lượng?|Đừng mở YouTube.|Đừng mở Brave.|Đừng mở Edge.|Không cần chỉnh âm lượng.|Tại sao JARVIS không mở được Brave?|Hướng dẫn tôi đặt volume 20%.|Nếu mở YouTube bằng Brave thì chuyện gì xảy ra?|Tôi không muốn bạn mở trình duyệt.|Nexa, không cần mở Notepad.|Alo đừng mở YouTube ở Brave|Do not open GitHub|Why can’t you launch Brave?|Tôi muốn biết âm lượng là gì|Giải thích cách mở Edge|Máy tôi có đang quá tải không?|Xin chào|Bạn là ai?|Dung lượng pin iPhone 16 là bao nhiêu?|Dung lượng pin đo bằng đơn vị gì?|Nếu đặt volume 20 thì sao?|Chưa cần chỉnh âm lượng|Mở Youtube?|Bật lại tiếng?

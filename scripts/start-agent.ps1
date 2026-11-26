@@ -74,7 +74,7 @@ try {
     }
     $cloudSecrets = @{}
     try {
-        foreach ($name in @('QWEN_API_KEY', 'QWEN_TTS_API_KEY', 'DASHSCOPE_API_KEY', 'OPENROUTER_API_KEY')) {
+        foreach ($name in @('QWEN_API_KEY', 'QWEN_TTS_API_KEY', 'DASHSCOPE_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY')) {
             $cloudSecrets[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }

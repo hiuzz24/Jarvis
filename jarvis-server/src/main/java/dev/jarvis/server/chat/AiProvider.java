@@ -29,17 +29,22 @@ interface AiProvider {
     record Usage(int inputTokens, int outputTokens) {
     }
 
-    record Reply(String text, Proposal proposal, Usage usage) {
+    record Reply(String text, Proposal proposal, Usage usage, String finishReason) {
+        Reply(String text, Proposal proposal, Usage usage) { this(text, proposal, usage, "unknown"); }
     }
 
     final class Failure extends RuntimeException {
         private final String code;
+        private final String diagnostic;
 
-        Failure(String code) {
+        Failure(String code) { this(code, null); }
+        Failure(String code, String diagnostic) {
             super(code);
             this.code = code;
+            this.diagnostic = diagnostic;
         }
 
+        String diagnostic() { return diagnostic; }
         String code() {
             return code;
         }

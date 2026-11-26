@@ -69,6 +69,11 @@ class ToolsController {
         return approvals.decide(owner(authentication), id, true);
     }
 
+    @PostMapping("/approvals/{id}/trust")
+    ToolHistory.View trust(Authentication authentication, @PathVariable UUID id) {
+        return approvals.trust(owner(authentication), id);
+    }
+
     @PostMapping("/approvals/{id}/deny")
     ToolHistory.View deny(Authentication authentication, @PathVariable UUID id) {
         return approvals.decide(owner(authentication), id, false);

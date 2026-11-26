@@ -14,7 +14,8 @@ jarvis:
   browser-origins: ${JARVIS_BROWSER_ORIGINS:http://127.0.0.1:4200,http://localhost:4200,http://127.0.0.1:8080,http://localhost:8080}
 
   ai:
-    provider: ${JARVIS_AI_PROVIDER:mock}
+    provider: ${JARVIS_AI_PROVIDER:qwen}
+    planner-model: ${JARVIS_AI_PLANNER_MODEL:}
     qwen:
       enabled: ${QWEN_ENABLED:false}
       base-url: ${QWEN_BASE_URL:https://dashscope-intl.aliyuncs.com/compatible-mode/v1}
@@ -26,7 +27,17 @@ jarvis:
       max-output-tokens: ${JARVIS_AI_LIMITS_MAX_OUTPUT_TOKENS:512}
       request-timeout-seconds: 30
       cloud-requests-per-minute: 8
-      cloud-tokens-per-day: 20000
+      cloud-tokens-per-day: ${JARVIS_AI_LIMITS_CLOUD_TOKENS_PER_DAY:0}
+
+# Candidate only: credentials are loaded by the Windows launcher or process environment.
+jarvis-gemini:
+  api-key: ${GEMINI_API_KEY:}
+  project-ref: ${GEMINI_PROJECT_REF:nexa-free-project}
+  timeout-seconds: 30
+  max-attempts: 5
+  max-output-tokens: 4096
+  thinking-level: low
+  native-planning: true
 
 spring:
   session:

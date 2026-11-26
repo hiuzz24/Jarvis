@@ -1,4 +1,5 @@
 # Release directories are prepared locally. A manifest describes artifacts, never commands.
+. (Join-Path $PSScriptRoot 'dev-release-bundle.ps1')
 function Get-DevHash([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     $digest = [Security.Cryptography.SHA256]::Create()
@@ -7,30 +8,18 @@ function Get-DevHash([string]$Path) {
 }
 
 function Get-DevRelease([int]$Schema) {
-    $releases = @(foreach ($directory in Get-ChildItem -LiteralPath (Join-Path $JarvisRoot '.local') -Directory -Filter 'session-*') {
+    $candidates = @(
+        Get-ChildItem -LiteralPath (Join-Path $JarvisRoot '.local') -Directory -Filter 'session-*' -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath (Join-Path $JarvisRoot '.local') -Directory -Filter 'nexa-*' -ErrorAction SilentlyContinue
+    ) | Sort-Object FullName -Unique
+    $releases = @(foreach ($directory in $candidates) {
         if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
         $manifest = Join-Path $directory.FullName 'release.json'
         if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { continue }
         try {
             if ((Get-Item -LiteralPath $manifest).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Manifest reparse point.' }
             $release = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-            if ($release.format -ne 1 -or $release.id -cne $directory.Name -or $release.id -cnotmatch '^session-\d{2}-\d+$' -or
-                ($release.sequence -isnot [int] -and $release.sequence -isnot [long]) -or $release.sequence -le 0 -or
-                ($release.migration -isnot [int] -and $release.migration -isnot [long]) -or $release.migration -lt $Schema -or
-                ($release.minimumMigration -isnot [int] -and $release.minimumMigration -isnot [long]) -or $release.minimumMigration -gt $Schema -or
-                $release.protocol -cne 'browser_modes_v10' -or
-                $release.serverSha256 -notmatch '^[a-f0-9]{64}$' -or $release.agentSha256 -notmatch '^[a-f0-9]{64}$') {
-                throw 'Manifest format or compatibility.'
-            }
-            foreach ($role in 'server','agent') {
-                $property = "${role}Artifact"
-                $hashProperty = "${role}Sha256"
-                $name = $release.$property
-                if ($name -cne "jarvis-$role-0.0.1.jar") { throw 'Unexpected artifact name.' }
-                $path = Join-Path $directory.FullName $name
-                if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Artifact reparse point.' }
-                if ((Get-DevHash $path) -ne $release.$hashProperty) { throw 'Invalid artifact SHA-256.' }
-            }
+            Assert-DevReleaseManifest $release $directory.FullName $Schema
             $release | Add-Member -NotePropertyName directory -NotePropertyValue $directory.FullName
             $release
         } catch {
@@ -43,7 +32,6 @@ function Get-DevRelease([int]$Schema) {
     }
     if (-not $ordered.Count) { return }
     $candidate = $ordered[0]
-    if ((Get-DevHash $serverPath) -eq $candidate.serverSha256 -and (Get-DevHash $agentPath) -eq $candidate.agentSha256) { return }
     if (Test-Path -LiteralPath $activeReleasePath -PathType Leaf) {
         $active = Get-Content -LiteralPath $activeReleasePath -Raw | ConvertFrom-Json
         if ((Get-DevHash $serverPath) -ne $active.serverSha256 -or (Get-DevHash $agentPath) -ne $active.agentSha256) {
@@ -76,7 +64,7 @@ function Stop-DevJar([string]$Jar) {
         $identity = Get-JarvisJavaProcess $Jar | Where-Object { $_.ProcessId -eq $handle.Id }
         if ($identity -and -not $handle.HasExited) {
             $handle.Kill()
-            if (-not $handle.WaitForExit(10000)) { throw "Tien trinh NEXA $($handle.Id) chua dung." }
+            if (-not $handle.WaitForExit(10000)) { throw "Tien trinh JARVIS $($handle.Id) chua dung." }
         }
     }
 }
@@ -116,16 +104,29 @@ function Backup-DevRelease([string]$Backup) {
 }
 
 function Install-DevRelease($Release, [int]$Schema) {
+    Assert-DevReleaseManifest $Release $Release.directory $Schema
+    if ($Release.format -eq 2) {
+        if (-not $script:ownerApprovedRelease -or $script:ownerApprovedRelease -cne $Release.id) { throw 'Owner confirmation required for the complete source/UI/database update.' }
+        $null = Assert-DevSourcePatch $Release
+        Assert-DevDesktopClosed
+    }
     $backup = Join-Path $runtime ("backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     $stage = 'backup'
     try {
         Backup-DevRelease $backup
+        if ($Release.format -eq 2) { Backup-DevBundle $Release $backup }
         [IO.File]::WriteAllText($pendingUpdate, "$($Release.id) | Flyway $Schema | $backup")
         Write-DevPhase "Backup da kiem tra SHA-256: $backup"
+        if ($Release.format -eq 2) { Stop-DevWeb }
         $stage = 'Server'
         Stop-DevJar $agentJar
         Stop-DevJar $serverJar
         Assert-DevPort $JarvisServerPort @()
+        if ($Release.format -eq 2) {
+            $stage = 'source and Angular assets'
+            Install-DevBundleFiles $Release $backup
+            $stage = 'Server'
+        }
         Set-DevArtifact (Join-Path $Release.directory $Release.serverArtifact) $serverPath $Release.serverSha256
         Start-DevServer
         if ((Get-DevSchema) -ne $Release.migration) { throw 'Flyway khong dat phien ban trong manifest.' }
@@ -138,7 +139,9 @@ function Install-DevRelease($Release, [int]$Schema) {
         Start-DevWeb
         $stage = 'active release'
         $temporary = "$activeReleasePath.pending"
-        $Release | Select-Object id,sequence,migration,serverSha256,agentSha256 |
+        $activeFields = @('id','sequence','migration','serverSha256','agentSha256','uiIndexSha256','bundleFilesSha256','sourceManifestSha256')
+        if ($Release.PSObject.Properties['desktopSha256'] -and $Release.desktopSha256) { $activeFields += 'desktopSha256' }
+        $Release | Select-Object $activeFields |
             ConvertTo-Json | Set-Content -LiteralPath $temporary -Encoding UTF8
         Move-Item -LiteralPath $temporary -Destination $activeReleasePath -Force
         Remove-Item -LiteralPath $pendingUpdate
@@ -146,7 +149,7 @@ function Install-DevRelease($Release, [int]$Schema) {
     } catch {
         if (Test-Path -LiteralPath $pendingUpdate) {
             try {
-                if ($Release.migration -eq $Schema -and (Get-DevSchema) -eq $Schema) {
+                if ($Release.format -eq 1 -and $Release.migration -eq $Schema -and (Get-DevSchema) -eq $Schema) {
                     Stop-DevJar $agentJar
                     Stop-DevJar $serverJar
                     $oldServer = Join-Path $backup 'server.jar'

@@ -1,0 +1,10 @@
+# Holdout frozen after the development corpus was scored. Labels record expected behavior.
+get_battery_information|Pin laptop hiện tại?|Thiết bị đang sạc không?|Máy tính đang cắm nguồn à?|Máy còn mấy phần trăm pin?
+get_system_metrics|Xem lượng RAM đang sử dụng.|Máy còn bao nhiêu RAM?|Alo, tổng RAM là bao nhiêu?
+get_process_memory:1|Tiến trình nào dùng nhiều bộ nhớ nhất?
+get_process_memory:10,firefox|Firefox dùng bao nhiêu RAM?
+get_process_memory+ref|Cho mình top 10.
+youtube_entities|Tìm video phân tích OpenJDK thuộc kênh Inside Java.|Tìm kênh @MicrosoftDeveloper.
+youtube_entities+browser_open_in|Tìm video giới thiệu Windows SDK và mở video thứ ba.
+browser_open_in|Mở clip thứ hai ở Chrome.|Vào kênh đó bằng Brave.
+none|Giải thích cách tính RAM khả dụng.|Đừng mở video thứ ba.|Không cần kiểm tra pin.

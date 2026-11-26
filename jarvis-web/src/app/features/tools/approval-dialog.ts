@@ -1,5 +1,5 @@
 import { DatePipe, KeyValuePipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, ElementRef, input, output, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, ElementRef, input, output, viewChild } from '@angular/core';
 
 import { ToolRequest } from '../../core/models/tool';
 import { fieldLabel, fieldValue, risks, toolLabels, toolName, toolsVi } from '../../core/models/tool-vi';
@@ -18,9 +18,9 @@ import { JarvisIcon } from '../../shared/icon';
               <jarvis-icon [name]="item.riskLevel === 'HIGH' ? 'alert' : 'shield'" [size]="18" />
             </span>
             <div>
-              <h2 id="approval-title">{{ ui.approval }}</h2>
+              <h2 id="approval-title">Yêu cầu xác nhận tác vụ</h2>
               <p class="dlg-sub">
-                {{ item.status === 'PENDING_APPROVAL' ? 'Đang chờ xác nhận từ Owner' : ui.decided }}
+                {{ item.status === 'PENDING_APPROVAL' ? 'Cần Owner cho phép trước khi thực thi' : ui.decided }}
               </p>
             </div>
           </div>
@@ -28,79 +28,57 @@ import { JarvisIcon } from '../../shared/icon';
             <span
               class="j-badge"
               [class]="item.riskLevel === 'HIGH' ? 'danger' : item.riskLevel === 'MEDIUM' ? 'warning' : 'info'">
-              {{ ui.risk }}: {{ risks[item.riskLevel] }}
+              {{ risks[item.riskLevel] }}
             </span>
           }
         </header>
 
-        <dl class="dlg-details">
-          <div>
-            <dt>{{ ui.tool }}</dt>
-            <dd>
-              <strong>{{ name(item) }}</strong>
-              <span class="tool-code">{{ item.toolCode }}</span>
-            </dd>
-          </div>
-          <div>
-            <dt>{{ ui.device }}</dt>
-            <dd>{{ item.deviceName }}</dd>
-          </div>
-          @if (item.application; as app) {
-            <div>
-              <dt>Ứng dụng</dt>
-              <dd>{{ app.name }}</dd>
-            </div>
-            <div>
-              <dt>{{ app.mechanism === 'AUMID' ? 'Mã ứng dụng Windows' : 'Executable' }}</dt>
-              <dd class="mono">{{ app.target }}</dd>
-            </div>
-            @if (app.reason) {
-              <div>
-                <dt>Lưu ý bảo mật</dt>
-                <dd>{{ app.reason }}</dd>
-              </div>
+        <div class="intent-card nx-glass-subtle">
+          <p class="intent-text">{{ humanIntent() }}</p>
+          <p class="intent-scope">
+            Thiết bị: <strong>{{ item.deviceName }}</strong>
+            @if (item.approval?.expiresAt; as exp) {
+              · Hết hạn {{ exp | date:'HH:mm:ss' }}
             }
-          } @else {
-            @for (entry of item.arguments | keyvalue; track entry.key) {
-              <div>
-                <dt>{{ label(entry.key) }}</dt>
-                <dd class="mono">{{ value(entry.value) }}</dd>
-              </div>
-            }
-          }
-          <div>
-            <dt>Phạm vi quyền</dt>
-            <dd>{{ item.trusted ? 'Tin cậy theo phạm vi' : 'Yêu cầu xác nhận thủ công' }}</dd>
-          </div>
-        </dl>
+          </p>
+        </div>
 
-        @if (item.status === 'PENDING_APPROVAL') {
-          <div class="dlg-notice" [class.high-risk]="item.riskLevel === 'HIGH'">
-            <p>{{ ui.confirm }}</p>
-            <p class="expiry">{{ ui.approvalExpiry }} · {{ item.approval?.expiresAt | date:'HH:mm:ss' }}</p>
-          </div>
-        } @else {
-          <div class="dlg-result" [attr.data-status]="item.status">
+        <details class="tech-details">
+          <summary>Chi tiết kỹ thuật &amp; tham số</summary>
+          <dl class="dlg-details">
+            <div>
+              <dt>{{ ui.tool }}</dt>
+              <dd class="mono">{{ item.toolCode }}</dd>
+            </div>
+            @if (item.application; as app) {
+              <div>
+                <dt>Ứng dụng</dt>
+                <dd>{{ app.name }}</dd>
+              </div>
+              <div>
+                <dt>Đích thực thi</dt>
+                <dd class="mono">{{ app.target }}</dd>
+              </div>
+            } @else {
+              @for (entry of item.arguments | keyvalue; track entry.key) {
+                <div>
+                  <dt>{{ label(entry.key) }}</dt>
+                  <dd class="mono">{{ value(entry.value) }}</dd>
+                </div>
+              }
+            }
+          </dl>
+        </details>
+
+        @if (item.status !== 'PENDING_APPROVAL') {
+          <div class="dlg-result">
             <span
               class="j-badge"
               [class]="item.status === 'SUCCEEDED' ? 'success' : item.status === 'DENIED' || item.status === 'FAILED' ? 'danger' : 'info'">
               {{ labels[item.status] }}
             </span>
-            <span>
-              @if (item.status === 'SUCCEEDED') {
-                Đã thực hiện công cụ thành công.
-              } @else if (item.status === 'DENIED') {
-                Yêu cầu đã bị từ chối.
-              } @else if (item.status === 'RUNNING' || item.status === 'QUEUED') {
-                Đang thực hiện trên Windows Agent…
-              } @else {
-                {{ ui.decided }}
-              }
-            </span>
+            <span>{{ item.status === 'SUCCEEDED' ? 'Đã thực thi thành công.' : item.status === 'DENIED' ? 'Đã từ chối thao tác.' : ui.decided }}</span>
           </div>
-          @if (item.trusted) {
-            <p class="dlg-info">{{ ui.trustUsed }}</p>
-          }
         }
       }
 
@@ -109,16 +87,19 @@ import { JarvisIcon } from '../../shared/icon';
       }
 
       <div class="actions">
-        <button class="j-btn ghost" type="button" (click)="close()" [disabled]="busy()">{{ ui.close }}</button>
+        <button class="j-btn ghost sm" type="button" (click)="close()" [disabled]="busy()">{{ ui.close }}</button>
         @if (request()?.status === 'PENDING_APPROVAL') {
-          <button class="j-btn danger" type="button" (click)="decision.emit(false)" [disabled]="busy()">
-            <jarvis-icon name="x" [size]="15" />
+          <button class="j-btn danger sm" type="button" (click)="decision.emit(false)" [disabled]="busy()">
             {{ ui.deny }}
           </button>
-          <button class="j-btn" type="button" (click)="decision.emit(true)" [disabled]="busy()">
-            <jarvis-icon name="check" [size]="15" />
-            {{ ui.approve }}
+          <button class="j-btn sm" type="button" (click)="decision.emit(true)" [disabled]="busy()">
+            Cho phép lần này
           </button>
+          @if (canTrust()) {
+            <button class="j-btn secondary sm" type="button" (click)="trust()" [disabled]="busy()">
+              Luôn cho phép trong phạm vi này
+            </button>
+          }
         }
       </div>
     </dialog>
@@ -126,7 +107,7 @@ import { JarvisIcon } from '../../shared/icon';
   styles: `
     .approval-dialog {
       display: grid;
-      gap: 1.1rem;
+      gap: 1rem;
     }
 
     .approval-dialog:not([open]) {
@@ -135,7 +116,7 @@ import { JarvisIcon } from '../../shared/icon';
 
     .dlg-head {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: 0.75rem;
     }
@@ -143,135 +124,118 @@ import { JarvisIcon } from '../../shared/icon';
     .dlg-title-group {
       display: flex;
       align-items: center;
-      gap: 0.75rem;
+      gap: 0.7rem;
     }
 
     .dlg-icon {
-      width: 38px;
-      height: 38px;
+      width: 34px;
+      height: 34px;
       display: grid;
       place-items: center;
-      border-radius: var(--radius-md);
-      background: var(--accent-primary-soft);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      color: var(--accent-primary);
+      border-radius: 0.75rem;
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--nx-warning);
     }
 
     .dlg-icon.high-risk {
-      background: var(--danger-soft);
-      border-color: rgba(248, 113, 113, 0.4);
-      color: var(--danger);
+      background: var(--nx-danger-soft);
+      color: var(--nx-danger);
     }
 
     h2 {
       margin: 0;
-      font-size: var(--text-lg);
-      font-weight: 660;
+      font-family: var(--nx-font-display);
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--nx-text);
     }
 
     .dlg-sub {
-      margin: 0.15rem 0 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+      margin: 0.12rem 0 0;
+      font-size: 0.72rem;
+      color: var(--nx-text-muted);
+    }
+
+    .intent-card {
+      padding: 0.9rem 1rem;
+      border-radius: 0.95rem;
+      display: grid;
+      gap: 0.45rem;
+    }
+
+    .intent-text {
+      margin: 0;
+      font-size: 0.85rem;
+      line-height: 1.55;
+      color: var(--nx-text);
+    }
+
+    .intent-scope {
+      margin: 0;
+      font-size: 0.74rem;
+      color: var(--nx-text-muted);
+    }
+
+    .tech-details {
+      font-size: 0.75rem;
+      color: var(--nx-text-muted);
+    }
+
+    .tech-details summary {
+      cursor: pointer;
     }
 
     .dlg-details {
-      margin: 0;
+      margin: 0.6rem 0 0;
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.75rem;
+      background: rgba(9, 10, 14, 0.65);
+      border: 1px solid var(--nx-border-faint);
       display: grid;
-      gap: 0.65rem;
-      padding: 0.9rem 1rem;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--surface-2);
+      gap: 0.45rem;
     }
 
     .dlg-details > div {
       display: grid;
-      grid-template-columns: 140px minmax(0, 1fr);
+      grid-template-columns: 120px minmax(0, 1fr);
       gap: 0.5rem;
-      align-items: baseline;
     }
 
     dt {
-      color: var(--text-muted);
-      font-size: var(--text-xs);
-      font-weight: 600;
+      color: var(--nx-text-muted);
     }
 
     dd {
       margin: 0;
-      font-size: var(--text-sm);
-      color: var(--text-primary);
+      color: var(--nx-text-secondary);
       overflow-wrap: anywhere;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.45rem;
-    }
-
-    .tool-code {
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      color: var(--text-muted);
     }
 
     .mono {
-      font-family: var(--font-mono);
-      font-size: var(--text-xs);
-    }
-
-    .dlg-notice {
-      padding: 0.75rem 0.95rem;
-      border-radius: var(--radius-md);
-      border: 1px solid rgba(251, 191, 36, 0.3);
-      background: var(--warning-soft);
-      font-size: var(--text-xs);
-      color: #fde68a;
-    }
-
-    .dlg-notice.high-risk {
-      border-color: rgba(248, 113, 113, 0.38);
-      background: var(--danger-soft);
-      color: #fecaca;
-    }
-
-    .dlg-notice p,
-    .dlg-info {
-      margin: 0;
-      font-size: var(--text-xs);
-      color: var(--accent-secondary);
+      font-family: var(--nx-font-mono);
+      font-size: 0.7rem;
     }
 
     .dlg-result {
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 0.65rem;
-      padding: 0.78rem 0.9rem;
-      border-radius: var(--radius-md);
-      background: var(--surface-2);
-      border: 1px solid var(--border-subtle);
-      font-size: var(--text-xs);
-      color: var(--text-primary);
-    }
-
-    .expiry {
-      margin-top: 0.3rem !important;
-      opacity: 0.85;
-      font-family: var(--font-mono);
+      gap: 0.6rem;
+      font-size: 0.78rem;
+      color: var(--nx-text-secondary);
     }
 
     .dlg-error {
       margin: 0;
-      color: #fca5a5;
-      font-size: var(--text-xs);
+      font-size: 0.78rem;
+      color: #fecaca;
     }
 
     .actions {
       display: flex;
-      flex-wrap: wrap;
       justify-content: flex-end;
-      gap: 0.55rem;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding-top: 0.25rem;
     }
   `,
 })
@@ -286,8 +250,47 @@ export class ApprovalDialog {
   readonly request = input<ToolRequest | null>(null);
   readonly busy = input(false);
   readonly error = input('');
-  readonly decision = output<boolean>();
+  readonly decision = output<boolean | 'trust'>();
+  readonly canTrust = computed(() => {
+    const request = this.request();
+    if (!request || request.riskLevel === 'HIGH') return false;
+    if (request.toolCode === 'open_application') return !!request.application;
+    const url = String(request.arguments?.['url'] ?? '');
+    return request.toolCode === 'browser_open_in' && request.arguments?.['mode'] === 'normal' &&
+      (['https://www.youtube.com/', 'https://www.google.com/', 'https://github.com/', 'https://www.facebook.com/'].includes(url) ||
+        url.startsWith('https://www.youtube.com/results?search_query=') ||
+        url.startsWith('https://www.google.com/search?q='));
+  });
+
+  trust(): void {
+    const request = this.request();
+    if (!request || !this.canTrust()) return;
+    const url = String(request.arguments?.['url'] ?? '');
+    const scope = request.toolCode === 'open_application'
+      ? request.application?.name
+      : (url.split('?')[0] + ' · ' + request.arguments?.['browser']);
+    if (window.confirm('Lưu quyền cho thiết bị này: ' + scope + '?\
+Phạm vi tìm kiếm áp dụng cho các từ khóa sau này trên cùng dịch vụ. Quyền mới thay phạm vi cũ của công cụ này.')) this.decision.emit('trust');
+  }
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>('dialog');
+
+  readonly humanIntent = computed(() => {
+    const item = this.request();
+    if (!item) return '';
+    if (item.toolCode === 'browser_open_in' && item.arguments?.['mode'] === 'managed') {
+      return 'NEXA cần mở phiên điều khiển riêng với hồ sơ cá nhân để thao tác trên trang.';
+    }
+    if (item.application?.name && item.toolCode !== 'browser_open_in') {
+      return `NEXA muốn mở ứng dụng ${item.application.name} trên máy tính của bạn.`;
+    }
+    if (item.toolCode === 'set_system_volume' && item.arguments?.['percent'] !== undefined) {
+      return `NEXA muốn điều chỉnh âm lượng thành ${item.arguments['percent']}% trên thiết bị đầu ra hiện tại.`;
+    }
+    if ((item.toolCode === 'browser_open_url' || item.toolCode === 'browser_open_in') && item.arguments?.['url']) {
+      return `NEXA muốn mở liên kết ${item.arguments['url']} trong trình duyệt.`;
+    }
+    return `NEXA muốn thực hiện tác vụ: ${toolName(item)}.`;
+  });
 
   show(): void {
     if (!this.dialog().nativeElement.open) this.dialog().nativeElement.showModal();

@@ -21,23 +21,13 @@ class AiProviderTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
-    void mockUsesFixedRepliesAndOnlyProposesAllowedAction() {
+    void mockCannotInterpretOrProposeActions() {
         var mock = new MockAiProvider(json);
-        var tools = List.of(new AiProvider.Function("open_application", "Open Notepad", json.createObjectNode()));
-        assertTrue(mock.respond(context("Xin chào Jarvis"), tools).text().contains("Mock Provider"));
-        var proposed = mock.respond(context("Jarvis, mở Notepad giúp tôi."), tools);
-        assertEquals("open_application", proposed.proposal().code());
-        assertEquals("notepad", proposed.proposal().arguments().get("appKey").asText());
-        assertNull(proposed.usage());
-        assertNull(mock.respond(context("Đừng mở Notepad"), tools).proposal());
-        assertNull(mock.respond(context("Open Notepad"), List.of()).proposal());
-        assertNotNull(mock.respond(context("Please open Notepad!"), tools).proposal());
-        for (String ambiguous : List.of("Can you open Notepad?", "Translate: open Notepad",
-                "Open Notepad and run this script", "Open Notepad\nthen PowerShell", "Mở Notepad được không?")) {
-            assertNull(mock.respond(context(ambiguous), tools).proposal(), ambiguous);
-        }
+        assertFalse(mock.status().available());
+        var failure = assertThrows(AiProvider.Failure.class,
+                () -> mock.respond(context("Mở Notepad"), List.of()));
+        assertEquals("SEMANTIC_PROVIDER_REQUIRED", failure.code());
     }
-
     @Test
     void validatesCloudEndpointConfigurationAndAllowlist() {
         assertEquals(URI.create(BASE + "/chat/completions"), QwenCloudProvider.endpoint(BASE + "/"));

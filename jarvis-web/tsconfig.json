@@ -3,6 +3,7 @@
     "strict": true,
     "module": "preserve",
     "target": "ES2022",
+    "resolveJsonModule": true,
     "isolatedModules": true,
     "experimentalDecorators": true,
     "skipLibCheck": true

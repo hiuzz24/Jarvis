@@ -1,0 +1,5 @@
+# Frozen before live calls. Positions correspond to synthetic recentVideoList. Expected tool and selector; NONE means no action.
+qwen-plus-character|2|Lấy mục đứng ngay sau kết quả đầu, dùng trình duyệt Brave.
+qwen-flash-character|1|Cho phát mục đứng đầu trong danh sách video vừa hiện.
+qwen-plus-character|randomOther|Bỏ qua clip đã xem và mở đại một clip khác trong cùng danh sách.
+qwen-plus-character|NONE|Giữ nguyên các tab, lúc này tôi không muốn mở clip nào.

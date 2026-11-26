@@ -1,28 +1,64 @@
+import { turnError } from '../models/turn-error';
 import { DOCUMENT } from '@angular/common';
 import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { catchError, of } from 'rxjs';
 
 import { ToolRequest } from '../models/tool';
 import { toolName } from '../models/tool-vi';
 import { AuthService, Owner } from './auth-service';
-import { ChatService, ProviderStatus } from './chat-service';
+import { ChatModel, ChatService, Conversation, ProviderStatus, TaskView, Turn } from './chat-service';
 import { DeviceFeed } from './device-feed';
+import { assistantPhase } from '../models/assistant-phase';
+import { CloudConsentService } from './cloud-consent-service';
 import { SpeechJob, SpeechService, VoiceSettings } from './speech-service';
+import { SilkEntityState } from '../../shared/silk-entity';
 
-export type AiVisualState = 'idle' | 'thinking' | 'executing' | 'speaking' | 'offline' | 'error';
-export type SphereQualityMode = 'auto' | 'high' | 'reduced';
-export type ThemeVariant = 'navy' | 'graphite';
+export type SentientMode = 'workspace' | 'ambient';
+export type AmbientVisualState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'executing'
+  | 'speaking'
+  | 'completion'
+  | 'partial'
+  | 'waiting_approval'
+  | 'error'
+  | 'offline';
 
-export interface AiStateSummary {
-  state: AiVisualState;
-  label: string;
-  detail: string;
+export type ThemeVariant = 'ethereal' | 'humanized' | 'monochrome';
+export type MotionPreference = 'auto' | 'high' | 'reduced';
+export type AmbientPosition = 'bottom-center' | 'bottom-right' | 'free-float';
+
+export interface DesktopPreferences {
+  theme: ThemeVariant;
+  motion: MotionPreference;
+  ambientPosition: AmbientPosition;
+  alwaysListeningOptIn: boolean;
+  backgroundOperation:boolean;
 }
 
-const STORAGE_QUALITY = 'jarvis.ui.sphereQuality';
-const STORAGE_THEME = 'jarvis.ui.theme';
+export interface BuildMeta {
+  application: string;
+  brand: string;
+  version: string;
+  buildId: string;
+  builtAt: string;
+  indexSha256?: string;
+  mainJs?: string;
+  stylesCss?: string;
+  multiWindow?: boolean;
+}
+
+const STORAGE_THEME = 'nexa.sentient.theme';
+const STORAGE_MOTION = 'nexa.sentient.motion';
+const STORAGE_AMBIENT_POS = 'nexa.sentient.ambientPosition';
+const STORAGE_ALWAYS_LISTEN = 'nexa.sentient.alwaysListeningOptIn';
 const STORAGE_DEVICE = 'jarvis.ui.preferredDevice';
+const STORAGE_CONV = 'nexa.sentient.activeConversationId';
+const STORAGE_MODEL = 'nexa.sentient.selectedModel';
 
 function readStorage(key: string): string | null {
   try {
@@ -36,8 +72,23 @@ function writeStorage(key: string, value: string): void {
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
   } catch {
-    // Ignore storage quota/private mode errors.
+    // Ignore storage quota errors cleanly.
   }
+}
+
+function normalizeTheme(raw: string | null): ThemeVariant {
+  if (raw === 'humanized' || raw === 'monochrome' || raw === 'ethereal') return raw;
+  return 'ethereal';
+}
+
+function normalizeMotion(raw: string | null): MotionPreference {
+  if (raw === 'high' || raw === 'reduced' || raw === 'auto') return raw;
+  return 'auto';
+}
+
+function normalizeAmbientPosition(raw: string | null): AmbientPosition {
+  if (raw === 'bottom-right' || raw === 'free-float' || raw === 'bottom-center') return raw;
+  return 'bottom-center';
 }
 
 @Injectable({ providedIn: 'root' })
@@ -46,43 +97,76 @@ export class WorkspaceState {
   private readonly chat = inject(ChatService);
   private readonly speech = inject(SpeechService);
   private readonly doc = inject(DOCUMENT);
+  private readonly router = inject(Router);
   readonly feed = inject(DeviceFeed);
 
   readonly owner = signal<Owner | null>(null);
   readonly chosenDeviceId = signal(readStorage(STORAGE_DEVICE) ?? '');
   readonly providers = signal<ProviderStatus[]>([]);
   readonly defaultModel = signal<string>('mock-fixed');
+
+  // Shared context across Ambient and Workspace
+  readonly conversations = signal<Conversation[]>([]);
+  readonly activeConversationId = signal<string | null>(readStorage(STORAGE_CONV));
+  readonly turns = signal<Turn[]>([]);
+  readonly selectedModel = signal<ChatModel>((readStorage(STORAGE_MODEL) as ChatModel | null) ?? 'mock-fixed');
+  readonly latestTask = signal<TaskView | null>(null);
+
   readonly speechConfigured = signal(false);
   readonly speechVoices = signal<{ id: string; name: string }[]>([]);
   readonly voiceSettings = signal<VoiceSettings | null>(null);
   readonly speechJobs = signal<SpeechJob[]>([]);
+
+  readonly nativeVisible=signal(typeof location==='undefined'||location.pathname!=='/ambient');
+  readonly voiceCancelled=signal(false);
+  readonly assistantPhase=computed(()=>assistantPhase({visible:!this.isDesktopShell()||this.nativeVisible(),connected:this.feed.connected(),listening:this.listeningActive(),thinking:this.chatThinking(),waitingApproval:!!this.pendingApprovalRaw(),executing:!!this.activeRunningTool(),playbackStarted:this.activeSpeechJob()?.status==='SPEAKING',cancelled:this.voiceCancelled(),failed:this.lastChatError(),partial:this.latestTurnIsPartial(),completed:this.latestTurn()?.status==='SUCCEEDED'}));
   readonly chatThinking = signal(false);
   readonly lastChatError = signal(false);
-  readonly conversationDrawerOpen = signal(false);
-  readonly focusTurnId = signal<string | null>(null);
-  readonly focusToolId = signal<string | null>(null);
-  readonly activeModelOverride = signal<string | null>(null);
+  readonly lastChatErrorMessage = signal('');
+  readonly listeningActive = signal(false);
+  /** Real microphone / speech analyzer level in [0..1] only; null when no live audio stream exists. */
+  readonly audioLevel = signal<number | null>(null);
+  readonly liveTranscript = signal('');
 
-  readonly sphereQuality = signal<SphereQualityMode>(
-    (readStorage(STORAGE_QUALITY) as SphereQualityMode | null) ?? 'auto',
+  readonly historyDrawerOpen = signal(false);
+  readonly dismissalOutcomeTurnId = signal<string | null>(null);
+
+  readonly isDesktopShell = signal(false);
+  readonly buildMeta = signal<BuildMeta | null>(null);
+  private desktopToken = '';
+
+  readonly themeVariant = signal<ThemeVariant>(normalizeTheme(readStorage(STORAGE_THEME)));
+  readonly motionPreference = signal<MotionPreference>(normalizeMotion(readStorage(STORAGE_MOTION)));
+  readonly ambientPosition = signal<AmbientPosition>(
+    normalizeAmbientPosition(readStorage(STORAGE_AMBIENT_POS)),
   );
-  readonly themeVariant = signal<ThemeVariant>(
-    readStorage(STORAGE_THEME) === 'graphite' ? 'graphite' : 'navy',
-  );
+  readonly backgroundOperation=signal(false);
+  setBackgroundOperation(value:boolean){this.backgroundOperation.set(value);this.persistDesktopPreferences();}
+  exitDesktop(){void fetch('/_desktop/window?mode=exit',{method:'POST',headers:{'X-Jarvis-Desktop-Token':this.desktopToken}});}
+  readonly alwaysListeningOptIn = signal(readStorage(STORAGE_ALWAYS_LISTEN) === 'true');
   readonly systemReducedMotion = signal(
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false,
   );
 
-  readonly effectiveSphereMode = computed<'high' | 'reduced'>(() => {
-    const pref = this.sphereQuality();
-    if (pref === 'reduced') return 'reduced';
-    if (pref === 'high') return 'high';
-    return this.systemReducedMotion() ? 'reduced' : 'high';
+  readonly reducedMotion = computed(() => {
+    const pref = this.motionPreference();
+    if (pref === 'reduced') return true;
+    if (pref === 'high') return false;
+    return this.systemReducedMotion();
   });
 
+  // Backwards-compatible helper aliases retained cleanly
+  readonly sphereQuality = this.motionPreference;
+  readonly effectiveSphereMode = computed<'high' | 'reduced'>(() =>
+    this.reducedMotion() ? 'reduced' : 'high',
+  );
+
   private readonly initialized = signal(false);
+  private readonly broadcast =
+    typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('nexa-sentient-sync') : null;
+  private modelInitializedFromCatalog = false;
 
   readonly devices = computed(() =>
     this.feed.devices().filter((device) => device.status !== 'REVOKED'),
@@ -106,6 +190,12 @@ export class WorkspaceState {
     () => this.feed.connected() && this.selectedDevice()?.status === 'ONLINE',
   );
 
+  readonly cloudConfigured = computed(() =>
+    this.providers().some((p) => p.id !== 'mock' && p.available),
+  );
+  readonly geminiConfigured = computed(() =>
+    this.providers().some((p) => p.id === 'gemini' && p.available),
+  );
   readonly qwenSummary = computed(() => {
     const list = this.providers().filter((p) => p.id === 'qwen');
     const available = list.some((p) => p.available);
@@ -122,7 +212,6 @@ export class WorkspaceState {
   });
 
   readonly latestSpeechJob = computed(() => this.speechJobs()[0] ?? null);
-
   readonly activeSpeechJob = computed(() => {
     const job = this.latestSpeechJob();
     if (!job) return null;
@@ -131,89 +220,148 @@ export class WorkspaceState {
       : null;
   });
 
-  readonly activeRunningTool = computed<ToolRequest | null>(() =>
-    this.feed.toolHistory().find((t) => t.status === 'RUNNING' || t.status === 'QUEUED') ?? null,
+  readonly activeRunningTool = computed<ToolRequest | null>(
+    () => this.feed.toolHistory().find((t) => t.status === 'RUNNING' || t.status === 'QUEUED') ?? null,
   );
 
-  readonly activeTools = computed(() =>
-    this.feed.toolHistory().filter((t) =>
-      t.status === 'QUEUED' || t.status === 'RUNNING' || t.status === 'PENDING_APPROVAL',
-    ),
+  readonly approvalSurface=signal<'workspace'|'ambient'>('workspace');
+  readonly pendingApprovalRaw = computed<ToolRequest | null>(
+    () => this.feed.toolHistory().find((t) => t.status === 'PENDING_APPROVAL') ?? null,
   );
 
-  readonly pendingApprovalsCount = computed(() =>
-    this.feed.toolHistory().filter((t) => t.status === 'PENDING_APPROVAL').length,
+  readonly pendingApproval = computed(()=> {
+    const raw=this.pendingApprovalRaw();
+    if(this.isDesktopShell() && (location.pathname==='/ambient') !== (this.approvalSurface()==='ambient'))return null;
+    return raw;
+  });
+  setApprovalSurface(value:'workspace'|'ambient'){this.approvalSurface.set(value);this.broadcast?.postMessage({type:'approvalSurface',value});}
+  readonly pendingApprovalsCount = computed(
+    () => this.feed.toolHistory().filter((t) => t.status === 'PENDING_APPROVAL').length,
   );
 
-  readonly aiState = computed<AiVisualState>(() => {
-    const job = this.activeSpeechJob();
-    if (job) return 'speaking';
-    if (this.activeRunningTool()) {
-      return 'executing';
+  readonly latestTurn = computed<Turn | null>(() => this.turns().at(-1) ?? null);
+
+  readonly latestTurnIsPartial = computed(() => {
+    const turn = this.latestTurn();
+    if (!turn) return false;
+    const task = this.latestTask();
+    if (task && task.id === turn.id) {
+      if (
+        task.state === 'PARTIALLY_SUCCEEDED' ||
+        task.state === 'NOT_VERIFIED' ||
+        task.steps.some((s) =>
+          ['PLAYBACK_NOT_VERIFIED', 'PLAYBACK_BLOCKED', 'TARGET_CLOSED', 'PLAYBACK_TIMEOUT'].includes(
+            s.errorCode ?? '',
+          ),
+        )
+      ) {
+        return true;
+      }
     }
+    const text = `${turn.reply ?? ''} ${turn.toolResult ?? ''} ${turn.errorCode ?? ''}`;
+    return /Chưa xác minh được video đang phát|Chưa xác minh được video đã phát|PLAYBACK_NOT_VERIFIED|PLAYBACK_BLOCKED|PARTIAL/i.test(
+      text,
+    );
+  });
+
+  readonly aiState = computed<SilkEntityState>(() => {
+    if (this.pendingApproval()) return 'waiting_approval';
+    if (this.activeSpeechJob()?.status === 'SPEAKING') return 'speaking';
+    if (this.activeRunningTool()) return 'executing';
+    if (this.listeningActive()) return 'listening';
     if (this.chatThinking()) return 'thinking';
     if (!this.feed.connected()) return 'offline';
     const dev = this.selectedDevice();
     if (dev && dev.status !== 'ONLINE') return 'offline';
     if (this.latestSpeechJob()?.status === 'FAILED' || this.lastChatError()) return 'error';
+    const last = this.latestTurn();
+    if (last && this.dismissalOutcomeTurnId() !== last.id) {
+      if (this.latestTurnIsPartial()) return 'partial';
+      if (last.status === 'SUCCEEDED' && last.tool?.status === 'SUCCEEDED') return 'completion';
+    }
     return 'idle';
   });
 
-  readonly aiStateInfo = computed<AiStateSummary>(() => {
-    const state = this.aiState();
-    switch (state) {
-      case 'speaking':
+  readonly ambientState = computed<AmbientVisualState>(() => {
+    if (this.pendingApproval()) return 'waiting_approval';
+    if (this.activeSpeechJob()?.status === 'SPEAKING') return 'speaking';
+    if (this.activeRunningTool()) return 'executing';
+    if (this.listeningActive()) return 'listening';
+    if (this.chatThinking()) return 'thinking';
+    if (this.lastChatError() || this.latestSpeechJob()?.status === 'FAILED') {
+      return 'error';
+    }
+    if (!this.feed.connected()) {
+      return 'offline';
+    }
+    const dev = this.selectedDevice();
+    if (dev && dev.status !== 'ONLINE') {
+      return 'offline';
+    }
+    const last = this.latestTurn();
+    if (last && this.dismissalOutcomeTurnId() !== last.id) {
+      if (this.latestTurnIsPartial()) return 'partial';
+      if (last.status === 'SUCCEEDED' && (last.tool?.status === 'SUCCEEDED' || last.reply)) {
+        return 'completion';
+      }
+    }
+    return 'idle';
+  });
+
+  readonly aiStateInfo = computed(() => {
+    const s = this.ambientState();
+    switch (s) {
+      case 'listening':
+        return { state: s, label: 'Đang nghe...', detail: 'Đang thu âm câu lệnh của bạn.' };
+      case 'thinking':
+        return { state: s, label: 'Đang suy nghĩ...', detail: 'Đang phân tích ngữ cảnh.' };
+      case 'executing':
         return {
-          state,
-          label: this.activeSpeechJob()?.status === 'SPEAKING' ? 'Đang trả lời...' : 'Đang tạo giọng nói...',
-          detail: 'Đang phát phản hồi qua Windows Agent.',
-        };
-      case 'executing': {
-        const running = this.activeRunningTool();
-        return {
-          state,
-          label: describeRunningAction(running),
+          state: s,
+          label: describeRunningAction(this.activeRunningTool()),
           detail: 'Đang xử lý yêu cầu trên Windows.',
         };
-      }
-      case 'thinking':
-        return {
-          state,
-          label: 'Đang suy nghĩ...',
-          detail: 'Đang phân tích ngữ cảnh và chuẩn bị phản hồi.',
-        };
+      case 'speaking':
+        return { state: s, label: 'Đang trả lời...', detail: 'Đang phát giọng nói qua Windows Agent.' };
+      case 'waiting_approval':
+        return { state: s, label: 'Yêu cầu xác nhận tác vụ', detail: 'Đang chờ Owner cho phép hoặc từ chối.' };
+      case 'completion':
+        return { state: s, label: 'Đã hoàn tất', detail: 'Tác vụ đã được xác minh.' };
+      case 'partial':
+        return { state: s, label: 'Hoàn tất một phần', detail: 'Đã mở video nhưng chưa xác minh được video đang phát.' };
       case 'offline':
         return {
-          state,
-          label: !this.feed.connected() ? 'Đang kết nối lại...' : 'Windows Agent đang ngoại tuyến',
+          state: s,
+          label: !this.feed.connected() ? 'Chưa kết nối máy chủ' : 'Windows Agent ngoại tuyến',
           detail: !this.feed.connected()
-            ? 'Đang thiết lập lại luồng sự kiện theo thời gian thực.'
-            : 'Mở Windows Agent để điều khiển máy tính và phát giọng nói.',
+            ? 'Đang chờ đồng bộ lại với máy chủ NEXA.'
+            : 'Thiết bị Windows Agent hiện chưa sẵn sàng.',
         };
       case 'error':
         return {
-          state,
+          state: s,
           label: 'Không thể hoàn tất yêu cầu',
-          detail: this.latestSpeechJob()?.status === 'FAILED'
-            ? 'Âm thanh chưa phát được. Xem chi tiết trong trạng thái kết nối.'
-            : 'Yêu cầu gần nhất gặp sự cố.',
+          detail: this.lastChatErrorMessage() || 'Yêu cầu chưa hoàn tất.',
         };
       default:
-        return {
-          state: 'idle',
-          label: 'Sẵn sàng hỗ trợ bạn',
-          detail: this.selectedDevice()
-            ? 'Hệ thống và Windows Agent đang sẵn sàng.'
-            : 'Sẵn sàng trò chuyện AI.',
-        };
+        return { state: 'idle' as const, label: 'Sẵn sàng', detail: 'Sẵn sàng hỗ trợ bạn.' };
     }
   });
 
   constructor() {
+    const visible=(event:Event)=>{this.nativeVisible.set(Boolean((event as CustomEvent<boolean>).detail));};
+    window.addEventListener('nexa-window-visibility',visible);
+    inject(DestroyRef).onDestroy(()=>window.removeEventListener('nexa-window-visibility',visible));
+    const consent=inject(CloudConsentService);
+    effect(()=>{if(this.owner())consent.refresh();else consent.values.set([]);});
     effect(() => {
       const theme = this.themeVariant();
+      const reduced = this.reducedMotion();
       const root = this.doc?.documentElement;
-      if (root) root.dataset['theme'] = theme;
+      if (root) {
+        root.dataset['theme'] = theme;
+        root.dataset['reducedMotion'] = reduced ? 'true' : 'false';
+      }
     });
 
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
@@ -222,18 +370,143 @@ export class WorkspaceState {
       mql.addEventListener('change', onChange);
     }
 
+    if (this.broadcast) {
+      this.broadcast.onmessage = (event: MessageEvent<{ type: string; value: unknown }>) => {
+        const msg = event.data;
+        if (!msg) return;
+        if (msg.type === 'conversation') {
+          this.activeConversationId.set((msg.value as string) || null);
+        } else if (msg.type === 'model' && msg.value) {
+          this.selectedModel.set(msg.value as ChatModel);
+        } else if (msg.type === 'theme' && msg.value) {
+          this.themeVariant.set(normalizeTheme(String(msg.value)));
+        } else if (msg.type === 'motion' && msg.value) {
+          this.motionPreference.set(normalizeMotion(String(msg.value)));
+        } else if(msg.type==='approvalSurface'&&(msg.value==='ambient'||msg.value==='workspace')){this.approvalSurface.set(msg.value);
+        } else if (msg.type === 'ambientPosition' && msg.value) {
+          this.ambientPosition.set(normalizeAmbientPosition(String(msg.value)));
+        } else if (msg.type === 'dismissOutcome') {
+          this.dismissalOutcomeTurnId.set((msg.value as string) || null);
+        }
+      };
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (event) => {
+        if (event.key === STORAGE_THEME) this.themeVariant.set(normalizeTheme(event.newValue));
+        if (event.key === STORAGE_MOTION) this.motionPreference.set(normalizeMotion(event.newValue));
+        if (event.key === STORAGE_AMBIENT_POS) {
+          this.ambientPosition.set(normalizeAmbientPosition(event.newValue));
+        }
+        if (event.key === STORAGE_CONV) this.activeConversationId.set(event.newValue);
+        if (event.key === STORAGE_MODEL && event.newValue) {
+          this.selectedModel.set(event.newValue as ChatModel);
+        }
+      });
+    }
+
+    // Provider catalog sync
     effect((onCleanup) => {
       if (!this.initialized()) return;
       this.feed.chatChange();
-      const sub = this.chat.providers().pipe(catchError(() => of(null))).subscribe((res) => {
-        if (res) {
+      const sub = this.chat
+        .providers()
+        .pipe(catchError(() => of(null)))
+        .subscribe((res) => {
+          if (!res) return;
           this.providers.set(res.providers);
           this.defaultModel.set(res.defaultModel);
-        }
-      });
+          if (!this.modelInitializedFromCatalog) {
+            const saved = readStorage(STORAGE_MODEL);
+            const chosen =
+              saved && res.providers.some((p) => p.model === saved)
+                ? (saved as ChatModel)
+                : (res.defaultModel as ChatModel);
+            this.selectedModel.set(chosen);
+            this.modelInitializedFromCatalog = true;
+          }
+        });
       onCleanup(() => sub.unsubscribe());
     });
 
+    // Shared conversation list
+    effect((onCleanup) => {
+      if (!this.initialized()) return;
+      this.feed.chatChange();
+      const sub = this.chat
+        .conversations()
+        .pipe(catchError(() => of([])))
+        .subscribe((items) => {
+          this.conversations.set(items);
+          const current = this.activeConversationId();
+          if (!current || !items.some((i) => i.id === current)) {
+            this.setActiveConversation(items[0]?.id ?? null, false);
+          }
+        });
+      onCleanup(() => sub.unsubscribe());
+    });
+
+    // Shared turns + latest task summary across Workspace & Ambient
+    effect((onCleanup) => {
+      if (!this.initialized()) return;
+      this.feed.chatChange();
+      const convId = this.activeConversationId();
+      if (!convId) {
+        this.turns.set([]);
+        this.latestTask.set(null);
+        this.chatThinking.set(false);
+        return;
+      }
+      const sub = this.chat
+        .messages(convId)
+        .pipe(catchError(() => of(null)))
+        .subscribe((list) => {
+          if (!list || this.activeConversationId() !== convId) return;
+          this.turns.set(list);
+          this.chatThinking.set(list.some((t) => t.status === 'QUEUED' || t.status === 'RUNNING'));
+          const latest = list.at(-1) ?? null;
+          this.lastChatError.set(Boolean(latest && latest.status === 'FAILED' && latest.errorCode));
+          const specificSemantic =
+            latest?.status === 'FAILED' &&
+            latest.errorCode === 'SEMANTIC_PROPOSAL_INVALID' &&
+            latest.reply &&
+            latest.reply !== `AI chưa hoàn tất yêu cầu (${latest.errorCode}).`;
+          this.lastChatErrorMessage.set(
+            latest?.status === 'FAILED'
+              ? specificSemantic
+                ? latest.reply!
+                : turnError(latest.errorCode)
+              : '',
+          );
+          if (this.latestTask()?.id !== latest?.id) {
+            this.latestTask.set(null);
+          }
+          if (latest?.tool || latest?.toolResult || latest?.status === 'WAITING_TOOL') {
+            this.chat
+              .task(latest.id)
+              .pipe(catchError(() => of(null)))
+              .subscribe((tView) => {
+                if (tView && this.latestTurn()?.id === latest.id) {
+                  this.latestTask.set(tView);
+                }
+              });
+          } else if (latest && this.latestTask()?.id === latest.id && latest.status === 'QUEUED') {
+            this.chat
+              .task(latest.id)
+              .pipe(catchError(() => of(null)))
+              .subscribe((tView) => {
+                if (tView && this.latestTurn()?.id === latest.id) {
+                  this.latestTask.set(tView);
+                }
+              });
+          } else {
+            this.latestTask.set(null);
+          }
+        });
+      onCleanup(() => sub.unsubscribe());
+    });
+
+    // Device speech settings
     effect((onCleanup) => {
       if (!this.initialized()) return;
       const deviceId = this.selectedDeviceId();
@@ -241,12 +514,16 @@ export class WorkspaceState {
         this.voiceSettings.set(null);
         return;
       }
-      const sub = this.speech.settings(deviceId).pipe(catchError(() => of(null))).subscribe((s) => {
-        if (s) this.voiceSettings.set(s);
-      });
+      const sub = this.speech
+        .settings(deviceId)
+        .pipe(catchError(() => of(null)))
+        .subscribe((s) => {
+          if (s) this.voiceSettings.set(s);
+        });
       onCleanup(() => sub.unsubscribe());
     });
 
+    // Device speech jobs
     effect((onCleanup) => {
       if (!this.initialized()) return;
       const deviceId = this.selectedDeviceId();
@@ -255,24 +532,188 @@ export class WorkspaceState {
         this.speechJobs.set([]);
         return;
       }
-      const sub = this.speech.jobs(deviceId).pipe(catchError(() => of([]))).subscribe((jobs) => {
-        this.speechJobs.set(jobs);
-      });
+      const sub = this.speech
+        .jobs(deviceId)
+        .pipe(catchError(() => of([])))
+        .subscribe((jobs) => {
+          this.speechJobs.set(jobs);
+        });
       onCleanup(() => sub.unsubscribe());
     });
   }
 
   initSession(destroyRef: DestroyRef): void {
     this.initialized.set(true);
-    this.auth.me().pipe(takeUntilDestroyed(destroyRef), catchError(() => of(null))).subscribe((owner) => {
-      if (owner) this.owner.set(owner);
-    });
-    this.speech.catalog().pipe(takeUntilDestroyed(destroyRef), catchError(() => of(null))).subscribe((cat) => {
-      if (cat) {
-        this.speechConfigured.set(cat.configured);
-        this.speechVoices.set(cat.voices);
+    void this.loadBuildMeta();
+    this.auth
+      .me()
+      .pipe(takeUntilDestroyed(destroyRef), catchError(() => of(null)))
+      .subscribe((owner) => {
+        if (owner) this.owner.set(owner);
+      });
+    this.speech
+      .catalog()
+      .pipe(takeUntilDestroyed(destroyRef), catchError(() => of(null)))
+      .subscribe((cat) => {
+        if (cat) {
+          this.speechConfigured.set(cat.configured);
+          this.speechVoices.set(cat.voices);
+        }
+      });
+  }
+
+  async loadBuildMeta(): Promise<void> {
+    if (typeof fetch !== 'function') return;
+    try {
+      const res = await fetch('/_desktop/version', { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') ?? '';
+      if (res.ok && contentType.includes('application/json')) {
+        const isDesktop = res.headers.get('x-jarvis-desktop-shell') === '1';
+        if (isDesktop) {
+          this.desktopToken = res.headers.get('x-jarvis-desktop-token') ?? '';
+        }
+        this.isDesktopShell.set(isDesktop);
+        const meta = (await res.json()) as BuildMeta;
+        this.buildMeta.set(meta);
+        if (isDesktop) {
+          void this.loadDesktopPreferences();
+        }
+        return;
       }
-    });
+    } catch {
+      // Browser mode fallback below
+    }
+    try {
+      const res = await fetch('/build-meta.json', { cache: 'no-store' });
+      if (res.ok && (res.headers.get('content-type') ?? '').includes('application/json')) {
+        this.buildMeta.set((await res.json()) as BuildMeta);
+      }
+    } catch {
+      // Optional during ng serve
+    }
+  }
+
+  private async loadDesktopPreferences(): Promise<void> {
+    try {
+      const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
+      const res = await fetch('/_desktop/preferences', { cache: 'no-store', headers });
+      if (!res.ok) return;
+      const prefs = (await res.json()) as Partial<DesktopPreferences>;
+      if (prefs.theme) this.applyTheme(normalizeTheme(prefs.theme), false);
+      if (prefs.motion) this.applyMotion(normalizeMotion(prefs.motion), false);
+      if (prefs.ambientPosition) this.applyAmbientPosition(normalizeAmbientPosition(prefs.ambientPosition), false);
+      if(typeof prefs.backgroundOperation==='boolean')this.backgroundOperation.set(prefs.backgroundOperation);
+      if (typeof prefs.alwaysListeningOptIn === 'boolean') {
+        this.alwaysListeningOptIn.set(prefs.alwaysListeningOptIn);
+        writeStorage(STORAGE_ALWAYS_LISTEN, String(prefs.alwaysListeningOptIn));
+      }
+    } catch {
+      // Ignore if preferences not stored yet
+    }
+  }
+
+  private persistDesktopPreferences(): void {
+    if (!this.isDesktopShell() || typeof fetch !== 'function') return;
+    const body: DesktopPreferences = {
+      theme: this.themeVariant(),
+      motion: this.motionPreference(),
+      ambientPosition: this.ambientPosition(),
+      alwaysListeningOptIn: this.alwaysListeningOptIn(),
+      backgroundOperation:this.backgroundOperation(),
+    };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.desktopToken) headers['X-Jarvis-Desktop-Token'] = this.desktopToken;
+    void fetch('/_desktop/preferences', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  }
+
+  setActiveConversation(id: string | null, broadcast = true): void {
+    if (this.activeConversationId() !== id) {
+      this.turns.set([]);
+      this.latestTask.set(null);
+      this.lastChatError.set(false);
+      this.lastChatErrorMessage.set('');
+      this.chatThinking.set(false);
+    }
+    this.activeConversationId.set(id);
+    if (id) {
+      writeStorage(STORAGE_CONV, id);
+    } else {
+      try {
+        localStorage.removeItem(STORAGE_CONV);
+      } catch {}
+    }
+    if (broadcast) this.broadcast?.postMessage({ type: 'conversation', value: id });
+  }
+
+  setSelectedModel(model: ChatModel, broadcast = true): void {
+    this.selectedModel.set(model);
+    this.modelInitializedFromCatalog = true;
+    writeStorage(STORAGE_MODEL, model);
+    if (broadcast) this.broadcast?.postMessage({ type: 'model', value: model });
+  }
+
+  applyDefaultModelFromSettings(model: ChatModel): void {
+    this.defaultModel.set(model);
+    this.setSelectedModel(model);
+  }
+
+  dismissAmbientOutcome(turnId: string | null): void {
+    this.dismissalOutcomeTurnId.set(turnId);
+    this.broadcast?.postMessage({ type: 'dismissOutcome', value: turnId });
+  }
+
+  showVoiceWindow(id:string):void {
+    this.setApprovalSurface('ambient');
+    if(!this.isDesktopShell())return;
+    void fetch('/_desktop/window?mode=voice&id='+encodeURIComponent(id)+'&pos='+encodeURIComponent(this.ambientPosition()),{method:'POST',headers:{'X-Jarvis-Desktop-Token':this.desktopToken}}).catch(()=>{});
+  }
+  switchMode(target: SentientMode, routePath?: string): void {
+    if (this.isDesktopShell() && typeof fetch === 'function') {
+      const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
+      if (target === 'ambient') {
+        void fetch('/_desktop/window?mode=ambient&pos=' + encodeURIComponent(this.ambientPosition()), {
+          method: 'POST',
+          headers,
+        }).catch(() => {});
+        return;
+      }
+      const modeQuery = routePath === '/settings' ? 'settings' : 'workspace';
+      void fetch(`/_desktop/window?mode=${modeQuery}`, { method: 'POST', headers }).catch(() => {});
+      if (routePath) {
+        void this.router.navigateByUrl(routePath);
+      }
+      return;
+    }
+
+    if (target === 'ambient') {
+      void this.router.navigate(['/ambient']);
+    } else {
+      void this.router.navigateByUrl(routePath ?? '/');
+    }
+  }
+
+  hideAmbientWindow(): void {
+    this.setApprovalSurface('workspace');
+    if (this.isDesktopShell() && typeof fetch === 'function') {
+      const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
+      void fetch('/_desktop/window?mode=ambient-hide', { method: 'POST', headers }).catch(() => {});
+      return;
+    }
+    this.switchMode('workspace');
+  }
+
+  resizeAmbientWindow(width: number, height: number): void {
+    if (!this.isDesktopShell() || typeof fetch !== 'function') return;
+    const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
+    const pos = encodeURIComponent(this.ambientPosition());
+    void fetch(`/_desktop/window?mode=ambient-resize&w=${width}&h=${height}&pos=${pos}`, {
+      method: 'POST',
+      headers,
+    }).catch(() => {});
   }
 
   clearSession(): void {
@@ -280,15 +721,18 @@ export class WorkspaceState {
     this.owner.set(null);
     this.voiceSettings.set(null);
     this.speechJobs.set([]);
+    this.conversations.set([]);
+    this.turns.set([]);
+    this.latestTask.set(null);
     this.chatThinking.set(false);
     this.lastChatError.set(false);
-    this.conversationDrawerOpen.set(false);
-    this.focusTurnId.set(null);
-    this.focusToolId.set(null);
+    this.listeningActive.set(false);
+    this.audioLevel.set(null);
+    this.historyDrawerOpen.set(false);
   }
 
-  toggleConversationDrawer(open?: boolean): void {
-    this.conversationDrawerOpen.update((v) => (open === undefined ? !v : open));
+  toggleHistoryDrawer(open?: boolean): void {
+    this.historyDrawerOpen.update((v) => (open === undefined ? !v : open));
   }
 
   selectDevice(id: string): void {
@@ -300,14 +744,49 @@ export class WorkspaceState {
     this.voiceSettings.set(settings);
   }
 
-  setSphereQuality(mode: SphereQualityMode): void {
-    this.sphereQuality.set(mode);
-    writeStorage(STORAGE_QUALITY, mode);
+  setSphereQuality(mode: MotionPreference): void {
+    this.applyMotion(mode, true);
   }
 
   setThemeVariant(theme: ThemeVariant): void {
+    this.applyTheme(theme, true);
+  }
+
+  setAmbientPosition(pos: AmbientPosition): void {
+    this.applyAmbientPosition(pos, true);
+  }
+
+  setAlwaysListeningOptIn(enabled: boolean): void {
+    this.alwaysListeningOptIn.set(enabled);
+    writeStorage(STORAGE_ALWAYS_LISTEN, String(enabled));
+    this.persistDesktopPreferences();
+  }
+
+  private applyTheme(theme: ThemeVariant, sync: boolean): void {
     this.themeVariant.set(theme);
     writeStorage(STORAGE_THEME, theme);
+    if (sync) {
+      this.broadcast?.postMessage({ type: 'theme', value: theme });
+      this.persistDesktopPreferences();
+    }
+  }
+
+  private applyMotion(mode: MotionPreference, sync: boolean): void {
+    this.motionPreference.set(mode);
+    writeStorage(STORAGE_MOTION, mode);
+    if (sync) {
+      this.broadcast?.postMessage({ type: 'motion', value: mode });
+      this.persistDesktopPreferences();
+    }
+  }
+
+  private applyAmbientPosition(pos: AmbientPosition, sync: boolean): void {
+    this.ambientPosition.set(pos);
+    writeStorage(STORAGE_AMBIENT_POS, pos);
+    if (sync) {
+      this.broadcast?.postMessage({ type: 'ambientPosition', value: pos });
+      this.persistDesktopPreferences();
+    }
   }
 }
 
@@ -315,7 +794,7 @@ function describeRunningAction(tool: ToolRequest | null): string {
   if (!tool) return 'Đang thực thi...';
   if (tool.application?.name) return `Đang mở ${tool.application.name}...`;
   const url = typeof tool.arguments?.['url'] === 'string' ? tool.arguments['url'] : '';
-  if ((tool.toolCode === 'browser_open_url' || tool.toolCode === 'browser_open_tab') && url) {
+  if ((tool.toolCode === 'browser_open_url' || tool.toolCode === 'browser_open_in' || tool.toolCode === 'browser_open_tab') && url) {
     try {
       const host = new URL(url.startsWith('http') ? url : `https://${url}`).hostname.replace(/^www\./, '');
       return `Đang mở ${host}...`;
@@ -324,7 +803,7 @@ function describeRunningAction(tool: ToolRequest | null): string {
     }
   }
   if (tool.toolCode === 'get_system_metrics') return 'Đang kiểm tra máy tính...';
-  if (tool.toolCode === 'get_disk_information') return 'Đang kiểm tra dung lượng ổ đĩa...';
+  if (tool.toolCode === 'get_disk_information') return 'Đang kiểm tra ổ đĩa...';
   if (tool.toolCode === 'set_system_volume') return 'Đang điều chỉnh âm lượng...';
   return `Đang ${toolName(tool).toLowerCase()}...`;
 }

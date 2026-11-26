@@ -94,6 +94,13 @@ public class AgentConnections extends TextWebSocketHandler {
         }
 
         var identity = (DeviceStore.Identity) session.getAttributes().get(IDENTITY);
+        if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Event voice){
+            var current=connections.get(identity.id());
+            if(ready(current)&&current.socket.getId().equals(session.getId())&&current.capabilities.contains(dev.jarvis.shared.protocol.VoiceProtocol.CAPABILITY)){
+                events.publishEvent(new VoiceReceipt(identity.id(),voice));return;
+            }
+            close(session,CloseStatus.POLICY_VIOLATION);return;
+        }
         if (message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Status status) {
             var connection = connections.get(identity.id());
             if (ready(connection) && connection.socket.getId().equals(session.getId())
@@ -188,7 +195,7 @@ public class AgentConnections extends TextWebSocketHandler {
     }
 
     public boolean sendTool(UUID device, UUID connectionId, Message message) throws IOException {
-        if (!(message instanceof ToolProtocol.Execute) && !(message instanceof ToolProtocol.Cancel)
+        if (!(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Control) && !(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Start) && !(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Stop) && !(message instanceof ToolProtocol.Execute) && !(message instanceof ToolProtocol.Cancel)
                 && !(message instanceof ApplicationProtocol.Refresh)
                 && !(message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Begin)
                 && !(message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Chunk)
@@ -223,6 +230,7 @@ public class AgentConnections extends TextWebSocketHandler {
     public record Disconnected(UUID connectionId) {
     }
 
+    public record VoiceReceipt(UUID device,dev.jarvis.shared.protocol.VoiceProtocol.Event event){}
     public record SpeechReceipt(UUID device, UUID connection, dev.jarvis.shared.protocol.SpeechProtocol.Status status) {}
 
     void revoke(UUID id) {

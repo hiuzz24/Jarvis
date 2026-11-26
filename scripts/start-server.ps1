@@ -15,11 +15,19 @@ Import-JarvisDatabaseEnvironment
 $previousKey = $env:QWEN_API_KEY
 $previousEnabled = $env:QWEN_ENABLED
 $previousProvider = $env:JARVIS_AI_PROVIDER
+$previousGeminiKey=$env:GEMINI_API_KEY
 $ttsEnvironment = @{}
 foreach ($name in @('QWEN_TTS_API_KEY', 'QWEN_TTS_BASE_URL')) {
     $ttsEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
+    $protectedPath=Join-Path $JarvisRoot '.local\secrets\gemini-key.dpapi'
+    if([string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY) -and (Test-Path -LiteralPath $protectedPath)){
+        $secret=([IO.File]::ReadAllText($protectedPath).Trim()) | ConvertTo-SecureString
+        try{$env:GEMINI_API_KEY=[Net.NetworkCredential]::new('', $secret).Password.Trim()}finally{$secret.Dispose()}
+    }
+    if([string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)){$env:GEMINI_API_KEY=[Environment]::GetEnvironmentVariable('GEMINI_API_KEY','User')}
+    if($env:GEMINI_API_KEY){$env:GEMINI_API_KEY=$env:GEMINI_API_KEY.Trim()}
     foreach ($name in @('QWEN_API_KEY', 'QWEN_TTS_API_KEY', 'QWEN_TTS_BASE_URL')) {
         if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, 'Process'))) {
             [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name, 'User'), 'Process')
@@ -42,6 +50,7 @@ try {
     } elseif ([string]::IsNullOrWhiteSpace($env:QWEN_API_KEY)) {
         $env:QWEN_API_KEY = $env:DASHSCOPE_API_KEY
     }
+    if ($env:QWEN_API_KEY) { $env:QWEN_API_KEY = $env:QWEN_API_KEY.Trim() }
     if ($Cloud) {
         $key = ([string]$env:QWEN_API_KEY).Trim()
         if ($key -cnotmatch '^[!-~]{12,256}$') {
@@ -69,6 +78,7 @@ try {
     $env:QWEN_API_KEY = $previousKey
     $env:QWEN_ENABLED = $previousEnabled
     $env:JARVIS_AI_PROVIDER = $previousProvider
+    $env:GEMINI_API_KEY=$previousGeminiKey
     foreach ($name in $ttsEnvironment.Keys) {
         [Environment]::SetEnvironmentVariable($name, $ttsEnvironment[$name], 'Process')
     }

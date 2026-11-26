@@ -2,6 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable, signal } from '@angular/core';
 import { Router } from '@angular/router';
 
+export interface VoiceObservation {device:string;id:string;state:'STARTING'|'ACTIVATED'|'LISTENING'|'PARTIAL'|'FINAL'|'CANCELLED'|'ERROR';transcript:string;at:number;}
 import { Device } from '../models/device';
 import { ToolRequest } from '../models/tool';
 import { AuthService } from './auth-service';
@@ -21,6 +22,7 @@ export class DeviceFeed {
   private active = false;
   private generation = 0;
 
+  readonly voiceEvents=signal<VoiceObservation[]>([]);
   readonly devices = this.entries.asReadonly();
   readonly connected = this.live.asReadonly();
   readonly toolHistory = this.tools.asReadonly();
@@ -72,6 +74,7 @@ export class DeviceFeed {
         this.interrupted(source);
       }
     });
+    source.addEventListener('voice.status',(event:MessageEvent<string>)=>{if(this.source!==source)return;try{const data=JSON.parse(event.data);if(Array.isArray(data))this.voiceEvents.set(data);}catch{this.interrupted(source);}});
     source.addEventListener('chat.status', () => {
       if (this.source === source) {
         this.chats.update((value) => value + 1);

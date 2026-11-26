@@ -41,6 +41,17 @@ final class ManagedBrowser implements AutoCloseable {
     private String browserFingerprint;
     private final Map<String, String> videos = new java.util.HashMap<>();
 
+    JsonNode entities(Map<String, String> args, java.util.function.BooleanSupplier permit) {
+        WindowsTools.check(permit);
+        ensureContext();
+        Page page = youtubeContext().newPage();
+        try {
+            return YouTubeEntities.search(page, args, permit);
+        } finally {
+            close(page);
+        }
+    }
+
     JsonNode search(String query) {
         return open("https://www.google.com/search?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8), true);
     }
@@ -86,7 +97,9 @@ final class ManagedBrowser implements AutoCloseable {
         result.remove("title");
         String tabId = result.path("tabId").asText();
         Page page = pages.get(tabId);
-        if (page == null || !URI.create(url).normalize().equals(URI.create(page.url()).normalize())) {
+        if (page == null || !URI.create(url).normalize().equals(URI.create(page.url()).normalize())
+                || (dev.jarvis.shared.protocol.BrowserDestination.searchResults(url)
+                    && (result.path("status").asInt() < 200 || result.path("status").asInt() >= 300))) {
             discard(tabId);
             throw new ToolFailure(Error.NAVIGATION_FAILED);
         }

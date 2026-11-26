@@ -2,11 +2,37 @@ param(
     [switch]$Cloud,
     [string]$QwenEnvFile,
     [switch]$NoBrowser,
-    [switch]$Desktop
+    [switch]$Desktop,
+    [string]$ChildWindow,
+    [string]$ChildScript,
+    [string]$ChildLog,
+    [string]$InstallJar
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+if ($ChildWindow) {
+    $Host.UI.RawUI.WindowTitle = "JARVIS - $ChildWindow"
+    $childArgs = @{}
+    if ($ChildScript -eq 'start-server.ps1' -and $Cloud) {
+        $childArgs['Cloud'] = $true
+        if ($QwenEnvFile) { $childArgs['QwenEnvFile'] = $QwenEnvFile }
+    }
+    if ($InstallJar) { $childArgs['InstallJar'] = $InstallJar }
+    try {
+        & (Join-Path $PSScriptRoot $ChildScript) @childArgs | ForEach-Object {
+            $line = [string]$_
+            if ($line -match '((?:NEXA|JARVIS) Desktop Agent started|Agent online\. Heartbeat acknowledged\.|Agent disconnected\.|Started JarvisServerApplication|Application bundle generation complete|Semantic turn .* (?:validation code=|redactedProposal=|AI_REQUEST_CREATED|AI_RESPONSE_RECEIVED).*)') {
+                Add-Content -LiteralPath $ChildLog -Value $Matches[1].Trim() -Encoding UTF8
+            }
+            Write-Host $line
+        }
+    } catch {
+        if ($ChildLog) { Add-Content -LiteralPath $ChildLog -Value "$ChildWindow failed. See the component window." -Encoding UTF8 }
+        throw
+    }
+    exit $LASTEXITCODE
+}
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 if ($QwenEnvFile) {
@@ -59,40 +85,15 @@ function Get-JarvisWebProcess {
 }
 
 function Start-DevWindow([string]$Name, [string]$Script, [string]$InstallPath) {
-    $scriptPath = (Join-Path $PSScriptRoot $Script).Replace("'", "''")
-    $serverOptions = ''
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-ChildWindow', $Name, '-ChildScript', $Script, '-ChildLog', $runLog)
     if ($Script -eq 'start-server.ps1' -and $Cloud) {
-        $serverOptions = ' -Cloud'
-        if ($QwenEnvFile) {
-            $quotedEnvFile = $QwenEnvFile.Replace("'", "''")
-            $serverOptions += " -QwenEnvFile '$quotedEnvFile'"
-        }
+        $argList += '-Cloud'
+        if ($QwenEnvFile) { $argList += @('-QwenEnvFile', $QwenEnvFile) }
     }
-    if ($InstallPath) {
-        $serverOptions = " -InstallJar '$($InstallPath.Replace("'","''"))'"
-    }
-    $logPath = $runLog.Replace("'", "''")
-    $command = @"
-`$ErrorActionPreference = 'Stop'
-`$Host.UI.RawUI.WindowTitle = 'NEXA - $Name'
-try {
-    & '$scriptPath'$serverOptions | ForEach-Object {
-        `$line = [string]`$_
-        if (`$line -match '((?:NEXA|JARVIS) Desktop Agent started|Agent online\. Heartbeat acknowledged\.|Agent disconnected\.|Started JarvisServerApplication|Application bundle generation complete)') {
-            Add-Content -LiteralPath '$logPath' -Value `$Matches[1].Trim() -Encoding UTF8
-        }
-        Write-Host `$line
-    }
-} catch {
-    Add-Content -LiteralPath '$logPath' -Value '$Name failed. See the component window.' -Encoding UTF8
-    throw
-}
-exit `$LASTEXITCODE
-"@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    if ($InstallPath) { $argList += @('-InstallJar', $InstallPath) }
     Write-Host "Starting $Name in its own PowerShell window..."
     $windowStyle = if ($Desktop) { 'Hidden' } else { 'Normal' }
-    Start-Process -FilePath $powerShell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded `
+    Start-Process -FilePath $powerShell -ArgumentList $argList `
         -WorkingDirectory $JarvisRoot -WindowStyle $windowStyle -PassThru
 }
 
@@ -116,7 +117,7 @@ function Wait-DevReady([string]$Name, [scriptblock]$Probe, [int]$Seconds, [Diagn
 function Start-DevServer {
     $processes = @(Get-JarvisJavaProcess $serverJar)
     Assert-DevPort $JarvisServerPort $processes
-    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Server NEXA. Kiem tra cac cua so Server.' }
+    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Server JARVIS. Kiem tra cac cua so Server.' }
     $child = $null
     if (-not $processes.Count) {
         $child = Start-DevWindow 'Server' 'start-server.ps1'
@@ -132,7 +133,7 @@ function Start-DevServer {
 function Start-DevAgent([string]$InstallPath) {
     $script:agentHeartbeatBaseline = $null
     $processes = @(Get-JarvisJavaProcess $agentJar)
-    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Windows Agent NEXA.' }
+    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Windows Agent JARVIS.' }
     $child = $null
     if (-not $processes.Count) {
         $child = Start-DevWindow 'Agent' 'start-agent.ps1' $InstallPath
@@ -147,7 +148,7 @@ function Start-DevAgent([string]$InstallPath) {
 function Start-DevWeb {
     $processes = @(Get-JarvisWebProcess)
     Assert-DevPort $webPort $processes
-    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Angular dev server NEXA.' }
+    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Angular dev server JARVIS.' }
     $child = $null
     if (-not $processes.Count) {
         $child = Start-DevWindow 'Web' 'start-web.ps1'
@@ -171,7 +172,7 @@ $mutex = [Threading.Mutex]::new($false, "Local\JARVIS.StartDev.$mutexId")
 $ownsMutex = $false
 try {
     try { $ownsMutex = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
-    if (-not $ownsMutex) { throw 'Mot lenh NEXA khac dang chay. Thu lai sau khi lenh do hoan tat.' }
+    if (-not $ownsMutex) { throw 'Mot lenh JARVIS khac dang chay. Thu lai sau khi lenh do hoan tat.' }
 
     Set-Location -LiteralPath $JarvisRoot
     $runtime = Join-Path $JarvisRoot '.local\runtime'
@@ -223,10 +224,16 @@ try {
     Write-DevPhase "Flyway V$schema."
     $release = if (-not $Desktop) { Get-DevRelease $schema }
     if ($release) {
-        Write-Host "Phat hien NEXA $($release.id), Flyway V$($release.migration)."
+        Write-Host "Phat hien JARVIS $($release.id), Flyway V$($release.migration)."
         Write-Host '[1] Cap nhat va khoi dong    [2] Bo qua    [3] Huy'
         $choice = Read-Host 'Lua chon'
         if ($choice -eq '1') {
+            if ($release.format -eq 2) {
+                Write-Host "Owner review: $($release.id), V$schema -> V$($release.migration); source + Web + Desktop assets. Acceptance: $($release.acceptance)."
+                $confirmation = Read-Host "Type UPDATE $($release.sequence) to approve production; anything else cancels"
+                if ($confirmation -cne "UPDATE $($release.sequence)") { Write-DevPhase 'Da huy cap nhat production.'; exit 0 }
+                $script:ownerApprovedRelease = $release.id
+            }
             Install-DevRelease $release $schema
         } elseif ($choice -eq '2') {
             $release = $null
@@ -242,7 +249,7 @@ try {
         if (-not $Desktop) { Start-DevWeb }
     }
 
-    Write-DevPhase "NEXA - SAN SANG. Nhat ky: $runLog"
+    Write-DevPhase "JARVIS - SAN SANG. Nhat ky: $runLog"
     $cloudStatus = if ($Cloud -or $env:QWEN_ENABLED -eq 'true') { 'Da co cau hinh khoi dong' } else { 'Theo cau hinh Server hien tai' }
     Write-Host "Qwen Cloud: $cloudStatus. Kiem tra trang thai provider trong Settings."
     try {
@@ -253,9 +260,12 @@ try {
     $browserMarker = Join-Path $runtime 'web-opened.txt'
     if (-not $NoBrowser -and -not $Desktop) {
         $webProcess = Get-JarvisWebProcess | Select-Object -First 1
-        $webSession = "$webUrl | $($webProcess.ProcessId) | $((Get-Process -Id $webProcess.ProcessId).StartTime.ToUniversalTime().Ticks)"
+        if (-not $webProcess) { throw 'Angular process disappeared before browser launch. Retry after checking Web status.' }
+        $webHandle = Get-Process -Id $webProcess.ProcessId -ErrorAction Stop
+        if (-not $webHandle.StartTime) { throw 'Cannot read Angular process start time for browser session identity.' }
+        $webSession = "$webUrl | $($webProcess.ProcessId) | $($webHandle.StartTime.ToUniversalTime().Ticks)"
         $previous = if (Test-Path -LiteralPath $browserMarker) { Get-Content -LiteralPath $browserMarker -Raw }
-        if (([string]$previous).Trim() -ne $webSession) {
+        if (-not [string]::Equals([string]$previous, $webSession, [StringComparison]::Ordinal)) {
             Start-Process $webUrl
             Set-Content -LiteralPath $browserMarker -Value $webSession
         }
@@ -264,8 +274,8 @@ try {
     $message = $_.Exception.Message
     if ($runLog) {
         Write-DevPhase "LOI: $message"
-        if ($Desktop -and $_.ScriptStackTrace) {
-            Add-Content -LiteralPath $runLog -Value $_.ScriptStackTrace -Encoding UTF8
+        if ($_.ScriptStackTrace) {
+            Add-Content -LiteralPath $runLog -Value ("Script: {0}; line: {1}; stack: {2}" -f $_.InvocationInfo.ScriptName, $_.InvocationInfo.ScriptLineNumber, $_.ScriptStackTrace) -Encoding UTF8
         }
     } else { Write-Host "LOI: $message" }
     exit 1

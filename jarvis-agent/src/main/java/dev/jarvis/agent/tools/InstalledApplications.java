@@ -242,7 +242,7 @@ public final class InstalledApplications {
     }
 
     long openBrowser(String id, String expected, String family, String url, BooleanSupplier permit) throws Exception {
-        return withBrowser(id, expected, family, permit, executable -> new ProcessBuilder(executable.toString(), url)
+        return withBrowser(id, expected, family, permit, executable -> new ProcessBuilder(BrowserProfiles.command(executable, family, url))
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().pid());
     }
 

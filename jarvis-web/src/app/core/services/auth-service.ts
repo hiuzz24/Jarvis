@@ -54,7 +54,7 @@ export function requestError(error: unknown, fallback: string): string {
       return error.error.detail;
     }
     if (error.status === 0 || error.status >= 500) {
-      return 'NEXA is unavailable. Check that the server is running.';
+      return 'JARVIS is unavailable. Check that the server is running.';
     }
     if (error.status === 403) {
       return 'This request was refused. Refresh the page and try again.';

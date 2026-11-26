@@ -1,0 +1,8 @@
+# Frozen after development corpus. Do not retune rules using these results.
+get_battery_information|Pin máy mình hiện tại có mấy %?|Máy tính của mình còn bao nhiêu phần trăm pin?|Battery của tôi còn bao nhiêu phần trăm?|Laptop đang có mấy phần trăm pin?
+get_system_metrics|Máy tính của tôi đang sử dụng bao nhiêu GB RAM?|Xem lượng bộ nhớ hiện tại đang sử dụng.|RAM hiện tại đang dùng mấy phần trăm?|Thiết bị còn bao nhiêu RAM khả dụng?
+any:edge|Mở YouTube bằng Edge tìm kênh Inside Java performance và bật video nào cũng được.
+entity:brave|Mở Brave vào YouTube tìm video collections của kênh Inside Java.
+select:any|Bật 1 video bất kỳ.|Mở clip nào cũng được.
+none|Đừng mở clip bất kỳ.|Hướng dẫn tôi xem phần trăm pin.|Nếu máy còn bao nhiêu pin thì sao?|Không cần thay đổi âm lượng.|Tôi muốn biết cách mở Brave.
+set_system_volume:20|Này Nexa, cho volume về hai mươi phần trăm nhé.

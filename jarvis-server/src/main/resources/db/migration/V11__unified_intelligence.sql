@@ -1,0 +1,4 @@
+INSERT INTO tools (id, code, name, description, input_schema, risk_level, enabled, required_permissions, timeout_seconds)
+VALUES
+    ('8aa55ff4-880a-4b93-afc1-58cdbece9a00', 'get_process_memory', 'Đọc RAM theo tiến trình', 'Đọc working set của tiến trình Windows theo PID.', '{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":10},"name":{"type":"string","maxLength":64,"pattern":"^[A-Za-z0-9_. -]+$"}},"required":["limit"],"additionalProperties":false}', 'LOW', TRUE, '["get_process_memory"]', 12),
+    ('8aa55ff4-880a-4b93-afc1-58cdbece9a01', 'youtube_entities', 'Tìm kênh và video YouTube', 'Đọc kết quả công khai trong phiên trình duyệt cô lập.', '{"type":"object","properties":{"channel":{"type":"string","maxLength":100},"query":{"type":"string","maxLength":100},"order":{"type":"string","enum":["relevance","latest","oldest"]}},"required":[],"additionalProperties":false}', 'MEDIUM', TRUE, '["youtube_entities"]', 50);

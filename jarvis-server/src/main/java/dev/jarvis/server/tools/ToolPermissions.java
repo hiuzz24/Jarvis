@@ -14,12 +14,15 @@ import java.util.UUID;
 @Service
 class ToolPermissions {
 
+    private final dev.jarvis.server.audit.AuditEvents audit;
     private final JdbcClient jdbc;
     private final ToolRegistry registry;
     private final AgentConnections agents;
     private final ApplicationCatalog applications;
 
-    ToolPermissions(JdbcClient jdbc, ToolRegistry registry, AgentConnections agents, ApplicationCatalog applications) {
+    ToolPermissions(JdbcClient jdbc, ToolRegistry registry, AgentConnections agents, ApplicationCatalog applications,
+                    dev.jarvis.server.audit.AuditEvents audit) {
+        this.audit = audit;
         this.jdbc = jdbc;
         this.registry = registry;
         this.agents = agents;
@@ -39,7 +42,8 @@ class ToolPermissions {
         return jdbc.sql("SELECT allowed FROM tool_permissions WHERE device_id = ? AND tool_id = ?")
                 .params(device, tool).query(Boolean.class).optional().orElseGet(() ->
                         jdbc.sql("SELECT code FROM tools WHERE id=?").param(tool).query(String.class).optional()
-                                .map(code -> "open_application".equals(code) || ToolCatalog.browserTask(code)).orElse(false));
+                                .map(code -> "open_application".equals(code) || "youtube_entities".equals(code)
+                                        || ToolCatalog.browserTask(code)).orElse(false));
     }
 
     Grant grant(UUID device, UUID tool) {
@@ -93,7 +97,19 @@ class ToolPermissions {
         Grant grant = null;
         String trustedApplications = null;
         if (mode == Mode.TRUSTED_SCOPE) {
-            if (scope != null) {
+            if ("open_application".equals(code) && scope != null) {
+                if (url != null || !scope.isObject() || scope.size()!=2) throw invalidScope();
+                String appId=scope.path("applicationId").asText();
+                String fingerprint=scope.path("fingerprint").asText();
+                var app=applications.find(device, appId, fingerprint);
+                if (app==null || !app.available() || !app.autoEligible()) throw invalidScope();
+                var selected=dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode();
+                selected.put(app.id(),app.fingerprint());
+                trustedApplications=selected.toString();
+                var previous=grant(device,tool.id());
+                grant=previous!=null && trustedApplications.equals(previous.applications()) ? previous
+                        : new Grant(UUID.randomUUID(),null,trustedApplications,null);
+            } else if (scope != null) {
                 if (url != null || !AutomaticScope.valid(code, scope)) throw invalidScope();
                 if ("browser_open_in".equals(code)) {
                     var app = applications.find(device, scope.path("applicationId").asText(), scope.path("fingerprint").asText());
@@ -135,6 +151,11 @@ class ToolPermissions {
                 """).param(UUID.randomUUID()).param(device).param(tool.id()).param(allowed)
                 .param(url).param(grant == null ? null : grant.id()).param(trustedApplications)
                 .param(grant == null ? null : grant.scope()).update();
+        audit.record(switch (mode) {
+            case TRUSTED_SCOPE -> dev.jarvis.server.audit.AuditEvents.Kind.TOOL_SCOPE_GRANTED;
+            case ALWAYS_ASK -> dev.jarvis.server.audit.AuditEvents.Kind.TOOL_SCOPE_RESET;
+            case BLOCKED -> dev.jarvis.server.audit.AuditEvents.Kind.TOOL_SCOPE_BLOCKED;
+        }, owner, device);
         return permission(device, tool.code(), allowed, grant);
     }
 
