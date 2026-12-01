@@ -604,7 +604,9 @@ class SemanticPlans {
     JsonNode diagnosticShape(String text, List<ToolRegistry.Tool> registry) {
         var shape = json.createObjectNode();
         try {
-            var proposal = json.readTree(text);
+            if (text == null) throw new IllegalArgumentException("null proposal");
+            var proposal = json.readTree(repairEnvelope(unwrapJsonFence(text)));
+            shape.put("version", versionShape(proposal));
             String type = proposal.path("requestType").asText();
             shape.put("requestType",Set.of("ACTION","CHAT","CLARIFICATION","NO_ACTION").contains(type) ? type : "<invalid>");
             var steps = shape.putArray("steps");
@@ -633,6 +635,36 @@ class SemanticPlans {
             shape.put("parse","invalid");
         }
         return shape;
+    }
+
+    private static String versionShape(JsonNode proposal) {
+        if (!proposal.has("version")) return "<absent>";
+        JsonNode version = proposal.get("version");
+        if (version == null || version.isNull()) return "<null>";
+        if (version.isIntegralNumber()) {
+            if (version.canConvertToInt()) {
+                int value = version.asInt();
+                if (value >= 0 && value <= 99) return "<int:" + value + ">";
+            }
+            return "<int:out-of-range>";
+        }
+        if (version.isFloatingPointNumber()) {
+            boolean integral = version.isBigDecimal()
+                    ? version.decimalValue().stripTrailingZeros().scale() <= 0
+                    : Double.isFinite(version.doubleValue())
+                            && Math.floor(version.doubleValue()) == version.doubleValue();
+            return integral ? "<float:integral>" : "<float>";
+        }
+        if (version.isTextual()) {
+            String stripped = version.textValue().strip();
+            boolean digitsOnly = !stripped.isEmpty()
+                    && stripped.chars().allMatch(ch -> ch >= '0' && ch <= '9');
+            return digitsOnly ? "<string:digits>" : "<string>";
+        }
+        if (version.isBoolean()) return "<boolean>";
+        if (version.isObject()) return "<object>";
+        if (version.isArray()) return "<array>";
+        return "<unknown>";
     }
 
     private static void fields(JsonNode node, Set<String> allowed, Set<String> required) {

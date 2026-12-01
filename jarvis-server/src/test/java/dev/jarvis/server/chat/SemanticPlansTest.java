@@ -930,6 +930,93 @@ class SemanticPlansTest {
         }
     }
 
+    @Test void diagnosticShapeClassifiesVersionWithoutLeakingValuesAndPreprocessesLikeParse() {
+        record Case(String jsonField, String expectedLabel) {}
+        var cases = List.of(
+                new Case("", "<absent>"),
+                new Case("\"version\":null,", "<null>"),
+                new Case("\"version\":0,", "<int:0>"),
+                new Case("\"version\":2,", "<int:2>"),
+                new Case("\"version\":3,", "<int:3>"),
+                new Case("\"version\":4,", "<int:4>"),
+                new Case("\"version\":99,", "<int:99>"),
+                new Case("\"version\":-1,", "<int:out-of-range>"),
+                new Case("\"version\":100,", "<int:out-of-range>"),
+                new Case("\"version\":2147483648,", "<int:out-of-range>"),
+                new Case("\"version\":3.0,", "<float:integral>"),
+                new Case("\"version\":3.5,", "<float>"),
+                new Case("\"version\":\"3\",", "<string:digits>"),
+                new Case("\"version\":\" 3 \",", "<string:digits>"),
+                new Case("\"version\":\"v3\",", "<string>"),
+                new Case("\"version\":\"\",", "<string>"),
+                new Case("\"version\":\"   \",", "<string>"),
+                new Case("\"version\":true,", "<boolean>"),
+                new Case("\"version\":{},", "<object>"),
+                new Case("\"version\":[],", "<array>")
+        );
+        for (var tc : cases) {
+            String raw = "{%s\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[]}".formatted(tc.jsonField());
+            var shape = plans.diagnosticShape(raw, tools());
+            assertEquals(tc.expectedLabel(), shape.path("version").asText(), tc.jsonField());
+            var fieldOrder = new ArrayList<String>();
+            shape.fieldNames().forEachRemaining(fieldOrder::add);
+            assertEquals(List.of("version", "requestType", "steps"), fieldOrder, tc.jsonField());
+        }
+
+        String secretVersion = "{\"version\":\"fixture-secret-version\",\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[]}";
+        var secretShape = plans.diagnosticShape(secretVersion, tools());
+        assertEquals("<string>", secretShape.path("version").asText());
+        assertFalse(secretShape.toString().contains("fixture-secret"));
+
+        String fenced = """
+                ```json
+                {"version":"3","requestType":"ACTION","message":"","steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"fixture-query"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                ```
+                """;
+        var fencedShape = plans.diagnosticShape(fenced, tools());
+        assertEquals(
+                "{\"version\":\"<string:digits>\",\"requestType\":\"ACTION\",\"steps\":[{\"tool\":\"youtube_entities\",\"argumentFields\":[\"query\"]},{\"tool\":\"browser_open_in\",\"argumentFields\":[\"browser\"],\"reference\":\"previous\"}]}",
+                fencedShape.toString());
+
+        String repaired = "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[]";
+        assertEquals("<int:3>", plans.diagnosticShape(repaired, tools()).path("version").asText());
+
+        for (String broken : Arrays.asList("{not-json", null)) {
+            var invalidShape = plans.diagnosticShape(broken, tools());
+            assertEquals("invalid", invalidShape.path("parse").asText());
+            assertFalse(invalidShape.has("version"));
+        }
+    }
+
+    @Test void versionValidationBehaviorRemainsUnchanged() {
+        String template = """
+                {%s"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                """;
+        for (String badVersion : List.of("\"version\":\"3\",", "\"version\":3.0,", "\"version\":4,")) {
+            assertEquals("VERSION@/version",
+                    assertThrows(AiProvider.Failure.class,
+                            () -> plans.proposal(template.formatted(badVersion), tools())).diagnostic(),
+                    badVersion);
+        }
+        for (String nonCurrentVersion : List.of("", "\"version\":2,")) {
+            assertEquals("CURRENT_GOAL_CONTRACT_REQUIRED",
+                    assertThrows(AiProvider.Failure.class,
+                            () -> plans.proposal(template.formatted(nonCurrentVersion), tools())).diagnostic(),
+                    nonCurrentVersion);
+        }
+    }
+
     private static String envelopeWithGoal(String steps) {
         return """
                 {"version":3,"requestType":"ACTION","message":"","goal":{
