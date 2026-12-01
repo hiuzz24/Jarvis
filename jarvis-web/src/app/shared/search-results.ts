@@ -393,6 +393,10 @@ export class NexaSearchResultsComponent {
       }
     }
 
-    return [...new Map(cards.map(card=>[card.url,card])).values()].slice(0,5);
+    const unique = [...new Map(cards.map(card=>[card.url,card])).values()];
+    // A card with a playback/navigation label is the video this turn opened. The owner asked for that video,
+    // so show only it instead of every lookup candidate. Pure searches have no labels and keep the full list.
+    const opened = unique.filter(card => card.playbackLabel !== null);
+    return (opened.length ? opened : unique).slice(0,5);
   });
 }

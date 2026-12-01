@@ -486,10 +486,7 @@ class AgentTasks {
         jdbc.sql("UPDATE agent_task_steps SET state='SKIPPED',updated_at=clock_timestamp() WHERE task_id=? AND state='READY'")
                 .param(row.id()).update();
         state(row.id(), finalState);
-        var summary = new ArrayList<String>();
-        for (var step : steps) {
-            if (step.state().equals("SUCCEEDED")) summary.add(describe(step));
-        }
+        var summary = new ArrayList<String>(successSummary(steps, this::describe));
         if (!finalState.equals("SUCCEEDED")) {
             boolean notFound = steps.stream().anyMatch(s -> "youtube_entities".equals(s.code())
                     && s.verifiedResult() != null && "NOT_FOUND".equals(s.verifiedResult().path("status").asText()));
@@ -532,6 +529,24 @@ class AgentTasks {
         }
         LOG.info("Task {} final {} elapsedMs={}", row.id(), finalState,
                 java.time.Duration.between(row.createdAt(), OffsetDateTime.now()).toMillis());
+    }
+
+    /**
+     * Describes succeeded steps. When a video selected from a YouTube lookup was sent to the browser, the owner asked
+     * for that video only, so the candidate list is omitted from the reply; the evidence stays stored for follow-ups.
+     * If the open step did not succeed, the list is kept so the owner can still see the candidates.
+     */
+    static List<String> successSummary(List<StepView> steps, java.util.function.Function<StepView, String> describe) {
+        boolean openedSelection = steps.stream().anyMatch(step -> step.code().equals("browser_open_in")
+                && step.state().equals("SUCCEEDED") && step.verifiedResult() != null
+                && !step.verifiedResult().path("_selectedTitle").asText("").isBlank());
+        var summary = new ArrayList<String>();
+        for (var step : steps) {
+            if (!step.state().equals("SUCCEEDED")) continue;
+            if (openedSelection && step.code().equals("youtube_entities")) continue;
+            summary.add(describe.apply(step));
+        }
+        return summary;
     }
 
     private String describe(StepView step) {
