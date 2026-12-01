@@ -56,6 +56,8 @@ class ApprovalService {
         }
         var scope=switch (view.toolCode()) {
             case "browser_open_in" -> AutomaticScope.browserGrant(args);
+            // Read-only public YouTube lookup: the existing empty automatic scope, now grantable from the dialog.
+            case "youtube_entities" -> dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode();
             case "open_application" -> view.application()!=null && view.application().autoEligible()
                     ? dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode()
                         .put("applicationId",view.application().id()).put("fingerprint",view.application().fingerprint())

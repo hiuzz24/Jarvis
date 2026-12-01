@@ -947,6 +947,9 @@ export class Settings {
   namedBrowserScope(): string {
     const scope = this.permission('browser_open_in')?.trustedScope;
     if (!scope) return 'Cấp quyền theo phạm vi trong hộp thoại duyệt thao tác.';
+    if (scope['siteScope'] === 'youtube') {
+      return String(scope['browser']) + ' · YouTube (trang chủ, tìm kiếm, video chọn từ kết quả đã xác minh)';
+    }
     const site = scope['searchSite'];
     return String(scope['browser']) + ' · ' + (site ? 'Tìm kiếm trên ' + site : String(scope['url']));
   }

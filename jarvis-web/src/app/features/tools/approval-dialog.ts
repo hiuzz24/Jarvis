@@ -255,22 +255,33 @@ export class ApprovalDialog {
     const request = this.request();
     if (!request || request.riskLevel === 'HIGH') return false;
     if (request.toolCode === 'open_application') return !!request.application;
+    if (request.toolCode === 'youtube_entities') return true;
     const url = String(request.arguments?.['url'] ?? '');
     return request.toolCode === 'browser_open_in' && request.arguments?.['mode'] === 'normal' &&
       (['https://www.youtube.com/', 'https://www.google.com/', 'https://github.com/', 'https://www.facebook.com/'].includes(url) ||
         url.startsWith('https://www.youtube.com/results?search_query=') ||
-        url.startsWith('https://www.google.com/search?q='));
+        url.startsWith('https://www.google.com/search?q=') ||
+        /^https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}$/.test(url));
   });
 
   trust(): void {
     const request = this.request();
     if (!request || !this.canTrust()) return;
     const url = String(request.arguments?.['url'] ?? '');
+    const video = /^https:\/\/www\.youtube\.com\/watch\?v=/.test(url);
     const scope = request.toolCode === 'open_application'
       ? request.application?.name
-      : (url.split('?')[0] + ' · ' + request.arguments?.['browser']);
-    if (window.confirm('Lưu quyền cho thiết bị này: ' + scope + '?\
-Phạm vi tìm kiếm áp dụng cho các từ khóa sau này trên cùng dịch vụ. Quyền mới thay phạm vi cũ của công cụ này.')) this.decision.emit('trust');
+      : request.toolCode === 'youtube_entities'
+        ? 'Tìm kênh và video YouTube công khai (chỉ đọc)'
+        : video
+          ? 'YouTube trên ' + request.arguments?.['browser'] + ' (trang chủ, tìm kiếm và video chọn từ kết quả đã xác minh)'
+          : (url.split('?')[0] + ' · ' + request.arguments?.['browser']);
+    const note = request.toolCode === 'youtube_entities'
+      ? 'Các lượt tìm trên YouTube sau này sẽ tự chạy.'
+      : video
+        ? 'Các thao tác YouTube trong phạm vi này sẽ tự chạy trên đúng trình duyệt đã xác minh. Quyền mới thay phạm vi cũ của công cụ này.'
+        : 'Phạm vi tìm kiếm áp dụng cho các từ khóa sau này trên cùng dịch vụ. Quyền mới thay phạm vi cũ của công cụ này.';
+    if (window.confirm('Lưu quyền cho thiết bị này: ' + scope + '?\n' + note)) this.decision.emit('trust');
   }
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>('dialog');
 
