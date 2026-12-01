@@ -992,7 +992,7 @@ class SemanticPlansTest {
         }
     }
 
-    @Test void versionValidationBehaviorRemainsUnchanged() {
+    @Test void versionAcceptsOnlyExactNumericStringsTwoAndThree() {
         String template = """
                 {%s"requestType":"ACTION","message":"","goal":{
                   "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
@@ -1003,18 +1003,60 @@ class SemanticPlansTest {
                    "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
                 ]}
                 """;
-        for (String badVersion : List.of("\"version\":\"3\",", "\"version\":3.0,", "\"version\":4,")) {
+        var v3StringPlan = plans.proposal(template.formatted("\"version\":\"3\","), tools()).plan();
+        assertEquals(2, v3StringPlan.steps().size());
+
+        String v2Legacy = """
+                {"version":"2","requestType":"ACTION","message":"","steps":[{
+                  "tool":"browser_open_in","arguments":{},
+                  "resultReference":{"source":"recent","selection":"INDEX","index":2}
+                }]}
+                """;
+        assertEquals("2", plans.parse(v2Legacy, tools()).plan().steps().getFirst().args().path("_select").asText());
+
+        for (String badVersion : List.of(
+                "\" 3\"", "\"3 \"", "\"03\"", "\"+3\"", "\"3.0\"", "\"4\"", "\"v3\"", "\"\"",
+                "3.0", "4", "null", "true", "{}", "[]")) {
             assertEquals("VERSION@/version",
                     assertThrows(AiProvider.Failure.class,
-                            () -> plans.proposal(template.formatted(badVersion), tools())).diagnostic(),
+                            () -> plans.proposal(template.formatted("\"version\":" + badVersion + ","), tools())).diagnostic(),
                     badVersion);
         }
-        for (String nonCurrentVersion : List.of("", "\"version\":2,")) {
+        for (String nonCurrentVersion : List.of("", "\"version\":2,", "\"version\":\"2\",")) {
             assertEquals("CURRENT_GOAL_CONTRACT_REQUIRED",
                     assertThrows(AiProvider.Failure.class,
                             () -> plans.proposal(template.formatted(nonCurrentVersion), tools())).diagnostic(),
                     nonCurrentVersion);
         }
+    }
+
+    @Test void normalizesExactStringVersionThreeEndToEndAndPreservesDiagnosticShape() {
+        String template = """
+                {"version":%s,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":2}}
+                ]}
+                """;
+        String request = "mở youtube ở brave và tìm Ghost of Tsushima rồi mở video thứ 2";
+        var numericPlan = plans.proposal(template.formatted("3"), tools(), request).plan();
+        var stringPlan = plans.proposal(template.formatted("\"3\""), tools(), request).plan();
+
+        assertEquals(2, stringPlan.steps().size());
+        assertEquals("2", stringPlan.steps().get(1).args().path("_select").asText());
+        assertEquals(0, stringPlan.steps().get(1).args().path("_fromPosition").asInt(-1));
+        for (int i = 0; i < numericPlan.steps().size(); i++) {
+            assertEquals(numericPlan.steps().get(i).code(), stringPlan.steps().get(i).code());
+            assertEquals(numericPlan.steps().get(i).args(), stringPlan.steps().get(i).args());
+        }
+
+        assertEquals("<string:digits>",
+                plans.diagnosticShape(template.formatted("\"3\""), tools()).path("version").asText());
+        assertEquals(3, SemanticPrompt.VERSION);
+        assertTrue(SemanticPrompt.SYSTEM.contains("\"version\": 3 as a JSON number"));
     }
 
     private static String envelopeWithGoal(String steps) {

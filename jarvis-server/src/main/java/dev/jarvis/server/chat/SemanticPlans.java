@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import dev.jarvis.server.tools.ToolRegistry;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import org.slf4j.Logger;
@@ -83,6 +84,13 @@ class SemanticPlans {
             if (text == null || text.length() > 16000) throw invalid();
             JsonNode root = json.readTree(repairEnvelope(unwrapJsonFence(text)));
             fields(root, Set.of("version", "requestType", "message", "steps", "continueAfterTools", "goal"), Set.of("requestType", "message", "steps"));
+            if (root instanceof ObjectNode rootObject && rootObject.get("version") instanceof TextNode versionText) {
+                String rawVersion = versionText.textValue();
+                if ("2".equals(rawVersion) || "3".equals(rawVersion)) {
+                    rootObject.put("version", "3".equals(rawVersion) ? 3 : 2);
+                    LOG.info("Semantic plan normalized string version");
+                }
+            }
             if (root.has("version") && (!root.path("version").isIntegralNumber()
                     || !root.path("version").canConvertToInt() || !Set.of(2,3).contains(root.path("version").asInt())))
                 throw invalid("VERSION@/version");
