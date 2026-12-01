@@ -21,16 +21,19 @@ class ToolDispatcher {
     private final ApprovalService approvals;
     private final ToolResults results;
     private final AgentConnections agents;
+    private final AiAutoApprovalSettings aiAutoSettings;
     private final TransactionTemplate transactions;
     private volatile boolean ready;
 
     ToolDispatcher(ToolRequestStore store, ToolPolicy policy, ApprovalService approvals, ToolResults results,
-            AgentConnections agents, PlatformTransactionManager transactionManager) {
+            AgentConnections agents, PlatformTransactionManager transactionManager,
+            AiAutoApprovalSettings aiAutoSettings) {
         this.store = store;
         this.policy = policy;
         this.approvals = approvals;
         this.results = results;
         this.agents = agents;
+        this.aiAutoSettings = aiAutoSettings;
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
@@ -73,7 +76,7 @@ class ToolDispatcher {
         return row;
     }
 
-    private ToolRequestStore.Row claim(UUID id) {
+    ToolRequestStore.Row claim(UUID id) {
         var row = store.lock(id).filter(item -> item.view().status() == ToolState.QUEUED).orElse(null);
         if (row == null) {
             return null;
@@ -101,7 +104,7 @@ class ToolDispatcher {
         return store.lock(id).orElseThrow();
     }
 
-    private void dispatch(ToolRequestStore.Row claim) {
+    void dispatch(ToolRequestStore.Row claim) {
         // Hold the device row lock through the socket write so revoke and permission changes serialize with dispatch.
         var decision = check(claim, true);
         var row = store.lock(claim.view().id()).filter(item -> item.view().status() == ToolState.RUNNING).orElse(null);
@@ -151,7 +154,28 @@ class ToolDispatcher {
         }
     }
 
-    private static boolean trustRevoked(ToolRequestStore.Row row, ToolPolicy.Decision decision) {
-        return row.trustedGrant() != null && !row.trustedGrant().equals(decision.grant());
+    boolean trustRevoked(ToolRequestStore.Row row, ToolPolicy.Decision decision) {
+        if (row.trustedGrant() == null) {
+            return false;
+        }
+        if (AiAutoApproval.isAiAutoGrant(row.trustedGrant())) {
+            String code = row.view().toolCode();
+            if (!aiAutoSettings.isEnabled(row.view().deviceId())) {
+                return true;
+            }
+            if (!"browser_read_page".equals(code) && !AiAutoApproval.allows(code, null)) {
+                return true;
+            }
+            if (!"browser_read_page".equals(code) && decision.tool() != null
+                    && "HIGH".equals(decision.tool().riskLevel())) {
+                return true;
+            }
+            if ("open_application".equals(code)
+                    && (decision.application() == null || !decision.application().autoEligible())) {
+                return true;
+            }
+            return false;
+        }
+        return !row.trustedGrant().equals(decision.grant());
     }
 }

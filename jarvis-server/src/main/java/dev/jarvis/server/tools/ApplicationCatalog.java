@@ -97,6 +97,10 @@ public class ApplicationCatalog {
     }
 
     public BrowserLookup verifyBrowser(UUID device, String id, String fingerprint) {
+        return verifyBrowser(device, id, fingerprint, true);
+    }
+
+    public BrowserLookup verifyBrowser(UUID device, String id, String fingerprint, boolean allowRefresh) {
         var cached = find(device, id, fingerprint);
         if (cached != null) return BrowserLookup.verified(cached);
 
@@ -115,6 +119,9 @@ public class ApplicationCatalog {
                 && now - fullState.started() <= FULL_SNAPSHOT_MAX_AGE_MS
                 && (browserState == null || browserState.error() == null)) {
             return BrowserLookup.identityChanged();
+        }
+        if (!allowRefresh) {
+            return BrowserLookup.snapshotUnavailable();
         }
 
         boolean useBrowsers = browserConnection != null;

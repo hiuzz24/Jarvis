@@ -54,7 +54,8 @@ class ToolPolicy {
         if ("browser_open_in".equals(code)) {
             if ("normal".equals(wireArguments.get("mode")) && !dev.jarvis.shared.protocol.BrowserDestination.navigation(wireArguments.get("url")))
                 return Decision.deny(Denial.INVALID_ARGUMENTS);
-            var lookup = applications.verifyBrowser(device, wireArguments.get("applicationId"), wireArguments.get("fingerprint"));
+            var lookup = applications.verifyBrowser(device, wireArguments.get("applicationId"),
+                    wireArguments.get("fingerprint"), !lockDevice);
             if (lookup.status() == ApplicationCatalog.BrowserLookupStatus.SNAPSHOT_UNAVAILABLE) {
                 return Decision.deny(Denial.BROWSER_SNAPSHOT_UNAVAILABLE);
             }

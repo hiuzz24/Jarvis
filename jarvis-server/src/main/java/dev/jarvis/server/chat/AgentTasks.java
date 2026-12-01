@@ -269,8 +269,11 @@ class AgentTasks {
             return;
         }
         boolean deterministic = jdbc.sql("SELECT deterministic FROM agent_tasks WHERE id=?").param(row.id()).query(Boolean.class).single();
+        var trustSource = deterministic ? ToolRequests.TrustSource.DIRECT : ToolRequests.TrustSource.AI_AUTO;
+        String verifiedTabUrl = !deterministic && "browser_read_page".equals(next.code())
+                ? verifiedTabUrl(row, steps, arguments) : null;
         long policyStarted = System.nanoTime();
-        var proposed = requests.propose(row.owner(), next.id(), row.device(), next.code(), arguments, deterministic);
+        var proposed = requests.propose(row.owner(), next.id(), row.device(), next.code(), arguments, trustSource, verifiedTabUrl);
         LOG.info("Task {} step {} policyAndQueueMs={} denial={}", row.id(), next.id(),
                 (System.nanoTime()-policyStarted)/1_000_000, proposed.errorCode());
         if (proposed.request() == null) {
@@ -456,6 +459,97 @@ class AgentTasks {
                 ORDER BY updated_at DESC LIMIT 1
                 """).params(row.conversation(), row.device(), row.id(), row.conversation(), row.device(), row.id())
                 .query((rs, n) -> read(rs.getString(1))).optional().orElse(null);
+    }
+
+    private String verifiedTabUrl(ChatStore.Row row, List<StepView> steps, JsonNode arguments) {
+        return resolveVerifiedTabUrl(steps, arguments, tabId -> recentTabUrl(row, tabId));
+    }
+
+    static String resolveVerifiedTabUrl(List<StepView> steps, JsonNode arguments,
+                                        java.util.function.Function<String, String> recentLookup) {
+        String requestedTabId = arguments != null && arguments.hasNonNull("tabId") && arguments.path("tabId").isTextual()
+                ? arguments.path("tabId").asText() : null;
+        if (steps != null) {
+            var closedTabs = new java.util.HashSet<String>();
+            for (var step : steps.reversed()) {
+                if (!"SUCCEEDED".equals(step.state())) {
+                    continue;
+                }
+                if ("browser_close_tab".equals(step.code()) && step.arguments() != null
+                        && step.arguments().path("tabId").isTextual()) {
+                    String closed = step.arguments().path("tabId").asText();
+                    closedTabs.add(closed);
+                    if (closed.equals(requestedTabId)) {
+                        return null;
+                    }
+                    continue;
+                }
+                var result = step.verifiedResult();
+                if (result == null) {
+                    continue;
+                }
+                if (requestedTabId != null) {
+                    if (requestedTabId.equals(result.path("tabId").asText()) && result.path("url").isTextual()) {
+                        return result.path("url").asText();
+                    }
+                    if ("browser_list_tabs".equals(step.code()) && result.path("tabs").isArray()) {
+                        for (JsonNode tab : result.path("tabs")) {
+                            if (requestedTabId.equals(tab.path("tabId").asText()) && tab.path("url").isTextual()) {
+                                return tab.path("url").asText();
+                            }
+                        }
+                    }
+                } else if (result.hasNonNull("tabId") && result.path("url").isTextual()
+                        && !closedTabs.contains(result.path("tabId").asText())) {
+                    return result.path("url").asText();
+                }
+            }
+        }
+        return recentLookup == null ? null : recentLookup.apply(requestedTabId);
+    }
+
+    private String recentTabUrl(ChatStore.Row row, String tabId) {
+        if (tabId == null) {
+            return jdbc.sql("""
+                    SELECT result->>'url' FROM (
+                        SELECT s.verified_result AS result, s.updated_at
+                          FROM agent_task_steps s JOIN ai_requests a ON a.id = s.task_id
+                         WHERE a.conversation_id = ? AND a.device_id = ? AND a.id <> ? AND s.state = 'SUCCEEDED'
+                           AND jsonb_exists(s.verified_result, 'tabId')
+                        UNION ALL
+                        SELECT e.output AS result, e.finished_at AS updated_at
+                          FROM ai_requests a JOIN tool_requests r ON r.id = a.tool_request_id
+                          JOIN tools t ON t.id = r.tool_id JOIN tool_executions e ON e.request_id = r.id
+                         WHERE a.conversation_id = ? AND a.device_id = ? AND a.id <> ? AND a.status = 'SUCCEEDED'
+                           AND r.status = 'SUCCEEDED' AND e.accepted_at IS NOT NULL
+                           AND t.code IN ('browser_open_url','browser_open_tab','browser_search_web','browser_open_in','browser_read_page','youtube_find','youtube_media')
+                           AND NOT EXISTS(SELECT 1 FROM agent_tasks task WHERE task.id = a.id)
+                    ) recent WHERE updated_at >= clock_timestamp() - interval '15 minutes'
+                    ORDER BY updated_at DESC LIMIT 1
+                    """).params(row.conversation(), row.device(), row.id(),
+                            row.conversation(), row.device(), row.id())
+                    .query(String.class).optional().orElse(null);
+        }
+        return jdbc.sql("""
+                SELECT result->>'url' FROM (
+                    SELECT s.verified_result AS result, s.updated_at
+                      FROM agent_task_steps s JOIN ai_requests a ON a.id = s.task_id
+                     WHERE a.conversation_id = ? AND a.device_id = ? AND a.id <> ? AND s.state = 'SUCCEEDED'
+                       AND s.verified_result->>'tabId' = ?
+                    UNION ALL
+                    SELECT e.output AS result, e.finished_at AS updated_at
+                      FROM ai_requests a JOIN tool_requests r ON r.id = a.tool_request_id
+                      JOIN tools t ON t.id = r.tool_id JOIN tool_executions e ON e.request_id = r.id
+                     WHERE a.conversation_id = ? AND a.device_id = ? AND a.id <> ? AND a.status = 'SUCCEEDED'
+                       AND r.status = 'SUCCEEDED' AND e.accepted_at IS NOT NULL
+                       AND t.code IN ('browser_open_url','browser_open_tab','browser_search_web','browser_open_in','browser_read_page','youtube_find','youtube_media')
+                       AND e.output->>'tabId' = ?
+                       AND NOT EXISTS(SELECT 1 FROM agent_tasks task WHERE task.id = a.id)
+                ) recent WHERE updated_at >= clock_timestamp() - interval '15 minutes'
+                ORDER BY updated_at DESC LIMIT 1
+                """).params(row.conversation(), row.device(), row.id(), tabId,
+                        row.conversation(), row.device(), row.id(), tabId)
+                .query(String.class).optional().orElse(null);
     }
 
     boolean expired(UUID id) {

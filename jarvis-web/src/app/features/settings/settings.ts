@@ -272,6 +272,22 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
                       Thao tác rủi ro cao hoặc ngoài phạm vi luôn yêu cầu xác nhận trực tiếp từ Owner; không tự cấp Allow All.
                     </p>
 
+                    <nexa-settings-row
+                      title="Tự động cho phép thao tác AI đề xuất"
+                      description="Khi bật cho thiết bị này, AI tự chạy không cần hộp thoại với: thông tin hệ thống, âm lượng, mở ứng dụng đã xác minh danh tính, thao tác trình duyệt/YouTube và đọc trang trên YouTube, Google Search (/search), GitHub, Facebook (trừ trang đăng nhập/tài khoản/thanh toán). Mọi thao tác tệp/thư mục và đọc trang ngoài danh sách trên vẫn luôn hỏi xác nhận. Rủi ro: AI hiểu sai có thể tự mở trang, mở ứng dụng hoặc đổi âm lượng; lịch sử thực thi vẫn ghi lại đầy đủ."
+                      [badge]="aiAutoApprove() ? 'Đang bật' : 'Đang tắt'"
+                      [badgeTone]="aiAutoApprove() ? 'violet' : 'info'">
+                      <label class="nx-switch">
+                        <input
+                          type="checkbox"
+                          [checked]="aiAutoApprove()"
+                          [disabled]="aiAutoBusy()"
+                          aria-label="Tự động cho phép thao tác AI đề xuất"
+                          (change)="toggleAiAutoApprove($event)" />
+                        <span class="nx-switch-track" aria-hidden="true"></span>
+                      </label>
+                    </nexa-settings-row>
+
                     @for (item of scopeTools; track item.code) {
                       <nexa-settings-row
                         [title]="item.name"
@@ -844,6 +860,8 @@ export class Settings {
     () => this.permissions().filter((p) => p.mode === 'TRUSTED_SCOPE').length,
   );
   readonly busy = signal(false);
+  readonly aiAutoApprove = signal(false);
+  readonly aiAutoBusy = signal(false);
   readonly voiceBusy = signal(false);
   readonly error = signal('');
   readonly notice = signal('');
@@ -892,8 +910,12 @@ export class Settings {
 
     effect((cleanup) => {
       const id = this.deviceId();
-      if (!id) return;
+      if (!id) {
+        this.aiAutoApprove.set(false);
+        return;
+      }
       this.permissionRevision();
+      this.aiAutoApprove.set(false);
       const sub = this.tools.permissions(id).subscribe({
         next: (p) => {
           this.permissions.set(p);
@@ -909,6 +931,10 @@ export class Settings {
         },
         error: (e) => this.fail(e),
       });
+      const autoSub = this.tools.aiAutoApprove(id).subscribe({
+        next: (s) => this.aiAutoApprove.set(s.enabled),
+        error: (e) => this.fail(e),
+      });
       const vSub = this.speech.settings(id).subscribe({
         next: (s) => {
           this.voice = { ...s };
@@ -918,6 +944,7 @@ export class Settings {
       });
       cleanup(() => {
         sub.unsubscribe();
+        autoSub.unsubscribe();
         vSub.unsubscribe();
       });
     });
@@ -1014,6 +1041,52 @@ export class Settings {
       .subscribe({
         next: (items) => items.forEach((p) => this.permissionChanged(p)),
         error: (e) => this.fail(e),
+      });
+  }
+
+  toggleAiAutoApprove(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const next = input.checked;
+    const id = this.deviceId();
+    if (this.aiAutoBusy() || !id) {
+      input.checked = this.aiAutoApprove();
+      return;
+    }
+    if (
+      next &&
+      !window.confirm(
+        'Bật "Tự động cho phép thao tác AI đề xuất" cho thiết bị này?\n\n' +
+          '• Tự chạy: thông tin hệ thống, âm lượng, mở ứng dụng đã xác minh danh tính, thao tác trình duyệt/YouTube, và đọc trang trên YouTube / Google Search (/search) / GitHub / Facebook.\n' +
+          '• Luôn hỏi: mọi thao tác tệp/thư mục và đọc trang ngoài danh sách trên.\n' +
+          '• Rủi ro: nếu AI hiểu sai ý định, thiết bị có thể tự mở trang, mở ứng dụng hoặc đổi âm lượng; mọi thao tác vẫn được ghi vào lịch sử và bạn có thể tắt lại bất kỳ lúc nào.',
+      )
+    ) {
+      input.checked = false;
+      return;
+    }
+    this.aiAutoBusy.set(true);
+    this.error.set('');
+    this.notice.set('');
+    this.tools
+      .setAiAutoApprove(id, next)
+      .pipe(
+        takeUntilDestroyed(this.destroy),
+        finalize(() => this.aiAutoBusy.set(false)),
+      )
+      .subscribe({
+        next: (state) => {
+          this.aiAutoApprove.set(state.enabled);
+          input.checked = state.enabled;
+          this.notice.set(
+            state.enabled
+              ? 'Đã bật "Tự động cho phép thao tác AI đề xuất" cho thiết bị.'
+              : 'Đã tắt "Tự động cho phép thao tác AI đề xuất". Mọi bước AI sẽ mở hộp thoại duyệt.',
+          );
+        },
+        error: (e) => {
+          input.checked = this.aiAutoApprove();
+          this.fail(e);
+        },
       });
   }
 

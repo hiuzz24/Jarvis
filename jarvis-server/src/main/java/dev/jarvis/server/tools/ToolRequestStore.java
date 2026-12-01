@@ -72,6 +72,11 @@ class ToolRequestStore {
 
     UUID create(UUID owner, UUID device, UUID tool, UUID key, JsonNode input, UUID grant,
                 dev.jarvis.shared.protocol.ApplicationProtocol.Entry application) {
+        return create(owner, device, tool, key, input, grant, false, application);
+    }
+
+    UUID create(UUID owner, UUID device, UUID tool, UUID key, JsonNode input, UUID grant, boolean aiAuto,
+                dev.jarvis.shared.protocol.ApplicationProtocol.Entry application) {
         UUID id = UUID.randomUUID();
         var state = grant == null ? ToolState.CREATED : ToolState.QUEUED;
         var deadline = grant == null ? null : now().plusSeconds(20);
@@ -83,7 +88,7 @@ class ToolRequestStore {
                 .param(deadline).param(grant).param(application == null ? null : json.valueToTree(application).toString()).update();
         audit.record(Kind.TOOL_REQUEST_CREATED, owner, device, id);
         if (grant != null) {
-            audit.record(Kind.TOOL_TRUSTED_QUEUED, owner, device, id);
+            audit.record(aiAuto ? Kind.TOOL_AI_AUTO_QUEUED : Kind.TOOL_TRUSTED_QUEUED, owner, device, id);
         }
         return id;
     }
