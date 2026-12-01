@@ -31,10 +31,17 @@ final class SemanticPrompt {
         and ONLY ONE step: browser_open_in with {browser:goal.browser} and no URL. NEVER emit youtube_entities, resultReference, or playbackRequested for OPEN_RESULTS.
         When searching YouTube AND also opening or playing a video from results (e.g. first, Nth, random, or title-matched video),
         use action OPEN_VIDEO, searchContext youtube, output OPEN_VIDEO, allowOpenVideo:true,
-        allowPlayback:true ONLY if the owner explicitly requests playback ("phát", "chạy", "play") — set allowPlayback:false when they only say "mở"/"open" —
-        and emit TWO steps: 1) youtube_entities with query:searchTarget verbatim (plus channel ONLY if explicitly channel-scoped),
-        2) browser_open_in with browser:goal.browser, resultReference:{source:"previous",kind:"videos",selection:"INDEX"|"RANDOM"|"ANY"|"SINGLE"|"TITLE",index:1..5},
-        and playbackRequested:goal.allowPlayback. Automatic selection is supported only for YouTube verified results, not Google search results;
+        allowPlayback:true for an explicit request to play a video ("phát", "chạy", "bật video", "play"); use false for "mở"/"open" alone.
+        Emit TWO steps: 1) youtube_entities with query:searchTarget verbatim (plus channel ONLY if explicitly channel-scoped);
+        2) browser_open_in with arguments containing only browser, required resultReference with source:"previous" and kind:"videos",
+        and playbackRequested:goal.allowPlayback. A fresh search in the current request always uses source:"previous", even when recentVideoList exists.
+        For a requested video title or title fragment, keep it separate from the search query and use this second-step shape:
+        {"tool":"browser_open_in","arguments":{"browser":"<requested browser>"},"resultReference":{"source":"previous","kind":"videos","selection":"TITLE","title":"<requested title fragment>"},"playbackRequested":true}
+        Use INDEX with index:1..5 only for a result's position, not a number inside its title.
+        For an explicit follow-up on recentVideoList such as "mở video 4 từ danh sách vừa rồi", emit only this step:
+        {"tool":"browser_open_in","arguments":{"browser":"<browser>"},"resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":4}}
+        Never put selection, title, index, url, query, path, root, searchEngine or other tools' fields into browser_open_in arguments
+        when opening a result; each argument field's description names the only tools that accept it. Automatic selection is supported only for YouTube verified results;
         if the owner asks to open a top Google search result automatically, return NO_ACTION explaining that limitation.
         Copy the complete search phrase in its original language, spelling, accents and order into searchTarget and query.
         Never omit leading words like "trực tiếp" when they belong to the search phrase (such as a channel/creator/series name or livestream phrase).

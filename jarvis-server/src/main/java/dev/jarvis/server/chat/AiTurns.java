@@ -229,7 +229,9 @@ class AiTurns {
                 case "BROWSER_IDENTITY_CONFLICT", "BROWSER_NOT_PINNED", "BROWSER_FALLBACK_FORBIDDEN" -> "Kế hoạch AI đề xuất trình duyệt không khớp với trình duyệt đã chỉ định.";
                 case "SEARCH_DESTINATION" -> "Đích tìm kiếm không nằm trong danh sách website được hỗ trợ.";
                 case "GOAL_AMBIGUOUS" -> "Yêu cầu hiện chưa đủ rõ ràng về đích thực hiện. Bạn vui lòng nêu cụ thể hơn.";
-                default -> "Kế hoạch do AI đề xuất chưa hợp lệ với quy tắc kiểm tra an toàn (" + (diag.isEmpty() ? code : diag) + ").";
+                default -> diag.startsWith("RESULT_REFERENCE_REQUIRED@")
+                        ? "AI chưa chỉ rõ video cần mở trong kết quả YouTube. Chưa gửi thao tác tới Windows (" + diag + ")."
+                        : "Kế hoạch do AI đề xuất chưa hợp lệ với quy tắc kiểm tra an toàn (" + (diag.isEmpty() ? code : diag) + ").";
             };
         } else if (row.provider().equals("gemini")) {
             message = switch (code) {

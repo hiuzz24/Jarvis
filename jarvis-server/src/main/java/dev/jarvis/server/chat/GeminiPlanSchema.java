@@ -24,23 +24,36 @@ class GeminiPlanSchema {
             p.set("requestType",enumeration(List.of("ACTION","CHAT","CLARIFICATION","NO_ACTION")));
             p.set("message",scalar("string"));p.set("continueAfterTools",scalar("boolean"));
             var step=object();var sp=(ObjectNode)step.path("properties");
-            var ids=new ArrayList<String>();var args=object();var ap=(ObjectNode)args.path("properties");
+            var ids=new ArrayList<String>();
+            var args=object().put("description", "Use only fields for the selected tool. When browser_open_in selects a result, pass only browser here.");
+            var ap=(ObjectNode)args.path("properties");
+            var owners=new LinkedHashMap<String,List<String>>();
             for(var tool:json.readTree(catalog)){
-                ids.add(tool.path("tool").asText());
+                String code=tool.path("tool").asText();
+                ids.add(code);
                 tool.path("args").path("properties").fields().forEachRemaining(field->{
                     if(Set.of("applicationId","fingerprint","tabId","mode").contains(field.getKey()))return;
                     String type=field.getValue().path("type").asText("string");
                     if(!Set.of("string","integer","number","boolean").contains(type))return;
                     // Removing semantic bounds here reduces grammar complexity; Java enforces the original schema.
                     if(!ap.has(field.getKey()))ap.set(field.getKey(),scalar(type));
+                    owners.computeIfAbsent(field.getKey(),k->new ArrayList<>()).add(code);
                 });
             }
+            // The arguments object is a union of all tool fields. Naming the owning tools keeps the grammar
+            // unchanged while telling the model which fields belong to which tool; Java still rejects foreign fields.
+            owners.forEach((field,tools)->((ObjectNode)ap.get(field)).put("description","Only for tool: "+String.join(", ",tools)+"."));
             sp.set("tool",enumeration(ids));sp.set("arguments",args);
             sp.set("applicationQuery",scalar("string"));sp.set("playbackRequested",scalar("boolean"));
-            var ref=object();var rp=(ObjectNode)ref.path("properties");
-            rp.set("source",enumeration(List.of("previous","recent")));rp.set("kind",enumeration(List.of("videos","channel")));
+            var ref=object().put("description", "Required when browser_open_in selects a result. Omit the arguments URL and put the selector here.");
+            var rp=(ObjectNode)ref.path("properties");
+            rp.set("source",enumeration(List.of("previous","recent"))
+                    .put("description", "Use previous for a lookup in this plan; recent is only for explicit references to earlier results."));
+            rp.set("kind",enumeration(List.of("videos","channel")));
             rp.set("selection",enumeration(List.of("INDEX","RANDOM","RANDOM_OTHER","ANY","SINGLE","TITLE","CHANNEL")));
-            rp.set("index",scalar("integer"));rp.set("title",scalar("string"));rp.set("excludePrevious",scalar("boolean"));
+            rp.set("index",scalar("integer").put("description", "Result position for INDEX only."));
+            rp.set("title",scalar("string").put("description", "Requested title or title fragment for TITLE only."));
+            rp.set("excludePrevious",scalar("boolean"));
             ref.set("required",json.createArrayNode().add("source"));sp.set("resultReference",ref);
             step.set("required",json.createArrayNode().add("tool").add("arguments"));
             p.set("steps",json.createObjectNode().put("type","array").set("items",step));

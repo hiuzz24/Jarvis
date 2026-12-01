@@ -257,6 +257,14 @@ class SemanticPlans {
                         }
                     } else throw invalid("REFERENCE_KIND");
                 } else {
+                    // OPEN_VIDEO opens a verified result, either from this plan's lookup or from recentVideoList.
+                    // Without resultReference there is no verified video to bind, so fail closed with a precise path
+                    // instead of the generic union-field TOOL_ARGUMENTS diagnostic. Misplaced selector fields inside
+                    // arguments are not hoisted: the model must state the reference explicitly.
+                    if (code.equals("browser_open_in") && "OPEN_VIDEO".equals(root.path("goal").path("output").asText())
+                            && (plan.isEmpty() || plan.getLast().code().equals("youtube_entities"))) {
+                        throw invalid("RESULT_REFERENCE_REQUIRED@/steps/" + plan.size() + "/resultReference");
+                    }
                     for (String dep : rawDeps) if (!ids.containsKey(dep)) throw invalid("DEPENDENCY");
                 }
                 if (step.has("playbackRequested")) {

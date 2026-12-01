@@ -306,6 +306,134 @@ class SemanticPlansTest {
         assertEquals(0, open9f9.args().path("_fromPosition").asInt());
     }
 
+
+    @Test void requiresVerifiedReferenceWhenOpeningYouTubeResultByTitle() throws Exception {
+        String request = "mở youtube ở brave tìm kiếm trực tiếp game garrymod và bật có title là phần 1";
+        String goal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"trực tiếp game garrymod",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":true,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"trực tiếp game garrymod"}},
+                  %s
+                 ]}
+                """;
+        // The runtime trace exposes field names only. Values here are fixtures.
+        String missingReference = """
+                {"tool":"browser_open_in","arguments":{"browser":"brave","root":"downloads",
+                 "searchEngine":"youtube","url":"https://www.youtube.com/"}}
+                """;
+        assertEquals("RESULT_REFERENCE_REQUIRED@/steps/1/resultReference",
+                assertThrows(AiProvider.Failure.class,
+                        () -> plans.proposal(goal.formatted(missingReference), tools(), request)).diagnostic());
+
+        String byTitle = """
+                {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                 "resultReference":{"source":"previous","kind":"videos","selection":"TITLE","title":"phần 1"},
+                 "playbackRequested":true}
+                """;
+        var plan = plans.proposal(goal.formatted(byTitle), tools(), request).plan();
+        assertEquals("trực tiếp game garrymod", plan.steps().getFirst().args().path("query").asText());
+        var open = plan.steps().getLast().args();
+        assertEquals("brave", open.path("browser").asText());
+        assertEquals(0, open.path("_fromPosition").asInt(-1));
+        assertEquals("title:phần 1", open.path("_select").asText());
+        assertTrue(open.path("_playbackRequested").asBoolean());
+
+        var evidence = JSON.readTree("""
+                {"status":"FOUND","videos":[
+                  {"title":"Garrymod – phần 2","url":"https://www.youtube.com/watch?v=abcdefghijk"},
+                  {"title":"Garrymod – phần 1","url":"https://www.youtube.com/watch?v=lmnopqrstuv"}
+                ]}
+                """);
+        assertEquals("https://www.youtube.com/watch?v=lmnopqrstuv",
+                YouTubeSelection.resolve(evidence, open.path("_select").asText()));
+        assertNull(YouTubeSelection.resolve(evidence, "title:phần 3"));
+    }
+
+    @Test void openVideoWithoutReferenceFailsClosedForFreshSearchAndRecentFollowUp() throws Exception {
+        String freshGoal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Lóng",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[{"tool":"youtube_entities","arguments":{"query":"Lóng"}},%s]}
+                """;
+        String freshRequest = "mở youtube ở brave tìm kiếm Lóng và mở video với tiêu đề châu âu đang rơi vào khủng hoảng";
+        // Field names mirror the reproduced traces; values are fixtures.
+        for (String open : List.of(
+                // union fields from other tools, no reference
+                "{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\",\"path\":\"x\",\"root\":\"downloads\",\"searchEngine\":\"youtube\"}}",
+                // browser only with search URL, no reference
+                "{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\",\"url\":\"https://www.youtube.com/results?search_query=x\"}}",
+                // selector misplaced inside arguments is not hoisted
+                "{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\",\"selection\":\"TITLE\",\"title\":\"châu âu đang rơi vào khủng hoảng\"}}")) {
+            assertEquals("RESULT_REFERENCE_REQUIRED@/steps/1/resultReference",
+                    assertThrows(AiProvider.Failure.class,
+                            () -> plans.proposal(freshGoal.formatted(open), tools(), freshRequest)).diagnostic(), open);
+        }
+        var fresh = plans.proposal(freshGoal.formatted("""
+                {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                 "resultReference":{"source":"previous","kind":"videos","selection":"TITLE","title":"châu âu đang rơi vào khủng hoảng"}}
+                """), tools(), freshRequest).plan();
+        assertEquals("Lóng", fresh.steps().getFirst().args().path("query").asText());
+        assertEquals("title:châu âu đang rơi vào khủng hoảng", fresh.steps().getLast().args().path("_select").asText());
+        assertFalse(fresh.steps().getLast().args().has("_playbackRequested"));
+
+        String recentGoal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[%s]}
+                """;
+        String recentRequest = "mở video 4 cho tôi từ list bạn vừa trả về";
+        assertEquals("RESULT_REFERENCE_REQUIRED@/steps/0/resultReference",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(recentGoal.formatted(
+                        "{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\",\"path\":\"x\"}}"),
+                        tools(), recentRequest)).diagnostic());
+        var recent = plans.proposal(recentGoal.formatted("""
+                {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                 "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":4}}
+                """), tools(), recentRequest).plan();
+        var args = recent.steps().getFirst().args();
+        assertEquals("4", args.path("_select").asText());
+        assertTrue(args.path("_recentVideo").asBoolean());
+        assertEquals("brave", args.path("browser").asText());
+    }
+
+    @Test void openSiteWithoutReferenceIsUnaffectedByResultReferenceGuard() throws Exception {
+        var plan = plans.proposal("""
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN","browser":"brave","searchTarget":"","searchContext":"youtube",
+                  "output":"OPEN_SITE","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},
+                 "steps":[{"tool":"browser_open_in","arguments":{"browser":"brave","url":"https://www.youtube.com/"}}]}
+                """, tools(), "mở youtube ở brave").plan();
+        assertEquals("browser_open_in", plan.steps().getFirst().code());
+        assertFalse(plan.steps().getFirst().args().has("_select"));
+    }
+
+    @Test void geminiSchemaNamesOwningToolsForUnionArgumentFields() {
+        var registry = List.of("youtube_entities","browser_open_in","list_directory","browser_search_web").stream()
+                .map(code->new ToolRegistry.Tool(UUID.randomUUID(),code,code,"Capability "+code,
+                        ToolCatalog.get(code).inputSchema(),"MEDIUM",true,JSON.createArrayNode(),30)).toList();
+        var schema = new GeminiPlanSchema(JSON).create(plans.catalog(registry).toString());
+        var args = schema.path("properties").path("steps").path("items").path("properties").path("arguments");
+        // Grammar shape is unchanged: one flat object, no anyOf/oneOf added.
+        assertEquals("object", args.path("type").asText());
+        assertFalse(args.has("anyOf"));
+        assertFalse(args.has("oneOf"));
+        var props = args.path("properties");
+        assertTrue(props.path("browser").path("description").asText().contains("browser_open_in"));
+        for (String foreign : List.of("path", "root", "searchEngine")) {
+            if (!props.has(foreign)) continue;
+            String description = props.path(foreign).path("description").asText();
+            assertTrue(description.startsWith("Only for tool:"), foreign);
+            assertFalse(description.contains("browser_open_in"), foreign);
+        }
+        assertTrue(props.has("path") || props.has("root") || props.has("searchEngine"));
+        assertTrue(props.path("query").path("description").asText().contains("youtube_entities"));
+    }
+
+
     @Test void enforcesDependencyProvenanceAndRejectsAmbiguousConflictingOrCircularPlans() {
         // Missing/blank step ID + omitted dependsOn with explicit step source -> normalized cleanly
         var blankIdOmittedDep = """
