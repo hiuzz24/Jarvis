@@ -15,6 +15,7 @@ export function turnError(code: string | null): string {
     case 'BROWSER_UNAVAILABLE': return 'Không tìm thấy hoặc không thể khởi chạy trình duyệt được yêu cầu.';
     case 'BROWSER_AMBIGUOUS': return 'Có nhiều bản cài đặt trình duyệt trùng khớp trên thiết bị.';
     case 'BROWSER_IDENTITY_CHANGED': return 'Danh tính tệp thực thi trình duyệt đã thay đổi. Hãy làm mới danh sách ứng dụng.';
+    case 'BROWSER_SNAPSHOT_UNAVAILABLE': return 'Chưa xác minh lại được trình duyệt, hãy thử lại.';
     case 'PERMISSION_REQUIRED': return 'Công cụ chưa được cấp quyền trên thiết bị này.';
     case 'TIMED_OUT': return 'Tác vụ đã vượt quá thời gian chờ thực thi.';
     case 'REQUIRES_RECONCILIATION': return 'Chưa xác định được kết quả bước đã gửi. Các bước sau đã dừng.';

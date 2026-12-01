@@ -2,11 +2,23 @@ package dev.jarvis.server.tools;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.jarvis.server.devices.AgentConnections;
+import dev.jarvis.server.devices.ApplicationSnapshotsTestSupport;
+import dev.jarvis.shared.protocol.ApplicationProtocol;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -107,8 +119,208 @@ class ToolPolicyTest {
         }
     }
 
+    @Test
+    void freshBrowserSnapshotWithinSixtySecondsValidatesWithoutRefresh() throws Exception {
+        var ctx = new BrowserPolicyFixture(150);
+        var brave = braveEntry(ctx.id, ctx.fingerprint, "Brave Software, Inc.", true, "EXE");
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(ctx.deviceId, ctx.conn, ctx.clock.millis(), List.of(brave), null);
+
+        ctx.clock.advanceMillis(30_000L);
+        var decision = ctx.policy.evaluate(owner, ctx.deviceId, "browser_open_in", ctx.args, false);
+        assertEquals(ToolPolicy.Outcome.REQUIRE_APPROVAL, decision.outcome());
+        verify(ctx.agents, never()).sendTool(any(), any(), any());
+    }
+
+    @Test
+    void expiredBrowserSnapshotRefreshesOnceAndAllowsWhenSameIdentityReturned() throws Exception {
+        var ctx = new BrowserPolicyFixture(500);
+        var brave = braveEntry(ctx.id, ctx.fingerprint, "Brave Software, Inc.", true, "EXE");
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(ctx.deviceId, ctx.conn, ctx.clock.millis(), List.of(brave), null);
+
+        AtomicInteger refreshCalls = new AtomicInteger();
+        when(ctx.agents.sendTool(eq(ctx.deviceId), eq(ctx.conn), any(ApplicationProtocol.Refresh.class)))
+                .thenAnswer(call -> {
+                    refreshCalls.incrementAndGet();
+                    ApplicationProtocol.Refresh req = call.getArgument(2);
+                    assertEquals("browsers", req.scope());
+                    CompletableFuture.runAsync(() -> ApplicationSnapshotsTestSupport.deliver(
+                            ctx.deviceId, ctx.conn, req.revision(), List.of(brave), null));
+                    return true;
+                });
+
+        ctx.clock.advanceMillis(61_000L);
+        var decision = ctx.policy.evaluate(owner, ctx.deviceId, "browser_open_in", ctx.args, false);
+        assertEquals(ToolPolicy.Outcome.REQUIRE_APPROVAL, decision.outcome());
+        assertEquals(brave, decision.application());
+        assertEquals(1, refreshCalls.get());
+    }
+
+    @Test
+    void expiredBrowserSnapshotDeniesIdentityChangedWhenRefreshReturnsDifferentFingerprint() throws Exception {
+        var ctx = new BrowserPolicyFixture(500);
+        var original = braveEntry(ctx.id, ctx.fingerprint, "Brave Software, Inc.", true, "EXE");
+        var updated = braveEntry(ctx.id, "c".repeat(64), "Brave Software, Inc.", true, "EXE");
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(ctx.deviceId, ctx.conn, ctx.clock.millis(), List.of(original), null);
+
+        when(ctx.agents.sendTool(eq(ctx.deviceId), eq(ctx.conn), any(ApplicationProtocol.Refresh.class)))
+                .thenAnswer(call -> {
+                    ApplicationProtocol.Refresh req = call.getArgument(2);
+                    ApplicationSnapshotsTestSupport.deliver(ctx.deviceId, ctx.conn, req.revision(), List.of(updated), null);
+                    return true;
+                });
+
+        ctx.clock.advanceMillis(61_000L);
+        assertEquals(ToolPolicy.Denial.BROWSER_IDENTITY_CHANGED,
+                ctx.policy.evaluate(owner, ctx.deviceId, "browser_open_in", ctx.args, false).denial());
+    }
+
+    @Test
+    void expiredBrowserSnapshotDeniesSnapshotUnavailableWhenRefreshFailsOrTimesOutAndRecoversOnRetry() throws Exception {
+        // 1) Agent socket sendTool returns false -> BROWSER_SNAPSHOT_UNAVAILABLE
+        var sendFalseCtx = new BrowserPolicyFixture(150);
+        var brave = braveEntry(sendFalseCtx.id, sendFalseCtx.fingerprint, "Brave Software, Inc.", true, "EXE");
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(sendFalseCtx.deviceId, sendFalseCtx.conn, sendFalseCtx.clock.millis(), List.of(brave), null);
+        when(sendFalseCtx.agents.sendTool(any(), any(), any(ApplicationProtocol.Refresh.class))).thenReturn(false);
+        sendFalseCtx.clock.advanceMillis(61_000L);
+        assertEquals(ToolPolicy.Denial.BROWSER_SNAPSHOT_UNAVAILABLE,
+                sendFalseCtx.policy.evaluate(owner, sendFalseCtx.deviceId, "browser_open_in", sendFalseCtx.args, false).denial());
+
+        // 2) Agent socket sendTool throws IOException -> BROWSER_SNAPSHOT_UNAVAILABLE
+        var ioCtx = new BrowserPolicyFixture(150);
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(ioCtx.deviceId, ioCtx.conn, ioCtx.clock.millis(), List.of(brave), null);
+        when(ioCtx.agents.sendTool(any(), any(), any(ApplicationProtocol.Refresh.class))).thenThrow(new IOException("closed"));
+        ioCtx.clock.advanceMillis(61_000L);
+        assertEquals(ToolPolicy.Denial.BROWSER_SNAPSHOT_UNAVAILABLE,
+                ioCtx.policy.evaluate(owner, ioCtx.deviceId, "browser_open_in", ioCtx.args, false).denial());
+
+        // 3) Agent returns snapshot error -> BROWSER_SNAPSHOT_UNAVAILABLE
+        var errCtx = new BrowserPolicyFixture(150);
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(errCtx.deviceId, errCtx.conn, errCtx.clock.millis(), List.of(brave), null);
+        when(errCtx.agents.sendTool(eq(errCtx.deviceId), eq(errCtx.conn), any(ApplicationProtocol.Refresh.class)))
+                .thenAnswer(call -> {
+                    ApplicationProtocol.Refresh req = call.getArgument(2);
+                    ApplicationSnapshotsTestSupport.deliver(errCtx.deviceId, errCtx.conn, req.revision(), List.of(), "AGENT_SCAN_FAILED");
+                    return true;
+                });
+        errCtx.clock.advanceMillis(61_000L);
+        assertEquals(ToolPolicy.Denial.BROWSER_SNAPSHOT_UNAVAILABLE,
+                errCtx.policy.evaluate(owner, errCtx.deviceId, "browser_open_in", errCtx.args, false).denial());
+
+        // 4) Timeout (no response) -> BROWSER_SNAPSHOT_UNAVAILABLE; retry sends fresh Refresh and succeeds
+        var timeoutCtx = new BrowserPolicyFixture(80);
+        ApplicationSnapshotsTestSupport.seedBrowserSnapshot(timeoutCtx.deviceId, timeoutCtx.conn, timeoutCtx.clock.millis(), List.of(brave), null);
+        AtomicInteger attempts = new AtomicInteger();
+        when(timeoutCtx.agents.sendTool(eq(timeoutCtx.deviceId), eq(timeoutCtx.conn), any(ApplicationProtocol.Refresh.class)))
+                .thenAnswer(call -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        return true; // first attempt drops/never completes
+                    }
+                    ApplicationProtocol.Refresh req = call.getArgument(2);
+                    ApplicationSnapshotsTestSupport.deliver(timeoutCtx.deviceId, timeoutCtx.conn, req.revision(), List.of(brave), null);
+                    return true;
+                });
+        timeoutCtx.clock.advanceMillis(61_000L);
+        assertEquals(ToolPolicy.Denial.BROWSER_SNAPSHOT_UNAVAILABLE,
+                timeoutCtx.policy.evaluate(owner, timeoutCtx.deviceId, "browser_open_in", timeoutCtx.args, false).denial());
+        assertEquals(ToolPolicy.Outcome.REQUIRE_APPROVAL,
+                timeoutCtx.policy.evaluate(owner, timeoutCtx.deviceId, "browser_open_in", timeoutCtx.args, false).outcome());
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void blocksIneligibleNonExeOrWrongPublisherBrowserEntriesAfterFreshOrRefreshedLookup() throws Exception {
+        var cases = List.of(
+                braveEntry("a".repeat(64), "b".repeat(64), "Brave Software, Inc.", false, "EXE"),
+                braveEntry("a".repeat(64), "b".repeat(64), "Brave Software, Inc.", true, "AUMID"),
+                braveEntry("a".repeat(64), "b".repeat(64), "Untrusted Publisher", true, "EXE")
+        );
+        for (var badEntry : cases) {
+            // Fresh snapshot case
+            var freshCtx = new BrowserPolicyFixture(150);
+            ApplicationSnapshotsTestSupport.seedBrowserSnapshot(freshCtx.deviceId, freshCtx.conn, freshCtx.clock.millis(), List.of(badEntry), null);
+            assertEquals(ToolPolicy.Denial.BROWSER_IDENTITY_CHANGED,
+                    freshCtx.policy.evaluate(owner, freshCtx.deviceId, "browser_open_in", freshCtx.args, false).denial());
+
+            // Expired snapshot + refresh returning same bad entry
+            var refreshedCtx = new BrowserPolicyFixture(150);
+            ApplicationSnapshotsTestSupport.seedBrowserSnapshot(refreshedCtx.deviceId, refreshedCtx.conn, refreshedCtx.clock.millis(), List.of(badEntry), null);
+            when(refreshedCtx.agents.sendTool(eq(refreshedCtx.deviceId), eq(refreshedCtx.conn), any(ApplicationProtocol.Refresh.class)))
+                    .thenAnswer(call -> {
+                        ApplicationProtocol.Refresh req = call.getArgument(2);
+                        ApplicationSnapshotsTestSupport.deliver(refreshedCtx.deviceId, refreshedCtx.conn, req.revision(), List.of(badEntry), null);
+                        return true;
+                    });
+            refreshedCtx.clock.advanceMillis(61_000L);
+            assertEquals(ToolPolicy.Denial.BROWSER_IDENTITY_CHANGED,
+                    refreshedCtx.policy.evaluate(owner, refreshedCtx.deviceId, "browser_open_in", refreshedCtx.args, false).denial());
+        }
+    }
+
+    private final class BrowserPolicyFixture {
+        final UUID deviceId = UUID.randomUUID();
+        final UUID conn = UUID.randomUUID();
+        final UUID browserToolId = UUID.randomUUID();
+        final String id = "a".repeat(64);
+        final String fingerprint = "b".repeat(64);
+        final MutableClock clock = new MutableClock(1_700_000_000_000L);
+        final AgentConnections localAgents = mock(AgentConnections.class);
+        final AgentConnections agents = localAgents;
+        final ApplicationCatalog catalog;
+        final ToolPolicy policy;
+        final com.fasterxml.jackson.databind.node.ObjectNode args;
+
+        BrowserPolicyFixture(long timeoutMillis) {
+            this.catalog = new ApplicationCatalog(localAgents, null, clock, Duration.ofMillis(timeoutMillis));
+            this.policy = new ToolPolicy(registry, permissions, localAgents, catalog);
+            this.args = browserArgs(id, fingerprint);
+            var browserTool = new ToolRegistry.Tool(browserToolId, "browser_open_in", "Open in Browser",
+                    "Opens URL", json.createObjectNode(), "MEDIUM", true, json.createArrayNode(), 30);
+            when(registry.find("browser_open_in")).thenReturn(Optional.of(browserTool));
+            when(permissions.device(owner, deviceId, false)).thenReturn(ToolPermissions.DeviceAccess.ACTIVE);
+            when(permissions.allowed(deviceId, browserToolId)).thenReturn(true);
+            when(localAgents.online(deviceId)).thenReturn(true);
+            when(localAgents.toolConnection(deviceId, "youtube_entities")).thenReturn(conn);
+            when(localAgents.toolConnection(deviceId, ApplicationProtocol.CAPABILITY)).thenReturn(conn);
+            when(localAgents.toolConnection(deviceId, ApplicationProtocol.BROWSER_CAPABILITY)).thenReturn(conn);
+        }
+    }
+
     private ToolRegistry.Tool tool(boolean enabled) {
         return new ToolRegistry.Tool(toolId, code, "Open Notepad", "Starts Notepad", json.createObjectNode(),
                 "LOW", enabled, json.createArrayNode().add(code), 10);
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode browserArgs(String id, String fingerprint) {
+        return json.createObjectNode()
+                .put("mode", "normal")
+                .put("url", "https://www.youtube.com/watch?v=ce44wXk__wY")
+                .put("browser", "brave")
+                .put("applicationId", id)
+                .put("fingerprint", fingerprint);
+    }
+
+    private static ApplicationProtocol.Entry braveEntry(
+            String id, String fingerprint, String publisher, boolean autoEligible, String mechanism) {
+        return new ApplicationProtocol.Entry(
+                id, "Brave", publisher,
+                "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+                mechanism, "APP_PATHS", fingerprint, true, autoEligible, "", "");
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicLong millis;
+
+        MutableClock(long initialMillis) {
+            this.millis = new AtomicLong(initialMillis);
+        }
+
+        void advanceMillis(long delta) {
+            millis.addAndGet(delta);
+        }
+
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return Instant.ofEpochMilli(millis.get()); }
+        @Override public long millis() { return millis.get(); }
     }
 }

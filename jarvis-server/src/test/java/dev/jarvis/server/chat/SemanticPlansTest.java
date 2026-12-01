@@ -1059,6 +1059,132 @@ class SemanticPlansTest {
         assertTrue(SemanticPrompt.SYSTEM.contains("\"version\": 3 as a JSON number"));
     }
 
+    @Test void derivesMinimalGoalForRecentVideoFollowUpsWithoutGoal() {
+        record Case(String goalPrefix, String argsJson, String refJson, String expectedBrowser, boolean inheritBrowser,
+                    String expectedSelect, String request) {}
+        var cases = List.of(
+                new Case("", "{\"browser\":\"brave\"}",
+                        "{\"source\":\"recent\",\"kind\":\"videos\",\"selection\":\"INDEX\",\"index\":4}",
+                        "brave", false, "4", "mở video thứ 4"),
+                new Case("\"goal\":null,", "{}",
+                        "{\"source\":\"recent\",\"selection\":\"INDEX\",\"index\":4}",
+                        "", true, "4", "mở lại video thứ 4"),
+                new Case("", "{\"browser\":\"brave\"}",
+                        "{\"source\":\"recent\",\"kind\":\"videos\",\"selection\":\"TITLE\",\"title\":\"#10\"}",
+                        "brave", false, "title:#10", "mở video có tiêu đề số 10"),
+                new Case("", "{\"browser\":\"brave\"}",
+                        "{\"source\":\"recent\",\"kind\":\"videos\",\"selection\":\"TITLE\",\"title\":\"10\"}",
+                        "brave", false, "title:10", "mở video có tiêu đề 10"),
+                new Case("", "{\"browser\":\"brave\"}",
+                        "{\"source\":\"recent\",\"kind\":\"videos\",\"selection\":\"RANDOM\"}",
+                        "brave", false, "random", "mở ngẫu nhiên một video")
+        );
+
+        for (var tc : cases) {
+            String raw = """
+                    {"version":3,"requestType":"ACTION","message":"",%s"steps":[{
+                      "tool":"browser_open_in","arguments":%s,"resultReference":%s
+                    }]}
+                    """.formatted(tc.goalPrefix(), tc.argsJson(), tc.refJson());
+            var decision = plans.proposal(raw, tools(), tc.request());
+            assertEquals(1, decision.plan().steps().size(), tc.expectedSelect());
+            var step = decision.plan().steps().getFirst();
+            assertEquals("browser_open_in", step.code());
+            assertTrue(step.args().path("_recentVideo").asBoolean());
+            assertEquals(tc.expectedSelect(), step.args().path("_select").asText());
+            assertFalse(step.args().has("_playbackRequested"));
+            assertEquals(tc.inheritBrowser(), step.args().path("_inheritBrowser").asBoolean());
+
+            var goal = decision.goal();
+            assertNotNull(goal);
+            assertEquals("OPEN_VIDEO", goal.path("action").asText());
+            assertEquals("OPEN_VIDEO", goal.path("output").asText());
+            assertEquals(tc.expectedBrowser(), goal.path("browser").asText());
+            assertFalse(goal.path("ambiguous").asBoolean());
+            assertEquals("", goal.path("searchTarget").asText());
+            assertFalse(goal.path("allowPlayback").asBoolean());
+            assertEquals("youtube", goal.path("searchContext").asText());
+            assertTrue(goal.path("allowOpenVideo").asBoolean());
+        }
+
+        // Follow-up with explicit valid goal (including allowPlayback:true) behaves unchanged
+        String explicitGoal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":true,"ambiguous":false},
+                 "steps":[{
+                   "tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":4},
+                   "playbackRequested":true
+                 }]}
+                """;
+        var explicitDecision = plans.proposal(explicitGoal, tools(), "phát video thứ 4");
+        assertTrue(explicitDecision.goal().path("allowPlayback").asBoolean());
+        assertEquals("4", explicitDecision.plan().steps().getFirst().args().path("_select").asText());
+        assertTrue(explicitDecision.plan().steps().getFirst().args().path("_playbackRequested").asBoolean());
+
+        assertEquals(3, SemanticPrompt.VERSION);
+        assertTrue(SemanticPrompt.SYSTEM.contains("For explicit follow-ups on recentVideoList still include the full goal object"));
+    }
+
+    @Test void rejectsMissingOrInvalidGoalForNonEligiblePlans() {
+        List<String> rejected = List.of(
+                // playbackRequested:true must never self-grant allowPlayback via derived goal
+                """
+                {"version":3,"requestType":"ACTION","message":"","steps":[{
+                  "tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":4},
+                  "playbackRequested":true
+                }]}
+                """,
+                // Multi-step fresh search + previous open without goal
+                """
+                {"version":3,"requestType":"ACTION","message":"","steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                """,
+                // Single-step youtube_entities without goal
+                """
+                {"version":3,"requestType":"ACTION","message":"","steps":[{
+                  "tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}
+                }]}
+                """,
+                // Recent channel open (not videos) without goal
+                """
+                {"version":3,"requestType":"ACTION","message":"","steps":[{
+                  "tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"recent","kind":"channel","selection":"channel"}
+                }]}
+                """,
+                // Different tool without goal
+                """
+                {"version":3,"requestType":"ACTION","message":"","steps":[{
+                  "tool":"get_system_metrics","arguments":{}
+                }]}
+                """,
+                // Wrong-type goal ("x" and []) even on eligible recent follow-up
+                """
+                {"version":3,"requestType":"ACTION","message":"","goal":"x","steps":[{
+                  "tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":4}
+                }]}
+                """,
+                """
+                {"version":3,"requestType":"ACTION","message":"","goal":[],"steps":[{
+                  "tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":4}
+                }]}
+                """
+        );
+        for (String bad : rejected) {
+            assertEquals("GOAL_REQUIRED@/goal",
+                    assertThrows(AiProvider.Failure.class, () -> plans.proposal(bad, tools())).diagnostic(),
+                    bad);
+        }
+    }
+
     private static String envelopeWithGoal(String steps) {
         return """
                 {"version":3,"requestType":"ACTION","message":"","goal":{

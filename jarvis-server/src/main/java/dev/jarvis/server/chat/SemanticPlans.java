@@ -310,6 +310,10 @@ class SemanticPlans {
             }
             var result=new TaskPlan(List.copyOf(plan),false,false,continueAfterTools);
             var goal = root.get("goal");
+            if ((requireCurrentVersion || (goal != null && goal.isNull())) && (goal == null || goal.isNull())) {
+                JsonNode derived = deriveRecentFollowUpGoal(steps, result);
+                if (derived != null) goal = derived;
+            }
             if (requireCurrentVersion || goal != null) GoalPolicy.validate(goal, result);
             return new Decision(type, message, result, goal);
         } catch (java.io.IOException invalid) {
@@ -602,6 +606,52 @@ class SemanticPlans {
             if (normalized != null) normalized.add(step);
         }
         return normalized != null ? normalized : steps;
+    }
+
+    // Qwen sometimes omits goal on single-step recentVideoList follow-ups.
+    // Derive only the minimal non-playback OPEN_VIDEO goal when every invariant proves a safe recent-video open.
+    private JsonNode deriveRecentFollowUpGoal(JsonNode steps, TaskPlan result) {
+        if (steps.size() != 1 || result.steps().size() != 1) return null;
+        TaskPlan.Step compiled = result.steps().getFirst();
+        if (!"browser_open_in".equals(compiled.code())) return null;
+
+        JsonNode onlyStep = steps.get(0);
+        if (!onlyStep.isObject() || !onlyStep.has("resultReference") || !onlyStep.get("resultReference").isObject()) {
+            return null;
+        }
+        JsonNode ref = onlyStep.get("resultReference");
+        if (!"recent".equals(ref.path("source").asText())) return null;
+        if (ref.has("kind") && !"videos".equals(ref.path("kind").asText())) return null;
+        if (ref.has("selection") && !Set.of("INDEX", "TITLE", "RANDOM", "RANDOM_OTHER", "ANY", "SINGLE")
+                .contains(ref.path("selection").asText())) {
+            return null;
+        }
+        if (!compiled.args().path("_recentVideo").asBoolean()) return null;
+        String select = compiled.args().path("_select").asText("");
+        if (select.isBlank() || "channel".equals(select)) return null;
+        if (onlyStep.path("playbackRequested").asBoolean() || compiled.args().path("_playbackRequested").asBoolean()) {
+            return null;
+        }
+
+        String derivedBrowser;
+        if (compiled.args().path("_inheritBrowser").asBoolean()) {
+            derivedBrowser = "";
+        } else {
+            String explicitBrowser = compiled.args().path("browser").asText("");
+            if (!SUPPORTED_BROWSERS.contains(explicitBrowser)) return null;
+            derivedBrowser = explicitBrowser;
+        }
+
+        LOG.info("Semantic plan derived goal for recent-list follow-up");
+        return json.createObjectNode()
+                .put("action", "OPEN_VIDEO")
+                .put("output", "OPEN_VIDEO")
+                .put("browser", derivedBrowser)
+                .put("ambiguous", false)
+                .put("searchTarget", "")
+                .put("allowPlayback", false)
+                .put("searchContext", "youtube")
+                .put("allowOpenVideo", true);
     }
 
     private static boolean validStepId(JsonNode id) {

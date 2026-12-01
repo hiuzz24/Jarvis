@@ -54,7 +54,11 @@ class ToolPolicy {
         if ("browser_open_in".equals(code)) {
             if ("normal".equals(wireArguments.get("mode")) && !dev.jarvis.shared.protocol.BrowserDestination.navigation(wireArguments.get("url")))
                 return Decision.deny(Denial.INVALID_ARGUMENTS);
-            var browser = applications.find(device, wireArguments.get("applicationId"), wireArguments.get("fingerprint"));
+            var lookup = applications.verifyBrowser(device, wireArguments.get("applicationId"), wireArguments.get("fingerprint"));
+            if (lookup.status() == ApplicationCatalog.BrowserLookupStatus.SNAPSHOT_UNAVAILABLE) {
+                return Decision.deny(Denial.BROWSER_SNAPSHOT_UNAVAILABLE);
+            }
+            var browser = lookup.entry();
             if (browser == null || !browser.autoEligible() || !"EXE".equals(browser.mechanism())
                     || !ToolCatalog.browserIdentity(wireArguments.get("browser"), browser.target(), browser.publisher()))
                 return Decision.deny(Denial.BROWSER_IDENTITY_CHANGED);
@@ -109,6 +113,7 @@ class ToolPolicy {
         TOOL_DISABLED(HttpStatus.CONFLICT, "Tool is disabled."),
         INVALID_ARGUMENTS(HttpStatus.BAD_REQUEST, "The tool arguments do not match its schema."),
         BROWSER_IDENTITY_CHANGED(HttpStatus.CONFLICT, "Browser identity is stale. Refresh installed applications."),
+        BROWSER_SNAPSHOT_UNAVAILABLE(HttpStatus.CONFLICT, "Browser could not be re-verified. Please try again."),
         DEVICE_NOT_FOUND(HttpStatus.NOT_FOUND, "Device not found."),
         DEVICE_REVOKED(HttpStatus.CONFLICT, "Device was revoked."),
         AGENT_OFFLINE(HttpStatus.CONFLICT, "Agent is offline."),

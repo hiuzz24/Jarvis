@@ -75,6 +75,7 @@ final class SemanticPrompt {
         Use youtube_entities ONLY for a fresh OPEN_VIDEO search or explicit channel lookup, NEVER for OPEN_SITE or OPEN_RESULTS,
         and NEVER repeat youtube_entities when recentVideoList is present and the request opens an item from it (e.g. "mở video thứ 2", "mở video vừa rồi") —
         for explicit follow-ups on recentVideoList emit ONLY 1 step browser_open_in with resultReference:{source:"recent",...}.
+        For explicit follow-ups on recentVideoList still include the full goal object (action OPEN_VIDEO, output OPEN_VIDEO, searchTarget "", allowOpenVideo true, allowPlayback false unless the owner asks to play).
         When browser_open_in uses resultReference, arguments must contain only browser (no url or search fields).
         Place resultReference and playbackRequested on the step object, never nested inside arguments.
         For navigation to a verified result use browser_open_in with resultReference:{source:previous|recent,

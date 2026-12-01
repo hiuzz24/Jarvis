@@ -5,7 +5,7 @@ import java.util.*;
 /** Checks model-interpreted structured intent. Never tokenizes natural language. */
 final class GoalPolicy {
  static void validate(JsonNode goal,TaskPlan plan){
-  if(goal==null||!goal.isObject())throw SemanticPlans.invalid("GOAL_REQUIRED");
+  if(goal==null||!goal.isObject())throw SemanticPlans.invalid("GOAL_REQUIRED@/goal");
   Set<String> allowed=Set.of("action","browser","searchTarget","searchContext","output","allowOpenVideo","allowPlayback","ambiguous");
   goal.fieldNames().forEachRemaining(k->{if(!allowed.contains(k))throw SemanticPlans.invalid("GOAL_FIELD");});
   for(String k:List.of("action","browser","searchTarget","searchContext","output"))if(!goal.path(k).isTextual()||goal.path(k).asText().length()>500)throw SemanticPlans.invalid("GOAL_SHAPE@/goal/"+k);

@@ -141,6 +141,7 @@ const errors: Readonly<Record<string, string>> = {
   BROWSER_NOT_INSTALLED: 'Không tìm thấy trình duyệt được yêu cầu trên máy.',
   BROWSER_AMBIGUOUS: 'Có nhiều bản cài đặt trình duyệt phù hợp.',
   BROWSER_IDENTITY_CHANGED: 'Danh tính ứng dụng trình duyệt đã thay đổi. Hãy quét lại ứng dụng.',
+  BROWSER_SNAPSHOT_UNAVAILABLE: 'Chưa xác minh lại được trình duyệt, hãy thử lại.',
   PLAYBACK_NOT_VERIFIED: 'Đã mở liên kết nhưng chưa xác minh được trạng thái phát video.',
   PLAYBACK_BLOCKED: 'Trình phát video bị chặn hoặc chưa thể phát tự động.',
   PLAYBACK_TIMEOUT: 'Quá thời gian chờ xác minh phát video.',

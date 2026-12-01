@@ -3,18 +3,36 @@ package dev.jarvis.server.tools;
 import dev.jarvis.server.devices.AgentConnections;
 import dev.jarvis.server.devices.ApplicationSnapshots;
 import dev.jarvis.shared.protocol.ApplicationProtocol;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import java.text.Normalizer;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.*;
 
 @Service
 public class ApplicationCatalog {
+    private static final long BROWSER_SNAPSHOT_MAX_AGE_MS = 60_000;
+    private static final long FULL_SNAPSHOT_MAX_AGE_MS = 300_000;
     private final AgentConnections agents;
     private final JdbcClient jdbc;
-    ApplicationCatalog(AgentConnections agents, JdbcClient jdbc) { this.agents = agents; this.jdbc = jdbc; }
+    private final Clock clock;
+    private final Duration verifyRefreshTimeout;
+
+    @Autowired
+    ApplicationCatalog(AgentConnections agents, JdbcClient jdbc) {
+        this(agents, jdbc, Clock.systemUTC(), Duration.ofSeconds(5));
+    }
+
+    ApplicationCatalog(AgentConnections agents, JdbcClient jdbc, Clock clock, Duration verifyRefreshTimeout) {
+        this.agents = agents;
+        this.jdbc = jdbc;
+        this.clock = clock;
+        this.verifyRefreshTimeout = verifyRefreshTimeout;
+    }
 
     public ApplicationSnapshots.Snapshot snapshot(UUID owner, UUID device, boolean refresh, String portable) {
         requireOwner(owner, device);
@@ -44,9 +62,10 @@ public class ApplicationCatalog {
             throw failure;
         }
         var state = ApplicationSnapshots.get(device, connection, browsers);
-        long maxAge = browsers ? 60_000 : 300_000;
-        if (!refresh && state != null && System.currentTimeMillis() - state.started() <= maxAge) return state;
-        return ApplicationSnapshots.begin(device, connection, browsers, next -> {
+        long maxAge = browsers ? BROWSER_SNAPSHOT_MAX_AGE_MS : FULL_SNAPSHOT_MAX_AGE_MS;
+        long now = clock.millis();
+        if (!refresh && state != null && now - state.started() <= maxAge) return state;
+        return ApplicationSnapshots.begin(device, connection, browsers, now, next -> {
             try {
                 if (!agents.sendTool(device, connection, new ApplicationProtocol.Refresh(next.revision(), portable,
                         browsers ? "browsers" : null))) {
@@ -66,13 +85,84 @@ public class ApplicationCatalog {
     }
 
     public ApplicationProtocol.Entry find(UUID device, String id, String fingerprint) {
-        var connection = agents.toolConnection(device, ApplicationProtocol.CAPABILITY);
-        var state = connection == null ? null : ApplicationSnapshots.get(device, connection);
+        var fullConnection = agents.toolConnection(device, ApplicationProtocol.CAPABILITY);
+        var state = fullConnection == null ? null : ApplicationSnapshots.get(device, fullConnection);
         var match = find(state, id, fingerprint);
         if (match != null) return match;
-        var browsers = connection == null ? null : ApplicationSnapshots.get(device, connection, true);
-        if (browsers == null || System.currentTimeMillis() - browsers.started() > 60_000) return null;
+        var browserConnection = agents.toolConnection(device, ApplicationProtocol.BROWSER_CAPABILITY);
+        var readConnection = browserConnection != null ? browserConnection : fullConnection;
+        var browsers = readConnection == null ? null : ApplicationSnapshots.get(device, readConnection, true);
+        if (browsers == null || clock.millis() - browsers.started() > BROWSER_SNAPSHOT_MAX_AGE_MS) return null;
         return find(browsers, id, fingerprint);
+    }
+
+    public BrowserLookup verifyBrowser(UUID device, String id, String fingerprint) {
+        var cached = find(device, id, fingerprint);
+        if (cached != null) return BrowserLookup.verified(cached);
+
+        long now = clock.millis();
+        UUID fullConnection = agents.toolConnection(device, ApplicationProtocol.CAPABILITY);
+        UUID browserConnection = agents.toolConnection(device, ApplicationProtocol.BROWSER_CAPABILITY);
+        var fullState = fullConnection == null ? null : ApplicationSnapshots.get(device, fullConnection, false);
+        UUID readBrowserConnection = browserConnection != null ? browserConnection : fullConnection;
+        var browserState = readBrowserConnection == null ? null : ApplicationSnapshots.get(device, readBrowserConnection, true);
+
+        if (browserState != null && !browserState.loading() && browserState.error() == null
+                && now - browserState.started() <= BROWSER_SNAPSHOT_MAX_AGE_MS) {
+            return BrowserLookup.identityChanged();
+        }
+        if (fullState != null && !fullState.loading() && fullState.error() == null
+                && now - fullState.started() <= FULL_SNAPSHOT_MAX_AGE_MS
+                && (browserState == null || browserState.error() == null)) {
+            return BrowserLookup.identityChanged();
+        }
+
+        boolean useBrowsers = browserConnection != null;
+        UUID refreshConnection = useBrowsers ? browserConnection : fullConnection;
+        if (refreshConnection == null) return BrowserLookup.snapshotUnavailable();
+
+        ApplicationSnapshots.Snapshot started;
+        try {
+            started = ApplicationSnapshots.begin(device, refreshConnection, useBrowsers, now, next -> {
+                try {
+                    if (!agents.sendTool(device, refreshConnection, new ApplicationProtocol.Refresh(
+                            next.revision(), null, useBrowsers ? "browsers" : null))) {
+                        throw new java.io.IOException("Agent disconnected");
+                    }
+                } catch (java.io.IOException failed) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent disconnected.");
+                }
+            });
+        } catch (RuntimeException failed) {
+            return BrowserLookup.snapshotUnavailable();
+        }
+
+        var refreshed = ApplicationSnapshots.await(device, refreshConnection, started.revision(), useBrowsers,
+                verifyRefreshTimeout.toMillis());
+        if (refreshed == null || refreshed.loading() || refreshed.error() != null) {
+            if (useBrowsers) {
+                ApplicationSnapshots.abandonIfLoading(device, refreshConnection, started.revision(), true);
+            }
+            return BrowserLookup.snapshotUnavailable();
+        }
+        var verified = find(refreshed, id, fingerprint);
+        return verified != null ? BrowserLookup.verified(verified) : BrowserLookup.identityChanged();
+    }
+
+    public enum BrowserLookupStatus { VERIFIED, IDENTITY_CHANGED, SNAPSHOT_UNAVAILABLE }
+
+    public record BrowserLookup(BrowserLookupStatus status, ApplicationProtocol.Entry entry) {
+        static BrowserLookup verified(ApplicationProtocol.Entry entry) {
+            return new BrowserLookup(BrowserLookupStatus.VERIFIED, entry);
+        }
+
+        static BrowserLookup identityChanged() {
+            return new BrowserLookup(BrowserLookupStatus.IDENTITY_CHANGED, null);
+        }
+
+        static BrowserLookup snapshotUnavailable() {
+            return new BrowserLookup(BrowserLookupStatus.SNAPSHOT_UNAVAILABLE, null);
+        }
     }
 
     private static ApplicationProtocol.Entry find(ApplicationSnapshots.Snapshot state, String id, String fingerprint) {
