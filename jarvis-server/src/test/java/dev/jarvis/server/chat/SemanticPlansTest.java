@@ -623,6 +623,313 @@ class SemanticPlansTest {
         assertThrows(AiProvider.Failure.class, () -> plans.proposal(conflictingRandomTitle, tools()));
     }
 
+    @Test void dropsRedundantBrowserLaunchStepMatchingPinnedGoalBrowser() {
+        String request = "mở youtube ở brave và tìm Ghost of Tsushima và mở video đầu tiên";
+        for (String openAppStep : List.of(
+                "{\"tool\":\"open_application\",\"arguments\":{\"name\":\"brave\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"appKey\":\"brave\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{},\"applicationQuery\":\"Brave\"}",
+                "{\"id\":\"\",\"tool\":\"open_application\",\"arguments\":{\"name\":\"  Brave Browser  \"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"name\":\"brave.exe\"}}")) {
+            String proposal = envelopeWithGoal("""
+                    [%s,
+                     {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                     {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                      "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}]
+                    """.formatted(openAppStep));
+            var plan = plans.proposal(proposal, tools(), request).plan();
+            assertEquals(2, plan.steps().size(), openAppStep);
+            assertEquals("youtube_entities", plan.steps().get(0).code());
+            assertEquals("browser_open_in", plan.steps().get(1).code());
+            assertEquals("brave", plan.steps().get(1).args().path("browser").asText());
+            assertEquals(0, plan.steps().get(1).args().path("_fromPosition").asInt(-1));
+            assertEquals("1", plan.steps().get(1).args().path("_select").asText());
+        }
+
+        // Pinned chrome goal with invalid open_application {"appKey":"chrome"}
+        String chromeRequest = "mở youtube ở chrome và tìm Ghost of Tsushima và mở video đầu tiên";
+        String chromeProposal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"chrome","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"open_application","arguments":{"appKey":"chrome"}},
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"chrome"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}
+                ]}
+                """;
+        var chromePlan = plans.proposal(chromeProposal, tools(), chromeRequest).plan();
+        assertEquals(2, chromePlan.steps().size());
+        assertEquals("chrome", chromePlan.steps().get(1).args().path("browser").asText());
+        assertEquals(0, chromePlan.steps().get(1).args().path("_fromPosition").asInt(-1));
+        assertEquals("1", chromePlan.steps().get(1).args().path("_select").asText());
+
+        // Redundant open_application before recent browser_open_in follow-up
+        String recentProposal = envelopeWithGoal("""
+                [{"tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"recent","kind":"videos","selection":"INDEX","index":2},"playbackRequested":false}]
+                """);
+        var recentPlan = plans.proposal(recentProposal, tools(), "mở video thứ 2 ở brave").plan();
+        assertEquals(1, recentPlan.steps().size());
+        assertEquals("browser_open_in", recentPlan.steps().getFirst().code());
+        assertEquals("2", recentPlan.steps().getFirst().args().path("_select").asText());
+        assertTrue(recentPlan.steps().getFirst().args().path("_recentVideo").asBoolean());
+    }
+
+    @Test void keepsOrRejectsNonRedundantOpenApplicationStepsFailClosed() {
+        String request = "mở youtube ở brave và tìm Ghost of Tsushima và mở video đầu tiên";
+        // Different app, different browser from goal, double suffix, extra/two fields, Java-owned key
+        for (String badLaunch : List.of(
+                "{\"tool\":\"open_application\",\"arguments\":{\"appKey\":\"notepad\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{},\"applicationQuery\":\"vscode\"}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"name\":\"edge\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{},\"applicationQuery\":\"Edge\"}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"name\":\"brave browser.exe\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"name\":\"brave\",\"extra\":\"x\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"appKey\":\"chrome\",\"name\":\"chrome\"}}",
+                "{\"tool\":\"open_application\",\"arguments\":{\"applicationId\":\"brave\"}}")) {
+            String proposal = envelopeWithGoal("""
+                    [%s,
+                     {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                     {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                      "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}]
+                    """.formatted(badLaunch));
+            assertThrows(AiProvider.Failure.class, () -> plans.proposal(proposal, tools(), request), badLaunch);
+        }
+
+        // open_application not at index 0
+        for (String nonZeroPos : List.of(
+                """
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """,
+                """
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}},
+                 {"tool":"open_application","arguments":{},"applicationQuery":"Brave"}]
+                """)) {
+            assertThrows(AiProvider.Failure.class,
+                    () -> plans.proposal(envelopeWithGoal(nonZeroPos), tools(), request), nonZeroPos);
+        }
+
+        // Later step has dependsOn pointing to step 0
+        for (String depToStep0 : List.of(
+                """
+                [{"id":"open0","tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"},"dependsOn":["open0"]},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """,
+                """
+                [{"id":"open0","tool":"open_application","arguments":{},"applicationQuery":"Brave"},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"},"dependsOn":["open0"]},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """,
+                """
+                [{"tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"},"dependsOn":["#0"]},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """,
+                """
+                [{"tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["#0"],
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """)) {
+            assertThrows(AiProvider.Failure.class,
+                    () -> plans.proposal(envelopeWithGoal(depToStep0), tools(), request), depToStep0);
+        }
+
+        // Any explicit later dependency keeps step 0: dropping it would shift positional IDs (#1 -> #0), and here
+        // "#1" (the lookup) would then point at browser_open_in itself. The kept launch step is rejected by the
+        // pinned-browser policy instead of being normalized with a shifted dependency.
+        assertEquals("BROWSER_NOT_PINNED", assertThrows(AiProvider.Failure.class, () -> plans.proposal(envelopeWithGoal("""
+                [{"tool":"open_application","arguments":{},"applicationQuery":"Brave"},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},"dependsOn":["#1"],
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """), tools(), request)).diagnostic());
+
+        // Empty goal.browser: valid applicationQuery step is kept; invalid arguments step is still rejected
+        String emptyGoalValidApp = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"open_application","arguments":{},"applicationQuery":"Brave"},
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}
+                ]}
+                """;
+        var keptPlan = plans.proposal(emptyGoalValidApp, tools(), "tìm Ghost of Tsushima và mở video đầu tiên").plan();
+        assertEquals(3, keptPlan.steps().size());
+        assertEquals("open_application", keptPlan.steps().get(0).code());
+        assertEquals(1, keptPlan.steps().get(2).args().path("_fromPosition").asInt(-1));
+
+        String emptyGoalInvalidArg = emptyGoalValidApp.replace("\"arguments\":{},\"applicationQuery\":\"Brave\"",
+                "\"arguments\":{\"name\":\"brave\"}");
+        assertEquals("TOOL_ARGUMENTS@/steps/0/arguments",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(emptyGoalInvalidArg, tools(), request)).diagnostic());
+
+        // Remaining browser_open_in uses a different browser from goal.browser
+        String mismatchedOpenBrowser = envelopeWithGoal("""
+                [{"tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"edge"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """);
+        assertEquals("TOOL_ARGUMENTS@/steps/0/arguments",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(mismatchedOpenBrowser, tools(), request)).diagnostic());
+        String mismatchedOpenWithValidApp = mismatchedOpenBrowser.replace("\"arguments\":{\"name\":\"brave\"}",
+                "\"arguments\":{},\"applicationQuery\":\"Brave\"");
+        assertEquals("BROWSER_NOT_PINNED",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(mismatchedOpenWithValidApp, tools(), request)).diagnostic());
+    }
+
+    @Test void hoistsNestedBrowserResultReferenceAndPlaybackToMatchTopLevel() {
+        String request = "mở youtube ở brave và tìm Ghost of Tsushima và mở video đầu tiên";
+        String canonical = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}]
+                """);
+        String nested = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave",
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}}]
+                """);
+        var expectedPlan = plans.proposal(canonical, tools(), request).plan();
+        var hoistedPlan = plans.proposal(nested, tools(), request).plan();
+        assertEquals(expectedPlan.steps().size(), hoistedPlan.steps().size());
+        for (int i = 0; i < expectedPlan.steps().size(); i++) {
+            assertEquals(expectedPlan.steps().get(i).code(), hoistedPlan.steps().get(i).code());
+            assertEquals(expectedPlan.steps().get(i).args(), hoistedPlan.steps().get(i).args());
+        }
+
+        // Combined Deviation A + Deviation B normalizes to the identical canonical plan
+        String combinedAB = envelopeWithGoal("""
+                [{"tool":"open_application","arguments":{"name":"brave"}},
+                 {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave",
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}}]
+                """);
+        var combinedPlan = plans.proposal(combinedAB, tools(), request).plan();
+        assertEquals(expectedPlan.steps().size(), combinedPlan.steps().size());
+        for (int i = 0; i < expectedPlan.steps().size(); i++) {
+            assertEquals(expectedPlan.steps().get(i).args(), combinedPlan.steps().get(i).args());
+        }
+
+        // Nested playbackRequested boolean is respected when goal allows playback
+        String allowPlayGoal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"Ghost of Tsushima",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,"allowPlayback":true,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave",
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}}
+                ]}
+                """;
+        var playFalseArgs = plans.proposal(allowPlayGoal, tools(), request).plan().steps().getLast().args();
+        assertFalse(playFalseArgs.has("_playbackRequested"));
+
+        var playTrueArgs = plans.proposal(allowPlayGoal.replace("\"playbackRequested\":false", "\"playbackRequested\":true"),
+                tools(), "mở youtube ở brave và tìm Ghost of Tsushima và phát video đầu tiên").plan().steps().getLast().args();
+        assertTrue(playTrueArgs.path("_playbackRequested").asBoolean());
+    }
+
+    @Test void rejectsInvalidOrConflictingNestedResultReferenceAndLooseArgumentsFailClosed() {
+        String request = "mở youtube ở brave và tìm Ghost of Tsushima và mở video đầu tiên";
+
+        // Both step-level and nested resultReference -> fail closed (never merge)
+        String duplicateRef = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave",
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":2}}]
+                """);
+        assertEquals("TOOL_ARGUMENTS@/steps/1/arguments",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(duplicateRef, tools(), request)).diagnostic());
+
+        // Non-object nested resultReference (string) -> not hoisted -> RESULT_REFERENCE_REQUIRED
+        String stringRef = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave","resultReference":"previous"}}]
+                """);
+        assertEquals("RESULT_REFERENCE_REQUIRED@/steps/1/resultReference",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(stringRef, tools(), request)).diagnostic());
+
+        // Loose selector fields inside arguments -> not hoisted -> RESULT_REFERENCE_REQUIRED
+        for (String looseArgs : List.of(
+                "{\"browser\":\"brave\",\"selection\":\"TITLE\",\"title\":\"Ghost of Tsushima Part 1\"}",
+                "{\"browser\":\"brave\",\"source\":\"previous\",\"kind\":\"videos\",\"selection\":\"INDEX\",\"index\":1}")) {
+            String proposal = envelopeWithGoal("""
+                    [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                     {"tool":"browser_open_in","arguments":%s}]
+                    """.formatted(looseArgs));
+            assertEquals("RESULT_REFERENCE_REQUIRED@/steps/1/resultReference",
+                    assertThrows(AiProvider.Failure.class, () -> plans.proposal(proposal, tools(), request)).diagnostic(), looseArgs);
+        }
+
+        // Nested playbackRequested:true with goal.allowPlayback:false -> rejected with PLAYBACK_NOT_REQUESTED
+        String forbiddenPlayback = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave",
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":true}}]
+                """);
+        assertEquals("PLAYBACK_NOT_REQUESTED",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(forbiddenPlayback, tools(), request)).diagnostic());
+
+        // Nested resultReference on non-browser_open_in tool -> never hoisted
+        String otherToolNested = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima",
+                  "resultReference":{"source":"recent","kind":"channel","selection":"channel"}}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}]
+                """);
+        assertEquals("TOOL_ARGUMENTS@/steps/0/arguments",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(otherToolNested, tools(), request)).diagnostic());
+
+        // Nested resultReference paired with literal watch URL -> REFERENCE_WITH_LITERAL_URL
+        String literalWatchUrl = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"Ghost of Tsushima"}},
+                 {"tool":"browser_open_in","arguments":{"browser":"brave","url":"https://www.youtube.com/watch?v=abcdefghijk",
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1}}}]
+                """);
+        assertEquals("REFERENCE_WITH_LITERAL_URL",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(literalWatchUrl, tools(), request)).diagnostic());
+    }
+
+    @Test void diagnosticShapeLabelsNestedResultReferenceWithoutLeakingValues() {
+        String deviationB = envelopeWithGoal("""
+                [{"tool":"youtube_entities","arguments":{"query":"fixture-secret-query"}},
+                 {"tool":"browser_open_in","arguments":{
+                  "browser":"brave",
+                  "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1,"title":"fixture-secret-title"},
+                  "playbackRequested":false,
+                  "otherUnknown":"fixture-secret-other"}}]
+                """);
+        var shape = plans.diagnosticShape(deviationB, tools());
+        var fields = shape.path("steps").get(1).path("argumentFields");
+        var fieldList = new ArrayList<String>();
+        fields.forEach(node -> fieldList.add(node.asText()));
+        assertEquals(List.of("browser", "<nested:resultReference>", "<union:playbackRequested>", "<unknown>"), fieldList);
+
+        String encoded = shape.toString();
+        assertTrue(encoded.contains("<nested:resultReference>"));
+        for (String leaked : List.of("fixture-secret", "brave", "previous", "INDEX", "otherUnknown")) {
+            assertFalse(encoded.contains(leaked), "Diagnostic shape leaked: " + leaked);
+        }
+    }
+
     private static String envelopeWithGoal(String steps) {
         return """
                 {"version":3,"requestType":"ACTION","message":"","goal":{

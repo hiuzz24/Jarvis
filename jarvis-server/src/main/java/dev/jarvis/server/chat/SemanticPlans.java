@@ -2,15 +2,21 @@ package dev.jarvis.server.chat;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.server.tools.ToolRegistry;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import java.util.*;
 
 /** Only machine protocol validation. Never reads the user's natural-language input. */
 @Component
 class SemanticPlans {
+    private static final Logger LOG = LoggerFactory.getLogger(SemanticPlans.class);
+    private static final Set<String> SUPPORTED_BROWSERS = Set.of("brave", "edge", "chrome", "firefox");
+    private static final Set<String> REDUNDANT_LAUNCH_STEP_FIELDS = Set.of("tool", "arguments", "applicationQuery", "id");
     private static final Set<String> UNION_TOOL_KEYS = Set.of(
             "query", "channel", "view", "order", "url", "browser", "limit", "name",
             "percent", "delta", "drive", "root", "path", "extension", "folderName",
@@ -96,6 +102,8 @@ class SemanticPlans {
             }
             if (steps.isEmpty()) throw invalid();
             var goalNode = root.get("goal");
+            steps = dropRedundantBrowserLaunchStep(goalNode, steps);
+            steps = hoistNestedBrowserReference(steps);
             if (goalNode instanceof ObjectNode mutableGoal
                     && mutableGoal.path("allowOpenVideo").asBoolean()
                     && "OPEN_RESULTS".equals(mutableGoal.path("output").asText())
@@ -482,6 +490,112 @@ class SemanticPlans {
         return json.createArrayNode().add(browserStep);
     }
 
+    // Qwen JSON mode sometimes emits an open_application pre-step for the already-pinned browser.
+    // Drop it only when every remaining invariant preserves intent and provenance.
+    private JsonNode dropRedundantBrowserLaunchStep(JsonNode goal, JsonNode steps) {
+        if (goal == null || !goal.isObject() || !goal.path("browser").isTextual()) return steps;
+        String goalBrowser = goal.path("browser").asText();
+        if (!SUPPORTED_BROWSERS.contains(goalBrowser)) return steps;
+        if (steps.size() < 2 || !steps.get(0).isObject()) return steps;
+
+        JsonNode step0 = steps.get(0);
+        if (!"open_application".equals(step0.path("tool").asText())) return steps;
+        String nextTool = steps.get(1).path("tool").asText();
+        if (!"youtube_entities".equals(nextTool) && !"browser_open_in".equals(nextTool)) return steps;
+
+        var step0Fields = step0.fieldNames();
+        while (step0Fields.hasNext()) {
+            if (!REDUNDANT_LAUNCH_STEP_FIELDS.contains(step0Fields.next())) return steps;
+        }
+        if (hasExplicitStepId(step0.get("id"))) return steps;
+        if (!step0.has("arguments") || !step0.get("arguments").isObject()) return steps;
+
+        JsonNode argsNode = step0.get("arguments");
+        String candidate;
+        if (step0.has("applicationQuery")) {
+            if (!argsNode.isEmpty() || !step0.get("applicationQuery").isTextual()) return steps;
+            candidate = step0.get("applicationQuery").asText();
+        } else {
+            if (argsNode.size() != 1) return steps;
+            var entry = argsNode.fields().next();
+            String argKey = entry.getKey();
+            JsonNode argVal = entry.getValue();
+            if (argKey.startsWith("_") || "applicationId".equals(argKey) || "fingerprint".equals(argKey)
+                    || !argVal.isTextual()) {
+                return steps;
+            }
+            candidate = argVal.asText();
+        }
+
+        String normalized = candidate.strip().toLowerCase(Locale.ROOT);
+        if (normalized.endsWith(" browser")) {
+            normalized = normalized.substring(0, normalized.length() - " browser".length());
+        } else if (normalized.endsWith(".exe")) {
+            normalized = normalized.substring(0, normalized.length() - ".exe".length());
+        }
+        if (!normalized.equals(goalBrowser)) return steps;
+
+        for (int i = 1; i < steps.size(); i++) {
+            JsonNode step = steps.get(i);
+            if (!step.isObject()) return steps;
+            if ("browser_open_in".equals(step.path("tool").asText())
+                    && step.path("arguments").isObject()
+                    && step.get("arguments").has("browser")) {
+                JsonNode browserNode = step.get("arguments").get("browser");
+                if (!browserNode.isNull()) {
+                    if (!browserNode.isTextual()) return steps;
+                    String stepBrowser = browserNode.asText();
+                    if (!stepBrowser.isBlank() && !stepBrowser.equals(goalBrowser)) return steps;
+                }
+            }
+            // Dropping step 0 shifts positional step IDs (#1 becomes #0), so any explicit dependency could bind to a
+            // different step afterwards. Keep the plan unchanged (and validated as before) whenever one is present.
+            if (step.has("dependsOn") && !step.get("dependsOn").isNull()
+                    && (!step.get("dependsOn").isArray() || !step.get("dependsOn").isEmpty())) return steps;
+        }
+
+        LOG.info("Semantic plan dropped redundant browser launch step");
+        ArrayNode remaining = json.createArrayNode();
+        for (int i = 1; i < steps.size(); i++) {
+            remaining.add(steps.get(i));
+        }
+        return remaining;
+    }
+
+    // Qwen JSON mode sometimes nests resultReference (and playbackRequested) inside browser_open_in.arguments.
+    // Hoist them to step level on a copy so all downstream reference, URL, and playback validations still execute.
+    private JsonNode hoistNestedBrowserReference(JsonNode steps) {
+        ArrayNode normalized = null;
+        for (int i = 0; i < steps.size(); i++) {
+            JsonNode step = steps.get(i);
+            if (step.isObject()
+                    && "browser_open_in".equals(step.path("tool").asText())
+                    && !step.has("resultReference")
+                    && step.path("arguments").isObject()) {
+                JsonNode rawArgs = step.get("arguments");
+                if (rawArgs.has("resultReference") && rawArgs.get("resultReference").isObject()) {
+                    ObjectNode copy = ((ObjectNode) step).deepCopy();
+                    ObjectNode argsCopy = (ObjectNode) copy.get("arguments");
+                    copy.set("resultReference", argsCopy.remove("resultReference"));
+                    if (!copy.has("playbackRequested")
+                            && argsCopy.has("playbackRequested")
+                            && argsCopy.get("playbackRequested").isBoolean()) {
+                        copy.set("playbackRequested", argsCopy.remove("playbackRequested"));
+                    }
+                    LOG.info("Semantic plan hoisted nested browser resultReference");
+                    if (normalized == null) {
+                        normalized = json.createArrayNode();
+                        for (int j = 0; j < i; j++) normalized.add(steps.get(j));
+                    }
+                    normalized.add(copy);
+                    continue;
+                }
+            }
+            if (normalized != null) normalized.add(step);
+        }
+        return normalized != null ? normalized : steps;
+    }
+
     private static boolean validStepId(JsonNode id) {
         return id.isTextual() && id.asText().matches("[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}")
                 && !Set.of("recent", "previous").contains(id.asText());
@@ -507,6 +621,7 @@ class SemanticPlans {
                     var properties = ToolCatalog.get(code).inputSchema().path("properties");
                     step.path("arguments").fieldNames().forEachRemaining(key -> keys.add(
                             properties.has(key) ? key
+                                    : "resultReference".equals(key) ? "<nested:resultReference>"
                                     : (UNION_TOOL_KEYS.contains(key) || REFERENCE_ECHO_KEYS.contains(key))
                                             ? "<union:" + key + ">"
                                             : "<unknown>"));

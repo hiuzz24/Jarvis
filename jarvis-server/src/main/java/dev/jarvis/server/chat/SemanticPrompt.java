@@ -76,6 +76,7 @@ final class SemanticPrompt {
         and NEVER repeat youtube_entities when recentVideoList is present and the request opens an item from it (e.g. "mở video thứ 2", "mở video vừa rồi") —
         for explicit follow-ups on recentVideoList emit ONLY 1 step browser_open_in with resultReference:{source:"recent",...}.
         When browser_open_in uses resultReference, arguments must contain only browser (no url or search fields).
+        Place resultReference and playbackRequested on the step object, never nested inside arguments.
         For navigation to a verified result use browser_open_in with resultReference:{source:previous|recent,
         kind:channel|videos,selection:INDEX|RANDOM|RANDOM_OTHER|ANY|SINGLE|TITLE,index:one-based integer,title:string} instead of url.
         When selection is INDEX omit title; when selection is TITLE omit index; omit unused resultReference fields.
