@@ -12,13 +12,25 @@ export const routes: Routes = [
     component: OwnerLayout,
     canActivate: [ownerGuard],
     children: [
-      { path: '', pathMatch: 'full', loadComponent: () => import('./features/dashboard/dashboard').then((m) => m.Dashboard) },
-      { path: 'chat', loadComponent: () => import('./features/chat/chat').then((m) => m.Chat) },
-      { path: 'ambient', loadComponent: () => import('./features/ambient/ambient').then((m) => m.SentientAmbientComponent) },
-      { path: 'settings', loadComponent: () => import('./features/settings/settings').then((m) => m.Settings) },
-      { path: 'devices', loadComponent: () => import('./features/devices/devices').then((m) => m.Devices) },
-      { path: 'tools', redirectTo: 'settings' },
-      { path: 'history', redirectTo: '' },
+      {
+        path: '',
+        pathMatch: 'full',
+        loadComponent: () => import('./features/dashboard/dashboard').then((m) => m.Dashboard),
+      },
+      { path: 'chat', pathMatch: 'full', redirectTo: '' },
+      {
+        path: 'ambient',
+        loadComponent: () =>
+          import('./features/ambient/ambient').then((m) => m.SentientAmbientComponent),
+      },
+      { path: 'settings', pathMatch: 'full', redirectTo: 'settings/chung' },
+      {
+        path: 'settings/:section',
+        loadComponent: () => import('./features/settings/settings').then((m) => m.Settings),
+      },
+      { path: 'devices', pathMatch: 'full', redirectTo: 'settings/thiet-bi' },
+      { path: 'tools', pathMatch: 'full', redirectTo: 'settings/quyen' },
+      { path: 'history', pathMatch: 'full', redirectTo: '' },
     ],
   },
   { path: '**', redirectTo: '' },

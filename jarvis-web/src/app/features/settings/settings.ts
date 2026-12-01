@@ -12,17 +12,23 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { concatMap, finalize, from, toArray } from 'rxjs';
 
 import { ActionMode, ToolPermission } from '../../core/models/tool';
 import { toolLabels, toolName } from '../../core/models/tool-vi';
+import {
+  legacyTabToSection,
+  normalizeSettingsSection,
+  sectionToLegacyTab,
+} from '../../core/navigation/nexa-routes';
 import { AuthService, requestError } from '../../core/services/auth-service';
 import { DeviceFeed } from '../../core/services/device-feed';
 import { SpeechService, VoiceSettings } from '../../core/services/speech-service';
 import { ToolService } from '../../core/services/tool-service';
 import {
   AmbientPosition,
+  ColorModePreference,
   MotionPreference,
   ThemeVariant,
   WorkspaceState,
@@ -30,6 +36,7 @@ import {
 import { JarvisIcon, JarvisIconName } from '../../shared/icon';
 import { NexaSilkEntityComponent } from '../../shared/silk-entity';
 import { NexaSettingsRowComponent, NexaSwitchComponent } from '../../shared/ui/nexa-settings-row';
+import { Devices } from '../devices/devices';
 import { InstalledApplications } from '../tools/installed-applications';
 import { GeminiSettings } from './gemini-settings';
 import { VoiceControls } from './voice-controls';
@@ -40,6 +47,7 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
   selector: 'jarvis-settings',
   imports: [
     DatePipe,
+    Devices,
     FormsModule,
     GeminiSettings,
     InstalledApplications,
@@ -70,7 +78,7 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
                 type="button"
                 class="nav-item"
                 [class.active]="activeTab() === tab.id"
-                (click)="activeTab.set(tab.id)">
+                (click)="selectTab(tab.id)">
                 <jarvis-icon [name]="tab.icon" [size]="15" />
                 <span>{{ tab.label }}</span>
               </button>
@@ -381,7 +389,6 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
                       <h2 id="tab-devices-h">Thiết bị</h2>
                       <p>Danh sách Windows Agent đã ghép nối từ backend và trạng thái kết nối thực tế.</p>
                     </div>
-                    <a routerLink="/devices" class="nx-btn secondary sm">Ghép nối / Thu hồi chi tiết</a>
                   </div>
                 </header>
 
@@ -402,9 +409,10 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
                 } @empty {
                   <div class="empty-callout">
                     <span>Chưa có Windows Agent nào được ghép nối.</span>
-                    <a routerLink="/devices" class="nx-btn sm">Ghép nối Agent</a>
                   </div>
                 }
+
+                <jarvis-devices />
               </section>
             }
 
@@ -413,8 +421,23 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
               <section class="panel-group" aria-labelledby="tab-appearance-h">
                 <header class="panel-intro">
                   <h2 id="tab-appearance-h">Giao diện</h2>
-                  <p>Tùy biến bảng màu, chuyển động của Silk Entity và vị trí cửa sổ Ambient nổi.</p>
+                  <p>Tùy biến bảng màu, chế độ sáng/tối, chuyển động của Silk Entity và vị trí cửa sổ Ambient nổi.</p>
                 </header>
+
+                <nexa-settings-row
+                  title="Chế độ màu sắc"
+                  description="Chuyển đổi giữa nền tối, nền sáng dịu hoặc đồng bộ theo Windows."
+                  [badge]="state.resolvedColorMode() === 'light' ? 'Sáng' : 'Tối'">
+                  <select
+                    class="nx-select mini-sel"
+                    aria-label="Chế độ màu sắc"
+                    [value]="state.colorModePreference()"
+                    (change)="setColorMode($any($event.target).value)">
+                    <option value="dark">Tối</option>
+                    <option value="light">Sáng</option>
+                    <option value="system">Theo hệ thống</option>
+                  </select>
+                </nexa-settings-row>
 
                 <div class="theme-grid">
                   @for (t of themes; track t.id) {
@@ -824,6 +847,7 @@ type SettingsTabId = 'ai' | 'voice' | 'privacy' | 'devices' | 'appearance' | 'di
 })
 export class Settings {
   private readonly auth = inject(AuthService);
+  private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   readonly feed = inject(DeviceFeed);
   readonly voiceSession=inject(VoiceSessionService);
@@ -897,6 +921,11 @@ export class Settings {
   );
 
   constructor() {
+    this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => {
+      const section = normalizeSettingsSection(params.get('section'));
+      this.activeTab.set(sectionToLegacyTab(section));
+    });
+
     this.speech
       .catalog()
       .pipe(takeUntilDestroyed())
@@ -959,6 +988,17 @@ export class Settings {
       });
       cleanup(() => sub.unsubscribe());
     });
+  }
+
+  selectTab(tab: SettingsTabId): void {
+    this.activeTab.set(tab);
+    void this.router.navigate(['/settings', legacyTabToSection(tab)]);
+  }
+
+  setColorMode(raw: string): void {
+    if (raw === 'dark' || raw === 'light' || raw === 'system') {
+      this.state.setColorMode(raw as ColorModePreference);
+    }
   }
 
   permission(code: string) {

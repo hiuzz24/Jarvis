@@ -145,16 +145,6 @@
   }
 </div>
 
-<jarvis-conversation-drawer
-  [open]="state.historyDrawerOpen()"
-  [conversations]="conversations()"
-  [selectedId]="activeConversationId()"
-  [managing]="managing()"
-  (close)="state.toggleHistoryDrawer(false)"
-  (selectConversation)="selectConversation($event)"
-  (newConversation)="newConversation()"
-  (deleteConversation)="deleteConversation()" />
-
 <nexa-consent-dialog
   [open]="pendingConsentText() !== null"
   [provider]="provider()"

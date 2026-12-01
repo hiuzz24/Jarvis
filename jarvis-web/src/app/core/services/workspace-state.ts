@@ -29,6 +29,7 @@ export type AmbientVisualState =
   | 'offline';
 
 export type ThemeVariant = 'ethereal' | 'humanized' | 'monochrome';
+export type ColorModePreference = 'dark' | 'light' | 'system';
 export type MotionPreference = 'auto' | 'high' | 'reduced';
 export type AmbientPosition = 'bottom-center' | 'bottom-right' | 'free-float';
 
@@ -53,6 +54,7 @@ export interface BuildMeta {
 }
 
 const STORAGE_THEME = 'nexa.sentient.theme';
+const STORAGE_COLOR_MODE = 'nexa.sentient.colorMode';
 const STORAGE_MOTION = 'nexa.sentient.motion';
 const STORAGE_AMBIENT_POS = 'nexa.sentient.ambientPosition';
 const STORAGE_ALWAYS_LISTEN = 'nexa.sentient.alwaysListeningOptIn';
@@ -79,6 +81,11 @@ function writeStorage(key: string, value: string): void {
 function normalizeTheme(raw: string | null): ThemeVariant {
   if (raw === 'humanized' || raw === 'monochrome' || raw === 'ethereal') return raw;
   return 'ethereal';
+}
+
+function normalizeColorMode(raw: string | null): ColorModePreference {
+  if (raw === 'light' || raw === 'system' || raw === 'dark') return raw;
+  return 'dark';
 }
 
 function normalizeMotion(raw: string | null): MotionPreference {
@@ -136,6 +143,9 @@ export class WorkspaceState {
   private desktopToken = '';
 
   readonly themeVariant = signal<ThemeVariant>(normalizeTheme(readStorage(STORAGE_THEME)));
+  readonly colorModePreference = signal<ColorModePreference>(
+    normalizeColorMode(readStorage(STORAGE_COLOR_MODE)),
+  );
   readonly motionPreference = signal<MotionPreference>(normalizeMotion(readStorage(STORAGE_MOTION)));
   readonly ambientPosition = signal<AmbientPosition>(
     normalizeAmbientPosition(readStorage(STORAGE_AMBIENT_POS)),
@@ -144,6 +154,16 @@ export class WorkspaceState {
   setBackgroundOperation(value:boolean){this.backgroundOperation.set(value);this.persistDesktopPreferences();}
   exitDesktop(){void fetch('/_desktop/window?mode=exit',{method:'POST',headers:{'X-Jarvis-Desktop-Token':this.desktopToken}});}
   readonly alwaysListeningOptIn = signal(readStorage(STORAGE_ALWAYS_LISTEN) === 'true');
+  readonly systemLightMode = signal(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false,
+  );
+  readonly resolvedColorMode = computed<'dark' | 'light'>(() => {
+    const pref = this.colorModePreference();
+    if (pref === 'light' || pref === 'dark') return pref;
+    return this.systemLightMode() ? 'light' : 'dark';
+  });
   readonly systemReducedMotion = signal(
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -356,10 +376,12 @@ export class WorkspaceState {
     effect(()=>{if(this.owner())consent.refresh();else consent.values.set([]);});
     effect(() => {
       const theme = this.themeVariant();
+      const colorMode = this.resolvedColorMode();
       const reduced = this.reducedMotion();
       const root = this.doc?.documentElement;
       if (root) {
         root.dataset['theme'] = theme;
+        root.dataset['colorMode'] = colorMode;
         root.dataset['reducedMotion'] = reduced ? 'true' : 'false';
       }
     });
@@ -368,6 +390,10 @@ export class WorkspaceState {
       const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
       const onChange = (e: MediaQueryListEvent) => this.systemReducedMotion.set(e.matches);
       mql.addEventListener('change', onChange);
+
+      const lightMql = window.matchMedia('(prefers-color-scheme: light)');
+      const onLightChange = (e: MediaQueryListEvent) => this.systemLightMode.set(e.matches);
+      lightMql.addEventListener('change', onLightChange);
     }
 
     if (this.broadcast) {
@@ -380,6 +406,8 @@ export class WorkspaceState {
           this.selectedModel.set(msg.value as ChatModel);
         } else if (msg.type === 'theme' && msg.value) {
           this.themeVariant.set(normalizeTheme(String(msg.value)));
+        } else if (msg.type === 'colorMode' && msg.value) {
+          this.colorModePreference.set(normalizeColorMode(String(msg.value)));
         } else if (msg.type === 'motion' && msg.value) {
           this.motionPreference.set(normalizeMotion(String(msg.value)));
         } else if(msg.type==='approvalSurface'&&(msg.value==='ambient'||msg.value==='workspace')){this.approvalSurface.set(msg.value);
@@ -394,6 +422,9 @@ export class WorkspaceState {
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
         if (event.key === STORAGE_THEME) this.themeVariant.set(normalizeTheme(event.newValue));
+        if (event.key === STORAGE_COLOR_MODE) {
+          this.colorModePreference.set(normalizeColorMode(event.newValue));
+        }
         if (event.key === STORAGE_MOTION) this.motionPreference.set(normalizeMotion(event.newValue));
         if (event.key === STORAGE_AMBIENT_POS) {
           this.ambientPosition.set(normalizeAmbientPosition(event.newValue));
@@ -681,7 +712,7 @@ export class WorkspaceState {
         }).catch(() => {});
         return;
       }
-      const modeQuery = routePath === '/settings' ? 'settings' : 'workspace';
+      const modeQuery = routePath?.startsWith('/settings') ? 'settings' : 'workspace';
       void fetch(`/_desktop/window?mode=${modeQuery}`, { method: 'POST', headers }).catch(() => {});
       if (routePath) {
         void this.router.navigateByUrl(routePath);
@@ -750,6 +781,17 @@ export class WorkspaceState {
 
   setThemeVariant(theme: ThemeVariant): void {
     this.applyTheme(theme, true);
+  }
+
+  setColorMode(mode: ColorModePreference): void {
+    this.colorModePreference.set(mode);
+    writeStorage(STORAGE_COLOR_MODE, mode);
+    this.broadcast?.postMessage({ type: 'colorMode', value: mode });
+  }
+
+  toggleColorMode(): void {
+    const next: ColorModePreference = this.resolvedColorMode() === 'dark' ? 'light' : 'dark';
+    this.setColorMode(next);
   }
 
   setAmbientPosition(pos: AmbientPosition): void {

@@ -26,7 +26,6 @@ import { DeviceFeed } from '../../core/services/device-feed';
 import { SpeechService } from '../../core/services/speech-service';
 import { ToolService } from '../../core/services/tool-service';
 import { WorkspaceState } from '../../core/services/workspace-state';
-import { ConversationDrawer } from '../focus/conversation-drawer';
 import { ApprovalDialog } from '../tools/approval-dialog';
 import { NexaConsentDialogComponent } from '../tools/consent-dialog';
 import { JarvisIcon } from '../../shared/icon';
@@ -53,7 +52,6 @@ const TURN_ERRORS: Record<string, string> = {
   selector: 'jarvis-dashboard',
   imports: [
     ApprovalDialog,
-    ConversationDrawer,
     JarvisIcon,
     MarkdownView,
     NexaComposerComponent,
@@ -89,7 +87,6 @@ export class Dashboard implements OnDestroy {
   readonly draft = signal('');
   readonly pendingConsentText = signal<string | null>(null);
   readonly sending = signal(false);
-  readonly managing = signal(false);
   readonly commandError = signal('');
   readonly copiedTurnId = signal<string | null>(null);
   readonly replayingTurnId = signal<string | null>(null);
@@ -103,7 +100,6 @@ export class Dashboard implements OnDestroy {
   private lastTurnCount = 0;
 
   readonly turns = this.state.turns;
-  readonly conversations = this.state.conversations;
   readonly activeConversationId = this.state.activeConversationId;
   readonly isEmptyConversation = computed(() => this.turns().length === 0);
 
@@ -129,6 +125,16 @@ export class Dashboard implements OnDestroy {
   });
 
   constructor() {
+    let prevConvId = this.activeConversationId();
+    effect(() => {
+      const nextId = this.activeConversationId();
+      if (nextId !== prevConvId) {
+        prevConvId = nextId;
+        this.pendingConsentText.set(null);
+        this.commandError.set('');
+      }
+    });
+
     effect(() => {
       const len = this.turns().length;
       if (len !== this.lastTurnCount) {
@@ -153,38 +159,6 @@ export class Dashboard implements OnDestroy {
   ngOnDestroy(): void {
     this.state.chatThinking.set(false);
     this.state.lastChatError.set(false);
-  }
-
-  selectConversation(id: string): void {
-    if (!id || id === this.activeConversationId()) return;
-    this.state.setActiveConversation(id);
-    this.pendingConsentText.set(null);
-    this.commandError.set('');
-  }
-
-  newConversation(): void {
-    this.state.setActiveConversation(null);
-    this.pendingConsentText.set(null);
-    this.commandError.set('');
-  }
-
-  deleteConversation(): void {
-    const id = this.activeConversationId();
-    if (!id || this.managing() || !window.confirm('Xóa cuộc trò chuyện này và toàn bộ lịch sử?')) return;
-    this.managing.set(true);
-    this.chatApi
-      .delete(id)
-      .pipe(
-        takeUntilDestroyed(this.destroy),
-        finalize(() => this.managing.set(false)),
-      )
-      .subscribe({
-        next: () => {
-          this.state.conversations.update((prev) => prev.filter((c) => c.id !== id));
-          this.state.setActiveConversation(this.conversations()[0]?.id ?? null);
-        },
-        error: (err: unknown) => this.commandError.set(requestError(err, 'Không thể xóa hội thoại.')),
-      });
   }
 
   sendCommand(explicitConsent = false): void {

@@ -102,11 +102,11 @@
   max-width: 80%;
   padding: 0.72rem 1.05rem;
   border-radius: 1rem 0.45rem 1rem 1rem;
-  background: rgba(255, 255, 255, 0.068);
+  background: var(--nx-bg-subtle);
   border: 1px solid var(--nx-border);
   font-size: 0.9375rem;
   line-height: 1.6;
-  color: var(--nx-text-soft);
+  color: var(--nx-text-strong);
   overflow-wrap: anywhere;
 }
 
@@ -148,16 +148,16 @@
 
 .inline-cancel {
   border: 0;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--nx-control-bg);
   border-radius: 0.45rem;
   padding: 0.18rem 0.55rem;
-  color: var(--nx-text-secondary);
+  color: var(--nx-muted);
   font-size: 0.72rem;
   cursor: pointer;
 }
 
 .inline-cancel:hover {
-  color: #fecaca;
+  color: var(--nx-danger);
 }
 
 .turn-actions {
@@ -194,8 +194,7 @@
   flex-shrink: 0;
   padding: 0.85rem 1.25rem 1.2rem;
   border-top: 1px solid var(--nx-border-faint);
-  background: rgba(14, 16, 23, 0.82);
-  backdrop-filter: blur(20px);
+  background: var(--nx-bg-raised);
 }
 
 .composer-inner {
@@ -210,8 +209,8 @@
   margin: 0;
   padding: 0.55rem 0.8rem;
   border-radius: 0.75rem;
-  background: var(--nx-danger-soft);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  color: #fecaca;
+  background: var(--nx-danger-subtle);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-danger);
   font-size: 0.78rem;
 }
