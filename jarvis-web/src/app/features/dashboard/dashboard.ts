@@ -1,7 +1,3 @@
-import { turnError } from '../../core/models/turn-error';
-import { searchPresentation } from '../../core/models/search-presentation';
-import { VoiceSessionService } from '../../core/services/voice-session-service';
-import { CloudConsentService } from '../../core/services/cloud-consent-service';
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
@@ -18,22 +14,41 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, finalize, of, switchMap } from 'rxjs';
 
+import {
+  buildTurnCopyText,
+  canCancelTurnStatus,
+  mergeCancelledTurn,
+  PendingSendEntry,
+  reconcilePendingSend,
+  resolveConsentDecision,
+  resolveSendFailureTransition,
+} from '../../core/chat/transcript-model';
+import { searchPresentation } from '../../core/models/search-presentation';
 import { ToolRequest, toolProgress } from '../../core/models/tool';
 import { knownToolError, toolHttpError, toolsVi } from '../../core/models/tool-vi';
+import { turnError } from '../../core/models/turn-error';
 import { requestError } from '../../core/services/auth-service';
-import { ChatModel, ChatService, Provider, providerForModel, Turn } from '../../core/services/chat-service';
+import {
+  ChatModel,
+  ChatService,
+  Provider,
+  providerForModel,
+  Turn,
+} from '../../core/services/chat-service';
+import { CloudConsentService } from '../../core/services/cloud-consent-service';
 import { DeviceFeed } from '../../core/services/device-feed';
 import { SpeechService } from '../../core/services/speech-service';
 import { ToolService } from '../../core/services/tool-service';
+import { VoiceSessionService } from '../../core/services/voice-session-service';
 import { WorkspaceState } from '../../core/services/workspace-state';
-import { ApprovalDialog } from '../tools/approval-dialog';
-import { NexaConsentDialogComponent } from '../tools/consent-dialog';
 import { JarvisIcon } from '../../shared/icon';
 import { MarkdownView } from '../../shared/markdown-view';
 import { NexaSearchResultsComponent } from '../../shared/search-results';
-import { NexaSilkEntityComponent } from '../../shared/silk-entity';
+import { NexaSilkEntityComponent, SilkEntityState } from '../../shared/silk-entity';
 import { NexaTaskSummaryComponent } from '../../shared/task-summary';
 import { NexaComposerComponent } from '../../shared/ui/nexa-composer';
+import { ApprovalDialog } from '../tools/approval-dialog';
+import { NexaConsentDialogComponent } from '../tools/consent-dialog';
 
 const TURN_ERRORS: Record<string, string> = {
   PROVIDER_UNAVAILABLE: 'Nhà cung cấp AI hiện không khả dụng.',
@@ -72,6 +87,7 @@ export class Dashboard implements OnDestroy {
 
   private readonly dialog = viewChild(ApprovalDialog);
   private readonly scrollViewport = viewChild<ElementRef<HTMLElement>>('scrollViewport');
+  private readonly composer = viewChild(NexaComposerComponent);
 
   readonly feed = inject(DeviceFeed);
   readonly voice = inject(VoiceSessionService);
@@ -86,7 +102,9 @@ export class Dashboard implements OnDestroy {
 
   readonly draft = signal('');
   readonly pendingConsentText = signal<string | null>(null);
+  readonly pendingSend = signal<PendingSendEntry | null>(null);
   readonly sending = signal(false);
+  readonly cancellingTurnId = signal<string | null>(null);
   readonly commandError = signal('');
   readonly copiedTurnId = signal<string | null>(null);
   readonly replayingTurnId = signal<string | null>(null);
@@ -97,17 +115,23 @@ export class Dashboard implements OnDestroy {
 
   private retry?: { fingerprint: string; key: string };
   private readonly seenApprovalIds = new Set<string>();
-  private lastTurnCount = 0;
+  private lastScrollSignature = '';
 
   readonly turns = this.state.turns;
   readonly activeConversationId = this.state.activeConversationId;
-  readonly isEmptyConversation = computed(() => this.turns().length === 0);
-
-  readonly turnActive = computed(() =>
-    this.turns().some(
-      (t) => t.status === 'QUEUED' || t.status === 'RUNNING' || t.status === 'WAITING_TOOL',
-    ),
+  readonly isEmptyConversation = computed(
+    () => this.turns().length === 0 && this.pendingSend() === null,
   );
+
+  readonly activeTurn = computed<Turn | null>(() => {
+    const list = this.turns();
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (canCancelTurnStatus(list[i].status)) return list[i];
+    }
+    return null;
+  });
+
+  readonly turnActive = computed(() => Boolean(this.activeTurn()));
 
   readonly voiceEnabled = computed(
     () => this.state.speechConfigured() && (this.state.voiceSettings()?.enabled ?? false),
@@ -131,14 +155,30 @@ export class Dashboard implements OnDestroy {
       if (nextId !== prevConvId) {
         prevConvId = nextId;
         this.pendingConsentText.set(null);
+        this.pendingSend.set(null);
         this.commandError.set('');
       }
     });
 
+    // Clear uncertain/sending placeholder once authoritative server turns catch up
     effect(() => {
-      const len = this.turns().length;
-      if (len !== this.lastTurnCount) {
-        this.lastTurnCount = len;
+      const list = this.turns();
+      const convId = this.activeConversationId();
+      const currentPending = this.pendingSend();
+      if (currentPending && !this.sending()) {
+        const reconciled = reconcilePendingSend(currentPending, list, convId);
+        if (reconciled !== currentPending) {
+          this.pendingSend.set(reconciled);
+        }
+      }
+    });
+
+    effect(() => {
+      const list = this.turns();
+      const pendingKey = this.pendingSend()?.localId ?? '';
+      const signature = `${list.length}:${list.at(-1)?.id ?? ''}:${pendingKey}`;
+      if (signature !== this.lastScrollSignature) {
+        this.lastScrollSignature = signature;
         queueMicrotask(() => {
           const el = this.scrollViewport()?.nativeElement;
           if (el) el.scrollTop = el.scrollHeight;
@@ -162,20 +202,26 @@ export class Dashboard implements OnDestroy {
   }
 
   sendCommand(explicitConsent = false): void {
-    const content = (
-      explicitConsent && this.pendingConsentText() ? this.pendingConsentText()! : this.draft()
-    ).trim();
-    if (!this.modelReady() || !content || this.sending() || this.turnActive()) return;
+    if (!this.modelReady() || this.sending() || this.turnActive()) return;
 
-    if (
-      this.provider() !== 'mock' && !this.cloudConsents.always(this.provider()) &&
-      (!explicitConsent || this.pendingConsentText() !== this.draft().trim())
-    ) {
-      this.pendingConsentText.set(this.draft().trim());
+    const consent = resolveConsentDecision({
+      draft: this.draft(),
+      provider: this.provider(),
+      alwaysConsented: this.cloudConsents.always(this.provider()),
+      explicitConsent,
+      pendingConsentText: this.pendingConsentText(),
+    });
+    if (consent.action === 'ignore' || !consent.content) {
+      this.pendingConsentText.set(consent.nextPendingConsentText);
+      return;
+    }
+    if (consent.action === 'require_consent') {
+      this.pendingConsentText.set(consent.nextPendingConsentText);
       this.commandError.set('');
       return;
     }
 
+    const content = consent.content;
     const payload = {
       content,
       provider: this.provider(),
@@ -183,15 +229,27 @@ export class Dashboard implements OnDestroy {
       deviceId: this.state.selectedDeviceId() || null,
       cloudConsent: explicitConsent,
     };
-    const fingerprint = JSON.stringify({ id: this.activeConversationId(), ...payload });
+    const existingId = this.activeConversationId();
+    const knownTurnIds = this.turns().map((t) => t.id);
+    const fingerprint = JSON.stringify({ id: existingId, ...payload });
     const key = this.retry?.fingerprint === fingerprint ? this.retry.key : crypto.randomUUID();
     this.retry = { fingerprint, key };
 
     this.sending.set(true);
     this.state.voiceCancelled.set(false);
     this.commandError.set('');
+    this.pendingSend.set({
+      localId: key,
+      conversationId: existingId,
+      content,
+      state: 'sending',
+      createdAt: Date.now(),
+      knownTurnIds,
+    });
+    if (this.draft().trim() === content) {
+      this.draft.set('');
+    }
 
-    const existingId = this.activeConversationId();
     const targetConv$ = existingId
       ? of(existingId)
       : this.chatApi.create(content.slice(0, 48)).pipe(
@@ -210,12 +268,12 @@ export class Dashboard implements OnDestroy {
       )
       .subscribe({
         next: (turn) => {
-          this.state.chatThinking.set(turn.status==='QUEUED'||turn.status==='RUNNING');
+          this.state.chatThinking.set(turn.status === 'QUEUED' || turn.status === 'RUNNING');
           this.state.lastChatError.set(false);
           this.state.lastChatErrorMessage.set('');
           this.state.latestTask.set(null);
           this.retry = undefined;
-          if (this.draft().trim() === content) this.draft.set('');
+          this.pendingSend.set(null);
           this.pendingConsentText.set(null);
           this.activeReceipt.set(null);
           this.state.dismissAmbientOutcome(null);
@@ -226,9 +284,40 @@ export class Dashboard implements OnDestroy {
         },
         error: (err: unknown) => {
           this.state.chatThinking.set(this.turnActive());
-          if (err instanceof HttpErrorResponse && err.status >= 400 && err.status < 500) {
+          const httpStatus = err instanceof HttpErrorResponse ? err.status : null;
+          const timedOut = err instanceof Error && err.name === 'TimeoutError';
+          const transition = resolveSendFailureTransition({
+            failure: {
+              httpStatus,
+              serverConnected: this.feed.connected(),
+              timedOut,
+            },
+            content,
+            currentDraft: this.draft(),
+            currentPendingSend: this.pendingSend(),
+            currentPendingConsentText: this.pendingConsentText(),
+            localId: key,
+            conversationId: this.activeConversationId(),
+            knownTurnIds,
+            now: Date.now(),
+          });
+
+          this.pendingConsentText.set(transition.nextPendingConsentText);
+          this.pendingSend.set(transition.nextPendingSend);
+          if (transition.nextDraft !== this.draft()) {
+            this.draft.set(transition.nextDraft);
+          }
+          if (transition.clearRetryKey) {
             this.retry = undefined;
           }
+
+          if (transition.outcome === 'uncertain_reconnect') {
+            this.state.lastChatErrorMessage.set(
+              'Không rõ yêu cầu đã tới máy chủ hay chưa. Đang chờ kết nối lại.',
+            );
+            return;
+          }
+
           const msg = requestError(err, 'Không thể gửi yêu cầu tới NEXA.');
           this.commandError.set(msg);
           this.state.lastChatErrorMessage.set(msg);
@@ -244,14 +333,54 @@ export class Dashboard implements OnDestroy {
     this.pendingConsentText.set(null);
   }
 
+  restorePendingToComposer(content: string): void {
+    this.pendingSend.set(null);
+    this.commandError.set('');
+    this.draft.set(content);
+    this.composer()?.focus();
+  }
+
+  dismissPendingSend(): void {
+    this.pendingSend.set(null);
+  }
+
+  stopActiveTurn(): void {
+    const turn = this.activeTurn();
+    if (turn) this.cancelTurn(turn);
+  }
+
   cancelTurn(turn: Turn): void {
+    if (!canCancelTurnStatus(turn.status) || this.cancellingTurnId()) return;
+    this.cancellingTurnId.set(turn.id);
     this.chatApi
       .cancel(turn.id)
-      .pipe(takeUntilDestroyed(this.destroy))
+      .pipe(
+        takeUntilDestroyed(this.destroy),
+        finalize(() => this.cancellingTurnId.set(null)),
+      )
       .subscribe({
-        next: () => this.state.chatThinking.set(false),
-        error: (err: unknown) => this.commandError.set(requestError(err, 'Không thể hủy lượt xử lý.')),
+        next: (cancelled) => {
+          this.state.turns.update((items) => {
+            if (!items.some((i) => i.id === cancelled.id)) return [...items, cancelled];
+            return items.map((i) => (i.id === cancelled.id ? mergeCancelledTurn(i, cancelled) : i));
+          });
+          this.state.chatThinking.set(
+            this.state.turns().some((t) => t.status === 'QUEUED' || t.status === 'RUNNING'),
+          );
+        },
+        error: (err: unknown) =>
+          this.commandError.set(requestError(err, 'Không thể hủy lượt xử lý.')),
       });
+  }
+
+  canCancel(turn: Turn): boolean {
+    return canCancelTurnStatus(turn.status);
+  }
+
+  turnSilkState(turn: Turn): SilkEntityState {
+    if (turn.status === 'WAITING_TOOL') return 'waiting_approval';
+    if (turn.status === 'QUEUED' || turn.status === 'RUNNING') return 'thinking';
+    return 'idle';
   }
 
   currentTool(turn: Turn): ToolRequest | null {
@@ -260,11 +389,45 @@ export class Dashboard implements OnDestroy {
     return live && toolProgress[live.status] >= toolProgress[turn.tool.status] ? live : turn.tool;
   }
 
-  presented(text:string|null,turn:Turn):string{return searchPresentation(text,turn,this.taskForTurn(turn),this.currentTool(turn));}
+  presented(text: string | null, turn: Turn): string {
+    return searchPresentation(text, turn, this.taskForTurn(turn), this.currentTool(turn));
+  }
 
   taskForTurn(turn: Turn) {
     const task = this.state.latestTask();
     return task && task.id === turn.id ? task : null;
+  }
+
+  showReplyProse(turn: Turn): boolean {
+    if (!turn.reply) return false;
+    if (turn.errorCode && turn.reply === `AI chưa hoàn tất yêu cầu (${turn.errorCode}).`) {
+      return false;
+    }
+    if (turn.errorCode && turn.reply === this.turnErrorText(turn)) {
+      return false;
+    }
+    return true;
+  }
+
+  showStandaloneTurnError(turn: Turn): boolean {
+    const code = turn.errorCode;
+    if (!code) return false;
+    const task = this.taskForTurn(turn);
+    const tool = this.currentTool(turn);
+    if (!task && !tool) return true;
+    const stepHasCode = Boolean(task?.steps?.some((s) => s.errorCode === code));
+    const toolHasCode = tool?.errorCode === code;
+    const playbackWarnMatched =
+      code === 'PLAYBACK_NOT_VERIFIED' &&
+      Boolean(
+        task?.steps?.some((s) => s.verifiedResult?.['state'] === 'PLAYBACK_NOT_VERIFIED') ||
+          tool?.execution?.output?.['playbackState'] === 'PLAYBACK_NOT_VERIFIED',
+      );
+    return !(stepHasCode || toolHasCode || playbackWarnMatched);
+  }
+
+  copyableText(turn: Turn): string {
+    return buildTurnCopyText({ reply: turn.reply, toolResult: turn.toolResult });
   }
 
   openApproval(req: ToolRequest): void {
@@ -294,9 +457,9 @@ export class Dashboard implements OnDestroy {
   }
 
   copyTurn(turn: Turn): void {
-    const parts = [turn.reply, turn.toolResult].filter((p): p is string => Boolean(p));
-    if (!parts.length) return;
-    void navigator.clipboard?.writeText(parts.join('\n\n')).then(() => {
+    const text = this.copyableText(turn);
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).then(() => {
       this.copiedTurnId.set(turn.id);
       setTimeout(() => {
         if (this.copiedTurnId() === turn.id) this.copiedTurnId.set(null);
@@ -318,6 +481,15 @@ export class Dashboard implements OnDestroy {
         error: (err: unknown) =>
           this.commandError.set(requestError(err, 'Không thể phát lại giọng nói lúc này.')),
       });
+  }
+
+  resendTurn(turn: Turn): void {
+    const text = turn.input.trim();
+    if (!text) return;
+    this.draft.set(text);
+    this.pendingConsentText.set(null);
+    this.commandError.set('');
+    this.composer()?.focus();
   }
 
   describeError(code: string): string {

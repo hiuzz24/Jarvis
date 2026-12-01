@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, HostListener, input, output, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, input, output, viewChild } from '@angular/core';
 import { JarvisIcon } from '../icon';
 
 @Component({
@@ -31,6 +31,19 @@ import { JarvisIcon } from '../icon';
           </button>
         }
 
+        @if (canStop()) {
+          <button
+            id="focus-stop-btn"
+            type="button"
+            class="stop-btn"
+            [disabled]="stopping()"
+            (click)="stopRequest.emit()"
+            aria-label="Dừng xử lý lượt hiện tại">
+            <jarvis-icon name="stop" [size]="13" />
+            <span>{{ stopping() ? 'Đang dừng…' : 'Dừng' }}</span>
+          </button>
+        }
+
         <button
           [id]="sendBtnId()"
           type="submit"
@@ -51,18 +64,18 @@ import { JarvisIcon } from '../icon';
     .composer-box {
       display: flex;
       align-items: flex-end;
-      gap: 0.5rem;
+      gap: var(--nx-space-2);
       width: 100%;
-      padding: 0.6rem 0.72rem 0.6rem 1rem;
-      border-radius: 1rem;
-      background: rgba(255, 255, 255, 0.048);
+      padding: var(--nx-space-2) var(--nx-space-3) var(--nx-space-2) var(--nx-space-4);
+      border-radius: var(--nx-radius-lg);
+      background: var(--nx-input-bg);
       border: 1px solid var(--nx-border);
-      transition: border-color 180ms ease, box-shadow 180ms ease;
+      transition: border-color var(--nx-dur-3) var(--nx-ease), box-shadow var(--nx-dur-3) var(--nx-ease);
     }
 
     .composer-box:focus-within {
-      border-color: var(--nx-border-lavender);
-      box-shadow: 0 0 18px rgba(169, 154, 245, 0.14);
+      border-color: var(--nx-accent);
+      box-shadow: 0 0 0 2px var(--nx-accent-subtle);
     }
 
     .composer-textarea {
@@ -70,19 +83,19 @@ import { JarvisIcon } from '../icon';
       min-width: 0;
       min-height: 24px;
       max-height: 144px;
-      padding: 0.25rem 0;
+      padding: var(--nx-space-1) 0;
       border: 0;
       background: transparent;
-      color: var(--nx-text-soft);
+      color: var(--nx-text-strong);
       font-family: var(--nx-font-sans);
-      font-size: 0.875rem;
+      font-size: var(--nx-text-md);
       line-height: 1.55;
       resize: none;
       overflow-y: auto;
     }
 
     .composer-textarea::placeholder {
-      color: var(--nx-text-faint);
+      color: var(--nx-muted);
     }
 
     .composer-textarea:focus {
@@ -92,9 +105,36 @@ import { JarvisIcon } from '../icon';
     .composer-actions {
       display: flex;
       align-items: center;
-      gap: 0.35rem;
+      gap: var(--nx-space-1);
       flex-shrink: 0;
       padding-bottom: 1px;
+    }
+
+    .stop-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--nx-space-1);
+      height: 32px;
+      padding: 0 var(--nx-space-3);
+      border-radius: var(--nx-radius-md);
+      border: 1px solid var(--nx-border);
+      background: var(--nx-danger-subtle);
+      color: var(--nx-danger);
+      font-family: var(--nx-font-sans);
+      font-size: var(--nx-text-sm);
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity var(--nx-dur-2) var(--nx-ease), border-color var(--nx-dur-2) var(--nx-ease);
+    }
+
+    .stop-btn:hover:not(:disabled) {
+      border-color: var(--nx-danger);
+    }
+
+    .stop-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
     }
 
     .send-btn {
@@ -102,22 +142,31 @@ import { JarvisIcon } from '../icon';
       height: 32px;
       display: inline-grid;
       place-items: center;
-      border-radius: 0.625rem;
-      border: 0;
-      background: rgba(255, 255, 255, 0.14);
-      color: var(--nx-text);
+      border-radius: var(--nx-radius-md);
+      border: 1px solid var(--nx-border-subtle);
+      background: var(--nx-accent);
+      color: var(--nx-on-accent);
       cursor: pointer;
-      transition: background 150ms ease, opacity 150ms ease;
+      transition: opacity var(--nx-dur-2) var(--nx-ease);
     }
 
     .send-btn:hover:not(:disabled) {
-      background: rgba(169, 154, 245, 0.36);
-      color: var(--nx-pearl);
+      opacity: 0.9;
     }
 
     .send-btn:disabled {
-      opacity: 0.36;
+      background: var(--nx-control-bg);
+      color: var(--nx-muted);
+      opacity: 0.5;
       cursor: not-allowed;
+    }
+
+    @media (forced-colors: active) {
+      .composer-box,
+      .stop-btn,
+      .send-btn {
+        border: 1px solid CanvasText;
+      }
     }
   `,
 })
@@ -129,12 +178,15 @@ export class NexaComposerComponent {
   readonly busy = input(false);
   readonly canSubmit = input(true);
   readonly showVoice = input(true);
+  readonly canStop = input(false);
+  readonly stopping = input(false);
   readonly variant = input<'empty' | 'docked'>('docked');
   readonly inputId = input('nexa-composer-input');
   readonly sendBtnId = input('focus-send-btn');
 
   readonly valueChange = output<string>();
   readonly submitRequest = output<void>();
+  readonly stopRequest = output<void>();
   readonly voiceClick = output<void>();
 
   canSend(): boolean {

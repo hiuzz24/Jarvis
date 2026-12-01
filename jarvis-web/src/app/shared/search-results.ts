@@ -110,36 +110,37 @@ function extractVideoId(url: string): string | null {
   styles: `
     .search-results {
       display: grid;
-      gap: 0.45rem;
-      max-width: 560px;
+      gap: var(--nx-space-2);
+      max-width: 580px;
     }
 
     .channel-bar {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 0.45rem;
-      font-size: 0.74rem;
-      color: var(--nx-text-secondary);
-      padding: 0 0.15rem;
+      gap: var(--nx-space-2);
+      font-size: var(--nx-text-sm);
+      color: var(--nx-muted);
+      padding: 0 2px;
     }
 
     .channel-name {
-      font-weight: 560;
-      color: var(--nx-text);
+      font-weight: 600;
+      color: var(--nx-text-strong);
     }
 
     .channel-handle {
       font-family: var(--nx-font-mono);
-      font-size: 0.69rem;
-      color: var(--nx-text-muted);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .channel-link {
       margin-left: auto;
-      color: var(--nx-cyan);
+      color: var(--nx-accent);
       text-decoration: none;
-      font-size: 0.72rem;
+      font-size: var(--nx-text-sm);
+      font-weight: 500;
     }
 
     .channel-link:hover {
@@ -147,39 +148,39 @@ function extractVideoId(url: string): string | null {
     }
 
     .result-list {
-      border-radius: 0.875rem;
+      border-radius: var(--nx-radius-lg);
       border: 1px solid var(--nx-border-subtle);
-      background: rgba(18, 20, 29, 0.72);
+      background: var(--nx-bg-raised);
       overflow: hidden;
     }
 
     .result-row {
       display: flex;
       align-items: center;
-      gap: 0.75rem;
-      padding: 0.62rem 0.8rem;
+      gap: var(--nx-space-3);
+      padding: var(--nx-space-2) var(--nx-space-3);
       text-decoration: none;
       color: inherit;
-      transition: background 140ms ease;
+      transition: background var(--nx-dur-2) var(--nx-ease);
     }
 
     .result-row + .result-row {
-      border-top: 1px solid var(--nx-border-faint);
+      border-top: 1px solid var(--nx-border-subtle);
     }
 
     .result-row:hover {
-      background: rgba(255, 255, 255, 0.045);
+      background: var(--nx-bg-subtle);
     }
 
     .thumb-frame {
       width: 56px;
       height: 34px;
-      border-radius: 0.45rem;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--nx-border-faint);
+      border-radius: var(--nx-radius-sm);
+      background: var(--nx-bg-subtle);
+      border: 1px solid var(--nx-border-subtle);
       display: grid;
       place-items: center;
-      color: var(--nx-lavender);
+      color: var(--nx-accent);
       overflow: hidden;
       flex-shrink: 0;
     }
@@ -195,13 +196,13 @@ function extractVideoId(url: string): string | null {
       flex: 1;
       min-width: 0;
       display: grid;
-      gap: 0.16rem;
+      gap: 2px;
     }
 
     .result-title {
-      font-size: 0.8rem;
-      font-weight: 520;
-      color: var(--nx-text);
+      font-size: var(--nx-text-md);
+      font-weight: 500;
+      color: var(--nx-text-strong);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -210,36 +211,41 @@ function extractVideoId(url: string): string | null {
     .result-sub {
       display: flex;
       align-items: center;
-      gap: 0.35rem;
-      font-size: 0.69rem;
-      color: var(--nx-text-muted);
+      gap: var(--nx-space-1);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .playback-pill {
-      padding: 0.16rem 0.5rem;
+      padding: 2px var(--nx-space-2);
       border-radius: 9999px;
-      font-size: 0.68rem;
-      font-weight: 520;
+      font-size: var(--nx-text-xs);
+      font-weight: 500;
       white-space: nowrap;
       flex-shrink: 0;
+      border: 1px solid transparent;
     }
 
     .playback-pill[data-tone='verified'] {
-      background: rgba(52, 211, 153, 0.13);
-      color: #6ee7b7;
-      border: 1px solid rgba(52, 211, 153, 0.25);
+      background: var(--nx-ok-subtle);
+      color: var(--nx-ok);
     }
 
     .playback-pill[data-tone='partial'] {
-      background: rgba(251, 191, 36, 0.13);
-      color: #fcd34d;
-      border: 1px solid rgba(251, 191, 36, 0.25);
+      background: var(--nx-warn-subtle);
+      color: var(--nx-warn);
     }
 
     .playback-pill[data-tone='blocked'] {
-      background: rgba(248, 113, 113, 0.14);
-      color: #fecaca;
-      border: 1px solid rgba(248, 113, 113, 0.25);
+      background: var(--nx-danger-subtle);
+      color: var(--nx-danger);
+    }
+
+    @media (forced-colors: active) {
+      .result-list,
+      .playback-pill {
+        border: 1px solid CanvasText;
+      }
     }
   `,
 })
