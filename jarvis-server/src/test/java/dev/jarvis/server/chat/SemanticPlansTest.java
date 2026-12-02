@@ -1439,6 +1439,104 @@ class SemanticPlansTest {
         assertFalse(videoDecision.plan().steps().getLast().args().path("_playbackRequested").asBoolean());
     }
 
+    @Test void promotesStandaloneNonEnumOpenApplicationAppKeyAndPreservesGuards() throws Exception {
+        // (a) Standalone non-enum appKey with explicit SYSTEM goal and null goal
+        String systemGoalProposal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"SYSTEM","browser":"","searchTarget":"","searchContext":"",
+                  "output":"SYSTEM_RESULT","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},
+                 "steps":[{"tool":"open_application","arguments":{"appKey":"brave"}}]}
+                """;
+        var explicit = plans.proposal(systemGoalProposal, tools(), "mở màn hình brave");
+        assertEquals(1, explicit.plan().steps().size());
+        assertEquals("open_application", explicit.plan().steps().getFirst().code());
+        assertEquals("brave", explicit.plan().steps().getFirst().appQuery());
+        assertTrue(explicit.plan().steps().getFirst().args().isEmpty());
+
+        String nullGoalProposal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":null,
+                 "steps":[{"tool":"open_application","arguments":{"appKey":"brave"}}]}
+                """;
+        var derived = plans.proposal(nullGoalProposal, tools(), "mở màn hình brave");
+        assertEquals("brave", derived.plan().steps().getFirst().appQuery());
+        assertTrue(derived.plan().steps().getFirst().args().isEmpty());
+        assertEquals("SYSTEM", derived.goal().path("action").asText());
+        assertEquals("SYSTEM_RESULT", derived.goal().path("output").asText());
+
+        // (b) Catalog enum appKey stays in args with null appQuery
+        for (String enumKey : List.of("chrome", "intellij")) {
+            String enumProposal = """
+                    {"version":3,"requestType":"ACTION","message":"","goal":null,
+                     "steps":[{"tool":"open_application","arguments":{"appKey":"%s"}}]}
+                    """.formatted(enumKey);
+            var enumDecision = plans.proposal(enumProposal, tools(), "mở " + enumKey);
+            assertNull(enumDecision.plan().steps().getFirst().appQuery());
+            assertEquals(enumKey, enumDecision.plan().steps().getFirst().args().path("appKey").asText());
+        }
+
+        // (c) Rejects extra or invalid arguments (including blank non-unknown sibling keys)
+        for (String badArgs : List.of(
+                "{\"appKey\":\"brave\",\"path\":\"C:/x\"}",
+                "{\"appKey\":\"brave\",\"extra\":\"\"}",
+                "{\"appKey\":\"\"}",
+                "{\"appKey\":\"   \"}",
+                "{\"appKey\":123}")) {
+            String badProposal = """
+                    {"version":3,"requestType":"ACTION","message":"","goal":null,
+                     "steps":[{"tool":"open_application","arguments":%s}]}
+                    """.formatted(badArgs);
+            assertThrows(AiProvider.Failure.class, () -> plans.proposal(badProposal, tools(), "mở brave"));
+        }
+
+        // (d) Rejects mixing applicationQuery with non-empty arguments
+        String mixedProposal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":null,
+                 "steps":[{"tool":"open_application","applicationQuery":"Brave","arguments":{"appKey":"brave"}}]}
+                """;
+        assertThrows(AiProvider.Failure.class, () -> plans.proposal(mixedProposal, tools(), "mở brave"));
+
+        // (e) Rejects sensitive text, control chars, >100 chars, or java-owned arguments
+        for (String unsafeArgs : List.of(
+                "{\"appKey\":\"Bearer secret-token\"}",
+                "{\"appKey\":\"brave\\u0000\"}",
+                "{\"appKey\":\"" + "a".repeat(101) + "\"}",
+                "{\"appKey\":\"brave\",\"applicationId\":\"" + "0".repeat(64) + "\"}")) {
+            String unsafeProposal = """
+                    {"version":3,"requestType":"ACTION","message":"","goal":null,
+                     "steps":[{"tool":"open_application","arguments":%s}]}
+                    """.formatted(unsafeArgs);
+            assertThrows(AiProvider.Failure.class, () -> plans.proposal(unsafeProposal, tools(), "mở brave"));
+        }
+
+        // (f) Redundant open_application before browser_open_in still dropped
+        String redundantLaunch = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_SITE","browser":"brave","searchTarget":"youtube",
+                  "searchContext":"","output":"URL_ONLY","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"open_application","arguments":{"appKey":"brave"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave","url":"https://www.youtube.com/"}}
+                 ]}
+                """;
+        var dropped = plans.proposal(redundantLaunch, tools(), "mở youtube ở brave");
+        assertEquals(1, dropped.plan().steps().size());
+        assertEquals("browser_open_in", dropped.plan().steps().getFirst().code());
+
+        // Prompt example JSON parses cleanly & preserves rule
+        assertTrue(SemanticPrompt.SYSTEM.contains("Never add open_application before browser_open_in for the same browser."));
+        String marker = "Example for \"mở Brave\": ";
+        int start = SemanticPrompt.SYSTEM.indexOf(marker);
+        assertTrue(start >= 0);
+        int lineEnd = SemanticPrompt.SYSTEM.indexOf('\n', start);
+        String promptExample = (lineEnd >= 0
+                ? SemanticPrompt.SYSTEM.substring(start + marker.length(), lineEnd)
+                : SemanticPrompt.SYSTEM.substring(start + marker.length())).trim();
+        var promptDecision = plans.proposal(promptExample, tools(), "mở Brave");
+        assertEquals("open_application", promptDecision.plan().steps().getFirst().code());
+        assertEquals("Brave", promptDecision.plan().steps().getFirst().appQuery());
+        assertTrue(promptDecision.plan().steps().getFirst().args().isEmpty());
+    }
+
     private static String envelopeWithGoal(String steps) {
         return """
                 {"version":3,"requestType":"ACTION","message":"","goal":{

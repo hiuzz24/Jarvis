@@ -80,8 +80,11 @@ final class ManagedBrowser implements AutoCloseable {
                     .put("browser", args.get("browser")).put("launchPid", pid);
         }
         PublicBrowserProxy.destinations(url);
+        var before = BrowserWindowActivator.INSTANCE.snapshotHandles();
+        var resolvedExe = new java.util.concurrent.atomic.AtomicReference<java.nio.file.Path>();
         InstalledApplications.INSTANCE.withBrowser(id, args.get("fingerprint"), args.get("browser"), permit,
                 path -> {
+                    resolvedExe.set(path);
                     if (!id.equals(browserId) || !args.get("fingerprint").equals(browserFingerprint)
                             || browser == null || !browser.isConnected()) {
                         close();
@@ -103,6 +106,7 @@ final class ManagedBrowser implements AutoCloseable {
             discard(tabId);
             throw new ToolFailure(Error.NAVIGATION_FAILED);
         }
+        BrowserWindowActivator.INSTANCE.bringToFront(resolvedExe.get(), 0L, before, permit);
         result.put("url", url);
         return result.put("browser", args.get("browser")).put("applicationId", id);
     }

@@ -248,6 +248,27 @@ pub fn resize_ambient(app: &AppHandle<Wry>, width: f64, height: f64, pos_mode: &
     });
 }
 
+pub fn can_start_ambient_drag(ambient_open: bool) -> bool {
+    ambient_open
+}
+
+pub fn start_ambient_drag(app: &AppHandle<Wry>) {
+    if !can_start_ambient_drag(AMBIENT_OPEN.load(Ordering::Acquire)) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !can_start_ambient_drag(AMBIENT_OPEN.load(Ordering::Acquire)) {
+            return;
+        }
+        if let Some(window) = handle.get_webview_window(AMBIENT) {
+            if window.is_visible().unwrap_or(false) {
+                let _ = window.start_dragging();
+            }
+        }
+    });
+}
+
 fn monitor_rect(mon: &tauri::Monitor) -> LogicalRect {
     let scale = mon.scale_factor().max(1.0);
     let area = mon.work_area();
@@ -343,7 +364,16 @@ fn apply_ambient_geometry(
                 next_pos = Some(adjusted);
             }
         } else if let Some(fallback) = preferred_fallback_area(app, window) {
-            next_pos = Some(compute_start_position(pos_mode, w, h, fallback));
+            let areas = connected_work_areas(window);
+            let saved = saved_ambient_point(app);
+            next_pos = Some(resolve_ambient_open_position(
+                saved,
+                pos_mode,
+                w,
+                h,
+                &areas,
+                fallback,
+            ));
         }
     } else if let Some(fallback) = preferred_fallback_area(app, window) {
         let areas = connected_work_areas(window);
@@ -736,5 +766,35 @@ mod tests {
             PRIMARY,
         );
         assert_eq!(unplugged, LogicalPoint { x: 768.0, y: 858.0 });
+    }
+
+    #[test]
+    fn ambient_drag_gate_and_dragged_position_preservation() {
+        assert!(can_start_ambient_drag(true));
+        assert!(!can_start_ambient_drag(false));
+
+        let dragged = LogicalPoint { x: 240.0, y: 180.0 };
+        assert_eq!(
+            resolve_ambient_open_position(
+                Some(dragged),
+                "free-float",
+                384.0,
+                154.0,
+                &[PRIMARY],
+                PRIMARY,
+            ),
+            dragged
+        );
+        assert_eq!(
+            resolve_ambient_open_position(
+                Some(dragged),
+                "bottom-center",
+                384.0,
+                154.0,
+                &[PRIMARY],
+                PRIMARY,
+            ),
+            dragged
+        );
     }
 }

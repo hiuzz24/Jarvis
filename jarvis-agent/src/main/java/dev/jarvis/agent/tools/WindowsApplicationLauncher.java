@@ -20,13 +20,21 @@ final class WindowsApplicationLauncher {
             "chrome", "chrome.exe", "vscode", "Code.exe", "intellij", "idea64.exe");
 
     long launch(String key, Path document) {
+        return launch(key, document, null);
+    }
+
+    long launch(String key, Path document, java.util.function.BooleanSupplier permit) {
         Path executable = resolve(key);
         var command = new ArrayList<>(List.of(executable.toString()));
         if (document != null) command.add(document.toString());
+        boolean browser = InstalledApplications.isBrowserExecutable(executable);
+        var before = browser ? BrowserWindowActivator.INSTANCE.snapshotHandles() : java.util.Set.<Long>of();
         try {
-            return new ProcessBuilder(command).directory(executable.getParent().toFile())
+            long pid = new ProcessBuilder(command).directory(executable.getParent().toFile())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start().pid();
+            if (browser) BrowserWindowActivator.INSTANCE.bringToFront(executable, pid, before, permit);
+            return pid;
         } catch (IOException | SecurityException failed) {
             throw new ToolFailure(Error.LAUNCH_FAILED);
         }

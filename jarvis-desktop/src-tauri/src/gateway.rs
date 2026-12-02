@@ -482,6 +482,10 @@ async fn version_meta(State(state): State<DesktopState>, req_headers: HeaderMap)
             "x-jarvis-ambient-visible",
             header::HeaderValue::from_static(if ambient_vis { "1" } else { "0" }),
         );
+        headers.insert(
+            "x-jarvis-ambient-drag",
+            header::HeaderValue::from_static("1"),
+        );
         if let Ok(tok) = header::HeaderValue::from_str(state.token.as_str()) {
             headers.insert("x-jarvis-desktop-token", tok);
         }
@@ -509,6 +513,32 @@ async fn window_mode(
         return StatusCode::FORBIDDEN.into_response();
     }
     let mode = query_param(&uri, "mode").unwrap_or("workspace");
+    if mode == "ambient-drag" {
+        let open = crate::can_start_ambient_drag(crate::AMBIENT_OPEN.load(Ordering::Acquire));
+        if !open {
+            let mut response = (
+                StatusCode::CONFLICT,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                r#"{"mode":"ambient-drag","error":"ambient_hidden"}"#,
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            return response;
+        }
+        crate::start_ambient_drag(&state.app);
+        let mut response = (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            r#"{"mode":"ambient-drag"}"#,
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+        return response;
+    }
     let pos_default = state
         .prefs
         .lock()

@@ -8,6 +8,7 @@ import { catchError, of } from 'rxjs';
 import { ToolRequest } from '../models/tool';
 import { toolName } from '../models/tool-vi';
 import {
+  AMBIENT_POS_MIGRATION_VERSION,
   AmbientPosition,
   buildDesktopPreferencesPayload,
   DEFAULT_KEEP_RUNNING_ON_CLOSE,
@@ -17,7 +18,9 @@ import {
   readStorageFlagSafe,
   RemoteDesktopPreferenceSnapshot,
   removeStorageFlagSafe,
+  resolveInitialAmbientPosition,
   shouldOpenAmbientOnHide,
+  STORAGE_AMBIENT_POS_VERSION,
   STORAGE_BG_NOTICE_PENDING,
   STORAGE_BG_NOTICE_SEEN,
   STORAGE_KEEP_RUNNING,
@@ -107,6 +110,18 @@ function normalizeMotion(raw: string | null): MotionPreference {
   return 'auto';
 }
 
+function resolveInitialAmbientPositionFromStorage(): AmbientPosition {
+  const res = resolveInitialAmbientPosition(
+    readStorage(STORAGE_AMBIENT_POS),
+    readStorage(STORAGE_AMBIENT_POS_VERSION),
+  );
+  if (res.migrated) {
+    writeStorage(STORAGE_AMBIENT_POS, res.position);
+    writeStorage(STORAGE_AMBIENT_POS_VERSION, AMBIENT_POS_MIGRATION_VERSION);
+  }
+  return res.position;
+}
+
 @Injectable({ providedIn: 'root' })
 export class WorkspaceState {
   private readonly auth = inject(AuthService);
@@ -149,6 +164,7 @@ export class WorkspaceState {
   readonly ambientTextDraft = signal('');
 
   readonly isDesktopShell = signal(false);
+  readonly supportsAmbientDrag = signal(false);
   readonly buildMeta = signal<BuildMeta | null>(null);
   private desktopToken = '';
 
@@ -157,9 +173,7 @@ export class WorkspaceState {
     normalizeColorMode(readStorage(STORAGE_COLOR_MODE)),
   );
   readonly motionPreference = signal<MotionPreference>(normalizeMotion(readStorage(STORAGE_MOTION)));
-  readonly ambientPosition = signal<AmbientPosition>(
-    normalizeAmbientPosition(readStorage(STORAGE_AMBIENT_POS)),
-  );
+  readonly ambientPosition = signal<AmbientPosition>(resolveInitialAmbientPositionFromStorage());
   readonly keepRunningOnClose = signal<boolean>(
     parseStoredBoolean(readStorage(STORAGE_KEEP_RUNNING), DEFAULT_KEEP_RUNNING_ON_CLOSE),
   );
@@ -701,6 +715,9 @@ export class WorkspaceState {
           this.desktopToken = res.headers.get('x-jarvis-desktop-token') ?? '';
         }
         this.isDesktopShell.set(isDesktop);
+        this.supportsAmbientDrag.set(
+          isDesktop && res.headers.get('x-jarvis-ambient-drag') === '1',
+        );
         const meta = (await res.json()) as BuildMeta;
         this.buildMeta.set(meta);
         if (isDesktop) {
@@ -801,10 +818,14 @@ export class WorkspaceState {
       {
         keepRunningRaw: readStorage(STORAGE_KEEP_RUNNING),
         ambientPositionRaw: readStorage(STORAGE_AMBIENT_POS),
+        ambientPositionVersionRaw: readStorage(STORAGE_AMBIENT_POS_VERSION),
       },
       remote,
     );
     this.keepRunningOnClose.set(merged.keepRunningOnClose);
+    if (merged.migratedAmbientPosition) {
+      writeStorage(STORAGE_AMBIENT_POS_VERSION, AMBIENT_POS_MIGRATION_VERSION);
+    }
     this.applyAmbientPosition(merged.ambientPosition, false);
 
     if (!this.desktopPrefsSyncedOnce && this.desktopToken) {
@@ -923,6 +944,17 @@ export class WorkspaceState {
     }).catch(() => {});
   }
 
+  startAmbientDrag(): void {
+    if (!this.isDesktopShell() || !this.supportsAmbientDrag() || typeof fetch !== 'function') {
+      return;
+    }
+    const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
+    void fetch('/_desktop/window?mode=ambient-drag', {
+      method: 'POST',
+      headers,
+    }).catch(() => {});
+  }
+
   clearSession(): void {
     this.initialized.set(false);
     this.owner.set(null);
@@ -1001,6 +1033,7 @@ export class WorkspaceState {
   private applyAmbientPosition(pos: AmbientPosition, sync: boolean): void {
     this.ambientPosition.set(pos);
     writeStorage(STORAGE_AMBIENT_POS, pos);
+    writeStorage(STORAGE_AMBIENT_POS_VERSION, AMBIENT_POS_MIGRATION_VERSION);
     if (sync) {
       this.broadcast?.postMessage({ type: 'ambientPosition', value: pos });
       this.persistDesktopPreferences();

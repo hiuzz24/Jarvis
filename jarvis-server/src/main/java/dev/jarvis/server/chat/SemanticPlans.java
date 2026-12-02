@@ -38,6 +38,17 @@ class SemanticPlans {
             "adjust_system_volume",
             "set_system_mute",
             "open_application");
+    private static final Set<String> OPEN_APPLICATION_ENUM_KEYS = loadOpenApplicationEnumKeys();
+
+    private static Set<String> loadOpenApplicationEnumKeys() {
+        var enums = ToolCatalog.get("open_application").inputSchema()
+                .path("properties").path("appKey").path("enum");
+        var keys = new java.util.HashSet<String>();
+        enums.forEach(node -> {
+            if (node.isTextual()) keys.add(node.asText());
+        });
+        return Set.copyOf(keys);
+    }
 
     private final ObjectMapper json;
     SemanticPlans(ObjectMapper json) {
@@ -178,6 +189,7 @@ class SemanticPlans {
                 if (registry.stream().noneMatch(tool -> tool.enabled() && tool.code().equals(code))) throw invalid("UNKNOWN_TOOL");
                 if (!step.get("arguments").isObject()) throw invalid();
                 ObjectNode args = ((ObjectNode) step.get("arguments")).deepCopy();
+                String promotedApp = promoteNonEnumAppKey(code, step, args);
                 normalizeArguments(code, args, pinned, step.has("resultReference"), openResultsMode || openSiteMode);
                 if (code.equals("browser_open_in") && !pinned.isBlank() && !args.has("browser")) args.put("browser", pinned);
                 if (code.equals("youtube_entities") && !pinned.isBlank()) args.put("_browser", pinned);
@@ -206,7 +218,8 @@ class SemanticPlans {
                     }
                 }
                 List<String> rawDeps = parseDependencies(step.get("dependsOn"), id);
-                String app = step.has("applicationQuery") ? string(step.get("applicationQuery"), 100) : null;
+                String app = promotedApp != null ? promotedApp
+                        : (step.has("applicationQuery") ? string(step.get("applicationQuery"), 100) : null);
                 if (app != null && (!code.equals("open_application") || app.isBlank() || !args.isEmpty()
                         || app.chars().anyMatch(Character::isISOControl))) throw invalid();
                 if (openSiteMode) {
@@ -406,6 +419,20 @@ class SemanticPlans {
             return prevId;
         }
         throw invalid("REFERENCE_SOURCE@/steps/" + plan.size() + "/resultReference/source");
+    }
+
+    private static String promoteNonEnumAppKey(String code, JsonNode step, ObjectNode args) {
+        if (!"open_application".equals(code) || step.has("applicationQuery")) return null;
+        if (args.size() != 1 || !args.has("appKey")) return null;
+        JsonNode appKeyNode = args.get("appKey");
+        if (appKeyNode == null || !appKeyNode.isTextual()) return null;
+        String raw = appKeyNode.textValue();
+        if (raw.isBlank() || raw.length() > 100 || raw.chars().anyMatch(Character::isISOControl)
+                || ToolCatalog.sensitive(raw) || OPEN_APPLICATION_ENUM_KEYS.contains(raw)) {
+            return null;
+        }
+        args.removeAll();
+        return raw;
     }
 
     private static void normalizeArguments(

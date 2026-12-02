@@ -397,3 +397,26 @@ export function estimateComposerLines(
   }
   return Math.min(safeMax, Math.max(1, total));
 }
+
+export interface AmbientDragTriggerInput {
+  readonly supported: boolean;
+  readonly defaultPrevented: boolean;
+  readonly button: number;
+  readonly buttons?: number;
+  readonly pointerType?: string;
+  readonly isPrimary?: boolean;
+  readonly inDragZone: boolean;
+  readonly inInteractiveControl: boolean;
+  readonly hasTextSelection: boolean;
+}
+
+export function shouldStartAmbientDrag(input: AmbientDragTriggerInput): boolean {
+  if (!input.supported || input.defaultPrevented) return false;
+  if (input.isPrimary === false) return false;
+  if (input.pointerType && input.pointerType !== 'mouse' && input.pointerType !== 'pen') {
+    return false;
+  }
+  if (input.button !== 0) return false;
+  if (typeof input.buttons === 'number' && (input.buttons & 1) === 0) return false;
+  return input.inDragZone && !input.inInteractiveControl && !input.hasTextSelection;
+}

@@ -65,6 +65,7 @@ export type { AmbientSurfaceState } from './ambient-model';
       [serverConnected]="state.feed.connected()"
       [busyAction]="busyAction()"
       [stepProgress]="stepProgress()"
+      [dragEnabled]="state.supportsAmbientDrag()"
       (hoverChanged)="hovered.set($event)"
       (startVoice)="startListening()"
       (stopVoice)="stopListening()"
@@ -72,17 +73,19 @@ export type { AmbientSurfaceState } from './ambient-model';
       (stopSpeech)="stopSpeaking()"
       (openWorkspace)="openWorkspace()"
       (closeWindow)="closeAmbient()"
-      (closeCompleted)="closeCompletedAmbient()">
+      (closeCompleted)="closeCompletedAmbient()"
+      (startDrag)="state.startAmbientDrag()">
       @if (
         showBackgroundNotice() &&
         effectiveState() !== 'waiting_approval' &&
         effectiveState() !== 'cloud_consent'
       ) {
-        <div class="bg-notice" role="status" data-tauri-drag-region>
-          <span class="bg-notice-text" data-tauri-drag-region>{{ bgNoticeText }}</span>
+        <div class="bg-notice" role="status" data-ambient-drag-zone>
+          <span class="bg-notice-text" data-ambient-drag-zone>{{ bgNoticeText }}</span>
           <button
             type="button"
             class="bg-notice-dismiss"
+            data-no-ambient-drag
             (mousedown)="$event.stopPropagation()"
             (click)="dismissBackgroundNotice()"
             aria-label="Ẩn thông báo chạy nền">

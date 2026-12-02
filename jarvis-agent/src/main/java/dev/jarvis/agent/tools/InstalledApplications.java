@@ -210,12 +210,15 @@ public final class InstalledApplications {
             if (!safePath(executable) || !fingerprint(executable).equals(expected)) {
                 throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
             }
+            boolean browser = isBrowserExecutable(executable);
+            Set<Long> before = browser ? BrowserWindowActivator.INSTANCE.snapshotHandles() : Set.of();
             try (var lock = Files.newByteChannel(executable, Set.of(StandardOpenOption.READ,
                     com.sun.nio.file.ExtendedOpenOption.NOSHARE_WRITE, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE))) {
             if (!fingerprint(executable).equals(expected)) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
             pid = new ProcessBuilder(executable.toString()).directory(executable.getParent().toFile())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().pid();
             }
+            if (browser) BrowserWindowActivator.INSTANCE.bringToFront(executable, pid, before, permit);
         } else {
             pid = activate(app.target());
         }
@@ -241,9 +244,26 @@ public final class InstalledApplications {
         }
     }
 
+    static boolean isBrowserExecutable(Path executable) {
+        if (executable == null) return false;
+        String target = executable.toString();
+        for (String family : List.of("chrome", "edge", "brave", "firefox")) {
+            if (dev.jarvis.shared.protocol.ToolCatalog.browserExecutable(family, target)) return true;
+        }
+        return false;
+    }
+
     long openBrowser(String id, String expected, String family, String url, BooleanSupplier permit) throws Exception {
-        return withBrowser(id, expected, family, permit, executable -> new ProcessBuilder(BrowserProfiles.command(executable, family, url))
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().pid());
+        var launchedExe = new java.util.concurrent.atomic.AtomicReference<Path>();
+        var before = new java.util.concurrent.atomic.AtomicReference<Set<Long>>(Set.of());
+        long pid = withBrowser(id, expected, family, permit, executable -> {
+            launchedExe.set(executable);
+            before.set(BrowserWindowActivator.INSTANCE.snapshotHandles());
+            return new ProcessBuilder(BrowserProfiles.command(executable, family, url))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().pid();
+        });
+        BrowserWindowActivator.INSTANCE.bringToFront(launchedExe.get(), pid, before.get(), permit);
+        return pid;
     }
 
     @FunctionalInterface

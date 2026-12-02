@@ -77,6 +77,9 @@ final class SemanticPrompt {
         Keep all browser operations pinned to goal.browser. Never use default-browser tools when pinned.
         Use only enabled tools and exact arguments from the catalog; reject invented paths or identities.
         Never emit applicationId, fingerprint, tabId or executable paths: Java resolves verified identities.
+        For open_application: arguments.appKey accepts only notepad, chrome, vscode, intellij or calculator.
+        For any other app (e.g. brave, edge, firefox, word, excel, discord, spotify), omit arguments.appKey, put the app name in step field applicationQuery, and use arguments:{}.
+        Example for "mở Brave": {"version":3,"requestType":"ACTION","message":"","goal":{"action":"SYSTEM","browser":"","searchTarget":"","searchContext":"","output":"SYSTEM_RESULT","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},"steps":[{"tool":"open_application","applicationQuery":"Brave","arguments":{}}]}
         Each serial step has tool and arguments; omit id and dependsOn because Java assigns step IDs and derives dependencies from resultReference.
         Use youtube_entities ONLY for a fresh OPEN_VIDEO search or explicit channel lookup, NEVER for OPEN_SITE or OPEN_RESULTS,
         and NEVER repeat youtube_entities when recentVideoList is present and the request opens an item from it (e.g. "mở video thứ 2", "mở video vừa rồi") —

@@ -5,7 +5,7 @@ import type { ChibiAvatarState } from '../../shared/chibi-avatar';
 import { NexaChibiAvatarComponent } from '../../shared/chibi-avatar';
 import { JarvisIcon } from '../../shared/icon';
 import type { AmbientSurfaceState } from './ambient-model';
-import { ambientBadgeLabel } from './ambient-model';
+import { ambientBadgeLabel, shouldStartAmbientDrag } from './ambient-model';
 
 export interface AmbientStepProgress {
   readonly done: number;
@@ -22,8 +22,10 @@ export interface AmbientStepProgress {
       class="ambient-stage"
       [attr.data-ambient-state]="effectiveState()"
       [attr.data-assistant-phase]="assistantPhase()"
+      [attr.data-drag-enabled]="dragEnabled()"
       (mouseenter)="hoverChanged.emit(true)"
       (mouseleave)="hoverChanged.emit(false)"
+      (pointerdown)="onStagePointerDown($event)"
       lang="vi">
       <nexa-chibi-avatar
         class="companion-avatar"
@@ -32,20 +34,20 @@ export interface AmbientStepProgress {
         [paused]="avatarPaused()"
         [audioLevel]="audioLevel()"
         [heightPx]="146"
-        data-tauri-drag-region />
+        data-ambient-drag-zone />
 
       <section
         class="companion-surface nx-glass"
         [attr.data-surface-tone]="effectiveState()"
         [attr.aria-label]="surfaceAriaLabel()"
-        data-tauri-drag-region>
-        <header class="surface-head" data-tauri-drag-region>
-          <div class="head-status" data-tauri-drag-region>
+        data-ambient-drag-zone>
+        <header class="surface-head" data-ambient-drag-zone>
+          <div class="head-status" data-ambient-drag-zone>
             <span class="status-dot" [attr.data-tone]="effectiveState()" aria-hidden="true"></span>
-            <span class="state-label" data-tauri-drag-region>{{ badgeLabel() }}</span>
+            <span class="state-label" data-ambient-drag-zone>{{ badgeLabel() }}</span>
           </div>
 
-          <div class="head-actions" (mousedown)="$event.stopPropagation()">
+          <div class="head-actions" data-no-ambient-drag (mousedown)="$event.stopPropagation()">
             @switch (effectiveState()) {
               @case ('idle') {
                 <button
@@ -193,7 +195,7 @@ export interface AmbientStepProgress {
           </div>
         </header>
 
-        <div class="surface-body" aria-live="polite" data-tauri-drag-region>
+        <div class="surface-body" aria-live="polite" data-ambient-drag-zone>
           <ng-content />
         </div>
       </section>
@@ -427,6 +429,30 @@ export interface AmbientStepProgress {
       min-width: 0;
     }
 
+    .ambient-stage[data-drag-enabled='true'] [data-ambient-drag-zone] {
+      cursor: grab;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .ambient-stage[data-drag-enabled='true'] [data-ambient-drag-zone]:active {
+      cursor: grabbing;
+    }
+
+    .ambient-stage [data-no-ambient-drag],
+    .ambient-stage [data-no-ambient-drag] *,
+    .ambient-stage button,
+    .ambient-stage textarea,
+    .ambient-stage input {
+      cursor: auto;
+      user-select: auto;
+      -webkit-user-select: auto;
+    }
+
+    .ambient-stage button {
+      cursor: pointer;
+    }
+
     @media (forced-colors: active) {
       .companion-surface {
         background-color: Canvas;
@@ -454,6 +480,7 @@ export class AmbientShellComponent {
   readonly serverConnected = input<boolean>(true);
   readonly busyAction = input<boolean>(false);
   readonly stepProgress = input<AmbientStepProgress | null>(null);
+  readonly dragEnabled = input<boolean>(false);
 
   readonly hoverChanged = output<boolean>();
   readonly startVoice = output<void>();
@@ -463,10 +490,40 @@ export class AmbientShellComponent {
   readonly openWorkspace = output<void>();
   readonly closeWindow = output<void>();
   readonly closeCompleted = output<void>();
+  readonly startDrag = output<void>();
 
   readonly badgeLabel = computed(() =>
     ambientBadgeLabel(this.effectiveState(), this.serverConnected()),
   );
 
   readonly surfaceAriaLabel = computed(() => `NEXA Ambient — ${this.badgeLabel()}`);
+
+  onStagePointerDown(event: PointerEvent): void {
+    const rawTarget = event.target as Node | null;
+    const target =
+      rawTarget instanceof Element ? rawTarget : (rawTarget?.parentElement ?? null);
+    const inDragZone = target?.closest('[data-ambient-drag-zone]') !== null;
+    const inInteractiveControl =
+      target?.closest(
+        '[data-no-ambient-drag], button, textarea, input, select, a, [role="button"], [contenteditable="true"]',
+      ) !== null;
+    const hasTextSelection =
+      typeof window !== 'undefined' && (window.getSelection()?.toString().trim().length ?? 0) > 0;
+    if (
+      shouldStartAmbientDrag({
+        supported: this.dragEnabled(),
+        defaultPrevented: event.defaultPrevented,
+        button: event.button,
+        buttons: event.buttons,
+        pointerType: event.pointerType,
+        isPrimary: event.isPrimary,
+        inDragZone,
+        inInteractiveControl,
+        hasTextSelection,
+      })
+    ) {
+      event.preventDefault();
+      this.startDrag.emit();
+    }
+  }
 }

@@ -16,7 +16,7 @@ import { estimateComposerLines, evaluateAmbientComposerKeydown } from './ambient
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (!expanded()) {
-      <div class="composer-pill-row" (mousedown)="$event.stopPropagation()">
+      <div class="composer-pill-row" data-no-ambient-drag (mousedown)="$event.stopPropagation()">
         <button
           type="button"
           class="composer-pill"
@@ -41,7 +41,7 @@ import { estimateComposerLines, evaluateAmbientComposerKeydown } from './ambient
         }
       </div>
     } @else {
-      <div class="composer-expanded" (mousedown)="$event.stopPropagation()">
+      <div class="composer-expanded" data-no-ambient-drag (mousedown)="$event.stopPropagation()">
         <form class="composer-box" (submit)="$event.preventDefault(); trySubmit()">
           <textarea
             #field

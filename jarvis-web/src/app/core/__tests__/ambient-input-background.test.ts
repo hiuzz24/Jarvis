@@ -22,13 +22,16 @@ const ambientMod = await import('../../features/ambient/ambient-model.ts');
 
 const {
   AMBIENT_BG_NOTICE_TEXT,
+  AMBIENT_POS_MIGRATION_VERSION,
   buildDesktopPreferencesPayload,
   DEFAULT_AMBIENT_POSITION,
   mergeDesktopPreferences,
   normalizeAmbientPosition,
   readStorageFlagSafe,
   removeStorageFlagSafe,
+  resolveInitialAmbientPosition,
   shouldOpenAmbientOnHide,
+  STORAGE_AMBIENT_POS_VERSION,
   writeStorageFlagSafe,
 } = desktopMod;
 
@@ -38,6 +41,7 @@ const {
   canSubmitAmbientText,
   estimateComposerLines,
   evaluateAmbientComposerKeydown,
+  shouldStartAmbientDrag,
 } = ambientMod;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -219,36 +223,63 @@ test('ambientSize scales smoothly with composer lines, error, and background not
   assert.equal(stabilized.height, line3.height - 4);
 });
 
-test('mergeDesktopPreferences upgrades 1039 defaults to free-float + keepRunning while respecting saved choices', () => {
+test('mergeDesktopPreferences performs one-time free-float migration then respects user choices', () => {
   assert.equal(DEFAULT_AMBIENT_POSITION, 'free-float');
+  assert.equal(STORAGE_AMBIENT_POS_VERSION, 'nexa.sentient.ambientPositionVersion');
+  assert.equal(AMBIENT_POS_MIGRATION_VERSION, '2');
   assert.equal(normalizeAmbientPosition(null), 'free-float');
   assert.equal(normalizeAmbientPosition('invalid'), 'free-float');
   assert.equal(normalizeAmbientPosition('bottom-right'), 'bottom-right');
 
-  // Legacy 1039 exe default snapshot without `keepRunning` field
-  const upgraded = mergeDesktopPreferences(
-    { keepRunningRaw: null, ambientPositionRaw: null },
-    { ambientPosition: 'bottom-center', backgroundOperation: false },
-  );
-  assert.equal(upgraded.keepRunningOnClose, true);
-  assert.equal(upgraded.ambientPosition, 'free-float');
-  assert.equal(upgraded.shouldSyncToExe, true);
+  // Initial localStorage migration without version '2' resets stale bottom-center once
+  assert.deepEqual(resolveInitialAmbientPosition('bottom-center', null), {
+    position: 'free-float',
+    migrated: true,
+  });
+  assert.deepEqual(resolveInitialAmbientPosition('bottom-right', '1'), {
+    position: 'free-float',
+    migrated: true,
+  });
+  assert.deepEqual(resolveInitialAmbientPosition('bottom-center', '2'), {
+    position: 'bottom-center',
+    migrated: false,
+  });
 
-  // Explicit saved local/remote choices are respected
+  // Unmigrated (v1 / missing version) overrides stale bottom-center in both localStorage & exe snapshot
+  const oneTimeReset = mergeDesktopPreferences(
+    { keepRunningRaw: null, ambientPositionRaw: 'bottom-center', ambientPositionVersionRaw: null },
+    { ambientPosition: 'bottom-center', backgroundOperation: true, keepRunning: true },
+  );
+  assert.equal(oneTimeReset.keepRunningOnClose, true);
+  assert.equal(oneTimeReset.ambientPosition, 'free-float');
+  assert.equal(oneTimeReset.migratedAmbientPosition, true);
+  assert.equal(oneTimeReset.shouldSyncToExe, true);
+
+  // Explicit saved local/remote choices AFTER version '2' are respected
   const userChoseRightAndOff = mergeDesktopPreferences(
-    { keepRunningRaw: 'false', ambientPositionRaw: 'bottom-center' },
+    {
+      keepRunningRaw: 'false',
+      ambientPositionRaw: 'bottom-center',
+      ambientPositionVersionRaw: AMBIENT_POS_MIGRATION_VERSION,
+    },
     { ambientPosition: 'free-float', backgroundOperation: true },
   );
   assert.equal(userChoseRightAndOff.keepRunningOnClose, false);
   assert.equal(userChoseRightAndOff.ambientPosition, 'bottom-center');
+  assert.equal(userChoseRightAndOff.migratedAmbientPosition, false);
 
   const remotePart2BottomCenter = mergeDesktopPreferences(
-    { keepRunningRaw: null, ambientPositionRaw: null },
+    {
+      keepRunningRaw: null,
+      ambientPositionRaw: null,
+      ambientPositionVersionRaw: AMBIENT_POS_MIGRATION_VERSION,
+    },
     { ambientPosition: 'bottom-center', backgroundOperation: false, keepRunning: false },
   );
   assert.equal(remotePart2BottomCenter.keepRunningOnClose, false);
   assert.equal(remotePart2BottomCenter.ambientPosition, 'bottom-center');
   assert.equal(remotePart2BottomCenter.shouldSyncToExe, false);
+  assert.equal(remotePart2BottomCenter.migratedAmbientPosition, false);
 
   const payload = buildDesktopPreferencesPayload({
     theme: 'ethereal',
@@ -260,6 +291,32 @@ test('mergeDesktopPreferences upgrades 1039 defaults to free-float + keepRunning
   assert.equal(payload.backgroundOperation, true);
   assert.equal(payload.keepRunning, true);
   assert.equal(payload.ambientPosition, 'free-float');
+});
+
+test('shouldStartAmbientDrag gates strictly on support, primary mouse/pen button, drag zone, controls, and selection', () => {
+  const base = {
+    supported: true,
+    defaultPrevented: false,
+    button: 0,
+    buttons: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    inDragZone: true,
+    inInteractiveControl: false,
+    hasTextSelection: false,
+  };
+  assert.equal(shouldStartAmbientDrag(base), true);
+  assert.equal(shouldStartAmbientDrag({ ...base, pointerType: 'pen' }), true);
+  assert.equal(shouldStartAmbientDrag({ ...base, supported: false }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, defaultPrevented: true }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, button: 2, buttons: 2 }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, button: 1, buttons: 4 }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, buttons: 0 }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, isPrimary: false }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, pointerType: 'touch' }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, inDragZone: false }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, inInteractiveControl: true }), false);
+  assert.equal(shouldStartAmbientDrag({ ...base, hasTextSelection: true }), false);
 });
 
 test('storage helpers safely handle throwing storage without crashing', () => {
@@ -305,26 +362,35 @@ test('structural checks: mic decoupled, drag regions safe on controls, tray quit
     'app/features/ambient/ambient-voice.ts',
     'app/features/ambient/ambient-approval.ts',
   ];
-  const interactiveDragRegex = /<(?:button|textarea|input|a|select)\b[^>]*\bdata-tauri-drag-region\b/i;
+  const interactiveDragRegex = /<(?:button|textarea|input|a|select)\b[^>]*\b(?:data-tauri-drag-region|data-ambient-drag-zone)\b/i;
   for (const rel of ambientFiles) {
     const src = readWebRel(rel);
     assert.equal(
+      src.includes('data-tauri-drag-region'),
+      false,
+      `${rel} must replace data-tauri-drag-region with data-ambient-drag-zone`,
+    );
+    assert.equal(
       interactiveDragRegex.test(src),
       false,
-      `Interactive element in ${rel} must NEVER carry data-tauri-drag-region`,
+      `Interactive element in ${rel} must NEVER carry drag attributes`,
     );
   }
 
   const shellSrc = readWebRel('app/features/ambient/ambient-shell.ts');
-  assert.ok(shellSrc.includes('data-tauri-drag-region'));
-  assert.ok(shellSrc.includes('<header class="surface-head" data-tauri-drag-region>'));
+  assert.ok(shellSrc.includes('data-ambient-drag-zone'));
+  assert.ok(shellSrc.includes('<header class="surface-head" data-ambient-drag-zone>'));
+  assert.ok(shellSrc.includes('(pointerdown)="onStagePointerDown($event)"'));
 
   const composerSrc = readWebRel('app/features/ambient/ambient-composer.ts');
   assert.ok(composerSrc.includes('Nhắn cho NEXA…'));
+  assert.ok(composerSrc.includes('data-no-ambient-drag'));
   assert.ok(composerSrc.includes('(mousedown)="$event.stopPropagation()"'));
 
   const ambientSrc = readWebRel('app/features/ambient/ambient.ts');
   assert.ok(ambientSrc.includes('AMBIENT_BG_NOTICE_TEXT'));
+  assert.ok(ambientSrc.includes('[dragEnabled]="state.supportsAmbientDrag()"'));
+  assert.ok(ambientSrc.includes('(startDrag)="state.startAmbientDrag()"'));
   assert.ok(ambientSrc.includes("setApprovalSurface('ambient')"));
   assert.ok(ambientSrc.includes('resolveConsentDecision'));
   assert.ok(ambientSrc.includes('this.chatApi.send('));
@@ -333,8 +399,18 @@ test('structural checks: mic decoupled, drag regions safe on controls, tray quit
     'NEXA tiếp tục chạy nền. Nhấp biểu tượng khay hoặc nút mở rộng để quay lại Workspace',
   );
 
-  // Confirm Rust tray exit item ("Thoát") exists in main.rs
+  // Confirm Rust tray exit item ("Thoát") & custom ambient-drag gateway exist
+  const gatewayRs = fs.readFileSync(
+    path.join(repoRoot, 'jarvis-desktop/src-tauri/src/gateway.rs'),
+    'utf8',
+  );
+  assert.ok(gatewayRs.includes('"x-jarvis-ambient-drag"'));
+  assert.ok(gatewayRs.includes('"ambient-drag"'));
+  assert.ok(gatewayRs.includes('StatusCode::CONFLICT'));
+
   const mainRs = fs.readFileSync(path.join(repoRoot, 'jarvis-desktop/src-tauri/src/main.rs'), 'utf8');
   assert.ok(mainRs.includes('"quit", "Thoát"'));
   assert.ok(mainRs.includes('"quit" => request_exit(app)'));
+  assert.ok(mainRs.includes('pub fn can_start_ambient_drag('));
+  assert.ok(mainRs.includes('pub fn start_ambient_drag('));
 });

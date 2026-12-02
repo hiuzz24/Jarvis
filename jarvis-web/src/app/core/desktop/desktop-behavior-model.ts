@@ -4,6 +4,8 @@ export const DEFAULT_AMBIENT_POSITION: AmbientPosition = 'free-float';
 export const DEFAULT_KEEP_RUNNING_ON_CLOSE = true;
 
 export const STORAGE_KEEP_RUNNING = 'nexa.sentient.keepRunningOnClose';
+export const STORAGE_AMBIENT_POS_VERSION = 'nexa.sentient.ambientPositionVersion';
+export const AMBIENT_POS_MIGRATION_VERSION = '2';
 export const STORAGE_BG_NOTICE_SEEN = 'nexa.ambient.backgroundNoticeSeen.v1';
 export const STORAGE_BG_NOTICE_PENDING = 'nexa.ambient.backgroundNoticePending.v1';
 export const AMBIENT_BG_NOTICE_TEXT =
@@ -12,6 +14,7 @@ export const AMBIENT_BG_NOTICE_TEXT =
 export interface LocalDesktopPreferenceStrings {
   readonly keepRunningRaw: string | null;
   readonly ambientPositionRaw: string | null;
+  readonly ambientPositionVersionRaw?: string | null;
 }
 
 export interface RemoteDesktopPreferenceSnapshot {
@@ -27,6 +30,7 @@ export interface MergedDesktopPreferences {
   readonly keepRunningOnClose: boolean;
   readonly ambientPosition: AmbientPosition;
   readonly shouldSyncToExe: boolean;
+  readonly migratedAmbientPosition: boolean;
 }
 
 export interface DesktopPreferencesPayloadInput {
@@ -61,6 +65,21 @@ export function normalizeAmbientPosition(raw: string | null | undefined): Ambien
   return isExplicitAmbientPosition(raw) ? raw : DEFAULT_AMBIENT_POSITION;
 }
 
+/**
+ * Performs a one-time migration from legacy desktop builds (<= 1040) that persisted
+ * `bottom-center` by default, resetting once to `free-float` unless migration version
+ * `'2'` has already been recorded.
+ */
+export function resolveInitialAmbientPosition(
+  ambientPositionRaw: string | null | undefined,
+  versionRaw: string | null | undefined,
+): { readonly position: AmbientPosition; readonly migrated: boolean } {
+  if (versionRaw !== AMBIENT_POS_MIGRATION_VERSION) {
+    return { position: DEFAULT_AMBIENT_POSITION, migrated: true };
+  }
+  return { position: normalizeAmbientPosition(ambientPositionRaw), migrated: false };
+}
+
 export function parseStoredBoolean(raw: string | null | undefined, fallback: boolean): boolean {
   if (raw === 'true') return true;
   if (raw === 'false') return false;
@@ -86,8 +105,11 @@ export function mergeDesktopPreferences(
     keepRunningOnClose = remote.keepRunning;
   }
 
+  const needsPosMigration = local.ambientPositionVersionRaw !== AMBIENT_POS_MIGRATION_VERSION;
   let ambientPosition: AmbientPosition = DEFAULT_AMBIENT_POSITION;
-  if (isExplicitAmbientPosition(local.ambientPositionRaw)) {
+  if (needsPosMigration) {
+    ambientPosition = DEFAULT_AMBIENT_POSITION;
+  } else if (isExplicitAmbientPosition(local.ambientPositionRaw)) {
     ambientPosition = local.ambientPositionRaw;
   } else if (remote?.ambientPosition === 'bottom-right' || remote?.ambientPosition === 'free-float') {
     ambientPosition = remote.ambientPosition;
@@ -105,6 +127,7 @@ export function mergeDesktopPreferences(
     keepRunningOnClose,
     ambientPosition,
     shouldSyncToExe,
+    migratedAmbientPosition: needsPosMigration,
   };
 }
 

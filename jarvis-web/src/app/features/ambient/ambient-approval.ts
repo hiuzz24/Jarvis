@@ -21,17 +21,17 @@ import { formatAmbientApprovalMeta } from './ambient-model';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (mode() === 'cloud_consent') {
-      <p class="surface-copy line-clamp-2" data-tauri-drag-region>
+      <p class="surface-copy line-clamp-2" data-ambient-drag-zone>
         @if (transcript()) {
           “{{ transcript() }}”
         } @else {
           Nội dung đã sẵn sàng gửi AI.
         }
       </p>
-      <p class="surface-sub line-clamp-1" data-tauri-drag-region>
+      <p class="surface-sub line-clamp-1" data-ambient-drag-zone>
         {{ consentNotice() || 'Cần xác nhận Cloud AI trước khi gửi.' }}
       </p>
-      <div class="surface-actions" (mousedown)="$event.stopPropagation()">
+      <div class="surface-actions" data-no-ambient-drag (mousedown)="$event.stopPropagation()">
         <button
           type="button"
           class="j-btn ghost sm"
@@ -48,17 +48,17 @@ import { formatAmbientApprovalMeta } from './ambient-model';
         </button>
       </div>
     } @else if (request(); as req) {
-      <p class="surface-copy line-clamp-2" data-tauri-drag-region>{{ intentText() }}</p>
+      <p class="surface-copy line-clamp-2" data-ambient-drag-zone>{{ intentText() }}</p>
       <p
         class="approval-meta line-clamp-1"
-        data-tauri-drag-region
+        data-ambient-drag-zone
         [class.is-urgent]="countdown().urgent">
         {{ metaText() }}
       </p>
       @if (actionError()) {
         <p class="surface-err line-clamp-1" role="alert">{{ actionError() }}</p>
       }
-      <div class="surface-actions" (mousedown)="$event.stopPropagation()">
+      <div class="surface-actions" data-no-ambient-drag (mousedown)="$event.stopPropagation()">
         <button
           type="button"
           class="j-btn ghost sm"

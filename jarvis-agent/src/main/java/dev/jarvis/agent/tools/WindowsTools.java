@@ -61,7 +61,7 @@ final class WindowsTools implements AutoCloseable {
                             request.arguments().get("applicationId"), request.arguments().get("fingerprint"), permitted)), null);
                 }
                 String key = request.arguments().get("appKey");
-                return new Result(id, new Output(key, true, applications.launch(key, null)), null);
+                return new Result(id, new Output(key, true, applications.launch(key, null, permitted)), null);
             }
             var action = operations.get(request.toolCode());
             if (action == null) throw new ToolFailure(Error.UNSUPPORTED_TOOL);
