@@ -155,14 +155,18 @@ async function runAll() {
     const wsHome = await mainPage.evaluate(() => ({
       silkCount: document.querySelectorAll('nexa-silk-entity svg').length,
       chibiCount: document.querySelectorAll('nexa-chibi-avatar').length,
+      sidebarCount: document.querySelectorAll('.nx-sidebar').length,
+      hasConnIndicator: document.querySelectorAll('.conn-indicator, .rail-conn').length >= 1,
       headerBtns: document.querySelectorAll('.sentient-header button, .sentient-header a').length,
       emptyItems: document.querySelectorAll('.empty-inner > *').length,
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     }));
-    assert.equal(wsHome.silkCount >= 2, true, 'Workspace must keep Silk Entity in header and empty void');
+    assert.equal(wsHome.silkCount >= 2, true, 'Workspace must keep Silk Entity in sidebar and empty void');
     assert.equal(wsHome.chibiCount, 0, 'Workspace must NOT contain Chibi avatar');
-    assert.equal(wsHome.headerBtns, 5);
+    assert.equal(wsHome.sidebarCount, 1, 'Workspace must render left sidebar shell');
+    assert.equal(wsHome.hasConnIndicator, true, 'Sidebar must show connection indicator');
+    assert.equal(wsHome.headerBtns, 3);
     assert.equal(wsHome.emptyItems, 3);
     assert.ok(wsHome.scrollWidth <= wsHome.innerWidth);
     metrics.workspacePreservation = wsHome;

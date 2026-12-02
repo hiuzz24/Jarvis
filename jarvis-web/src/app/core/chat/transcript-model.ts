@@ -103,6 +103,28 @@ export function reconcilePendingSend(
   return pending;
 }
 
+/**
+ * Adopts the newly created conversation ID when the first message in a blank
+ * thread is still sending, preventing the optimistic bubble from flickering away.
+ */
+export function reconcilePendingSendOnConversationChange(
+  pending: PendingSendEntry | null,
+  previousConversationId: string | null,
+  nextConversationId: string | null,
+  isSending: boolean,
+): PendingSendEntry | null {
+  if (!pending) return null;
+  if (
+    previousConversationId === null &&
+    nextConversationId !== null &&
+    pending.conversationId === null &&
+    isSending
+  ) {
+    return { ...pending, conversationId: nextConversationId };
+  }
+  return null;
+}
+
 export function resolveConsentDecision(
   input: ConsentDecisionInput,
 ): ConsentDecisionResult {

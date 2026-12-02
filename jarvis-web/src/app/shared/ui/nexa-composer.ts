@@ -180,8 +180,14 @@ import { JarvisIcon } from '../icon';
       transition: opacity var(--nx-dur-2) var(--nx-ease);
     }
 
-    .send-btn:hover:not(:disabled) {
+    .send-btn:hover:not(:disabled),
+    .send-btn:focus-visible:not(:disabled) {
       opacity: 0.9;
+    }
+
+    .send-btn:focus-visible {
+      outline: var(--nx-focus);
+      outline-offset: 2px;
     }
 
     .send-btn:disabled {

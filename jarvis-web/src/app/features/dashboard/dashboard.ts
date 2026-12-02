@@ -24,6 +24,7 @@ import {
   mergeCancelledTurn,
   PendingSendEntry,
   reconcilePendingSend,
+  reconcilePendingSendOnConversationChange,
   resolveConsentDecision,
   resolveSendFailureTransition,
 } from '../../core/chat/transcript-model';
@@ -205,9 +206,16 @@ export class Dashboard implements OnDestroy {
     effect(() => {
       const nextId = this.activeConversationId();
       if (nextId !== prevConvId) {
+        const hadPrev = prevConvId;
         prevConvId = nextId;
+        const nextPending = reconcilePendingSendOnConversationChange(
+          this.pendingSend(),
+          hadPrev,
+          nextId,
+          this.sending(),
+        );
+        this.pendingSend.set(nextPending);
         this.pendingConsentText.set(null);
-        this.pendingSend.set(null);
         this.commandError.set('');
       }
     });

@@ -17,7 +17,7 @@ import type { AmbientSurfaceState } from './ambient-model';
           } @else if (micNotice()) {
             {{ micNotice() }}
           } @else {
-            {{ voiceNotice() || 'Đang nhận dạng tiếng Việt offline...' }}
+            {{ voiceNotice() || 'Đang nhận dạng giọng nói…' }}
           }
         </p>
         <nexa-talk-waveform
