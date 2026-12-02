@@ -63,6 +63,7 @@ const AMBIENT_SIZES: Record<AmbientVisualState, AmbientBoxSize> = {
         [state]="avatarState()"
         [reduced]="state.reducedMotion()"
         [paused]="avatarPaused()"
+        [audioLevel]="state.audioLevel()"
         [heightPx]="146"
         data-tauri-drag-region />
 

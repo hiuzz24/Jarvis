@@ -88,5 +88,79 @@
       33,
       255
     ]
+  },
+  "eyes": {
+    "coordinateSpace": {
+      "width": 1024,
+      "height": 1024,
+      "normalized": true
+    },
+    "measurementMethod": "Measured from nexa-chibi-transparent.png (1024x1024 RGBA) eye lash/sclera/iris pixel profiles and supra-orbital skin samples.",
+    "eyelidSkinHex": "#fee9d3",
+    "eyelidShadowHex": "#f3cbb6",
+    "lashHex": "#3a1816",
+    "maxGazeShiftNorm": {
+      "x": 0.011,
+      "y": 0.008
+    },
+    "left": {
+      "px": {
+        "x": 406,
+        "y": 339,
+        "width": 84,
+        "height": 72,
+        "cx": 448,
+        "cy": 375
+      },
+      "norm": {
+        "x": 0.3965,
+        "y": 0.3311,
+        "width": 0.0820,
+        "height": 0.0703,
+        "cx": 0.4375,
+        "cy": 0.3662
+      },
+      "irisNorm": {
+        "cx": 0.4424,
+        "cy": 0.3691,
+        "width": 0.0547,
+        "height": 0.0527
+      }
+    },
+    "right": {
+      "px": {
+        "x": 570,
+        "y": 342,
+        "width": 80,
+        "height": 69,
+        "cx": 610,
+        "cy": 376.5
+      },
+      "norm": {
+        "x": 0.5566,
+        "y": 0.3340,
+        "width": 0.0781,
+        "height": 0.0674,
+        "cx": 0.5957,
+        "cy": 0.3677
+      },
+      "irisNorm": {
+        "cx": 0.5859,
+        "cy": 0.3691,
+        "width": 0.0488,
+        "height": 0.0527
+      }
+    }
+  },
+  "layeredSchema": {
+    "active": false,
+    "slots": [
+      "body",
+      "head",
+      "eyes",
+      "accessories",
+      "overlay"
+    ],
+    "notes": "Ready for future separated PNG/WebP layers via ChibiRendererMode='layered'."
   }
 }
