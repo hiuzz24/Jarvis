@@ -14,6 +14,16 @@ class SemanticPlansTest {
                 .stream().map(code->new ToolRegistry.Tool(UUID.randomUUID(),code,code,"Capability "+code,
                         ToolCatalog.get(code).inputSchema(),"MEDIUM",true,JSON.createArrayNode(),30)).toList();
     }
+    private static List<ToolRegistry.Tool> extendedTools() {
+        return List.of(
+                "get_system_metrics", "get_battery_information", "get_disk_information", "get_process_memory",
+                "get_system_volume", "set_system_volume", "adjust_system_volume", "set_system_mute", "open_application",
+                "list_directory", "find_files", "open_file", "create_directory",
+                "list_allowed_roots", "register_allowed_root",
+                "browser_open_in", "browser_open_url", "youtube_entities")
+                .stream().map(code -> new ToolRegistry.Tool(UUID.randomUUID(), code, code, "Capability " + code,
+                        ToolCatalog.get(code).inputSchema(), "MEDIUM", true, JSON.createArrayNode(), 30)).toList();
+    }
     private final SemanticPlans plans=new SemanticPlans(JSON);
     static String envelope(String steps) { return "{\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":"+steps+"}"; }
     @Test void validatesTypedPlanWithoutSeeingUserInput() {
@@ -960,7 +970,7 @@ class SemanticPlansTest {
             assertEquals(tc.expectedLabel(), shape.path("version").asText(), tc.jsonField());
             var fieldOrder = new ArrayList<String>();
             shape.fieldNames().forEachRemaining(fieldOrder::add);
-            assertEquals(List.of("version", "requestType", "steps"), fieldOrder, tc.jsonField());
+            assertEquals(List.of("version", "requestType", "goal", "steps"), fieldOrder, tc.jsonField());
         }
 
         String secretVersion = "{\"version\":\"fixture-secret-version\",\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[]}";
@@ -979,7 +989,7 @@ class SemanticPlansTest {
                 """;
         var fencedShape = plans.diagnosticShape(fenced, tools());
         assertEquals(
-                "{\"version\":\"<string:digits>\",\"requestType\":\"ACTION\",\"steps\":[{\"tool\":\"youtube_entities\",\"argumentFields\":[\"query\"]},{\"tool\":\"browser_open_in\",\"argumentFields\":[\"browser\"],\"reference\":\"previous\"}]}",
+                "{\"version\":\"<string:digits>\",\"requestType\":\"ACTION\",\"goal\":\"<absent>\",\"steps\":[{\"tool\":\"youtube_entities\",\"argumentFields\":[\"query\"]},{\"tool\":\"browser_open_in\",\"argumentFields\":[\"browser\"],\"reference\":\"previous\"}]}",
                 fencedShape.toString());
 
         String repaired = "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[]";
@@ -1158,10 +1168,10 @@ class SemanticPlansTest {
                   "resultReference":{"source":"recent","kind":"channel","selection":"channel"}
                 }]}
                 """,
-                // Different tool without goal
+                // Non-allowlisted file tool without goal (updated from get_system_metrics now in system allowlist)
                 """
                 {"version":3,"requestType":"ACTION","message":"","steps":[{
-                  "tool":"get_system_metrics","arguments":{}
+                  "tool":"list_directory","arguments":{"root":"DOCUMENTS"}
                 }]}
                 """,
                 // Wrong-type goal ("x" and []) even on eligible recent follow-up
@@ -1180,9 +1190,253 @@ class SemanticPlansTest {
         );
         for (String bad : rejected) {
             assertEquals("GOAL_REQUIRED@/goal",
-                    assertThrows(AiProvider.Failure.class, () -> plans.proposal(bad, tools())).diagnostic(),
+                    assertThrows(AiProvider.Failure.class, () -> plans.proposal(bad, extendedTools())).diagnostic(),
                     bad);
         }
+    }
+
+    @Test void derivesNeutralGoalForAllowlistedSystemAndApplicationPlans() {
+        record SystemCase(String stepsJson, List<String> expectedTools, String expectedAppQuery, String request) {}
+        var cases = List.of(
+                new SystemCase(
+                        "[{\"tool\":\"get_disk_information\",\"arguments\":{\"drive\":\"C\"}}]",
+                        List.of("get_disk_information"), null, "dung lượng hiện tại của máy"),
+                new SystemCase(
+                        "[{\"tool\":\"get_system_metrics\",\"arguments\":{}},{\"tool\":\"get_battery_information\",\"arguments\":{}}]",
+                        List.of("get_system_metrics", "get_battery_information"), null, "kiểm tra thông số máy và pin"),
+                new SystemCase(
+                        "[{\"tool\":\"open_application\",\"arguments\":{},\"applicationQuery\":\"IntelliJ\"}]",
+                        List.of("open_application"), "IntelliJ", "mở intellij ở máy"),
+                new SystemCase(
+                        "[{\"tool\":\"set_system_volume\",\"arguments\":{\"percent\":15}}]",
+                        List.of("set_system_volume"), null, "set âm lượng 15%"),
+                new SystemCase(
+                        "[{\"tool\":\"get_process_memory\",\"arguments\":{\"limit\":5}}]",
+                        List.of("get_process_memory"), null, "xem tiến trình tốn ram"),
+                new SystemCase(
+                        "[{\"tool\":\"get_system_volume\",\"arguments\":{}}]",
+                        List.of("get_system_volume"), null, "âm lượng hiện tại"),
+                new SystemCase(
+                        "[{\"tool\":\"adjust_system_volume\",\"arguments\":{\"delta\":-5}}]",
+                        List.of("adjust_system_volume"), null, "giảm âm lượng 5"),
+                new SystemCase(
+                        "[{\"tool\":\"set_system_mute\",\"arguments\":{\"mode\":\"mute\"}}]",
+                        List.of("set_system_mute"), null, "tắt tiếng máy")
+        );
+
+        for (String goalPrefix : List.of("", "\"goal\":null,")) {
+            for (var tc : cases) {
+                String raw = "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",%s\"steps\":%s}"
+                        .formatted(goalPrefix, tc.stepsJson());
+                var decision = plans.proposal(raw, extendedTools(), tc.request());
+                var plan = decision.plan();
+                assertNotNull(plan);
+                assertEquals(tc.expectedTools().size(), plan.steps().size(), tc.request());
+                for (int i = 0; i < tc.expectedTools().size(); i++) {
+                    assertEquals(tc.expectedTools().get(i), plan.steps().get(i).code());
+                }
+                if (tc.expectedAppQuery() != null) {
+                    assertEquals(tc.expectedAppQuery(), plan.steps().getFirst().appQuery());
+                }
+                var goal = decision.goal();
+                assertNotNull(goal);
+                assertEquals("SYSTEM", goal.path("action").asText());
+                assertEquals("SYSTEM_RESULT", goal.path("output").asText());
+                assertEquals("", goal.path("browser").asText());
+                assertEquals("", goal.path("searchTarget").asText());
+                assertEquals("", goal.path("searchContext").asText());
+                assertFalse(goal.path("allowOpenVideo").asBoolean());
+                assertFalse(goal.path("allowPlayback").asBoolean());
+                assertFalse(goal.path("ambiguous").asBoolean());
+            }
+        }
+
+        // Explicit valid goal on system plan is preserved unchanged
+        String explicitBattery = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"GET_BATTERY","browser":"","searchTarget":"",
+                  "searchContext":"","output":"BATTERY_INFO","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},
+                 "steps":[{"tool":"get_battery_information","arguments":{}}]}
+                """;
+        var explicitDecision = plans.proposal(explicitBattery, extendedTools(), "pin còn bao nhiêu");
+        assertEquals("GET_BATTERY", explicitDecision.goal().path("action").asText());
+        assertEquals("BATTERY_INFO", explicitDecision.goal().path("output").asText());
+    }
+
+    @Test void rejectsMissingOrInvalidGoalForNonAllowlistedOrUnsafePlans() {
+        List<String> rejectedForGoal = List.of(
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"list_directory\",\"arguments\":{\"root\":\"DOCUMENTS\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"goal\":null,\"steps\":[{\"tool\":\"list_directory\",\"arguments\":{\"root\":\"DOCUMENTS\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"open_file\",\"arguments\":{\"root\":\"DOCUMENTS\",\"path\":\"notes.txt\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"create_directory\",\"arguments\":{\"root\":\"DOCUMENTS\",\"folderName\":\"demo\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"find_files\",\"arguments\":{\"root\":\"DOCUMENTS\",\"query\":\"report\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"list_allowed_roots\",\"arguments\":{}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"register_allowed_root\",\"arguments\":{\"root\":\"CUSTOM_WORK\",\"absolutePath\":\"D:/work\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\",\"url\":\"https://www.youtube.com/\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"goal\":null,\"steps\":[{\"tool\":\"browser_open_in\",\"arguments\":{\"browser\":\"brave\",\"url\":\"https://www.youtube.com/\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"youtube_entities\",\"arguments\":{\"query\":\"Ghost of Tsushima\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"get_system_metrics\",\"arguments\":{}},{\"tool\":\"browser_open_url\",\"arguments\":{\"url\":\"https://example.com/\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"browser_open_url\",\"arguments\":{\"url\":\"https://example.com/\"}},{\"tool\":\"get_system_metrics\",\"arguments\":{}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"get_system_metrics\",\"arguments\":{\"browser\":\"\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"goal\":\"SYSTEM\",\"steps\":[{\"tool\":\"get_disk_information\",\"arguments\":{\"drive\":\"C\"}}]}",
+                "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"goal\":[],\"steps\":[{\"tool\":\"open_application\",\"arguments\":{},\"applicationQuery\":\"IntelliJ\"}]}"
+        );
+        for (String bad : rejectedForGoal) {
+            assertEquals("GOAL_REQUIRED@/goal",
+                    assertThrows(AiProvider.Failure.class, () -> plans.proposal(bad, extendedTools())).diagnostic(),
+                    bad);
+        }
+
+        // Browser argument on allowlisted tool still rejected cleanly by argument validation
+        assertEquals("TOOL_ARGUMENTS@/steps/0/arguments",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(
+                        "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"get_system_metrics\",\"arguments\":{\"browser\":\"brave\"}}]}",
+                        extendedTools())).diagnostic());
+
+        // playbackRequested:true on non-browser_open_in fails closed even without goal
+        assertEquals("PROPOSAL_SHAPE",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(
+                        "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[{\"tool\":\"get_system_metrics\",\"arguments\":{},\"playbackRequested\":true}]}",
+                        extendedTools())).diagnostic());
+
+        // 6-step plan fails closed (> 5 steps)
+        String sixSteps = "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":["
+                + String.join(",", Collections.nCopies(6, "{\"tool\":\"get_system_metrics\",\"arguments\":{}}"))
+                + "]}";
+        assertEquals("PROPOSAL_SHAPE",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(sixSteps, extendedTools())).diagnostic());
+
+        // Empty ACTION plan fails closed
+        assertEquals("PROPOSAL_SHAPE",
+                assertThrows(AiProvider.Failure.class, () -> plans.proposal(
+                        "{\"version\":3,\"requestType\":\"ACTION\",\"message\":\"\",\"steps\":[]}",
+                        extendedTools())).diagnostic());
+    }
+
+    @Test void deriveNeutralSystemGoalGuardsHoldIndependently() throws Exception {
+        var validRaw = JSON.readTree("[{\"tool\":\"get_system_metrics\",\"arguments\":{}}]");
+        var validPlan = new TaskPlan(List.of(new TaskPlan.Step("get_system_metrics", JSON.createObjectNode(), null)), false, false);
+        assertNotNull(plans.deriveNeutralSystemGoal("ACTION", validRaw, validPlan));
+        assertNull(plans.deriveNeutralSystemGoal("CHAT", validRaw, validPlan));
+
+        var withPlaybackFlag = JSON.readTree("[{\"tool\":\"get_system_metrics\",\"arguments\":{},\"playbackRequested\":true}]");
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", withPlaybackFlag, validPlan));
+
+        var withCompiledPlayback = new TaskPlan(List.of(
+                new TaskPlan.Step("get_system_metrics", JSON.createObjectNode().put("_playbackRequested", true), null)), false, false);
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", validRaw, withCompiledPlayback));
+
+        var withResultRef = JSON.readTree("[{\"tool\":\"get_system_metrics\",\"arguments\":{},\"resultReference\":{\"source\":\"recent\"}}]");
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", withResultRef, validPlan));
+
+        var withRawBrowser = JSON.readTree("[{\"tool\":\"get_system_metrics\",\"arguments\":{\"browser\":\"brave\"}}]");
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", withRawBrowser, validPlan));
+
+        var sixRaw = JSON.readTree("[" + String.join(",", Collections.nCopies(6, "{\"tool\":\"get_system_metrics\",\"arguments\":{}}")) + "]");
+        var sixPlan = new TaskPlan(Collections.nCopies(6, new TaskPlan.Step("get_system_metrics", JSON.createObjectNode(), null)), false, false);
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", sixRaw, sixPlan));
+
+        var nonAllowlistRaw = JSON.readTree("[{\"tool\":\"list_directory\",\"arguments\":{\"root\":\"DOCUMENTS\"}}]");
+        var nonAllowlistPlan = new TaskPlan(List.of(new TaskPlan.Step("list_directory", JSON.createObjectNode().put("root", "DOCUMENTS"), null)), false, false);
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", nonAllowlistRaw, nonAllowlistPlan));
+
+        var mixedRaw = JSON.readTree("[{\"tool\":\"get_system_metrics\",\"arguments\":{}},{\"tool\":\"browser_open_url\",\"arguments\":{\"url\":\"https://example.com/\"}}]");
+        var mixedPlan = new TaskPlan(List.of(
+                new TaskPlan.Step("get_system_metrics", JSON.createObjectNode(), null),
+                new TaskPlan.Step("browser_open_url", JSON.createObjectNode().put("url", "https://example.com/"), null)), false, false);
+        assertNull(plans.deriveNeutralSystemGoal("ACTION", mixedRaw, mixedPlan));
+    }
+
+    @Test void diagnosticShapeClassifiesGoalWithoutLeakingFixtureValues() {
+        record GoalCase(String goalField, String expectedLabel) {}
+        var cases = List.of(
+                new GoalCase("", "<absent>"),
+                new GoalCase("\"goal\":null,", "<null>"),
+                new GoalCase("\"goal\":{\"action\":\"SYSTEM\",\"secret\":\"fixture-secret-goal-value\"},", "<object>"),
+                new GoalCase("\"goal\":\"fixture-secret-goal-string\",", "<other>"),
+                new GoalCase("\"goal\":[\"fixture-secret-goal-array\"],", "<other>"),
+                new GoalCase("\"goal\":42,", "<other>"),
+                new GoalCase("\"goal\":true,", "<other>")
+        );
+        for (var tc : cases) {
+            String raw = "{\"version\":3,\"requestType\":\"ACTION\",%s\"message\":\"\",\"steps\":[]}".formatted(tc.goalField());
+            var shape = plans.diagnosticShape(raw, extendedTools());
+            assertEquals(tc.expectedLabel(), shape.path("goal").asText(), tc.goalField());
+            var fieldOrder = new ArrayList<String>();
+            shape.fieldNames().forEachRemaining(fieldOrder::add);
+            assertEquals(List.of("version", "requestType", "goal", "steps"), fieldOrder, tc.goalField());
+            assertFalse(shape.toString().contains("fixture-secret"), tc.goalField());
+        }
+    }
+
+    @Test void semanticPromptDisambiguatesSystemGoalAndOpenResultsVsOpenVideo() {
+        assertEquals(3, SemanticPrompt.VERSION);
+        for (String requiredPhrase : List.of(
+                "action:\"SYSTEM\"",
+                "output:\"SYSTEM_RESULT\"",
+                "open_application",
+                "OPEN_RESULTS",
+                "danh sách",
+                "danh sách phát",
+                "kết quả",
+                "trang tìm kiếm",
+                "các video",
+                "mở danh sách phát trực tiếp game garrymod ở brave",
+                "mở kết quả tìm kiếm garrymod trên youtube",
+                "xem các video garrymod ở brave",
+                "tìm trực tiếp game garrymod ở brave",
+                "OPEN_VIDEO",
+                "video đầu tiên",
+                "video thứ 2",
+                "ngẫu nhiên",
+                "bất kỳ một video",
+                "mở video 4 từ list vừa rồi",
+                "tìm garrymod rồi mở video đầu tiên",
+                "mở video có tiêu đề phần 1",
+                "Minimal-action principle",
+                "list=..."
+        )) {
+            assertTrue(SemanticPrompt.SYSTEM.contains(requiredPhrase), "Missing SemanticPrompt guidance: " + requiredPhrase);
+        }
+    }
+
+    @Test void openResultsCompilesSearchUrlAndTwoStepOpenVideoRemainsValid() {
+        String openResultsProposal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"SEARCH","browser":"brave","searchTarget":"trực tiếp game garrymod",
+                  "searchContext":"youtube","output":"OPEN_RESULTS","allowOpenVideo":false,
+                  "allowPlayback":false,"ambiguous":false},
+                 "steps":[{"tool":"browser_open_in","arguments":{"browser":"brave"}}]}
+                """;
+        var resultsDecision = plans.proposal(openResultsProposal, extendedTools(), "mở danh sách phát trực tiếp game garrymod ở brave");
+        assertEquals(1, resultsDecision.plan().steps().size());
+        var resultsStep = resultsDecision.plan().steps().getFirst();
+        assertEquals("browser_open_in", resultsStep.code());
+        assertEquals("brave", resultsStep.args().path("browser").asText());
+        assertFalse(resultsStep.args().has("_select"));
+        assertFalse(resultsStep.args().has("_playbackRequested"));
+        var uri = java.net.URI.create(resultsStep.args().path("url").asText());
+        assertEquals("www.youtube.com", uri.getHost());
+        assertEquals("/results", uri.getPath());
+        assertEquals("search_query=trực tiếp game garrymod",
+                java.net.URLDecoder.decode(uri.getRawQuery(), java.nio.charset.StandardCharsets.UTF_8));
+
+        String openVideoProposal = """
+                {"version":3,"requestType":"ACTION","message":"","goal":{
+                  "action":"OPEN_VIDEO","browser":"brave","searchTarget":"garrymod",
+                  "searchContext":"youtube","output":"OPEN_VIDEO","allowOpenVideo":true,
+                  "allowPlayback":false,"ambiguous":false},
+                 "steps":[
+                  {"tool":"youtube_entities","arguments":{"query":"garrymod"}},
+                  {"tool":"browser_open_in","arguments":{"browser":"brave"},
+                   "resultReference":{"source":"previous","kind":"videos","selection":"INDEX","index":1},"playbackRequested":false}
+                ]}
+                """;
+        var videoDecision = plans.proposal(openVideoProposal, extendedTools(), "mở youtube ở brave, tìm garrymod rồi mở video đầu tiên");
+        assertEquals(2, videoDecision.plan().steps().size());
+        assertEquals("1", videoDecision.plan().steps().getLast().args().path("_select").asText());
+        assertEquals(0, videoDecision.plan().steps().getLast().args().path("_fromPosition").asInt(-1));
+        assertFalse(videoDecision.plan().steps().getLast().args().path("_playbackRequested").asBoolean());
     }
 
     private static String envelopeWithGoal(String steps) {

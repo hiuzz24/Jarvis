@@ -28,6 +28,16 @@ class SemanticPlans {
     private static final Set<String> SYNTHETIC_PREVIOUS_ALIASES = Set.of(
             "0", "1", "#0", "step0", "step1", "step_0", "step_1",
             "search", "lookup", "previous", "youtube_entities");
+    private static final Set<String> SYSTEM_GOAL_ALLOWLIST = Set.of(
+            "get_system_metrics",
+            "get_battery_information",
+            "get_disk_information",
+            "get_process_memory",
+            "get_system_volume",
+            "set_system_volume",
+            "adjust_system_volume",
+            "set_system_mute",
+            "open_application");
 
     private final ObjectMapper json;
     SemanticPlans(ObjectMapper json) {
@@ -312,6 +322,7 @@ class SemanticPlans {
             var goal = root.get("goal");
             if ((requireCurrentVersion || (goal != null && goal.isNull())) && (goal == null || goal.isNull())) {
                 JsonNode derived = deriveRecentFollowUpGoal(steps, result);
+                if (derived == null) derived = deriveNeutralSystemGoal(type, steps, result);
                 if (derived != null) goal = derived;
             }
             if (requireCurrentVersion || goal != null) GoalPolicy.validate(goal, result);
@@ -654,6 +665,40 @@ class SemanticPlans {
                 .put("allowOpenVideo", true);
     }
 
+    // Qwen sometimes omits goal on pure system/application plans that contain no browser or YouTube steps.
+    // Derive a restrictive neutral goal only when every step belongs to the system allowlist and carries no browser/media hooks.
+    JsonNode deriveNeutralSystemGoal(String requestType, JsonNode steps, TaskPlan result) {
+        if (!"ACTION".equals(requestType)) return null;
+        if (steps == null || !steps.isArray() || result == null || result.steps() == null) return null;
+        int count = result.steps().size();
+        if (count < 1 || count > 5 || steps.size() != count) return null;
+        for (int i = 0; i < count; i++) {
+            JsonNode rawStep = steps.get(i);
+            TaskPlan.Step compiled = result.steps().get(i);
+            if (rawStep == null || !rawStep.isObject()) return null;
+            if (!SYSTEM_GOAL_ALLOWLIST.contains(compiled.code()) || !compiled.code().equals(rawStep.path("tool").asText())) {
+                return null;
+            }
+            if (rawStep.has("resultReference")) return null;
+            if (rawStep.path("playbackRequested").asBoolean() || compiled.args().path("_playbackRequested").asBoolean()) {
+                return null;
+            }
+            if (rawStep.path("arguments").has("browser") || compiled.args().has("browser") || compiled.args().has("_browser")) {
+                return null;
+            }
+        }
+        LOG.info("Semantic plan derived neutral goal for system plan");
+        return json.createObjectNode()
+                .put("action", "SYSTEM")
+                .put("output", "SYSTEM_RESULT")
+                .put("browser", "")
+                .put("searchTarget", "")
+                .put("searchContext", "")
+                .put("allowOpenVideo", false)
+                .put("allowPlayback", false)
+                .put("ambiguous", false);
+    }
+
     private static boolean validStepId(JsonNode id) {
         return id.isTextual() && id.asText().matches("[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}")
                 && !Set.of("recent", "previous").contains(id.asText());
@@ -667,6 +712,7 @@ class SemanticPlans {
             shape.put("version", versionShape(proposal));
             String type = proposal.path("requestType").asText();
             shape.put("requestType",Set.of("ACTION","CHAT","CLARIFICATION","NO_ACTION").contains(type) ? type : "<invalid>");
+            shape.put("goal", goalShape(proposal));
             var steps = shape.putArray("steps");
             int count = 0;
             for (var step : proposal.path("steps")) {
@@ -723,6 +769,14 @@ class SemanticPlans {
         if (version.isObject()) return "<object>";
         if (version.isArray()) return "<array>";
         return "<unknown>";
+    }
+
+    private static String goalShape(JsonNode proposal) {
+        if (!proposal.has("goal")) return "<absent>";
+        JsonNode goal = proposal.get("goal");
+        if (goal == null || goal.isNull()) return "<null>";
+        if (goal.isObject()) return "<object>";
+        return "<other>";
     }
 
     private static void fields(JsonNode node, Set<String> allowed, Set<String> required) {

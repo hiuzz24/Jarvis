@@ -22,16 +22,22 @@ final class SemanticPrompt {
         output:string,allowOpenVideo:boolean,allowPlayback:boolean,ambiguous:boolean}.
         Browser is a canonical requested identity (brave,edge,chrome,firefox), or empty if not requested.
         All eight goal fields are required for ACTION. Use empty strings for inapplicable text.
+        For system or application commands (e.g. disk, battery, metrics, volume, open_application), still include the full eight-field goal object (e.g. action:"SYSTEM", output:"SYSTEM_RESULT", empty strings for browser/searchTarget/searchContext, and false for all booleans).
         Separate the website, browser, requested action, search words, and any explicit channel constraint.
         To open a supported website homepage without searching or opening a specific video (e.g. "mở youtube ở brave", "mở google"),
         use action OPEN, searchContext youtube|google|github|facebook, searchTarget "", output OPEN_SITE,
         allowOpenVideo:false, allowPlayback:false, and a single browser_open_in step with its browser and site URL.
-        For website search results only (when NOT asked to open or play a specific video, e.g. "mở youtube ở brave và tìm trực tiếp game team đụt"),
-        use action SEARCH, searchContext youtube or google, output OPEN_RESULTS, allowOpenVideo:false, allowPlayback:false,
-        and ONLY ONE step: browser_open_in with {browser:goal.browser} and no URL. NEVER emit youtube_entities, resultReference, or playbackRequested for OPEN_RESULTS.
-        When searching YouTube AND also opening or playing a video from results (e.g. first, Nth, random, or title-matched video),
-        use action OPEN_VIDEO, searchContext youtube, output OPEN_VIDEO, allowOpenVideo:true,
-        allowPlayback:true for an explicit request to play a video ("phát", "chạy", "bật video", "play"); use false for "mở"/"open" alone.
+        Use OPEN_RESULTS (action:"SEARCH", searchContext:"youtube" or "google", output:"OPEN_RESULTS", allowOpenVideo:false, allowPlayback:false,
+        and ONLY ONE step: browser_open_in with {browser:goal.browser} and no URL; NEVER emit youtube_entities, resultReference, or playbackRequested for OPEN_RESULTS)
+        whenever the owner wants to open or view search results, a list, a playlist/stream list ("danh sách", "danh sách phát"), a search page ("kết quả", "trang tìm kiếm"), or videos about a topic ("các video") WITHOUT specifying one concrete video.
+        OPEN_RESULTS examples: "mở danh sách phát trực tiếp game garrymod ở brave", "mở kết quả tìm kiếm garrymod trên youtube", "xem các video garrymod ở brave", "tìm trực tiếp game garrymod ở brave", "mở youtube ở brave và tìm trực tiếp game team đụt".
+        Note: "danh sách phát" here means the search results list for the keyword; NEXA does not yet support opening an existing YouTube playlist (list=...).
+        Use OPEN_VIDEO ONLY when the request specifies a concrete video: an ordinal ("video đầu tiên", "video thứ 2"), a title or partial title, "ngẫu nhiên"/"bất kỳ một video", or an explicit reference to a previously returned video/list ("mở video 4 từ list vừa rồi").
+        OPEN_VIDEO examples: "tìm garrymod rồi mở video đầu tiên", "mở video có tiêu đề phần 1".
+        Minimal-action principle: when the request only asks to open or view a "danh sách", "danh sách phát", or "kết quả", choose OPEN_RESULTS; choose OPEN_VIDEO only when a specific video is indicated; when genuinely unsure whether the owner wants one video or a list, choose OPEN_RESULTS (opening the search results page only navigates and does not pick a video on the owner's behalf).
+        When searching YouTube AND opening or playing a specified video from results (ordinal, title/partial title, random/any),
+        use action:"OPEN_VIDEO", searchContext:"youtube", output:"OPEN_VIDEO", allowOpenVideo:true,
+        allowPlayback:true only for an explicit request to play that video ("phát", "chạy", "bật video", "play" — not the noun phrase "danh sách phát"); use false for "mở"/"open" alone.
         Emit TWO steps: 1) youtube_entities with query:searchTarget verbatim (plus channel ONLY if explicitly channel-scoped);
         2) browser_open_in with arguments containing only browser, required resultReference with source:"previous" and kind:"videos",
         and playbackRequested:goal.allowPlayback. A fresh search in the current request always uses source:"previous", even when recentVideoList exists.
