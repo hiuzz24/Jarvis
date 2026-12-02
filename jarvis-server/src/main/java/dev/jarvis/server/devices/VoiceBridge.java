@@ -12,6 +12,8 @@ import org.springframework.web.server.ResponseStatusException;
 @Service public class VoiceBridge {
  public record Preferences(boolean enabled,boolean background){}
  public record View(UUID device,UUID id,String state,String transcript,long at){}
+ public record Observation(String state,long ageMs,String errorCode){}
+ public record Status(boolean preferenceEnabled,boolean background,boolean leaseActive,long leaseRemainingMs,boolean suspended,boolean agentVoiceCapability,Observation lastObservation,boolean controlSent,boolean micEnabled){}
  private final JdbcClient jdbc;private final AgentConnections agents;
  private final Map<UUID,View> latest=new ConcurrentHashMap<>();
  private final Map<UUID,Long> lease=new ConcurrentHashMap<>();
@@ -21,6 +23,17 @@ import org.springframework.web.server.ResponseStatusException;
  private void owns(UUID owner,UUID device){if(!jdbc.sql("SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND owner_id=? AND revoked_at IS NULL)").params(device,owner).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Device not found");}
  public Preferences get(UUID owner,UUID device){owns(owner,device);return preferences(device);}
  private Preferences preferences(UUID device){return jdbc.sql("SELECT enabled,background FROM device_voice_preferences WHERE device_id=?").param(device).query((r,n)->new Preferences(r.getBoolean(1),r.getBoolean(2))).optional().orElse(new Preferences(false,false));}
+ /** Read-only diagnostics: never exposes transcripts or machine paths. */
+ public Status status(UUID owner,UUID device){
+  owns(owner,device);var p=preferences(device);long now=System.currentTimeMillis();long remaining=Math.max(0,lease.getOrDefault(device,0L)-now);
+  String signature=sent.get(device);
+  return new Status(p.enabled(),p.background(),remaining>0,remaining,suspended.contains(device),agents.toolConnection(device,VoiceProtocol.CAPABILITY)!=null,observe(latest.get(device),now),signature!=null,signature!=null&&signature.endsWith(":true"));
+ }
+ static Observation observe(View v,long now){
+  if(v==null)return null;
+  String code=v.state().equals("ERROR")&&v.transcript().matches("[A-Z_]{1,40}")?v.transcript():null;
+  return new Observation(v.state(),Math.max(0,now-v.at()),code);
+ }
  public Preferences configure(UUID owner,UUID device,Preferences value){owns(owner,device);jdbc.sql("INSERT INTO device_voice_preferences(device_id,enabled,background) VALUES(?,?,?) ON CONFLICT(device_id) DO UPDATE SET enabled=EXCLUDED.enabled,background=EXCLUDED.background,updated_at=clock_timestamp()").params(device,value.enabled(),value.background()).update();if(!value.enabled())cancel(owner,device);sent.remove(device);return value;}
  public void lease(UUID owner,UUID device){owns(owner,device);lease.put(device,System.currentTimeMillis()+12000);suspended.remove(device);}
  public void suspend(UUID owner,UUID device){owns(owner,device);suspended.add(device);lease.remove(device);cancel(owner,device);sent.remove(device);controls();}

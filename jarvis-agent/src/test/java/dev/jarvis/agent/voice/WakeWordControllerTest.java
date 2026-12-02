@@ -115,6 +115,52 @@ class WakeWordControllerTest {
     }
 
     @Test
+    void retriesEveryMinuteUpToFiveFailuresThenStaysInError() {
+        enabled = true;
+        capture.fail = true;
+        long t = 0;
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            controller.poll(t);
+            assertEquals(ERROR, states.getLast());
+            assertEquals(attempt, opens);
+            controller.poll(t + WakeWordController.RETRY - 1);
+            assertEquals(attempt, opens, "no retry before 60 s");
+            t += WakeWordController.RETRY;
+        }
+        controller.poll(t + 10 * WakeWordController.RETRY);
+        assertEquals(5, opens, "gives up after five consecutive failures");
+        assertEquals(ERROR, states.getLast());
+    }
+
+    @Test
+    void aSuccessfulOpenResetsTheFailureCounter() {
+        enabled = true;
+        capture.fail = true;
+        controller.poll(0);
+        capture.fail = false;
+        controller.poll(WakeWordController.RETRY);
+        assertEquals(LISTENING, states.getLast());
+        capture.fail = true;
+        for (int i = 2; i < 2 + 5; i++) {
+            controller.poll(i * WakeWordController.RETRY);
+            assertEquals(ERROR, states.getLast());
+        }
+        // first failure reuses the open capture, the other four reopen it: 2 earlier opens + 4
+        assertEquals(2 + 5 - 1, opens, "counter restarted after the successful open");
+        controller.poll(100 * WakeWordController.RETRY);
+        assertEquals(2 + 5 - 1, opens, "stops after five new consecutive failures");
+    }
+
+    @Test
+    void failureLineKeepsClassAndShortMessageButMasksPaths() {
+        String line = WakeWordController.failureLine(new IllegalArgumentException(
+                "Wake word model files are missing at C:\\Users\\hieup\\secret\\model\nnext"));
+        assertEquals("IllegalArgumentException: Wake word model files are missing at <path> next", line);
+        assertEquals("IllegalStateException", WakeWordController.failureLine(new IllegalStateException()));
+        assertTrue(WakeWordController.failureLine(new RuntimeException("x".repeat(500))).length() <= "RuntimeException: ".length() + 200);
+    }
+
+    @Test
     void failsClosedAndWaitsForExplicitRetryAfterAnAudioError() {
         enabled = true;
         capture.fail = true;

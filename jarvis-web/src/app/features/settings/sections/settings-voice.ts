@@ -1,4 +1,9 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
+import {
+  alwaysListeningWarning,
+  buildVoiceChecklist,
+  voskBadge,
+} from '../../../core/settings/voice-status-model';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -46,16 +51,47 @@ import { VoiceControls } from '../voice-controls';
             (checkedChange)="voiceSession.configure(voiceSession.enabled(), $event)" />
         </nexa-settings-row>
 
+        @if (listeningWarning()) {
+          <p class="status-note warn" role="status">{{ listeningWarning() }}</p>
+        }
+
         <nexa-settings-row
           title="Nhận dạng tiếng Việt ngoại tuyến (Vosk)"
           description="Agent cần mô hình giọng nói tiếng Việt cục bộ; chỉ nhận dạng sau kích hoạt và báo lỗi rõ nếu thiếu mô hình."
-          badge="Chưa khả dụng"
-          badgeTone="warning" />
+          [badge]="vosk().badge"
+          [badgeTone]="vosk().tone" />
 
         @if (voiceSession.notice()) {
           <p class="status-note" role="status">{{ voiceSession.notice() }}</p>
         }
       </div>
+
+      @if (deviceId()) {
+        <div class="settings-card" aria-label="Tình trạng nhận diện giọng nói">
+          <h3 class="card-title">Tình trạng nhận diện giọng nói</h3>
+          <ul class="checklist">
+            @for (item of checklist(); track item.id) {
+              <li [attr.data-tone]="item.tone">
+                <span class="dot" aria-hidden="true"></span>
+                <span class="item-text">
+                  <strong>{{ item.label }}</strong>
+                  @if (item.hint) {
+                    <span class="hint">{{ item.hint }}</span>
+                  }
+                </span>
+              </li>
+            }
+          </ul>
+          <div class="row-actions">
+            <button class="nx-btn secondary sm" type="button" (click)="tryRecognition()">Thử nhận dạng</button>
+          </div>
+          @if (state.listeningActive()) {
+            <p class="status-note" role="status">Đang nghe… {{ state.liveTranscript() }}</p>
+          } @else if (tried() && state.liveTranscript()) {
+            <p class="status-note" role="status">Đã nhận: “{{ state.liveTranscript() }}”</p>
+          }
+        </div>
+      }
 
       @if (deviceId()) {
         <div class="settings-card">
@@ -161,6 +197,63 @@ import { VoiceControls } from '../voice-controls';
       color: var(--nx-muted);
     }
 
+    .status-note.warn {
+      color: var(--nx-warn);
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: var(--nx-text-sm);
+      font-weight: 600;
+      color: var(--nx-text);
+    }
+
+    .checklist {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: var(--nx-space-2);
+    }
+
+    .checklist li {
+      display: flex;
+      gap: var(--nx-space-2);
+      align-items: flex-start;
+      font-size: var(--nx-text-sm);
+    }
+
+    .checklist .dot {
+      flex: none;
+      width: 10px;
+      height: 10px;
+      margin-top: 5px;
+      border-radius: 50%;
+      background: var(--nx-muted);
+    }
+
+    .checklist li[data-tone='ok'] .dot {
+      background: var(--nx-ok);
+    }
+
+    .checklist li[data-tone='warn'] .dot {
+      background: var(--nx-warn);
+    }
+
+    .checklist li[data-tone='bad'] .dot {
+      background: var(--nx-danger);
+    }
+
+    .item-text {
+      display: grid;
+      gap: 2px;
+    }
+
+    .hint {
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
+    }
+
     .voice-form {
       display: grid;
       gap: var(--nx-space-3);
@@ -251,7 +344,37 @@ export class SettingsVoiceSection {
     volume: 70,
   };
 
+  readonly tried = signal(false);
+  readonly checklist = computed(() =>
+    buildVoiceChecklist(this.voiceSession.status(), {
+      agentOnline: this.online(),
+      isDesktopShell: this.state.isDesktopShell(),
+    }),
+  );
+  readonly vosk = computed(() => voskBadge(this.voiceSession.status()));
+  readonly listeningWarning = computed(() =>
+    alwaysListeningWarning(this.voiceSession.enabled(), this.state.isDesktopShell()),
+  );
+
+  tryRecognition(): void {
+    this.tried.set(true);
+    this.state.liveTranscript.set('');
+    this.voiceSession.start();
+    setTimeout(() => this.voiceSession.refreshStatus(), 1500);
+  }
+
   constructor() {
+    // Refresh the diagnostics every 3 s while this section is open and the tab is visible.
+    effect((cleanup) => {
+      if (!this.deviceId()) return;
+      const tick = () => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') this.voiceSession.refreshStatus();
+      };
+      tick();
+      const timer = setInterval(tick, 3000);
+      cleanup(() => clearInterval(timer));
+    });
+
     this.speech
       .catalog()
       .pipe(takeUntilDestroyed())

@@ -32,7 +32,12 @@ final class WakeWordController {
     private final Consumer<State> changes;
     private State state = State.OFF;
     private Capture capture;
+    static final long RETRY = Duration.ofSeconds(60).toNanos();
+    static final int MAX_FAILURES = 5;
+
     private long deadline;
+    private long retryAt;
+    private int failures;
 
     WakeWordController(BooleanSupplier enabled, BooleanSupplier desktop, OpenCapture openCapture,
                        Consumer<State> changes) {
@@ -49,7 +54,10 @@ final class WakeWordController {
                 return;
             }
             if (state == State.ERROR) {
-                return;
+                if (failures >= MAX_FAILURES || now - retryAt < 0) {
+                    return;
+                }
+                change(State.OFF);
             }
             if (!desktop.getAsBoolean()) {
                 release();
@@ -71,17 +79,29 @@ final class WakeWordController {
                 }
                 change(State.LISTENING);
             }
-            if (capture.detected(this::canListen) && canListen()) {
+            boolean heard = capture.detected(this::canListen);
+            failures = 0; // a read that returned without throwing proves the device works
+            if (heard && canListen()) {
                 release();
                 deadline = now + POPUP_TIMEOUT;
                 change(State.ACTIVATED);
             }
         } catch (Exception | LinkageError unavailable) {
-            System.err.println("NEXA Wake Word failed: " + unavailable.getClass().getSimpleName());
+            failures++;
+            retryAt = now + RETRY;
+            System.err.println("NEXA Wake Word failed (" + failures + "/" + MAX_FAILURES + "): " + failureLine(unavailable));
             release();
             closeDetector();
             change(State.ERROR);
         }
+    }
+
+    /** Class and a short message; absolute Windows paths are masked so logs never leak user folders. */
+    static String failureLine(Throwable failure) {
+        String message = failure.getMessage() == null ? "" : failure.getMessage()
+                .replaceAll("[A-Za-z]:[\\\\/][^\\s\"]*", "<path>").replaceAll("\\s+", " ").strip();
+        if (message.length() > 200) message = message.substring(0, 200);
+        return failure.getClass().getSimpleName() + (message.isEmpty() ? "" : ": " + message);
     }
 
     private boolean canListen() {
@@ -96,6 +116,7 @@ final class WakeWordController {
     }
 
     void stop() {
+        failures = 0;
         release();
         closeDetector();
         change(State.OFF);

@@ -17,6 +17,27 @@ public final class VoiceCapture implements AutoCloseable {
  private volatile TargetDataLine line; private volatile Thread worker; private volatile boolean closed;
  private volatile UUID session;
  public VoiceCapture(Consumer<VoiceProtocol.Event> events,BooleanSupplier available){this.events=events;this.available=()->available.getAsBoolean()&&WindowsDesktop.unlocked();}
+ static final String MODEL="vosk-model-small-vn-0.4";
+ /** Absolute path: asr property, else next to the wake model (`.local/wake-models/x` -> `.local/asr-models`), else the old cwd-relative default. */
+ static Path resolveModel(String asr,String wake){
+  if(asr!=null&&!asr.isBlank())return Path.of(asr).toAbsolutePath().normalize();
+  if(wake!=null&&!wake.isBlank()){
+   Path wakeModels=Path.of(wake).toAbsolutePath().normalize().getParent();
+   if(wakeModels!=null&&"wake-models".equals(String.valueOf(wakeModels.getFileName()))&&wakeModels.getParent()!=null)
+    return wakeModels.getParent().resolve("asr-models").resolve(MODEL);
+  }
+  return Path.of(".local","asr-models",MODEL).toAbsolutePath().normalize();
+ }
+ /** One startup line per model so a missing path shows up in the Agent console without opening the microphone. */
+ public static void logModels(){
+  Path asr=resolveModel(System.getProperty("jarvis.asr.model"),System.getProperty("jarvis.wake.model"));
+  System.err.println("NEXA ASR model: "+asr+" exists="+Files.isRegularFile(asr.resolve("am/final.mdl")));
+  String wake=System.getProperty("jarvis.wake.model");
+  Path wakePath=Path.of(wake!=null&&!wake.isBlank()?wake:Path.of(".local","wake-models","sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01").toString()).toAbsolutePath().normalize();
+  System.err.println("NEXA Wake model: "+wakePath+" exists="+Files.isDirectory(wakePath));
+  String mic=System.getProperty("jarvis.microphone.name","");
+  System.err.println("NEXA Microphone: "+(mic.isBlank()?"system default":mic)+" captureMixers="+Arrays.stream(AudioSystem.getMixerInfo()).filter(i->AudioSystem.getMixer(i).isLineSupported(new DataLine.Info(TargetDataLine.class,new AudioFormat(16000,16,1,true,false)))).count());
+ }
  public boolean active(){return active.get();}
  public void start(UUID id,Runnable relinquishWake){
   if(closed||!active.compareAndSet(false,true))return;
@@ -26,7 +47,7 @@ public final class VoiceCapture implements AutoCloseable {
  private void emit(UUID id,String state,String text){events.accept(new VoiceProtocol.Event(id,state,text.length()>1000?text.substring(0,1000):text));}
  private void capture(UUID id,Runnable relinquishWake){
   try {
-   Path model=Path.of(System.getProperty("jarvis.asr.model",Path.of(".local","asr-models","vosk-model-small-vn-0.4").toString()));
+   Path model=resolveModel(System.getProperty("jarvis.asr.model"),System.getProperty("jarvis.wake.model"));
    if(!Files.isRegularFile(model.resolve("am/final.mdl"))){emit(id,"ERROR","ASR_UNAVAILABLE");return;}
    if(!available.getAsBoolean()){emit(id,"ERROR","VOICE_DEVICE_UNAVAILABLE");return;}
    relinquishWake.run();

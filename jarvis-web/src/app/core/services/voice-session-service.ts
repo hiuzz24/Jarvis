@@ -5,6 +5,7 @@ import { WorkspaceState } from './workspace-state';
 import { CloudConsentService } from './cloud-consent-service';
 import { providerForModel, Turn } from './chat-service';
 import { VoiceObservation } from './device-feed';
+import { formatVoiceError, VoiceStatus } from '../settings/voice-status-model';
 @Injectable({providedIn:'root'}) export class VoiceSessionService {
  readonly state=inject(WorkspaceState);private readonly auth=inject(AuthService);private readonly consent=inject(CloudConsentService);
  readonly pending=signal<VoiceObservation|null>(null);readonly notice=signal('');readonly enabled=signal(false);readonly background=signal(false);
@@ -24,16 +25,9 @@ import { VoiceObservation } from './device-feed';
  }
  refresh(){const device=this.state.selectedDeviceId();if(!device)return;fetch('/api/v1/voice/devices/'+device).then(r=>r.ok?r.json():null).then(v=>{if(v){this.enabled.set(v.enabled);this.background.set(v.background);}}).catch(()=>{});}
  configure(enabled:boolean,background:boolean){const device=this.state.selectedDeviceId();if(!device)return;this.auth.mutate<{enabled:boolean;background:boolean}>('PUT','/api/v1/voice/devices/'+device,{enabled,background}).subscribe({next:v=>{this.enabled.set(v.enabled);this.background.set(v.background);},error:()=>this.notice.set('Không cập nhật được quyền microphone.')});}
- private formatVoiceError(code:string):string{
-  switch((code||'').trim()){
-   case 'ASR_UNAVAILABLE': return 'Chưa tìm thấy mô hình nhận dạng giọng nói offline (Vosk).';
-   case 'MICROPHONE_UNAVAILABLE': return 'Không thể truy cập microphone trên Windows.';
-   case 'VOICE_DEVICE_UNAVAILABLE': return 'Thiết bị âm thanh Windows hiện chưa sẵn sàng.';
-   case 'NO_SPEECH': return 'Không nhận diện được giọng nói. Vui lòng nói lại.';
-   case 'ASR_RECOGNITION_FAILED': return 'Nhận dạng giọng nói gặp sự cố. Vui lòng thử lại.';
-   default: return code||'Thiết bị hoặc microphone chưa sẵn sàng.';
-  }
- }
+ readonly status=signal<VoiceStatus|null>(null);
+ refreshStatus(){const device=this.state.selectedDeviceId();if(!device){this.status.set(null);return;}fetch('/api/v1/voice/devices/'+device+'/status').then(r=>r.ok?r.json():null).then(v=>{if(v&&device===this.state.selectedDeviceId())this.status.set(v as VoiceStatus);}).catch(()=>{});}
+ private formatVoiceError(code:string):string{return formatVoiceError(code);}
  start(){
   this.state.voiceCancelled.set(false);
   this.state.lastChatError.set(false);

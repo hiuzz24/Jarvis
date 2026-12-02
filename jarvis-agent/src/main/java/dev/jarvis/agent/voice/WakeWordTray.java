@@ -59,6 +59,7 @@ public final class WakeWordTray implements AutoCloseable {
     public static WakeWordTray start(Runnable exit) { return start(exit,null,()->false); }
 
     public static WakeWordTray start(Runnable exit,java.util.function.Consumer<java.util.UUID> activation,BooleanSupplier busy) {
+        try { VoiceCapture.logModels(); } catch (RuntimeException | LinkageError diagnosticsOnly) { }
         Path model = Path.of(System.getProperty("jarvis.wake.model",
                 Path.of(".local", "wake-models", SherpaWakeWordDetector.MODEL).toString()));
         var tray=start(SherpaWakeWordDetector.available(model), ()->WindowsDesktop.unlocked()&&!busy.getAsBoolean(),

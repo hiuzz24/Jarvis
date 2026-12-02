@@ -17,6 +17,7 @@ function Get-AgentPackageHash([string]$Path) {
 $jar = Join-Path $JarvisRoot 'jarvis-agent\target\jarvis-agent-0.0.1.jar'
 $java = Get-JarvisJava
 $model = Join-Path $JarvisRoot '.local\wake-models\sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01'
+$asrModel = Join-Path $JarvisRoot '.local\asr-models\vosk-model-small-vn-0.4'
 $mutex = [Threading.Mutex]::new($false, 'Local\JARVIS.Agent.Start')
 $ownsMutex = $false
 try {
@@ -78,7 +79,7 @@ try {
             $cloudSecrets[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
-        & $java "-Djarvis.agent.port=$JarvisServerPort" "-Djarvis.wake.model=$model" -jar $jar
+        & $java "-Djarvis.agent.port=$JarvisServerPort" "-Djarvis.wake.model=$model" "-Djarvis.asr.model=$asrModel" -jar $jar
         $result = $LASTEXITCODE
     } finally {
         foreach ($name in $cloudSecrets.Keys) {
