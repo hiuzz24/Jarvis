@@ -30,8 +30,16 @@ export class OwnerForm {
   });
 
   submit(): void {
-    if (this.form.invalid || this.busy()) return;
+    if (this.busy()) return;
     const credentials = this.form.getRawValue();
+    if (!credentials.username.trim() || !credentials.password) {
+      this.error.set('Vui lòng nhập đầy đủ tên người dùng và mật khẩu.');
+      return;
+    }
+    if (this.form.invalid) {
+      this.error.set('Thông tin nhập vượt quá độ dài cho phép.');
+      return;
+    }
     if (
       this.setup &&
       (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(credentials.username.trim()) ||
@@ -39,7 +47,7 @@ export class OwnerForm {
         new TextEncoder().encode(credentials.password).length > 72)
     ) {
       this.error.set(
-        'Dùng tên người dùng 3–64 ký tự và mật khẩu từ 12 ký tự đến tối đa 72 byte UTF-8.',
+        'Dùng tên người dùng 3–64 ký tự (chữ, số, dấu chấm, gạch dưới, gạch ngang) và mật khẩu từ 12 ký tự đến tối đa 72 byte UTF-8.',
       );
       return;
     }

@@ -1,0 +1,330 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { finalize } from 'rxjs';
+
+import { requestError } from '../../../core/services/auth-service';
+import { SpeechService, VoiceSettings } from '../../../core/services/speech-service';
+import { VoiceSessionService } from '../../../core/services/voice-session-service';
+import { WorkspaceState } from '../../../core/services/workspace-state';
+import { NexaSettingsRowComponent, NexaSwitchComponent } from '../../../shared/ui/nexa-settings-row';
+import { VoiceControls } from '../voice-controls';
+
+@Component({
+  selector: 'nexa-settings-voice',
+  imports: [FormsModule, NexaSettingsRowComponent, NexaSwitchComponent, RouterLink, VoiceControls],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <section class="section-stack" lang="vi" aria-label="Giọng nói">
+      @if (notice()) {
+        <p class="banner ok" role="status">{{ notice() }}</p>
+      }
+      @if (error()) {
+        <p class="banner err" role="alert">{{ error() }}</p>
+      }
+
+      <div class="settings-card">
+        <nexa-settings-row
+          title="Nghe lệnh gọi &quot;Nexa&quot; liên tục"
+          description="Dùng mô hình ngoại tuyến trên Windows Agent; chỉ bật khi Owner chủ động cho phép."
+          [badge]="voiceSession.enabled() ? 'Đang bật' : 'Đang tắt'"
+          [badgeTone]="voiceSession.enabled() ? 'info' : ''">
+          <nexa-switch
+            ariaLabel="Cho phép nghe lệnh gọi Nexa liên tục"
+            [checked]="voiceSession.enabled()"
+            (checkedChange)="voiceSession.configure($event, voiceSession.background())" />
+        </nexa-settings-row>
+
+        <nexa-settings-row
+          title="Chạy nền khi đóng Workspace"
+          description="Giữ tiến trình lắng nghe trên Windows khi ẩn cửa sổ chính."
+          [badge]="voiceSession.background() ? 'Đang bật' : 'Đang tắt'">
+          <nexa-switch
+            ariaLabel="Chạy nền khi đóng Workspace"
+            [checked]="voiceSession.background()"
+            (checkedChange)="voiceSession.configure(voiceSession.enabled(), $event)" />
+        </nexa-settings-row>
+
+        <nexa-settings-row
+          title="Nhận dạng tiếng Việt ngoại tuyến (Vosk)"
+          description="Agent cần mô hình giọng nói tiếng Việt cục bộ; chỉ nhận dạng sau kích hoạt và báo lỗi rõ nếu thiếu mô hình."
+          badge="Chưa khả dụng"
+          badgeTone="warning" />
+
+        @if (voiceSession.notice()) {
+          <p class="status-note" role="status">{{ voiceSession.notice() }}</p>
+        }
+      </div>
+
+      @if (deviceId()) {
+        <div class="settings-card">
+          <form class="voice-form" (submit)="$event.preventDefault(); saveVoice()">
+            <nexa-settings-row
+              title="Bật phản hồi giọng nói (Qwen TTS)"
+              [description]="configured() ? 'Đọc phản hồi bằng giọng tiếng Việt qua loa Windows Agent.' : 'Máy chủ chưa cấu hình khóa dịch vụ giọng nói hợp lệ.'"
+              [badge]="savedVoiceEnabled() ? 'Đang bật' : 'Đang tắt'"
+              [badgeTone]="savedVoiceEnabled() ? 'success' : ''">
+              <nexa-switch
+                ariaLabel="Bật phản hồi giọng nói"
+                [checked]="voice.enabled"
+                (checkedChange)="voice.enabled = $event" />
+            </nexa-settings-row>
+
+            <nexa-settings-row
+              title="Tự động phát sau mỗi phản hồi mới"
+              description="Không tự phát lại lịch sử cũ khi khởi động lại hoặc kết nối lại.">
+              <nexa-switch
+                ariaLabel="Tự động phát sau mỗi phản hồi mới"
+                [checked]="voice.automatic"
+                (checkedChange)="voice.automatic = $event" />
+            </nexa-settings-row>
+
+            <div class="voice-selects">
+              <label class="field">
+                <span>Nội dung đọc</span>
+                <select class="nx-select" name="content" [(ngModel)]="voice.includeChat">
+                  <option [ngValue]="false">Chỉ kết quả công cụ</option>
+                  <option [ngValue]="true">Công cụ và hội thoại AI</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Giọng đọc từ máy chủ</span>
+                <select class="nx-select" name="voice" [(ngModel)]="voice.voice">
+                  @for (v of voices(); track v.id) {
+                    <option [value]="v.id">{{ v.name }}</option>
+                  } @empty {
+                    <option value="longanhuan_v3.1">Chưa nạp danh sách giọng đọc</option>
+                  }
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Tốc độ (0.5 – 2.0)</span>
+                <input class="nx-input" name="speed" type="number" min="0.5" max="2" step="0.1" [(ngModel)]="voice.speed" />
+              </label>
+
+              <label class="field">
+                <span>Âm lượng (%)</span>
+                <input class="nx-input" name="volume" type="number" min="0" max="100" [(ngModel)]="voice.volume" />
+              </label>
+            </div>
+
+            <div class="row-actions">
+              <button class="nx-btn sm" type="submit" [disabled]="voiceBusy()">
+                {{ voiceBusy() ? 'Đang lưu…' : 'Lưu cấu hình giọng nói' }}
+              </button>
+              <button
+                class="nx-btn secondary sm"
+                type="button"
+                [disabled]="!savedVoiceEnabled() || voiceBusy() || !online()"
+                (click)="testVoice()">
+                Phát thử giọng đã lưu
+              </button>
+            </div>
+          </form>
+
+          <jarvis-voice-controls [device]="deviceId()" />
+
+          <p class="muted-note">
+            Hôm nay: <strong>{{ usage().calls }}</strong> lượt đọc · {{ usage().characters }} ký tự (giới hạn 6 lượt/phút, 60 lượt/ngày).
+          </p>
+        </div>
+      } @else {
+        <div class="settings-card empty-callout">
+          <span>Hãy ghép nối ít nhất một Windows Agent để cấu hình và phát thử giọng nói.</span>
+          <a routerLink="/settings/thiet-bi" class="nx-btn secondary sm">Đi tới Thiết bị và ứng dụng</a>
+        </div>
+      }
+    </section>
+  `,
+  styles: `
+    .section-stack {
+      display: grid;
+      gap: var(--nx-space-4);
+    }
+
+    .settings-card {
+      padding: var(--nx-space-4);
+      border-radius: var(--nx-radius-lg);
+      border: 1px solid var(--nx-border-subtle);
+      background: var(--nx-bg-raised);
+      display: grid;
+      gap: var(--nx-space-3);
+    }
+
+    .status-note,
+    .muted-note {
+      margin: 0;
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
+    }
+
+    .voice-form {
+      display: grid;
+      gap: var(--nx-space-3);
+    }
+
+    .voice-selects {
+      padding: var(--nx-space-2) 0;
+      border-bottom: 1px solid var(--nx-border-subtle);
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: var(--nx-space-3);
+    }
+
+    .field {
+      display: grid;
+      gap: var(--nx-space-1);
+    }
+
+    .field span {
+      font-size: var(--nx-text-xs);
+      font-weight: 500;
+      color: var(--nx-text);
+    }
+
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--nx-space-2);
+    }
+
+    .empty-callout {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: var(--nx-space-3);
+      font-size: var(--nx-text-sm);
+      color: var(--nx-muted);
+    }
+
+    .banner {
+      margin: 0;
+      padding: var(--nx-space-2) var(--nx-space-3);
+      border-radius: var(--nx-radius-md);
+      font-size: var(--nx-text-sm);
+    }
+
+    .banner.ok {
+      background: var(--nx-ok-subtle);
+      color: var(--nx-ok);
+    }
+
+    .banner.err {
+      background: var(--nx-danger-subtle);
+      color: var(--nx-danger);
+    }
+
+    @media (forced-colors: active) {
+      .settings-card {
+        border: 1px solid CanvasText;
+      }
+    }
+  `,
+})
+export class SettingsVoiceSection {
+  private readonly speech = inject(SpeechService);
+  private readonly destroy = inject(DestroyRef);
+  readonly feed = inject(WorkspaceState).feed;
+  readonly state = inject(WorkspaceState);
+  readonly voiceSession = inject(VoiceSessionService);
+
+  readonly deviceId = this.state.selectedDeviceId;
+  readonly online = this.state.deviceOnline;
+  readonly voiceBusy = signal(false);
+  readonly notice = signal('');
+  readonly error = signal('');
+  readonly configured = signal(false);
+  readonly voices = signal<{ id: string; name: string }[]>([]);
+  readonly savedVoiceEnabled = signal(false);
+  readonly usage = signal({ calls: 0, characters: 0, inputTokens: 0, outputTokens: 0 });
+
+  voice: VoiceSettings = {
+    enabled: false,
+    automatic: true,
+    includeChat: false,
+    voice: 'longanhuan_v3.1',
+    speed: 1,
+    volume: 70,
+  };
+
+  constructor() {
+    this.speech
+      .catalog()
+      .pipe(takeUntilDestroyed())
+      .subscribe({
+        next: (c) => {
+          this.configured.set(c.configured);
+          this.voices.set(c.voices);
+        },
+        error: () => {},
+      });
+
+    effect((cleanup) => {
+      const id = this.deviceId();
+      if (!id) return;
+      const sub = this.speech.settings(id).subscribe({
+        next: (s) => {
+          this.voice = { ...s };
+          this.savedVoiceEnabled.set(s.enabled);
+        },
+        error: (e) => this.error.set(requestError(e, 'Không tải được cấu hình giọng nói.')),
+      });
+      cleanup(() => sub.unsubscribe());
+    });
+
+    effect((cleanup) => {
+      const id = this.deviceId();
+      this.feed.speechChange();
+      if (!id) return;
+      const sub = this.speech.usage(id).subscribe({
+        next: (u) => this.usage.set(u),
+        error: () => {},
+      });
+      cleanup(() => sub.unsubscribe());
+    });
+  }
+
+  saveVoice(): void {
+    if (this.voiceBusy()) return;
+    if (
+      this.voice.enabled &&
+      !window.confirm(
+        'Cho phép gửi phản hồi mới tới Alibaba Cloud TTS và phát qua loa Windows Agent?',
+      )
+    ) {
+      return;
+    }
+    this.voiceBusy.set(true);
+    this.error.set('');
+    this.speech
+      .configure(this.deviceId(), this.voice)
+      .pipe(
+        takeUntilDestroyed(this.destroy),
+        finalize(() => this.voiceBusy.set(false)),
+      )
+      .subscribe({
+        next: (s) => {
+          this.voice = { ...s };
+          this.savedVoiceEnabled.set(s.enabled);
+          this.state.updateVoiceSettings(s);
+          this.notice.set('Đã lưu cấu hình giọng nói.');
+        },
+        error: (e) => this.error.set(requestError(e, 'Không cập nhật được cấu hình giọng nói.')),
+      });
+  }
+
+  testVoice(): void {
+    this.error.set('');
+    this.speech
+      .test(this.deviceId())
+      .pipe(takeUntilDestroyed(this.destroy))
+      .subscribe({
+        next: () => this.notice.set('Đã gửi yêu cầu phát thử giọng nói.'),
+        error: (e) => this.error.set(requestError(e, 'Không thể phát thử giọng nói.')),
+      });
+  }
+}

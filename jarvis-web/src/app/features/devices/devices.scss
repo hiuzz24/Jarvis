@@ -1,100 +1,125 @@
-.devices-page {
-  width: min(880px, 100%);
-  margin: 1.5rem auto;
-  padding: 0 1.25rem;
+.devices-block {
   display: grid;
-  gap: 1rem;
+  gap: var(--nx-space-3);
+  padding: var(--nx-space-4);
+  border-radius: var(--nx-radius-lg);
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-bg-raised);
 }
 
-.page-head,
+.block-head,
 .device-title,
+.device-actions,
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--nx-space-3);
 }
 
-h1 {
+h3 {
   margin: 0;
   font-family: var(--nx-font-display);
-  font-size: 1.25rem;
-  font-weight: 500;
+  font-size: var(--nx-text-md);
+  font-weight: 600;
+  color: var(--nx-text-strong);
 }
 
 .sub,
 .dlg-sub {
-  margin: 0.25rem 0 0;
-  font-size: 0.76rem;
-  color: var(--nx-text-muted);
+  margin: var(--nx-space-1) 0 0;
+  font-size: var(--nx-text-sm);
+  line-height: 1.5;
+  color: var(--nx-muted);
 }
 
 .device-list {
-  border-radius: 1.25rem;
+  border-radius: var(--nx-radius-md);
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-bg-subtle);
   overflow: hidden;
 }
 
 .device,
 .empty {
-  padding: 1.15rem 1.3rem;
+  padding: var(--nx-space-4);
 }
 
 .device + .device {
-  border-top: 1px solid var(--nx-border-faint);
+  border-top: 1px solid var(--nx-border-subtle);
 }
 
-.empty {
+.empty,
+.dlg-status {
   margin: 0;
-  color: var(--nx-text-secondary);
-  font-size: 0.82rem;
+  color: var(--nx-muted);
+  font-size: var(--nx-text-sm);
 }
 
-h2 {
+h4 {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: var(--nx-text-md);
   font-weight: 600;
-  color: var(--nx-text);
+  color: var(--nx-text-strong);
 }
 
 .device-id {
   font-family: var(--nx-font-mono);
-  font-size: 0.7rem;
-  color: var(--nx-text-muted);
+  font-size: var(--nx-text-xs);
+  color: var(--nx-muted);
 }
 
 dl {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.85rem 2rem;
-  margin-block: 0.75rem 0.9rem;
+  gap: var(--nx-space-3) var(--nx-space-6);
+  margin: var(--nx-space-3) 0;
 }
 
 dt {
-  color: var(--nx-text-muted);
-  font-size: 0.72rem;
+  color: var(--nx-muted);
+  font-size: var(--nx-text-xs);
 }
 
 dd {
-  margin: 0.15rem 0 0;
-  font-size: 0.8rem;
+  margin: 2px 0 0;
+  font-size: var(--nx-text-sm);
   color: var(--nx-text);
+}
+
+.device-actions {
+  justify-content: flex-start;
 }
 
 .dialog-actions {
   justify-content: flex-end;
-  margin-top: 1rem;
+  margin-top: var(--nx-space-4);
 }
 
 .pair-code {
   display: block;
-  margin-block: 0.85rem 0.55rem;
-  padding: 0.8rem;
-  border: 1px solid var(--nx-border-lavender);
-  border-radius: 0.875rem;
-  color: var(--nx-primary);
-  background: rgba(9, 10, 14, 0.72);
-  font: 700 1.2rem var(--nx-font-mono);
+  margin: var(--nx-space-3) 0 var(--nx-space-2);
+  padding: var(--nx-space-3);
+  border: 1px solid var(--nx-accent);
+  border-radius: var(--nx-radius-md);
+  color: var(--nx-accent);
+  background: var(--nx-accent-subtle);
+  font: 700 var(--nx-text-lg) var(--nx-font-mono);
   text-align: center;
   letter-spacing: 0.12em;
+}
+
+.error {
+  margin: var(--nx-space-2) 0 0;
+  font-size: var(--nx-text-sm);
+  color: var(--nx-danger);
+}
+
+@media (forced-colors: active) {
+  .devices-block,
+  .device-list,
+  .pair-code {
+    border: 1px solid CanvasText;
+  }
 }

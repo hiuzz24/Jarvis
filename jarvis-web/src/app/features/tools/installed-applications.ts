@@ -7,6 +7,7 @@ import { ActionMode, ToolPermission, ToolRequest } from '../../core/models/tool'
 import { toolHttpError } from '../../core/models/tool-vi';
 import { AuthService } from '../../core/services/auth-service';
 import { ToolService } from '../../core/services/tool-service';
+import { normalizeApplicationSnapshot } from '../../core/settings/settings-model';
 import { JarvisIcon } from '../../shared/icon';
 import { LoadingSkeleton } from '../../shared/loading-skeleton';
 
@@ -24,21 +25,15 @@ interface App {
   icon: string;
 }
 
-interface Snapshot {
-  loading: boolean;
-  applications: App[];
-  error: string | null;
-}
-
 @Component({
   selector: 'jarvis-installed-applications',
   imports: [JarvisIcon, LoadingSkeleton],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="apps-panel j-card" aria-labelledby="installed-apps">
+    <section class="apps-panel" aria-labelledby="installed-apps">
       <div class="apps-head">
         <div>
-          <h2 id="installed-apps">Ứng dụng đã cài đặt</h2>
+          <h3 id="installed-apps">Ứng dụng đã cài đặt</h3>
           <p class="apps-sub">
             Phát hiện động từ Windows ({{ apps().length }} mục · {{ eligibleCount() }} đủ điều kiện tự mở).
           </p>
@@ -97,7 +92,7 @@ interface Snapshot {
       <details class="auto-settings">
         <summary>
           <jarvis-icon name="shield-check" [size]="15" />
-          <span>Cài đặt · Tự động mở ứng dụng</span>
+          <span>Cài đặt tự mở ứng dụng thông thường</span>
           <span class="j-badge" [class]="mode() === 'TRUSTED_SCOPE' ? 'violet' : mode() === 'BLOCKED' ? 'danger' : 'info'">
             {{ mode() === 'TRUSTED_SCOPE' ? 'Tự mở ứng dụng thông thường' : mode() === 'BLOCKED' ? 'Chặn' : 'Luôn hỏi' }}
           </span>
@@ -105,7 +100,7 @@ interface Snapshot {
 
         <div class="auto-body">
           <p class="muted">
-            Cho phép JARVIS mở các ứng dụng thông thường đã được xác minh trên thiết bị này mà không cần hỏi xác nhận mỗi lần.
+            Cho phép NEXA mở các ứng dụng thông thường đã được xác minh trên thiết bị này mà không cần hỏi xác nhận mỗi lần.
           </p>
           <div class="bar">
             <button class="j-btn secondary sm" type="button" (click)="policy('ALWAYS_ASK')" [disabled]="saving()">
@@ -119,14 +114,14 @@ interface Snapshot {
             </button>
           </div>
           <p class="hint">
-            Chọn Luôn hỏi hoặc Chặn để thu hồi quyền tự mở. Khi bật, chỉ các phiên bản đã xác minh (khớp chữ ký &amp; fingerprint) trong danh sách hiện tại được cấp quyền.
+            Chọn Luôn hỏi hoặc Chặn để thu hồi quyền tự mở. Khi bật, chỉ các phiên bản đã xác minh trong danh sách hiện tại được cấp quyền.
           </p>
 
           <details class="portable-details">
-            <summary>Đăng ký ứng dụng portable</summary>
+            <summary>Đăng ký ứng dụng chạy trực tiếp</summary>
             <form class="portable-form" (submit)="$event.preventDefault(); load(true, portable.value)">
               <label>
-                <span>Đường dẫn executable</span>
+                <span>Đường dẫn tệp thực thi</span>
                 <input #portable class="j-input" placeholder="D:\\UngDung\\App.exe" required maxlength="300">
               </label>
               <button class="j-btn secondary sm" type="submit" [disabled]="loading()">Đăng ký và làm mới</button>
@@ -157,7 +152,7 @@ interface Snapshot {
 
             <div class="app-info">
               <div class="app-title-row">
-                <h3>{{ app.name }}</h3>
+                <h4>{{ app.name }}</h4>
                 @if (isTrusted(app)) {
                   <span class="j-badge violet">Đã cấp quyền tự mở</span>
                 } @else if (app.autoEligible) {
@@ -172,7 +167,7 @@ interface Snapshot {
                   <span>{{ app.publisher }} · </span>
                 }
                 <span [class.text-ok]="app.available">{{ app.available ? 'Khả dụng' : 'Không khả dụng' }}</span>
-                <span> · {{ app.mechanism === 'AUMID' ? 'Đóng gói (AUMID)' : 'Executable' }}</span>
+                <span> · {{ app.mechanism === 'AUMID' ? 'Ứng dụng đóng gói' : 'Tệp thực thi' }}</span>
               </p>
 
               @if (app.reason) {
@@ -182,7 +177,7 @@ interface Snapshot {
               <details class="app-details">
                 <summary>Thông tin ứng dụng</summary>
                 <p class="mono">{{ app.target }}</p>
-                <p class="mono">{{ app.source }} · {{ app.id.slice(0, 8) }}</p>
+                <p class="mono">{{ app.source }} · {{ (app.id || '').slice(0, 8) }}</p>
               </details>
             </div>
 
@@ -212,9 +207,12 @@ interface Snapshot {
   `,
   styles: `
     .apps-panel {
-      padding: 1.25rem;
+      padding: var(--nx-space-4);
+      border-radius: var(--nx-radius-lg);
+      border: 1px solid var(--nx-border-subtle);
+      background: var(--nx-bg-raised);
       display: grid;
-      gap: 1rem;
+      gap: var(--nx-space-4);
     }
 
     .apps-head {
@@ -222,19 +220,21 @@ interface Snapshot {
       align-items: flex-start;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 0.75rem;
+      gap: var(--nx-space-3);
     }
 
-    h2 {
+    h3 {
       margin: 0;
-      font-size: var(--text-lg);
-      font-weight: 650;
+      font-family: var(--nx-font-display);
+      font-size: var(--nx-text-md);
+      font-weight: 600;
+      color: var(--nx-text-strong);
     }
 
     .apps-sub {
-      margin: 0.2rem 0 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+      margin: var(--nx-space-1) 0 0;
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .apps-toolbar {
@@ -242,20 +242,20 @@ interface Snapshot {
       align-items: flex-end;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 0.75rem;
+      gap: var(--nx-space-3);
     }
 
     .search-field {
       flex: 1;
-      min-width: 240px;
+      min-width: 220px;
       display: grid;
-      gap: 0.35rem;
+      gap: var(--nx-space-1);
     }
 
     .search-label {
-      font-size: var(--text-xs);
+      font-size: var(--nx-text-xs);
       font-weight: 600;
-      color: var(--text-secondary);
+      color: var(--nx-text);
     }
 
     .search-input-wrap {
@@ -266,54 +266,55 @@ interface Snapshot {
 
     .search-input-wrap jarvis-icon {
       position: absolute;
-      left: 0.72rem;
-      color: var(--text-muted);
+      left: 10px;
+      color: var(--nx-muted);
       pointer-events: none;
     }
 
     .search-input-wrap .j-input {
-      padding-left: 2.2rem;
+      padding-left: 34px;
     }
 
     .filter-chips {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.4rem;
+      gap: var(--nx-space-1);
     }
 
     .chip-btn {
-      padding: 0.38rem 0.72rem;
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-pill);
-      background: var(--surface-2);
-      color: var(--text-secondary);
-      font: inherit;
-      font-size: var(--text-xs);
+      padding: 5px var(--nx-space-3);
+      border: 1px solid var(--nx-border-subtle);
+      border-radius: 9999px;
+      background: var(--nx-control-bg);
+      color: var(--nx-muted);
+      font-family: var(--nx-font-sans);
+      font-size: var(--nx-text-xs);
       cursor: pointer;
     }
 
     .chip-btn.active {
-      border-color: rgba(56, 189, 248, 0.4);
-      background: var(--accent-primary-soft);
-      color: #e0f4ff;
+      border-color: var(--nx-accent);
+      background: var(--nx-accent-subtle);
+      color: var(--nx-accent);
       font-weight: 600;
     }
 
     .auto-settings {
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
-      background: var(--surface-2);
-      padding: 0.72rem 0.95rem;
+      border: 1px solid var(--nx-border-subtle);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-bg-subtle);
+      padding: var(--nx-space-3);
     }
 
     .auto-settings > summary {
       display: flex;
       align-items: center;
-      gap: 0.55rem;
+      flex-wrap: wrap;
+      gap: var(--nx-space-2);
       cursor: pointer;
-      font-size: var(--text-sm);
+      font-size: var(--nx-text-sm);
       font-weight: 600;
-      color: var(--text-primary);
+      color: var(--nx-text-strong);
     }
 
     .auto-settings > summary .j-badge {
@@ -321,82 +322,92 @@ interface Snapshot {
     }
 
     .auto-body {
-      margin-top: 0.85rem;
+      margin-top: var(--nx-space-3);
       display: grid;
-      gap: 0.65rem;
+      gap: var(--nx-space-2);
     }
 
     .auto-body p,
     .hint {
       margin: 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+      font-size: var(--nx-text-xs);
+      line-height: 1.5;
+      color: var(--nx-muted);
     }
 
     .bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.55rem;
+      gap: var(--nx-space-2);
     }
 
     .portable-details {
-      margin-top: 0.25rem;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+      margin-top: var(--nx-space-1);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .portable-details summary {
       cursor: pointer;
-      color: var(--accent-primary);
-      font-weight: 560;
+      color: var(--nx-accent);
+      font-weight: 600;
     }
 
     .portable-form {
-      margin-top: 0.6rem;
+      margin-top: var(--nx-space-2);
       display: flex;
       flex-wrap: wrap;
       align-items: flex-end;
-      gap: 0.6rem;
+      gap: var(--nx-space-2);
     }
 
     .portable-form label {
       flex: 1;
-      min-width: 240px;
+      min-width: 220px;
       display: grid;
-      gap: 0.3rem;
+      gap: var(--nx-space-1);
     }
 
     .loading-text {
       margin: 0;
-      font-size: var(--text-xs);
-      color: var(--accent-primary);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-info);
+    }
+
+    .error {
+      margin: 0;
+      padding: var(--nx-space-2) var(--nx-space-3);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-danger-subtle);
+      color: var(--nx-danger);
+      font-size: var(--nx-text-sm);
     }
 
     .apps-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
-      gap: 0.75rem;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+      gap: var(--nx-space-3);
     }
 
     .app {
       display: flex;
       align-items: flex-start;
-      gap: 0.75rem;
-      padding: 0.9rem;
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
-      background: var(--surface-2);
+      gap: var(--nx-space-3);
+      padding: var(--nx-space-3);
+      border: 1px solid var(--nx-border-subtle);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-bg-subtle);
       content-visibility: auto;
       contain-intrinsic-size: auto 120px;
-      transition: border-color var(--transition-fast);
+      transition: border-color var(--nx-dur-2) var(--nx-ease);
     }
 
     .app:hover {
-      border-color: var(--border-default);
+      border-color: var(--nx-border);
     }
 
     .app.unavailable {
-      opacity: 0.72;
+      opacity: 0.7;
     }
 
     .app-icon {
@@ -404,10 +415,10 @@ interface Snapshot {
       height: 36px;
       display: grid;
       place-items: center;
-      border-radius: var(--radius-sm);
-      background: var(--surface-input);
-      border: 1px solid var(--border-subtle);
-      color: var(--accent-primary);
+      border-radius: var(--nx-radius-sm);
+      background: var(--nx-bg-raised);
+      border: 1px solid var(--nx-border-subtle);
+      color: var(--nx-accent);
       flex-shrink: 0;
     }
 
@@ -415,52 +426,53 @@ interface Snapshot {
       flex: 1;
       min-width: 0;
       display: grid;
-      gap: 0.28rem;
+      gap: var(--nx-space-1);
     }
 
     .app-title-row {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 0.4rem;
+      gap: var(--nx-space-1);
     }
 
-    h3 {
+    h4 {
       margin: 0;
-      font-size: var(--text-sm);
-      font-weight: 620;
+      font-size: var(--nx-text-sm);
+      font-weight: 600;
+      color: var(--nx-text-strong);
       overflow-wrap: anywhere;
     }
 
     .app-meta,
     .app-reason {
       margin: 0;
-      font-size: var(--text-xs);
-      color: var(--text-secondary);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
       overflow-wrap: anywhere;
     }
 
     .text-ok {
-      color: var(--success);
+      color: var(--nx-ok);
     }
 
     .app-details {
-      font-size: 0.72rem;
-      color: var(--text-muted);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .app-details summary {
       cursor: pointer;
-      color: var(--accent-primary);
+      color: var(--nx-accent);
     }
 
     .app-details p {
-      margin: 0.2rem 0 0;
+      margin: 2px 0 0;
       overflow-wrap: anywhere;
     }
 
     .mono {
-      font-family: var(--font-mono);
+      font-family: var(--nx-font-mono);
     }
 
     .launch-btn {
@@ -469,13 +481,28 @@ interface Snapshot {
 
     .empty-msg {
       margin: 0;
-      font-size: var(--text-sm);
-      color: var(--text-muted);
+      font-size: var(--nx-text-sm);
+      color: var(--nx-muted);
     }
 
     .show-more-row {
       display: flex;
       justify-content: center;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .app {
+        transition: none;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .apps-panel,
+      .auto-settings,
+      .app,
+      .chip-btn {
+        border: 1px solid CanvasText;
+      }
     }
   `,
 })
@@ -514,10 +541,9 @@ export class InstalledApplications {
       if (fMode === 'available' && !app.available) return false;
       if (fMode === 'trusted' && !app.autoEligible && !this.isTrusted(app)) return false;
       if (!term) return true;
-      return (
-        app.name.toLocaleLowerCase('vi').includes(term) ||
-        app.publisher.toLocaleLowerCase('vi').includes(term)
-      );
+      const name = (app.name ?? '').toLocaleLowerCase('vi');
+      const publisher = (app.publisher ?? '').toLocaleLowerCase('vi');
+      return name.includes(term) || publisher.includes(term);
     });
   });
 
@@ -563,17 +589,18 @@ export class InstalledApplications {
     this.error.set('');
     const url = '/api/v1/devices/' + encodeURIComponent(device) + '/applications';
     const start = refresh
-      ? this.auth.mutate<Snapshot>('POST', url + '/refresh', { portablePath })
-      : this.http.get<Snapshot>(url);
+      ? this.auth.mutate<unknown>('POST', url + '/refresh', { portablePath })
+      : this.http.get<unknown>(url);
     return start.pipe(
-      switchMap((snapshot) =>
-        snapshot.loading
+      switchMap((raw) => {
+        const snapshot = normalizeApplicationSnapshot<App>(raw);
+        return snapshot.loading
           ? timer(500, 1000).pipe(
-              switchMap(() => this.http.get<Snapshot>(url)),
-              takeWhile((value, index) => value.loading && index < 100, true),
+              switchMap(() => this.http.get<unknown>(url)),
+              takeWhile((value, index) => normalizeApplicationSnapshot<App>(value).loading && index < 100, true),
             )
-          : [snapshot],
-      ),
+          : [raw];
+      }),
       takeUntilDestroyed(this.destroy),
       finalize(() => this.loading.set(false)),
       catchError((error) => {
@@ -582,9 +609,10 @@ export class InstalledApplications {
         );
         return EMPTY;
       }),
-      switchMap((snapshot) => {
+      switchMap((raw) => {
+        const snapshot = normalizeApplicationSnapshot<App>(raw);
         if (!snapshot.loading) {
-          this.apps.set(snapshot.applications);
+          this.apps.set([...snapshot.applications]);
           if (snapshot.error) {
             this.error.set('Windows chưa hoàn tất phát hiện ứng dụng. Hãy thử làm mới.');
           }
@@ -599,7 +627,7 @@ export class InstalledApplications {
     if (
       mode === 'TRUSTED_SCOPE' &&
       !window.confirm(
-        'Cho phép tự mở các ứng dụng đủ điều kiện trong danh sách hiện tại? Quyền gắn với danh tính và fingerprint. Ứng dụng mới hoặc thay đổi vẫn cần xác nhận.',
+        'Cho phép tự mở các ứng dụng đủ điều kiện trong danh sách hiện tại? Quyền gắn với danh tính và dấu vân tay ứng dụng. Ứng dụng mới hoặc thay đổi vẫn cần xác nhận.',
       )
     ) {
       return;

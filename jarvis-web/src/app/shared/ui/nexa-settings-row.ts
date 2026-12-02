@@ -30,9 +30,9 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 1rem;
-      padding: 0.85rem 0.1rem;
-      border-bottom: 1px solid var(--nx-border-faint);
+      gap: var(--nx-space-4);
+      padding: var(--nx-space-3) 0;
+      border-bottom: 1px solid var(--nx-border-subtle);
       flex-wrap: wrap;
     }
 
@@ -40,33 +40,34 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
       flex: 1;
       min-width: 200px;
       display: grid;
-      gap: 0.25rem;
+      gap: var(--nx-space-1);
     }
 
     .row-title-line {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
+      gap: var(--nx-space-2);
       flex-wrap: wrap;
     }
 
     .row-title {
-      font-size: 0.84rem;
-      font-weight: 550;
-      color: var(--nx-text);
+      font-size: var(--nx-text-md);
+      font-weight: 500;
+      color: var(--nx-text-strong);
     }
 
     .row-desc {
       margin: 0;
-      font-size: 0.76rem;
+      font-size: var(--nx-text-sm);
       line-height: 1.5;
-      color: var(--nx-text-muted);
+      color: var(--nx-muted);
     }
 
     .row-control {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
+      flex-wrap: wrap;
+      gap: var(--nx-space-2);
       flex-shrink: 0;
     }
   `,

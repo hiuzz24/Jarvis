@@ -7,19 +7,19 @@ import { requestError } from '../../core/services/auth-service';
 import { ChatModel, ChatService } from '../../core/services/chat-service';
 import { GeminiConfig, GeminiService, GeminiView } from '../../core/services/gemini-service';
 import { WorkspaceState } from '../../core/services/workspace-state';
-import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
+import { NexaSettingsRowComponent, NexaSwitchComponent } from '../../shared/ui/nexa-settings-row';
 
 @Component({
   selector: 'jarvis-gemini-settings',
-  imports: [DatePipe, NexaSettingsRowComponent],
+  imports: [DatePipe, NexaSettingsRowComponent, NexaSwitchComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="gemini-section" aria-label="Google Gemini">
       <div class="sec-head">
         <div>
-          <h3>Google Gemini · Free Tier</h3>
+          <h3>Google Gemini · Gói miễn phí</h3>
           <p class="sec-sub">
-            Cấu hình độc lập mô hình hội thoại và mô hình lập kế hoạch ngữ nghĩa. Đồng ý gửi Qwen không bao gồm Gemini.
+            Cấu hình độc lập mô hình hội thoại và mô hình lập kế hoạch tác vụ. Đồng ý gửi Qwen không bao gồm Gemini.
           </p>
         </div>
         <button class="nx-btn secondary sm" type="button" [disabled]="busy()" (click)="load()">
@@ -33,10 +33,10 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
 
       @if (view(); as v) {
         <div class="meta-strip">
-          <span>Credential Server: <strong>{{ v.credentialConfigured ? 'Đã cấu hình' : 'Chưa cấu hình' }}</strong></span>
-          <span>Project: <strong>{{ v.projectRef }}</strong></span>
-          <span>Model gần nhất: <strong>{{ v.currentModel || 'Chưa gọi' }}</strong></span>
-          <span>Reset kế tiếp: <strong>{{ v.nextPacificReset | date:'HH:mm dd/MM':'+0700' }} VN</strong> ({{ pacific(v.nextPacificReset) }})</span>
+          <span>Khóa máy chủ: <strong>{{ v.credentialConfigured ? 'Đã cấu hình' : 'Chưa cấu hình' }}</strong></span>
+          <span>Dự án: <strong>{{ v.projectRef }}</strong></span>
+          <span>Mô hình gần nhất: <strong>{{ v.currentModel || 'Chưa gọi' }}</strong></span>
+          <span>Làm mới hạn mức kế tiếp: <strong>{{ v.nextPacificReset | date:'HH:mm dd/MM':'+0700' }}</strong> ({{ pacific(v.nextPacificReset) }})</span>
         </div>
       }
 
@@ -44,14 +44,13 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
         <div class="rows-stack">
           <nexa-settings-row
             title="Bật Google Gemini"
-            description="Chỉ dùng project Free Tier chưa liên kết Billing; tắt Gemini nếu thay đổi tier."
+            description="Chỉ dùng dự án gói miễn phí chưa liên kết thanh toán; tắt Gemini nếu đổi gói."
             [badge]="c.enabled ? 'Đang bật' : 'Đang tắt'"
             [badgeTone]="c.enabled ? 'success' : ''">
-            <input
-              type="checkbox"
-              aria-label="Bật Gemini"
+            <nexa-switch
+              ariaLabel="Bật Gemini"
               [checked]="c.enabled"
-              (change)="set('enabled', $any($event.target).checked)" />
+              (checkedChange)="set('enabled', $event)" />
           </nexa-settings-row>
 
           <label class="confirm-row">
@@ -60,16 +59,16 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
               [checked]="c.freeTierConfirmed"
               (change)="set('freeTierConfirmed', $any($event.target).checked)" />
             <span>
-              Tôi xác nhận project này ở Free Tier, chưa liên kết Billing và sẽ tắt Gemini nếu thay đổi tier.
+              Tôi xác nhận dự án này đang ở gói miễn phí, chưa liên kết thanh toán và sẽ tắt Gemini nếu thay đổi gói.
             </span>
           </label>
 
           <nexa-settings-row
-            title="Provider Chat mặc định"
-            description="Chọn nhà cung cấp mặc định khi khởi tạo cuộc trò chuyện mới.">
+            title="Nhà cung cấp hội thoại mặc định"
+            description="Chọn nhà cung cấp mặc định khi bắt đầu cuộc trò chuyện mới.">
             <select
               class="nx-select compact-select"
-              aria-label="Provider Chat mặc định"
+              aria-label="Nhà cung cấp hội thoại mặc định"
               [value]="c.chatProvider"
               (change)="set('chatProvider', $any($event.target).value)">
               <option value="qwen">Qwen</option>
@@ -78,11 +77,11 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
           </nexa-settings-row>
 
           <nexa-settings-row
-            title="Mô hình hội thoại chính (Model Chat)"
-            description="Lấy động từ cấu hình model Gemini đã cấp phép trên backend.">
+            title="Mô hình hội thoại chính"
+            description="Lấy động từ danh sách mô hình Gemini đã cấp phép trên máy chủ.">
             <select
               class="nx-select compact-select"
-              aria-label="Model Chat"
+              aria-label="Mô hình hội thoại chính"
               [value]="c.chatModel"
               (change)="set('chatModel', $any($event.target).value)">
               @for (id of c.modelOrder; track id) {
@@ -92,11 +91,11 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
           </nexa-settings-row>
 
           <nexa-settings-row
-            title="Mô hình lập kế hoạch ngữ nghĩa (Model Semantic Planner)"
-            description="Thực thi kế hoạch công cụ Windows có xác minh từ Tool Registry.">
+            title="Mô hình lập kế hoạch tác vụ"
+            description="Lập kế hoạch công cụ Windows có xác minh từ danh mục công cụ của thiết bị.">
             <select
               class="nx-select compact-select"
-              aria-label="Model Semantic Planner"
+              aria-label="Mô hình lập kế hoạch tác vụ"
               [value]="c.plannerModel"
               (change)="set('plannerModel', $any($event.target).value)">
               @for (id of c.modelOrder; track id) {
@@ -106,27 +105,25 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
           </nexa-settings-row>
 
           <nexa-settings-row
-            title="Dự phòng hạn ngạch ngày (Daily Quota Fallback)"
-            description="Tự chuyển sang model Gemini đủ điều kiện tiếp theo khi có bằng chứng hết quota ngày.">
-            <input
-              type="checkbox"
-              aria-label="Tự chuyển model khi có bằng chứng hết quota ngày"
+            title="Dự phòng khi hết hạn mức ngày"
+            description="Tự chuyển sang mô hình Gemini đủ điều kiện tiếp theo khi có bằng chứng hết hạn mức ngày.">
+            <nexa-switch
+              ariaLabel="Tự chuyển mô hình khi hết hạn mức ngày"
               [checked]="c.autoFallback"
-              (change)="set('autoFallback', $any($event.target).checked)" />
+              (checkedChange)="set('autoFallback', $event)" />
           </nexa-settings-row>
 
           <nexa-settings-row
-            title="Dự phòng tính khả dụng tạm thời (Temporary Availability Fallback)"
-            description="Cho phép chuyển tạm trong cùng danh sách model Gemini đủ điều kiện khi giới hạn ngắn hạn vượt quá thời gian chờ; không tự chuyển sang Qwen khi timeout.">
-            <input
-              type="checkbox"
-              aria-label="Cho phép chuyển tạm khi giới hạn ngắn hạn không thể chờ trong thời hạn"
+            title="Dự phòng khi giới hạn tạm thời"
+            description="Cho phép chuyển tạm trong cùng danh sách mô hình Gemini đủ điều kiện khi giới hạn ngắn hạn vượt quá thời gian chờ; không tự chuyển sang Qwen khi quá giờ.">
+            <nexa-switch
+              ariaLabel="Cho phép chuyển tạm khi giới hạn ngắn hạn"
               [checked]="c.temporaryFallback"
-              (change)="set('temporaryFallback', $any($event.target).checked)" />
+              (checkedChange)="set('temporaryFallback', $event)" />
           </nexa-settings-row>
         </div>
 
-        <div class="order-panel nx-glass-subtle">
+        <div class="order-panel">
           <div class="order-head">
             <span>Thứ tự ưu tiên &amp; Ước tính hạn mức Gemini</span>
             <span class="order-note">Số liệu ước tính cục bộ, không phải đồng hồ chính thức từ Google</span>
@@ -146,7 +143,7 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
                   @for (m of view()?.models || []; track m.model) {
                     @if (m.model === id) {
                       <span class="model-quota">
-                        Ước tính còn {{ m.estimatedRemaining }}/{{ m.estimatedRpd }} req/ngày · RPM {{ m.estimatedRpm }} · TPM {{ m.estimatedTpm }}
+                        Ước tính còn {{ m.estimatedRemaining }}/{{ m.estimatedRpd }} lượt/ngày · {{ m.estimatedRpm }} lượt/phút · {{ m.estimatedTpm }} token/phút
                       </span>
                       @if (m.confirmedUnavailable) {
                         <span class="model-warn" role="status">
@@ -197,45 +194,50 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
   styles: `
     .gemini-section {
       display: grid;
-      gap: 0.9rem;
+      gap: var(--nx-space-3);
+      padding: var(--nx-space-4);
+      border-radius: var(--nx-radius-lg);
+      border: 1px solid var(--nx-border-subtle);
+      background: var(--nx-bg-raised);
     }
 
     .sec-head {
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 0.75rem;
+      gap: var(--nx-space-3);
       flex-wrap: wrap;
     }
 
     h3 {
       margin: 0;
       font-family: var(--nx-font-display);
-      font-size: 0.95rem;
+      font-size: var(--nx-text-md);
       font-weight: 600;
-      color: var(--nx-text);
+      color: var(--nx-text-strong);
     }
 
     .sec-sub {
-      margin: 0.22rem 0 0;
-      font-size: 0.75rem;
-      color: var(--nx-text-muted);
+      margin: var(--nx-space-1) 0 0;
+      font-size: var(--nx-text-sm);
+      line-height: 1.5;
+      color: var(--nx-muted);
     }
 
     .meta-strip {
-      padding: 0.65rem 0.1rem;
-      border-top: 1px solid var(--nx-border-faint);
-      border-bottom: 1px solid var(--nx-border-faint);
+      padding: var(--nx-space-2) 0;
+      border-top: 1px solid var(--nx-border-subtle);
+      border-bottom: 1px solid var(--nx-border-subtle);
       display: flex;
       flex-wrap: wrap;
-      gap: 0.45rem 1.25rem;
-      font-size: 0.73rem;
-      color: var(--nx-text-secondary);
+      gap: var(--nx-space-2) var(--nx-space-4);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .meta-strip strong {
-      color: var(--nx-text);
-      font-weight: 550;
+      color: var(--nx-text-strong);
+      font-weight: 600;
     }
 
     .rows-stack {
@@ -246,44 +248,44 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
     .confirm-row {
       display: flex;
       align-items: flex-start;
-      gap: 0.65rem;
-      padding: 0.78rem 0.1rem;
-      border-bottom: 1px solid var(--nx-border-faint);
-      font-size: 0.77rem;
+      gap: var(--nx-space-2);
+      padding: var(--nx-space-3) 0;
+      border-bottom: 1px solid var(--nx-border-subtle);
+      font-size: var(--nx-text-sm);
       line-height: 1.5;
-      color: var(--nx-text-secondary);
+      color: var(--nx-text);
       cursor: pointer;
     }
 
     .compact-select {
-      min-width: 210px;
-      padding: 0.42rem 0.7rem;
-      font-size: 0.78rem;
+      min-width: 196px;
+      padding: 6px var(--nx-space-3);
+      font-size: var(--nx-text-sm);
     }
 
     .order-panel {
-      padding: 0.9rem 1rem;
-      border-radius: 0.875rem;
-      background: rgba(255, 255, 255, 0.025);
-      border: 1px solid var(--nx-border-faint);
+      padding: var(--nx-space-3);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-bg-subtle);
+      border: 1px solid var(--nx-border-subtle);
       display: grid;
-      gap: 0.65rem;
+      gap: var(--nx-space-2);
     }
 
     .order-head {
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 0.5rem;
-      font-size: 0.78rem;
-      font-weight: 550;
-      color: var(--nx-text);
+      gap: var(--nx-space-2);
+      font-size: var(--nx-text-sm);
+      font-weight: 600;
+      color: var(--nx-text-strong);
     }
 
     .order-note {
-      font-size: 0.7rem;
+      font-size: var(--nx-text-xs);
       font-weight: 400;
-      color: var(--nx-text-muted);
+      color: var(--nx-muted);
     }
 
     .model-list {
@@ -291,47 +293,47 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
       margin: 0;
       padding: 0;
       display: grid;
-      gap: 0.5rem;
+      gap: var(--nx-space-2);
     }
 
     .model-item {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      padding-top: 0.5rem;
-      border-top: 1px solid var(--nx-border-faint);
+      gap: var(--nx-space-3);
+      padding-top: var(--nx-space-2);
+      border-top: 1px solid var(--nx-border-subtle);
     }
 
     .model-left {
       display: grid;
-      gap: 0.16rem;
+      gap: 2px;
     }
 
     .model-check {
       display: inline-flex;
       align-items: center;
-      gap: 0.45rem;
-      font-size: 0.78rem;
-      font-weight: 520;
-      color: var(--nx-text);
+      gap: var(--nx-space-2);
+      font-size: var(--nx-text-sm);
+      font-weight: 500;
+      color: var(--nx-text-strong);
       cursor: pointer;
     }
 
     .model-quota {
       font-family: var(--nx-font-mono);
-      font-size: 0.69rem;
-      color: var(--nx-text-muted);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-muted);
     }
 
     .model-warn {
-      font-size: 0.69rem;
-      color: var(--nx-warning);
+      font-size: var(--nx-text-xs);
+      color: var(--nx-warn);
     }
 
     .model-arrows {
       display: flex;
-      gap: 0.3rem;
+      gap: var(--nx-space-1);
       flex-shrink: 0;
     }
 
@@ -339,21 +341,29 @@ import { NexaSettingsRowComponent } from '../../shared/ui/nexa-settings-row';
       display: flex;
       justify-content: flex-end;
       align-items: center;
-      gap: 0.75rem;
+      flex-wrap: wrap;
+      gap: var(--nx-space-3);
     }
 
     .saved-msg {
-      font-size: 0.75rem;
-      color: var(--nx-success);
+      font-size: var(--nx-text-sm);
+      color: var(--nx-ok);
     }
 
     .err-box {
       margin: 0;
-      padding: 0.55rem 0.8rem;
-      border-radius: 0.75rem;
-      background: var(--nx-danger-soft);
-      color: #fecaca;
-      font-size: 0.76rem;
+      padding: var(--nx-space-2) var(--nx-space-3);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-danger-subtle);
+      color: var(--nx-danger);
+      font-size: var(--nx-text-sm);
+    }
+
+    @media (forced-colors: active) {
+      .gemini-section,
+      .order-panel {
+        border: 1px solid CanvasText;
+      }
     }
   `,
 })
@@ -373,12 +383,15 @@ export class GeminiSettings {
     this.load();
   }
 
-  pacific(value: string): string {
+  pacific(value: string | null | undefined): string {
+    if (!value) return '—';
+    const ms = Date.parse(value);
+    if (Number.isNaN(ms)) return '—';
     return new Intl.DateTimeFormat('vi-VN', {
       timeZone: 'America/Los_Angeles',
       dateStyle: 'short',
       timeStyle: 'medium',
-    }).format(new Date(value));
+    }).format(new Date(ms));
   }
 
   load(): void {

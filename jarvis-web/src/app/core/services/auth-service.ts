@@ -50,15 +50,24 @@ export class AuthService {
 
 export function requestError(error: unknown, fallback: string): string {
   if (error instanceof HttpErrorResponse) {
-    if (typeof error.error?.detail === 'string') {
+    if (typeof error.error?.detail === 'string' && error.error.detail.trim()) {
       return error.error.detail;
     }
     if (error.status === 0 || error.status >= 500) {
-      return 'JARVIS is unavailable. Check that the server is running.';
+      return 'Không thể kết nối máy chủ NEXA. Hãy kiểm tra máy chủ đang chạy.';
+    }
+    if (error.status === 401) {
+      return 'Tên người dùng hoặc mật khẩu không đúng, hoặc phiên đăng nhập đã hết hạn.';
     }
     if (error.status === 403) {
-      return 'This request was refused. Refresh the page and try again.';
+      return 'Yêu cầu bị từ chối hoặc phiên đã hết hạn. Hãy tải lại trang và thử lại.';
     }
+    if (error.status === 429) {
+      return 'Bạn thao tác quá nhanh. Hãy chờ một lát rồi thử lại.';
+    }
+  }
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return 'Máy chủ phản hồi quá thời gian chờ. Hãy thử lại.';
   }
   return fallback;
 }

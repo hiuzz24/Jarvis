@@ -1,5 +1,5 @@
 <main class="auth-viewport" lang="vi">
-  <section class="auth-card nx-glass" aria-labelledby="auth-heading">
+  <section class="auth-card" aria-labelledby="auth-heading">
     <div class="auth-silk">
       <nexa-silk-entity
         size="md"
@@ -7,12 +7,16 @@
         [reduced]="state.reducedMotion()" />
     </div>
 
-    <h1 id="auth-heading">{{ setup ? 'Thiết lập NEXA SENTIENT' : 'Chào mừng trở lại.' }}</h1>
+    <h1 id="auth-heading">{{ setup ? 'Thiết lập NEXA' : 'Chào mừng trở lại' }}</h1>
     <p class="auth-sub">
-      {{ setup ? 'Tạo tài khoản chủ nhân duy nhất cho Windows Desktop Assistant' : 'Xác thực quyền chủ nhân NEXA SENTIENT' }}
+      {{
+        setup
+          ? 'Tạo tài khoản chủ nhân duy nhất cho trợ lý NEXA trên Windows.'
+          : 'Đăng nhập tài khoản chủ nhân NEXA.'
+      }}
     </p>
 
-    <form class="auth-form" [formGroup]="form" (ngSubmit)="submit()">
+    <form class="auth-form" [formGroup]="form" (ngSubmit)="submit()" novalidate>
       <div class="field">
         <label for="username">Tên người dùng</label>
         <input
@@ -21,7 +25,7 @@
           formControlName="username"
           autocomplete="username"
           maxlength="64"
-          placeholder="owner"
+          placeholder="Nhập tên đăng nhập"
           required />
       </div>
 
@@ -33,11 +37,12 @@
           type="password"
           formControlName="password"
           maxlength="72"
+          placeholder="Nhập mật khẩu"
           required
           [attr.autocomplete]="setup ? 'new-password' : 'current-password'"
           [attr.aria-describedby]="setup ? 'password-help' : null" />
         @if (setup) {
-          <p id="password-help" class="help">Dùng ít nhất 12 ký tự và tối đa 72 byte UTF-8.</p>
+          <p id="password-help" class="help">Dùng ít nhất 12 ký tự, tối đa 72 byte UTF-8.</p>
         }
       </div>
 
@@ -45,8 +50,8 @@
         <div class="error-banner" role="alert">{{ error() }}</div>
       }
 
-      <button class="nx-btn submit-btn" type="submit" [disabled]="form.invalid || busy()">
-        {{ busy() ? 'Đang xác thực…' : setup ? 'Tạo tài khoản' : 'Đăng nhập' }}
+      <button class="nx-btn submit-btn" type="submit" [disabled]="busy()">
+        {{ busy() ? (setup ? 'Đang tạo tài khoản…' : 'Đang đăng nhập…') : (setup ? 'Tạo tài khoản' : 'Đăng nhập') }}
       </button>
     </form>
   </section>

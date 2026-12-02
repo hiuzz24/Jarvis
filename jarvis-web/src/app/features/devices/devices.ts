@@ -6,6 +6,7 @@ import { finalize, interval } from 'rxjs';
 import { Device, PairCode } from '../../core/models/device';
 import { AuthService, requestError } from '../../core/services/auth-service';
 import { DeviceFeed } from '../../core/services/device-feed';
+import { WorkspaceState } from '../../core/services/workspace-state';
 import { StatusIndicator } from '../../shared/status-indicator';
 
 @Component({
@@ -23,6 +24,7 @@ export class Devices {
   private readonly time = signal(Date.now());
 
   readonly feed = inject(DeviceFeed);
+  readonly state = inject(WorkspaceState);
   readonly pairing = signal<PairCode | null>(null);
   readonly expired = computed(() => {
     const code = this.pairing();
@@ -56,7 +58,7 @@ export class Devices {
       next: (pairing) => {
         if (this.pairingDialog().nativeElement.open) this.pairing.set(pairing);
       },
-      error: (error: unknown) => this.pairingError.set(requestError(error, 'Could not create a pairing code.')),
+      error: (error: unknown) => this.pairingError.set(requestError(error, 'Không thể tạo mã ghép nối.')),
     });
   }
 
@@ -79,7 +81,7 @@ export class Devices {
       finalize(() => this.revokeBusy.set(false)),
     ).subscribe({
       next: () => this.closeRevoke(),
-      error: (error: unknown) => this.revokeError.set(requestError(error, 'Could not revoke the device.')),
+      error: (error: unknown) => this.revokeError.set(requestError(error, 'Không thể thu hồi quyền thiết bị.')),
     });
   }
 

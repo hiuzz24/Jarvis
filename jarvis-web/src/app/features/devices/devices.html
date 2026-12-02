@@ -1,13 +1,13 @@
-<main class="devices-page" lang="vi">
-  <header class="page-head">
+<section class="devices-block" lang="vi" aria-label="Thiết bị Windows Agent">
+  <header class="block-head">
     <div>
-      <h1>Thiết bị Windows Agent</h1>
-      <p class="sub">Quản lý ghép nối, trạng thái trực tuyến và thu hồi quyền truy cập từ backend.</p>
+      <h3>Thiết bị Windows Agent</h3>
+      <p class="sub">Quản lý ghép nối, thiết bị mặc định, trạng thái trực tuyến và thu hồi quyền truy cập.</p>
     </div>
     <button type="button" class="nx-btn sm" (click)="addDevice()">Ghép nối thiết bị mới</button>
   </header>
 
-  <section class="device-list nx-glass-subtle" aria-label="Danh sách thiết bị">
+  <div class="device-list" aria-label="Danh sách thiết bị">
     @if (!feed.connected()) {
       <p class="empty" role="status">Đang đồng bộ trạng thái thiết bị…</p>
     } @else if (!feed.devices().length) {
@@ -17,7 +17,7 @@
       <article class="device">
         <div class="device-title">
           <div>
-            <h2>{{ device.name }}</h2>
+            <h4>{{ device.name }}</h4>
             <span class="device-id">{{ device.id }}</span>
           </div>
           <jarvis-status [value]="feed.connected() || device.status === 'REVOKED' ? device.status : 'UNAVAILABLE'" />
@@ -25,24 +25,33 @@
         <dl>
           <div><dt>Phiên bản</dt><dd>{{ device.version ?? '—' }}</dd></div>
           <div><dt>Nền tảng</dt><dd>{{ device.platform ?? 'Windows' }}</dd></div>
-          <div><dt>Heartbeat gần nhất</dt><dd>{{ (device.lastHeartbeatAt | date:'dd/MM/yyyy HH:mm:ss') ?? '—' }}</dd></div>
+          <div><dt>Tín hiệu gần nhất</dt><dd>{{ (device.lastHeartbeatAt | date:'dd/MM/yyyy HH:mm:ss') ?? '—' }}</dd></div>
         </dl>
         @if (device.status !== 'REVOKED') {
-          <button type="button" class="nx-btn danger sm" (click)="confirmRevoke(device)">Thu hồi thiết bị</button>
+          <div class="device-actions">
+            <button
+              type="button"
+              class="nx-btn secondary sm"
+              [disabled]="device.id === state.selectedDeviceId()"
+              (click)="state.selectDevice(device.id)">
+              {{ device.id === state.selectedDeviceId() ? 'Đang chọn mặc định' : 'Chọn làm mặc định' }}
+            </button>
+            <button type="button" class="nx-btn danger sm" (click)="confirmRevoke(device)">Thu hồi thiết bị</button>
+          </div>
         }
       </article>
     }
-  </section>
-</main>
+  </div>
+</section>
 
 <dialog #pairingDialog class="j-dialog" aria-labelledby="pairing-title" (close)="pairing.set(null)">
   <h2 id="pairing-title">Ghép nối Windows Agent</h2>
-  <p class="dlg-sub">Khởi chạy Agent và nhập mã xác thực bên dưới.</p>
+  <p class="dlg-sub">Khởi chạy Agent trên Windows và nhập mã xác thực bên dưới.</p>
   @if (pairingBusy()) {
-    <p role="status">Đang tạo mã ghép nối…</p>
+    <p class="dlg-status" role="status">Đang tạo mã ghép nối…</p>
   } @else if (pairing(); as code) {
     @if (expired()) {
-      <p role="status">Mã đã hết hạn. Vui lòng tạo mã mới.</p>
+      <p class="dlg-status" role="status">Mã đã hết hạn. Vui lòng tạo mã mới.</p>
     } @else {
       <output class="pair-code" aria-label="Mã ghép nối">{{ code.code }}</output>
       <p class="dlg-sub">Hết hạn lúc {{ code.expiresAt | date:'HH:mm:ss' }}</p>
@@ -50,8 +59,8 @@
   }
   @if (pairingError()) { <p class="error" role="alert">{{ pairingError() }}</p> }
   <div class="dialog-actions">
-    <button type="button" class="nx-btn sm" (click)="generateCode()" [disabled]="pairingBusy()">Tạo mã mới</button>
     <button type="button" class="nx-btn secondary sm" (click)="closePairing()">Đóng</button>
+    <button type="button" class="nx-btn sm" (click)="generateCode()" [disabled]="pairingBusy()">Tạo mã mới</button>
   </div>
 </dialog>
 
