@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
 };
@@ -21,7 +21,149 @@ use tauri::{
 pub const MAIN: &str = "main";
 pub const AMBIENT: &str = "ambient";
 const NO_WINDOW: u32 = 0x08000000;
+const EDGE_MARGIN_PX: f64 = 8.0;
+const ANCHOR_MARGIN_PX: f64 = 20.0;
+const BOTTOM_SNAP_THRESHOLD_PX: f64 = 48.0;
+
 pub static AMBIENT_OPEN: AtomicBool = AtomicBool::new(false);
+pub static AMBIENT_POSITIONED: AtomicBool = AtomicBool::new(false);
+pub static AMBIENT_PROGRAMMATIC_MOVE: AtomicBool = AtomicBool::new(false);
+pub static PROGRAMMATIC_MOVE_GEN: AtomicU64 = AtomicU64::new(0);
+pub static AMBIENT_MOVE_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_AMBIENT_SIZE: Mutex<(f64, f64)> = Mutex::new((384.0, 154.0));
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub fn clamp_ambient_size(width: f64, height: f64) -> (f64, f64) {
+    let safe_w = if width.is_finite() { width } else { 384.0 };
+    let safe_h = if height.is_finite() { height } else { 154.0 };
+    (safe_w.clamp(180.0, 760.0), safe_h.clamp(48.0, 460.0))
+}
+
+pub fn work_area_to_logical(
+    pos_x: i32,
+    pos_y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+) -> LogicalRect {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    LogicalRect {
+        x: pos_x as f64 / scale,
+        y: pos_y as f64 / scale,
+        width: width as f64 / scale,
+        height: height as f64 / scale,
+    }
+}
+
+pub fn clamp_point_to_work_area(
+    point: LogicalPoint,
+    win_w: f64,
+    win_h: f64,
+    area: LogicalRect,
+) -> LogicalPoint {
+    let min_x = area.x + EDGE_MARGIN_PX;
+    let max_x = (area.x + area.width - win_w - EDGE_MARGIN_PX).max(min_x);
+    let min_y = area.y + EDGE_MARGIN_PX;
+    let max_y = (area.y + area.height - win_h - EDGE_MARGIN_PX).max(min_y);
+    LogicalPoint {
+        x: point.x.clamp(min_x, max_x),
+        y: point.y.clamp(min_y, max_y),
+    }
+}
+
+pub fn compute_start_position(
+    pos_mode: &str,
+    win_w: f64,
+    win_h: f64,
+    area: LogicalRect,
+) -> LogicalPoint {
+    let x = if pos_mode == "bottom-right" {
+        area.x + area.width - win_w - ANCHOR_MARGIN_PX
+    } else {
+        area.x + (area.width - win_w) / 2.0
+    };
+    let y = area.y + area.height - win_h - ANCHOR_MARGIN_PX;
+    clamp_point_to_work_area(LogicalPoint { x, y }, win_w, win_h, area)
+}
+
+fn rect_contains_point(area: LogicalRect, x: f64, y: f64) -> bool {
+    x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height
+}
+
+pub fn find_containing_work_area(
+    point: LogicalPoint,
+    win_w: f64,
+    win_h: f64,
+    areas: &[LogicalRect],
+) -> Option<LogicalRect> {
+    areas
+        .iter()
+        .copied()
+        .find(|area| rect_contains_point(*area, point.x, point.y))
+        .or_else(|| {
+            let cx = point.x + win_w * 0.5;
+            let cy = point.y + win_h * 0.5;
+            areas
+                .iter()
+                .copied()
+                .find(|area| rect_contains_point(*area, cx, cy))
+        })
+}
+
+pub fn resolve_ambient_open_position(
+    saved: Option<LogicalPoint>,
+    pos_mode: &str,
+    win_w: f64,
+    win_h: f64,
+    areas: &[LogicalRect],
+    fallback_area: LogicalRect,
+) -> LogicalPoint {
+    if let Some(pt) = saved {
+        if let Some(area) = find_containing_work_area(pt, win_w, win_h, areas) {
+            return clamp_point_to_work_area(pt, win_w, win_h, area);
+        }
+    }
+    compute_start_position(pos_mode, win_w, win_h, fallback_area)
+}
+
+/// Computes next Ambient position during resize without snapping back to defaults.
+/// When anchored near the bottom edge, expands upward so the bottom edge stays fixed.
+pub fn compute_resize_position(
+    current: LogicalPoint,
+    prev_w: f64,
+    prev_h: f64,
+    next_w: f64,
+    next_h: f64,
+    area: LogicalRect,
+) -> LogicalPoint {
+    let _ = prev_w;
+    let cur_bottom = current.y + prev_h;
+    let dist_to_bottom = (area.y + area.height) - cur_bottom;
+    let overflows_bottom = current.y + next_h > area.y + area.height - EDGE_MARGIN_PX;
+    let target_y = if dist_to_bottom <= BOTTOM_SNAP_THRESHOLD_PX || overflows_bottom {
+        cur_bottom - next_h
+    } else {
+        current.y
+    };
+    clamp_point_to_work_area(LogicalPoint { x: current.x, y: target_y }, next_w, next_h, area)
+}
 
 #[derive(Clone)]
 pub struct TrayUi {
@@ -106,6 +248,64 @@ pub fn resize_ambient(app: &AppHandle<Wry>, width: f64, height: f64, pos_mode: &
     });
 }
 
+fn monitor_rect(mon: &tauri::Monitor) -> LogicalRect {
+    let scale = mon.scale_factor().max(1.0);
+    let area = mon.work_area();
+    work_area_to_logical(
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+        scale,
+    )
+}
+
+fn connected_work_areas(window: &tauri::WebviewWindow<Wry>) -> Vec<LogicalRect> {
+    window
+        .available_monitors()
+        .ok()
+        .map(|list| list.iter().map(monitor_rect).collect())
+        .unwrap_or_default()
+}
+
+fn preferred_fallback_area(
+    app: &AppHandle<Wry>,
+    window: &tauri::WebviewWindow<Wry>,
+) -> Option<LogicalRect> {
+    let monitor = window
+        .cursor_position()
+        .ok()
+        .and_then(|point| {
+            window.available_monitors().ok()?.into_iter().find(|monitor| {
+                let p = monitor.position();
+                let size = monitor.size();
+                point.x >= p.x as f64
+                    && point.y >= p.y as f64
+                    && point.x < (p.x as f64 + size.width as f64)
+                    && point.y < (p.y as f64 + size.height as f64)
+            })
+        })
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| {
+            app.get_webview_window(MAIN)
+                .and_then(|m| m.current_monitor().ok().flatten())
+        })
+        .or_else(|| app.primary_monitor().ok().flatten());
+    monitor.as_ref().map(monitor_rect)
+}
+
+fn saved_ambient_point(app: &AppHandle<Wry>) -> Option<LogicalPoint> {
+    app.try_state::<Arc<Mutex<gateway::UiPreferences>>>()
+        .and_then(|prefs| {
+            prefs.lock().ok().and_then(|p| match (p.ambient_x, p.ambient_y) {
+                (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                    Some(LogicalPoint { x, y })
+                }
+                _ => None,
+            })
+        })
+}
+
 fn apply_ambient_geometry(
     app: &AppHandle<Wry>,
     window: &tauri::WebviewWindow<Wry>,
@@ -113,57 +313,84 @@ fn apply_ambient_geometry(
     height: f64,
     pos_mode: &str,
 ) {
-    let w = width.clamp(180., 760.);
-    let h = height.clamp(48., 460.);
+    let (w, h) = clamp_ambient_size(width, height);
+    let (prev_w, prev_h) = LAST_AMBIENT_SIZE
+        .lock()
+        .map(|mut s| {
+            let prev = *s;
+            *s = (w, h);
+            prev
+        })
+        .unwrap_or((384.0, 154.0));
+
+    let pgen = PROGRAMMATIC_MOVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    AMBIENT_PROGRAMMATIC_MOVE.store(true, Ordering::Release);
     let _ = window.set_size(tauri::LogicalSize::new(w, h));
 
-    if pos_mode == "free-float" {
+    let positioned = AMBIENT_POSITIONED.load(Ordering::Acquire);
+    let mut next_pos: Option<LogicalPoint> = None;
+
+    if positioned {
         if let (Ok(cur_pos), Ok(Some(mon))) = (window.outer_position(), window.current_monitor()) {
             let scale = mon.scale_factor().max(1.0);
-            let area = mon.work_area();
-            let min_x = area.position.x as f64 / scale;
-            let min_y = area.position.y as f64 / scale;
-            let max_x = min_x + (area.size.width as f64 / scale) - w;
-            let max_y = min_y + (area.size.height as f64 / scale) - h;
-            let cur_x = cur_pos.x as f64 / scale;
-            let cur_y = cur_pos.y as f64 / scale;
-            let clamped_x = cur_x.clamp(min_x + 8., max_x.max(min_x + 8.));
-            let clamped_y = cur_y.clamp(min_y + 8., max_y.max(min_y + 8.));
-            if (clamped_x - cur_x).abs() > 1. || (clamped_y - cur_y).abs() > 1. {
-                let _ = window.set_position(tauri::LogicalPosition::new(clamped_x, clamped_y));
+            let current = LogicalPoint {
+                x: cur_pos.x as f64 / scale,
+                y: cur_pos.y as f64 / scale,
+            };
+            let area = monitor_rect(&mon);
+            let adjusted = compute_resize_position(current, prev_w, prev_h, w, h, area);
+            if (adjusted.x - current.x).abs() > 0.5 || (adjusted.y - current.y).abs() > 0.5 {
+                next_pos = Some(adjusted);
             }
-            return;
+        } else if let Some(fallback) = preferred_fallback_area(app, window) {
+            next_pos = Some(compute_start_position(pos_mode, w, h, fallback));
         }
+    } else if let Some(fallback) = preferred_fallback_area(app, window) {
+        let areas = connected_work_areas(window);
+        let saved = saved_ambient_point(app);
+        next_pos = Some(resolve_ambient_open_position(
+            saved,
+            pos_mode,
+            w,
+            h,
+            &areas,
+            fallback,
+        ));
+        AMBIENT_POSITIONED.store(true, Ordering::Release);
     }
 
-    let monitor = window.cursor_position().ok().and_then(|point| {
-        window.available_monitors().ok()?.into_iter().find(|monitor| {
-            let p=monitor.position();let size=monitor.size();
-            point.x>=p.x as f64&&point.y>=p.y as f64&&point.x<(p.x as f64+size.width as f64)&&point.y<(p.y as f64+size.height as f64)
-        })
-    }).or_else(||window.current_monitor().ok().flatten())
-        .or_else(|| {
-            app.get_webview_window(MAIN)
-                .and_then(|m| m.current_monitor().ok().flatten())
-        })
-        .or_else(|| app.primary_monitor().ok().flatten());
-
-    if let Some(mon) = monitor {
-        let scale = mon.scale_factor().max(1.0);
-        let area = mon.work_area();
-        let ax = area.position.x as f64 / scale;
-        let ay = area.position.y as f64 / scale;
-        let aw = area.size.width as f64 / scale;
-        let ah = area.size.height as f64 / scale;
-
-        let x = if pos_mode == "bottom-right" {
-            ax + (aw - w - 20.).max(12.)
-        } else {
-            ax + ((aw - w) / 2.).max(12.)
-        };
-        let y = ay + (ah - h - 20.).max(12.);
-        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    if let Some(pos) = next_pos {
+        let _ = window.set_position(tauri::LogicalPosition::new(pos.x, pos.y));
     }
+
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        if PROGRAMMATIC_MOVE_GEN.load(Ordering::Acquire) == pgen {
+            AMBIENT_PROGRAMMATIC_MOVE.store(false, Ordering::Release);
+        }
+    });
+}
+
+fn physical_to_logical_ambient(
+    window: &tauri::Window<Wry>,
+    phys: tauri::PhysicalPosition<i32>,
+) -> Option<(f64, f64)> {
+    let scale = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .or_else(|| window.scale_factor().ok())
+        .unwrap_or(1.0);
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Some((
+        (phys.x as f64 / safe_scale).round(),
+        (phys.y as f64 / safe_scale).round(),
+    ))
 }
 
 fn project_root() -> PathBuf {
@@ -310,7 +537,7 @@ fn main() {
                         let pos = tray_prefs
                             .lock()
                             .map(|p| p.ambient_position.clone())
-                            .unwrap_or_else(|_| "bottom-center".to_string());
+                            .unwrap_or_else(|_| "free-float".to_string());
                         open_ambient(app, 384., 154., &pos, false);
                     }
                     "always_listening" => {if let Some(window)=app.get_webview_window(MAIN){let _=window.eval("window.dispatchEvent(new Event('nexa-toggle-listening'));");}}
@@ -363,13 +590,151 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let background=window.app_handle().try_state::<Arc<Mutex<gateway::UiPreferences>>>()
-                    .and_then(|prefs|prefs.lock().ok().map(|p|p.background_operation)).unwrap_or(false);
-                if window.label()==MAIN&&!background {request_exit(window.app_handle());}else{hide_window(window.app_handle(),window.label());}
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if window.label() == MAIN {
+                        let (keep_running, pos_mode) = window
+                            .app_handle()
+                            .try_state::<Arc<Mutex<gateway::UiPreferences>>>()
+                            .and_then(|prefs| {
+                                prefs
+                                    .lock()
+                                    .ok()
+                                    .map(|p| (p.background_operation, p.ambient_position.clone()))
+                            })
+                            .unwrap_or((true, "free-float".to_string()));
+                        if !keep_running {
+                            request_exit(window.app_handle());
+                        } else {
+                            open_ambient(window.app_handle(), 384., 154., &pos_mode, true);
+                        }
+                    } else {
+                        hide_window(window.app_handle(), window.label());
+                    }
+                }
+                WindowEvent::Moved(phys_pos) => {
+                    if window.label() == AMBIENT
+                        && AMBIENT_OPEN.load(Ordering::Acquire)
+                        && !AMBIENT_PROGRAMMATIC_MOVE.load(Ordering::Acquire)
+                    {
+                        AMBIENT_POSITIONED.store(true, Ordering::Release);
+                        if let Some((lx, ly)) = physical_to_logical_ambient(window, *phys_pos) {
+                            let gen = AMBIENT_MOVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+                            let handle = window.app_handle().clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(400));
+                                if AMBIENT_MOVE_GEN.load(Ordering::Acquire) != gen {
+                                    return;
+                                }
+                                if let Some(prefs_arc) =
+                                    handle.try_state::<Arc<Mutex<gateway::UiPreferences>>>()
+                                {
+                                    if let Ok(mut guard) = prefs_arc.lock() {
+                                        guard.ambient_x = Some(lx);
+                                        guard.ambient_y = Some(ly);
+                                        gateway::save_preferences(&guard);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())
         .expect("NEXA Desktop could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRIMARY: LogicalRect = LogicalRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1032.0,
+    };
+
+    const LEFT_EXTENDED: LogicalRect = LogicalRect {
+        x: -1920.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1040.0,
+    };
+
+    #[test]
+    fn start_positions_center_right_and_free_float_stay_within_work_area() {
+        let center = compute_start_position("bottom-center", 384.0, 154.0, PRIMARY);
+        assert_eq!(center, LogicalPoint { x: 768.0, y: 858.0 });
+
+        let right = compute_start_position("bottom-right", 384.0, 154.0, PRIMARY);
+        assert_eq!(right, LogicalPoint { x: 1516.0, y: 858.0 });
+
+        let free = compute_start_position("free-float", 384.0, 154.0, PRIMARY);
+        assert_eq!(free, LogicalPoint { x: 768.0, y: 858.0 });
+    }
+
+    #[test]
+    fn resize_anchors_bottom_edge_and_never_resets_dragged_position() {
+        // Window sits near bottom edge (y = 858, bottom = 1012, work_area bottom = 1032 => gap 20 <= 48)
+        let next = compute_resize_position(
+            LogicalPoint { x: 240.0, y: 858.0 },
+            384.0,
+            154.0,
+            412.0,
+            230.0,
+            PRIMARY,
+        );
+        // Bottom edge stays at 1012 => y moves upward to 1012 - 230 = 782; x stays dragged at 240!
+        assert_eq!(next, LogicalPoint { x: 240.0, y: 782.0 });
+
+        // Window dragged near top-middle expands downward cleanly without jumping
+        let mid = compute_resize_position(
+            LogicalPoint { x: 300.0, y: 120.0 },
+            384.0,
+            154.0,
+            412.0,
+            230.0,
+            PRIMARY,
+        );
+        assert_eq!(mid, LogicalPoint { x: 300.0, y: 120.0 });
+    }
+
+    #[test]
+    fn restores_multi_monitor_and_dpi_coords_and_falls_back_when_unplugged() {
+        let scaled = work_area_to_logical(-2880, 0, 2880, 1560, 1.5);
+        assert_eq!(
+            scaled,
+            LogicalRect {
+                x: -1920.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1040.0,
+            }
+        );
+
+        let restored_left = resolve_ambient_open_position(
+            Some(LogicalPoint { x: -1600.0, y: 400.0 }),
+            "free-float",
+            384.0,
+            154.0,
+            &[PRIMARY, LEFT_EXTENDED],
+            PRIMARY,
+        );
+        assert_eq!(restored_left, LogicalPoint { x: -1600.0, y: 400.0 });
+
+        // Unplugged secondary monitor -> falls back cleanly inside connected primary work area
+        let unplugged = resolve_ambient_open_position(
+            Some(LogicalPoint { x: -1600.0, y: 400.0 }),
+            "free-float",
+            384.0,
+            154.0,
+            &[PRIMARY],
+            PRIMARY,
+        );
+        assert_eq!(unplugged, LogicalPoint { x: 768.0, y: 858.0 });
+    }
 }

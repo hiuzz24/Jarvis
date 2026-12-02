@@ -19,7 +19,6 @@ import { VoiceObservation } from './device-feed';
   window.addEventListener('nexa-toggle-listening',toggle);
   const exit=async()=>{this.exiting=true;clearInterval(lease);const device=this.state.selectedDeviceId();if(device){try{await firstValueFrom(this.auth.mutate<void>('POST','/api/v1/voice/devices/'+device+'/suspend',{}));await firstValueFrom(this.auth.mutate<void>('POST','/api/v1/devices/'+device+'/speech/stop',{}));}catch{}}this.state.exitDesktop();};
   window.addEventListener('nexa-exit',exit);
-  effect(()=>{this.state.setBackgroundOperation(this.background());});
   const lease=setInterval(()=>{const device=this.state.selectedDeviceId();if(!this.exiting&&this.state.owner()&&device&&this.state.isDesktopShell())this.auth.mutate<void>('POST','/api/v1/voice/devices/'+device+'/lease',{}).subscribe({error:()=>{}});},4000);
   inject(DestroyRef).onDestroy(()=>{clearInterval(lease);window.removeEventListener('nexa-runtime-heartbeat',beat);window.removeEventListener('nexa-start-voice',start);window.removeEventListener('nexa-toggle-listening',toggle);window.removeEventListener('nexa-exit',exit);});
  }

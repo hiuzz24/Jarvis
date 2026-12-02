@@ -40,22 +40,14 @@ export interface AmbientStepProgress {
         [attr.aria-label]="surfaceAriaLabel()"
         data-tauri-drag-region>
         <header class="surface-head" data-tauri-drag-region>
-          <div class="head-status">
+          <div class="head-status" data-tauri-drag-region>
             <span class="status-dot" [attr.data-tone]="effectiveState()" aria-hidden="true"></span>
-            <span class="state-label">{{ badgeLabel() }}</span>
+            <span class="state-label" data-tauri-drag-region>{{ badgeLabel() }}</span>
           </div>
 
-          <div class="head-actions">
+          <div class="head-actions" (mousedown)="$event.stopPropagation()">
             @switch (effectiveState()) {
               @case ('idle') {
-                <button
-                  type="button"
-                  class="icon-btn idle-trigger"
-                  (click)="startVoice.emit()"
-                  aria-label="Kích hoạt trợ lý giọng nói NEXA"
-                  title="Nói với NEXA">
-                  <jarvis-icon name="mic" [size]="13" />
-                </button>
                 <button
                   type="button"
                   class="icon-btn idle-expand"
@@ -201,7 +193,7 @@ export interface AmbientStepProgress {
           </div>
         </header>
 
-        <div class="surface-body" aria-live="polite">
+        <div class="surface-body" aria-live="polite" data-tauri-drag-region>
           <ng-content />
         </div>
       </section>
@@ -251,7 +243,7 @@ export interface AmbientStepProgress {
       overflow: hidden;
       align-self: center;
       border-radius: var(--nx-radius-lg);
-      padding: var(--nx-space-2) var(--nx-space-3);
+      padding: 6px var(--nx-space-3);
       display: flex;
       flex-direction: column;
       gap: var(--nx-space-1);
@@ -365,6 +357,10 @@ export interface AmbientStepProgress {
     .icon-btn:hover {
       background: var(--nx-control-hover);
       color: var(--nx-text-strong);
+    }
+
+    .icon-btn jarvis-icon {
+      pointer-events: none;
     }
 
     .icon-btn:focus-visible,

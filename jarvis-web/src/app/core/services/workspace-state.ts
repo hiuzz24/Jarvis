@@ -7,6 +7,22 @@ import { catchError, of } from 'rxjs';
 
 import { ToolRequest } from '../models/tool';
 import { toolName } from '../models/tool-vi';
+import {
+  AmbientPosition,
+  buildDesktopPreferencesPayload,
+  DEFAULT_KEEP_RUNNING_ON_CLOSE,
+  mergeDesktopPreferences,
+  normalizeAmbientPosition,
+  parseStoredBoolean,
+  readStorageFlagSafe,
+  RemoteDesktopPreferenceSnapshot,
+  removeStorageFlagSafe,
+  shouldOpenAmbientOnHide,
+  STORAGE_BG_NOTICE_PENDING,
+  STORAGE_BG_NOTICE_SEEN,
+  STORAGE_KEEP_RUNNING,
+  writeStorageFlagSafe,
+} from '../desktop/desktop-behavior-model';
 import { AuthService, Owner } from './auth-service';
 import { ChatModel, ChatService, Conversation, ProviderStatus, TaskView, Turn } from './chat-service';
 import { DeviceFeed } from './device-feed';
@@ -14,6 +30,8 @@ import { assistantPhase } from '../models/assistant-phase';
 import { CloudConsentService } from './cloud-consent-service';
 import { SpeechJob, SpeechService, VoiceSettings } from './speech-service';
 import { SilkEntityState } from '../../shared/silk-entity';
+
+export type { AmbientPosition } from '../desktop/desktop-behavior-model';
 
 export type SentientMode = 'workspace' | 'ambient';
 export type AmbientVisualState =
@@ -31,14 +49,14 @@ export type AmbientVisualState =
 export type ThemeVariant = 'ethereal' | 'humanized' | 'monochrome';
 export type ColorModePreference = 'dark' | 'light' | 'system';
 export type MotionPreference = 'auto' | 'high' | 'reduced';
-export type AmbientPosition = 'bottom-center' | 'bottom-right' | 'free-float';
 
 export interface DesktopPreferences {
   theme: ThemeVariant;
   motion: MotionPreference;
   ambientPosition: AmbientPosition;
   alwaysListeningOptIn: boolean;
-  backgroundOperation:boolean;
+  backgroundOperation: boolean;
+  keepRunning?: boolean;
 }
 
 export interface BuildMeta {
@@ -63,19 +81,15 @@ const STORAGE_CONV = 'nexa.sentient.activeConversationId';
 const STORAGE_MODEL = 'nexa.sentient.selectedModel';
 
 function readStorage(key: string): string | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
+  return readStorageFlagSafe(typeof localStorage !== 'undefined' ? localStorage : null, key);
 }
 
 function writeStorage(key: string, value: string): void {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage quota errors cleanly.
-  }
+  writeStorageFlagSafe(typeof localStorage !== 'undefined' ? localStorage : null, key, value);
+}
+
+function removeStorage(key: string): void {
+  removeStorageFlagSafe(typeof localStorage !== 'undefined' ? localStorage : null, key);
 }
 
 function normalizeTheme(raw: string | null): ThemeVariant {
@@ -91,11 +105,6 @@ function normalizeColorMode(raw: string | null): ColorModePreference {
 function normalizeMotion(raw: string | null): MotionPreference {
   if (raw === 'high' || raw === 'reduced' || raw === 'auto') return raw;
   return 'auto';
-}
-
-function normalizeAmbientPosition(raw: string | null): AmbientPosition {
-  if (raw === 'bottom-right' || raw === 'free-float' || raw === 'bottom-center') return raw;
-  return 'bottom-center';
 }
 
 @Injectable({ providedIn: 'root' })
@@ -137,6 +146,7 @@ export class WorkspaceState {
 
   readonly historyDrawerOpen = signal(false);
   readonly dismissalOutcomeTurnId = signal<string | null>(null);
+  readonly ambientTextDraft = signal('');
 
   readonly isDesktopShell = signal(false);
   readonly buildMeta = signal<BuildMeta | null>(null);
@@ -150,9 +160,49 @@ export class WorkspaceState {
   readonly ambientPosition = signal<AmbientPosition>(
     normalizeAmbientPosition(readStorage(STORAGE_AMBIENT_POS)),
   );
-  readonly backgroundOperation=signal(false);
-  setBackgroundOperation(value:boolean){this.backgroundOperation.set(value);this.persistDesktopPreferences();}
-  exitDesktop(){void fetch('/_desktop/window?mode=exit',{method:'POST',headers:{'X-Jarvis-Desktop-Token':this.desktopToken}});}
+  readonly keepRunningOnClose = signal<boolean>(
+    parseStoredBoolean(readStorage(STORAGE_KEEP_RUNNING), DEFAULT_KEEP_RUNNING_ON_CLOSE),
+  );
+  readonly backgroundOperation = computed(() => this.keepRunningOnClose());
+  readonly backgroundNoticePending = signal<boolean>(
+    readStorage(STORAGE_BG_NOTICE_PENDING) === 'true' &&
+      readStorage(STORAGE_BG_NOTICE_SEEN) !== 'true',
+  );
+
+  private mainWasVisible = typeof location === 'undefined' || location.pathname !== '/ambient';
+  private desktopExiting = false;
+  private suppressNextHideAutoOpen = false;
+  private openingAmbientFromHide = false;
+  private desktopPrefsSyncedOnce = false;
+
+  setKeepRunningOnClose(enabled: boolean): void {
+    this.keepRunningOnClose.set(enabled);
+    writeStorage(STORAGE_KEEP_RUNNING, String(enabled));
+    this.broadcast?.postMessage({ type: 'keepRunningOnClose', value: enabled });
+    this.persistDesktopPreferences();
+  }
+
+  markBackgroundNoticeSeen(): void {
+    this.backgroundNoticePending.set(false);
+    writeStorage(STORAGE_BG_NOTICE_SEEN, 'true');
+    removeStorage(STORAGE_BG_NOTICE_PENDING);
+    this.broadcast?.postMessage({ type: 'backgroundNoticeSeen', value: true });
+  }
+
+  triggerBackgroundNoticeIfFirstTime(): void {
+    if (readStorage(STORAGE_BG_NOTICE_SEEN) === 'true') return;
+    writeStorage(STORAGE_BG_NOTICE_PENDING, 'true');
+    this.backgroundNoticePending.set(true);
+    this.broadcast?.postMessage({ type: 'backgroundNoticePending', value: true });
+  }
+
+  exitDesktop(): void {
+    this.desktopExiting = true;
+    void fetch('/_desktop/window?mode=exit', {
+      method: 'POST',
+      headers: { 'X-Jarvis-Desktop-Token': this.desktopToken },
+    }).catch(() => {});
+  }
   readonly alwaysListeningOptIn = signal(readStorage(STORAGE_ALWAYS_LISTEN) === 'true');
   readonly systemLightMode = signal(
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -369,9 +419,33 @@ export class WorkspaceState {
   });
 
   constructor() {
-    const visible=(event:Event)=>{this.nativeVisible.set(Boolean((event as CustomEvent<boolean>).detail));};
-    window.addEventListener('nexa-window-visibility',visible);
-    inject(DestroyRef).onDestroy(()=>window.removeEventListener('nexa-window-visibility',visible));
+    const visible = (event: Event) => {
+      const nextVisible = Boolean((event as CustomEvent<boolean>).detail);
+      const prevVisible = this.mainWasVisible;
+      this.nativeVisible.set(nextVisible);
+      this.mainWasVisible = nextVisible;
+      const isAmbientRoute = typeof location !== 'undefined' && location.pathname === '/ambient';
+      if (nextVisible) {
+        this.suppressNextHideAutoOpen = false;
+        this.openingAmbientFromHide = false;
+        if (!isAmbientRoute) {
+          this.setApprovalSurface('workspace');
+        }
+        return;
+      }
+      if (!isAmbientRoute) {
+        void this.handleMainWindowHidden(prevVisible);
+      }
+    };
+    const onExit = () => {
+      this.desktopExiting = true;
+    };
+    window.addEventListener('nexa-window-visibility', visible);
+    window.addEventListener('nexa-exit', onExit);
+    inject(DestroyRef).onDestroy(() => {
+      window.removeEventListener('nexa-window-visibility', visible);
+      window.removeEventListener('nexa-exit', onExit);
+    });
     const consent=inject(CloudConsentService);
     effect(()=>{if(this.owner())consent.refresh();else consent.values.set([]);});
     effect(() => {
@@ -413,6 +487,14 @@ export class WorkspaceState {
         } else if(msg.type==='approvalSurface'&&(msg.value==='ambient'||msg.value==='workspace')){this.approvalSurface.set(msg.value);
         } else if (msg.type === 'ambientPosition' && msg.value) {
           this.ambientPosition.set(normalizeAmbientPosition(String(msg.value)));
+        } else if (msg.type === 'keepRunningOnClose' && typeof msg.value === 'boolean') {
+          this.keepRunningOnClose.set(msg.value);
+        } else if (msg.type === 'backgroundNoticePending' && msg.value === true) {
+          if (readStorage(STORAGE_BG_NOTICE_SEEN) !== 'true') {
+            this.backgroundNoticePending.set(true);
+          }
+        } else if (msg.type === 'backgroundNoticeSeen' && msg.value === true) {
+          this.backgroundNoticePending.set(false);
         } else if (msg.type === 'dismissOutcome') {
           this.dismissalOutcomeTurnId.set((msg.value as string) || null);
         }
@@ -428,6 +510,21 @@ export class WorkspaceState {
         if (event.key === STORAGE_MOTION) this.motionPreference.set(normalizeMotion(event.newValue));
         if (event.key === STORAGE_AMBIENT_POS) {
           this.ambientPosition.set(normalizeAmbientPosition(event.newValue));
+        }
+        if (event.key === STORAGE_KEEP_RUNNING) {
+          this.keepRunningOnClose.set(
+            parseStoredBoolean(event.newValue, DEFAULT_KEEP_RUNNING_ON_CLOSE),
+          );
+        }
+        if (event.key === STORAGE_BG_NOTICE_SEEN && event.newValue === 'true') {
+          this.backgroundNoticePending.set(false);
+        }
+        if (
+          event.key === STORAGE_BG_NOTICE_PENDING &&
+          event.newValue === 'true' &&
+          readStorage(STORAGE_BG_NOTICE_SEEN) !== 'true'
+        ) {
+          this.backgroundNoticePending.set(true);
         }
         if (event.key === STORAGE_CONV) this.activeConversationId.set(event.newValue);
         if (event.key === STORAGE_MODEL && event.newValue) {
@@ -624,34 +721,109 @@ export class WorkspaceState {
     }
   }
 
+  private async handleMainWindowHidden(prevVisible: boolean): Promise<void> {
+    const isAmbientRoute = typeof location !== 'undefined' && location.pathname === '/ambient';
+    const precheck = shouldOpenAmbientOnHide(
+      this.keepRunningOnClose(),
+      this.isDesktopShell(),
+      false,
+      this.desktopExiting,
+      {
+        isAmbientRoute,
+        alreadyHidden: !prevVisible,
+        suppressed: this.suppressNextHideAutoOpen,
+        openingInFlight: this.openingAmbientFromHide,
+      },
+    );
+    if (!precheck) {
+      this.suppressNextHideAutoOpen = false;
+      return;
+    }
+
+    this.openingAmbientFromHide = true;
+    try {
+      this.triggerBackgroundNoticeIfFirstTime();
+      let ambientVisible = false;
+      try {
+        const res = await fetch('/_desktop/version', { cache: 'no-store' });
+        ambientVisible = res.headers.get('x-jarvis-ambient-visible') === '1';
+      } catch {
+        // Ignore version probe errors cleanly.
+      }
+      const allowed = shouldOpenAmbientOnHide(
+        this.keepRunningOnClose(),
+        this.isDesktopShell(),
+        ambientVisible,
+        this.desktopExiting,
+        {
+          isAmbientRoute,
+          alreadyHidden: false,
+          suppressed: this.suppressNextHideAutoOpen,
+          openingInFlight: false,
+        },
+      );
+      if (!allowed) {
+        return;
+      }
+      this.setApprovalSurface('ambient');
+      const headers = this.desktopToken
+        ? { 'X-Jarvis-Desktop-Token': this.desktopToken }
+        : undefined;
+      await fetch(
+        '/_desktop/window?mode=ambient&pos=' + encodeURIComponent(this.ambientPosition()),
+        { method: 'POST', headers },
+      ).catch(() => {});
+    } catch {
+      this.openingAmbientFromHide = false;
+    }
+  }
+
   private async loadDesktopPreferences(): Promise<void> {
+    let remote: RemoteDesktopPreferenceSnapshot | null = null;
     try {
       const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
       const res = await fetch('/_desktop/preferences', { cache: 'no-store', headers });
-      if (!res.ok) return;
-      const prefs = (await res.json()) as Partial<DesktopPreferences>;
-      if (prefs.theme) this.applyTheme(normalizeTheme(prefs.theme), false);
-      if (prefs.motion) this.applyMotion(normalizeMotion(prefs.motion), false);
-      if (prefs.ambientPosition) this.applyAmbientPosition(normalizeAmbientPosition(prefs.ambientPosition), false);
-      if(typeof prefs.backgroundOperation==='boolean')this.backgroundOperation.set(prefs.backgroundOperation);
-      if (typeof prefs.alwaysListeningOptIn === 'boolean') {
-        this.alwaysListeningOptIn.set(prefs.alwaysListeningOptIn);
-        writeStorage(STORAGE_ALWAYS_LISTEN, String(prefs.alwaysListeningOptIn));
+      if (res.ok) {
+        remote = (await res.json()) as RemoteDesktopPreferenceSnapshot;
       }
     } catch {
       // Ignore if preferences not stored yet
+    }
+
+    if (remote?.theme) this.applyTheme(normalizeTheme(remote.theme), false);
+    if (remote?.motion) this.applyMotion(normalizeMotion(remote.motion), false);
+    if (typeof remote?.alwaysListeningOptIn === 'boolean') {
+      this.alwaysListeningOptIn.set(remote.alwaysListeningOptIn);
+      writeStorage(STORAGE_ALWAYS_LISTEN, String(remote.alwaysListeningOptIn));
+    }
+
+    const merged = mergeDesktopPreferences(
+      {
+        keepRunningRaw: readStorage(STORAGE_KEEP_RUNNING),
+        ambientPositionRaw: readStorage(STORAGE_AMBIENT_POS),
+      },
+      remote,
+    );
+    this.keepRunningOnClose.set(merged.keepRunningOnClose);
+    this.applyAmbientPosition(merged.ambientPosition, false);
+
+    if (!this.desktopPrefsSyncedOnce && this.desktopToken) {
+      this.desktopPrefsSyncedOnce = true;
+      if (merged.shouldSyncToExe) {
+        this.persistDesktopPreferences();
+      }
     }
   }
 
   private persistDesktopPreferences(): void {
     if (!this.isDesktopShell() || typeof fetch !== 'function') return;
-    const body: DesktopPreferences = {
+    const body = buildDesktopPreferencesPayload({
       theme: this.themeVariant(),
       motion: this.motionPreference(),
       ambientPosition: this.ambientPosition(),
       alwaysListeningOptIn: this.alwaysListeningOptIn(),
-      backgroundOperation:this.backgroundOperation(),
-    };
+      keepRunningOnClose: this.keepRunningOnClose(),
+    });
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.desktopToken) headers['X-Jarvis-Desktop-Token'] = this.desktopToken;
     void fetch('/_desktop/preferences', {
@@ -706,6 +878,10 @@ export class WorkspaceState {
     if (this.isDesktopShell() && typeof fetch === 'function') {
       const headers = this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : undefined;
       if (target === 'ambient') {
+        if (typeof location === 'undefined' || location.pathname !== '/ambient') {
+          this.suppressNextHideAutoOpen = true;
+        }
+        this.setApprovalSurface('ambient');
         void fetch('/_desktop/window?mode=ambient&pos=' + encodeURIComponent(this.ambientPosition()), {
           method: 'POST',
           headers,

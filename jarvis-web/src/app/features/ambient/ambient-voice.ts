@@ -11,7 +11,7 @@ import type { AmbientSurfaceState } from './ambient-model';
   template: `
     @switch (state()) {
       @case ('listening') {
-        <p class="surface-copy line-clamp-2">
+        <p class="surface-copy line-clamp-2" data-tauri-drag-region>
           @if (liveTranscript()) {
             “{{ liveTranscript() }}”
           } @else if (micNotice()) {
@@ -29,7 +29,7 @@ import type { AmbientSurfaceState } from './ambient-model';
       }
 
       @case ('speaking') {
-        <p class="surface-copy line-clamp-2">{{ spokenPreview() }}</p>
+        <p class="surface-copy line-clamp-2" data-tauri-drag-region>{{ spokenPreview() }}</p>
         <nexa-talk-waveform
           [mode]="waveformMode()"
           [audioLevel]="audioLevel()"
@@ -39,8 +39,8 @@ import type { AmbientSurfaceState } from './ambient-model';
       }
 
       @case ('cancelled') {
-        <p class="surface-copy line-clamp-1">Đã hủy phiên ghi âm giọng nói.</p>
-        <div class="surface-actions">
+        <p class="surface-copy line-clamp-1" data-tauri-drag-region>Đã hủy phiên ghi âm giọng nói.</p>
+        <div class="surface-actions" (mousedown)="$event.stopPropagation()">
           <button type="button" class="pill-mini-btn" (click)="retryListening.emit()">
             Nói lại
           </button>

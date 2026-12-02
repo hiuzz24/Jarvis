@@ -37,11 +37,11 @@ import { VoiceControls } from '../voice-controls';
         </nexa-settings-row>
 
         <nexa-settings-row
-          title="Chạy nền khi đóng Workspace"
-          description="Giữ tiến trình lắng nghe trên Windows khi ẩn cửa sổ chính."
+          title="Nghe giọng nói khi chạy nền"
+          description="Cho phép microphone tiếp tục lắng nghe lệnh gọi trên Windows khi ẩn cửa sổ chính (quyền mic riêng, không tự bật theo chế độ chạy nền của ứng dụng)."
           [badge]="voiceSession.background() ? 'Đang bật' : 'Đang tắt'">
           <nexa-switch
-            ariaLabel="Chạy nền khi đóng Workspace"
+            ariaLabel="Nghe giọng nói khi chạy nền"
             [checked]="voiceSession.background()"
             (checkedChange)="voiceSession.configure(voiceSession.enabled(), $event)" />
         </nexa-settings-row>

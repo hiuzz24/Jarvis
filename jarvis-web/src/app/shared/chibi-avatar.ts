@@ -224,6 +224,7 @@ const CHIBI_FRAME_INTERVAL_MS = 1000 / CHIBI_MAX_FPS;
       display: flex;
       align-items: flex-end;
       justify-content: center;
+      pointer-events: none;
       background: transparent;
       border: 0;
       border-radius: 0;

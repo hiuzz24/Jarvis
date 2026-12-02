@@ -24,6 +24,10 @@ export interface AmbientContentMetrics {
   readonly hasActions?: boolean;
   readonly hasWaveform?: boolean;
   readonly pendingQueueCount?: number;
+  readonly composerExpanded?: boolean;
+  readonly composerLines?: number;
+  readonly hasComposerError?: boolean;
+  readonly hasBackgroundNotice?: boolean;
 }
 
 export interface AmbientSizeOptions {
@@ -36,7 +40,7 @@ export const AMBIENT_SIZE_LIMITS = {
   minWidth: 384,
   maxWidth: 440,
   minHeight: 154,
-  maxHeight: 224,
+  maxHeight: 280,
 } as const;
 
 export const AMBIENT_BASE_SIZES: Readonly<Record<AmbientSurfaceState, AmbientWindowSize>> = {
@@ -128,6 +132,20 @@ export function ambientSize(
     if (copyLen > 100) {
       w += 16;
       h += 10;
+    }
+  }
+
+  if (state !== 'waiting_approval' && state !== 'cloud_consent' && state !== 'hidden') {
+    if (metrics.composerExpanded) {
+      const lines = Math.min(4, Math.max(1, Math.round(safeNonNegative(metrics.composerLines) || 1)));
+      w = Math.max(w, 412);
+      h += 24 + (lines - 1) * 18;
+    }
+    if (metrics.hasComposerError) {
+      h += 20;
+    }
+    if (metrics.hasBackgroundNotice) {
+      h += 34;
     }
   }
 
@@ -322,4 +340,60 @@ export function formatAmbientApprovalMeta(input: {
     parts.push(`Còn ${input.queueCount} chờ duyệt`);
   }
   return parts.join(' · ') || 'Cần xác nhận từ Owner';
+}
+
+export type AmbientComposerKeyAction = 'submit' | 'collapse' | 'newline' | 'ignore';
+
+export interface AmbientComposerKeyInput {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode?: number;
+  readonly repeat?: boolean;
+  readonly draft: string;
+  readonly disabled: boolean;
+}
+
+export function canSubmitAmbientText(draft: string, disabled: boolean): boolean {
+  return !disabled && typeof draft === 'string' && draft.trim().length > 0;
+}
+
+/**
+ * Resolves Enter / Shift+Enter / Escape actions in the Ambient composer.
+ * Always ignores IME composition frames (including keyCode 229 on WebView2/Windows).
+ */
+export function evaluateAmbientComposerKeydown(
+  input: AmbientComposerKeyInput,
+): AmbientComposerKeyAction {
+  if (input.isComposing || input.keyCode === 229) {
+    return 'ignore';
+  }
+  if (input.key === 'Escape') {
+    return 'collapse';
+  }
+  if (input.key === 'Enter') {
+    if (input.shiftKey) {
+      return 'newline';
+    }
+    return !input.repeat && canSubmitAmbientText(input.draft, input.disabled)
+      ? 'submit'
+      : 'ignore';
+  }
+  return 'ignore';
+}
+
+export function estimateComposerLines(
+  draft: string,
+  charsPerLine = 26,
+  maxLines = 4,
+): number {
+  const safeMax = Math.max(1, Math.round(maxLines));
+  const safeWidth = Math.max(8, Math.round(charsPerLine));
+  if (!draft) return 1;
+  const rows = draft.split('\n');
+  let total = 0;
+  for (const row of rows) {
+    total += Math.max(1, Math.ceil(row.length / safeWidth));
+  }
+  return Math.min(safeMax, Math.max(1, total));
 }

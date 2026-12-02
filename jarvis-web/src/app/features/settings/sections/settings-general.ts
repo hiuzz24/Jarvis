@@ -13,11 +13,14 @@ import {
 } from '../../../core/services/workspace-state';
 import { ambientPositionLabel } from '../../../core/settings/settings-model';
 import { NexaSilkEntityComponent } from '../../../shared/silk-entity';
-import { NexaSettingsRowComponent } from '../../../shared/ui/nexa-settings-row';
+import {
+  NexaSettingsRowComponent,
+  NexaSwitchComponent,
+} from '../../../shared/ui/nexa-settings-row';
 
 @Component({
   selector: 'nexa-settings-general',
-  imports: [NexaSettingsRowComponent, NexaSilkEntityComponent],
+  imports: [NexaSettingsRowComponent, NexaSwitchComponent, NexaSilkEntityComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="section-stack" lang="vi" aria-label="Giao diện và Cài đặt chung">
@@ -77,17 +80,28 @@ import { NexaSettingsRowComponent } from '../../../shared/ui/nexa-settings-row';
         </nexa-settings-row>
 
         <nexa-settings-row
+          title="Tiếp tục chạy nền khi đóng Workspace"
+          description="Chỉ ẩn cửa sổ chính và hiện Ambient, không tự bật microphone. Dùng nút &quot;Thoát NEXA&quot; hoặc biểu tượng khay hệ thống để thoát hẳn."
+          [badge]="state.keepRunningOnClose() ? 'Đang bật' : 'Đang tắt'"
+          [badgeTone]="state.keepRunningOnClose() ? 'info' : ''">
+          <nexa-switch
+            ariaLabel="Tiếp tục chạy nền khi đóng Workspace"
+            [checked]="state.keepRunningOnClose()"
+            (checkedChange)="state.setKeepRunningOnClose($event)" />
+        </nexa-settings-row>
+
+        <nexa-settings-row
           title="Vị trí cửa sổ Ambient"
-          description="Vị trí neo mặc định của cửa sổ trợ lý thu gọn trên màn hình Windows."
+          description="Vị trí khởi đầu của cửa sổ Ambient; chế độ Tự do cho phép kéo thả và nhớ vị trí."
           [badge]="positionLabel(state.ambientPosition())">
           <select
             class="nx-select mini-sel"
             aria-label="Vị trí cửa sổ Ambient"
             [value]="state.ambientPosition()"
             (change)="setAmbientPos($any($event.target).value)">
-            <option value="bottom-center">Giữa phía dưới</option>
-            <option value="bottom-right">Góc dưới bên phải</option>
-            <option value="free-float">Lơ lửng tự do</option>
+            <option value="free-float">Tự do (kéo thả, nhớ vị trí)</option>
+            <option value="bottom-center">Giữa đáy</option>
+            <option value="bottom-right">Góc phải đáy</option>
           </select>
         </nexa-settings-row>
 
@@ -108,7 +122,17 @@ import { NexaSettingsRowComponent } from '../../../shared/ui/nexa-settings-row';
           <strong>Phiên đăng nhập chủ nhân</strong>
           <p class="muted-note">{{ state.owner()?.username ?? 'Owner' }} · Phiên bảo mật máy chủ</p>
         </div>
-        <button type="button" class="nx-btn danger sm" (click)="logout()">Đăng xuất</button>
+        <div class="session-actions">
+          <button
+            type="button"
+            class="nx-btn secondary sm"
+            [disabled]="!state.isDesktopShell()"
+            [attr.title]="state.isDesktopShell() ? 'Đóng hoàn toàn ứng dụng NEXA Desktop' : 'Khả dụng trên ứng dụng NEXA Desktop'"
+            (click)="exitApp()">
+            Thoát NEXA
+          </button>
+          <button type="button" class="nx-btn danger sm" (click)="logout()">Đăng xuất</button>
+        </div>
       </div>
     </section>
   `,
@@ -226,6 +250,13 @@ import { NexaSettingsRowComponent } from '../../../shared/ui/nexa-settings-row';
       color: var(--nx-text-strong);
     }
 
+    .session-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--nx-space-2);
+    }
+
     .muted-note {
       margin: 2px 0 0;
       font-size: var(--nx-text-xs);
@@ -289,6 +320,18 @@ export class SettingsGeneralSection {
     if (raw === 'bottom-center' || raw === 'bottom-right' || raw === 'free-float') {
       this.state.setAmbientPosition(raw as AmbientPosition);
     }
+  }
+
+  exitApp(): void {
+    if (!this.state.isDesktopShell()) return;
+    if (
+      !window.confirm(
+        'Thoát hẳn ứng dụng NEXA? Cửa sổ Ambient sẽ đóng và ứng dụng ngừng chạy nền.',
+      )
+    ) {
+      return;
+    }
+    this.state.exitDesktop();
   }
 
   logout(): void {

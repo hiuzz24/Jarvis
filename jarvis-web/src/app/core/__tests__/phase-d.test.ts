@@ -88,10 +88,10 @@ test('normalizeApplicationSnapshot safely handles partial or missing /applicatio
 });
 
 test('ambientPositionLabel, deviceStatusLabel, and formatDiagnosticToolJson return clean Vietnamese labels and JSON', () => {
-  assert.equal(ambientPositionLabel('bottom-center'), 'Giữa phía dưới');
-  assert.equal(ambientPositionLabel('bottom-right'), 'Góc dưới bên phải');
-  assert.equal(ambientPositionLabel('free-float'), 'Lơ lửng tự do');
-  assert.equal(ambientPositionLabel('unknown'), 'Giữa phía dưới');
+  assert.equal(ambientPositionLabel('bottom-center'), 'Giữa đáy');
+  assert.equal(ambientPositionLabel('bottom-right'), 'Góc phải đáy');
+  assert.equal(ambientPositionLabel('free-float'), 'Tự do (kéo thả, nhớ vị trí)');
+  assert.equal(ambientPositionLabel('unknown'), 'Tự do (kéo thả, nhớ vị trí)');
 
   assert.equal(deviceStatusLabel('ONLINE', true), 'Trực tuyến');
   assert.equal(deviceStatusLabel('OFFLINE', true), 'Ngoại tuyến');

@@ -9,37 +9,37 @@ import type { AmbientStepProgress } from './ambient-shell';
   template: `
     @switch (state()) {
       @case ('idle') {
-        <p class="surface-copy line-clamp-1">“Hey Nexa” — Sẵn sàng hỗ trợ bạn.</p>
+        <p class="surface-copy line-clamp-1" data-tauri-drag-region>“Hey Nexa” — Sẵn sàng hỗ trợ bạn.</p>
       }
 
       @case ('thinking') {
-        <p class="surface-copy line-clamp-1">Đang phân tích ngữ cảnh...</p>
+        <p class="surface-copy line-clamp-1" data-tauri-drag-region>Đang phân tích ngữ cảnh...</p>
         <div class="activity-bar" [attr.data-reduced]="reduced()" aria-hidden="true">
           <div class="activity-fill indeterminate"></div>
         </div>
       }
 
       @case ('executing') {
-        <p class="surface-copy line-clamp-1">{{ execLabel() }}</p>
+        <p class="surface-copy line-clamp-1" data-tauri-drag-region>{{ execLabel() }}</p>
         <div class="activity-bar" [attr.data-reduced]="reduced()" aria-hidden="true">
           <div
             class="activity-fill"
             [class.indeterminate]="!stepProgress()"
             [style.width.%]="stepProgress()?.percent ?? 55"></div>
         </div>
-        <p class="surface-sub line-clamp-1">{{ execSubtext() }}</p>
+        <p class="surface-sub line-clamp-1" data-tauri-drag-region>{{ execSubtext() }}</p>
       }
 
       @case ('completion') {
-        <p class="surface-copy line-clamp-2">{{ outcomeHeadline() }}</p>
-        <div class="surface-actions">
+        <p class="surface-copy line-clamp-2" data-tauri-drag-region>{{ outcomeHeadline() }}</p>
+        <div class="surface-actions" (mousedown)="$event.stopPropagation()">
           <button type="button" class="pill-mini-btn" (click)="dismissOutcome.emit()">Xong</button>
         </div>
       }
 
       @case ('partial') {
-        <p class="surface-copy line-clamp-2">{{ partialMessage() }}</p>
-        <div class="surface-actions">
+        <p class="surface-copy line-clamp-2" data-tauri-drag-region>{{ partialMessage() }}</p>
+        <div class="surface-actions" (mousedown)="$event.stopPropagation()">
           <button type="button" class="link-muted" (click)="dismissOutcome.emit()">Bỏ qua</button>
           <button type="button" class="pill-mini-btn" (click)="openWorkspace.emit()">
             Mở Workspace
@@ -48,16 +48,16 @@ import type { AmbientStepProgress } from './ambient-shell';
       }
 
       @case ('error') {
-        <p class="surface-copy line-clamp-2">{{ errorMessage() }}</p>
-        <div class="surface-actions">
+        <p class="surface-copy line-clamp-2" data-tauri-drag-region>{{ errorMessage() }}</p>
+        <div class="surface-actions" (mousedown)="$event.stopPropagation()">
           <button type="button" class="link-muted" (click)="openWorkspace.emit()">Workspace</button>
           <button type="button" class="pill-mini-btn" (click)="retryVoice.emit()">Thử lại</button>
         </div>
       }
 
       @case ('offline') {
-        <p class="surface-copy line-clamp-2">{{ offlineMessage() }}</p>
-        <div class="surface-actions">
+        <p class="surface-copy line-clamp-2" data-tauri-drag-region>{{ offlineMessage() }}</p>
+        <div class="surface-actions" (mousedown)="$event.stopPropagation()">
           <button type="button" class="pill-mini-btn" (click)="openWorkspace.emit()">
             Mở Workspace
           </button>
@@ -65,7 +65,7 @@ import type { AmbientStepProgress } from './ambient-shell';
       }
 
       @default {
-        <p class="surface-copy line-clamp-1">Đang đồng bộ trạng thái trợ lý…</p>
+        <p class="surface-copy line-clamp-1" data-tauri-drag-region>Đang đồng bộ trạng thái trợ lý…</p>
       }
     }
   `,

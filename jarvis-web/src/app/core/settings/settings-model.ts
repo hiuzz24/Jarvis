@@ -65,8 +65,16 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     section: 'chung',
     sectionLabel: 'Giao diện & Chung',
     title: 'Vị trí cửa sổ Ambient',
-    description: 'Chọn vị trí neo mặc định của cửa sổ trợ lý thu gọn trên màn hình Windows.',
-    keywords: ['ambient', 'vi tri', 'cua so', 'thu gon'],
+    description: 'Chọn vị trí khởi đầu của cửa sổ Ambient; chế độ Tự do cho phép kéo thả và nhớ vị trí.',
+    keywords: ['ambient', 'vi tri', 'cua so', 'thu gon', 'keo tha', 'tu do', 'vi tri khoi dau'],
+  },
+  {
+    id: 'chung-keep-running',
+    section: 'chung',
+    sectionLabel: 'Giao diện & Chung',
+    title: 'Tiếp tục chạy nền khi đóng Workspace',
+    description: 'Chỉ ẩn cửa sổ chính và mở Ambient khi đóng Workspace, không bật mic; có thể thoát hẳn bằng nút Thoát NEXA.',
+    keywords: ['chay nen', 'dong workspace', 'ambient', 'thoat nexa', 'khay he thong'],
   },
   {
     id: 'chung-logout',
@@ -227,13 +235,13 @@ export function normalizeApplicationSnapshot<T>(raw: unknown): NormalizedAppSnap
 
 export function ambientPositionLabel(position: string): string {
   switch (position) {
-    case 'bottom-right':
-      return 'Góc dưới bên phải';
-    case 'free-float':
-      return 'Lơ lửng tự do';
     case 'bottom-center':
+      return 'Giữa đáy';
+    case 'bottom-right':
+      return 'Góc phải đáy';
+    case 'free-float':
     default:
-      return 'Giữa phía dưới';
+      return 'Tự do (kéo thả, nhớ vị trí)';
   }
 }
 

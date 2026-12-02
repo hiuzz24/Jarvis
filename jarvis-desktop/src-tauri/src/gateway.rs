@@ -30,13 +30,15 @@ pub const STARTING: u8 = 0;
 pub const READY: u8 = 1;
 pub const FAILED: u8 = 2;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UiPreferences {
     pub theme: String,
     pub motion: String,
     pub ambient_position: String,
     pub always_listening_opt_in: bool,
     pub background_operation: bool,
+    pub ambient_x: Option<f64>,
+    pub ambient_y: Option<f64>,
 }
 
 impl Default for UiPreferences {
@@ -44,9 +46,11 @@ impl Default for UiPreferences {
         Self {
             theme: "ethereal".to_string(),
             motion: "auto".to_string(),
-            ambient_position: "bottom-center".to_string(),
+            ambient_position: "free-float".to_string(),
             always_listening_opt_in: false,
-            background_operation: false,
+            background_operation: true,
+            ambient_x: None,
+            ambient_y: None,
         }
     }
 }
@@ -105,7 +109,25 @@ fn extract_json_bool(body: &str, key: &str) -> Option<bool> {
     }
 }
 
-fn parse_preferences(body: &str) -> Option<UiPreferences> {
+fn extract_json_f64(body: &str, key: &str) -> Option<f64> {
+    let needle = format!(r#""{key}""#);
+    let idx = body.find(&needle)?;
+    let rest = &body[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if after.is_empty() || after.starts_with('"') || after.starts_with("null") {
+        return None;
+    }
+    let end = after
+        .find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'))
+        .unwrap_or(after.len());
+    if end == 0 {
+        return None;
+    }
+    after[..end].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+pub fn parse_preferences(body: &str) -> Option<UiPreferences> {
     let mut prefs = UiPreferences::default();
     if let Some(t) = extract_json_str(body, "theme") {
         if matches!(t.as_str(), "ethereal" | "humanized" | "monochrome") {
@@ -125,14 +147,42 @@ fn parse_preferences(body: &str) -> Option<UiPreferences> {
     if let Some(v) = extract_json_bool(body, "alwaysListeningOptIn") {
         prefs.always_listening_opt_in = v;
     }
-    if let Some(v)=extract_json_bool(body,"backgroundOperation"){prefs.background_operation=v;}
+    if let Some(v) = extract_json_bool(body, "keepRunning")
+        .or_else(|| extract_json_bool(body, "backgroundOperation"))
+    {
+        prefs.background_operation = v;
+    }
+    if let (Some(x), Some(y)) = (
+        extract_json_f64(body, "ambientX"),
+        extract_json_f64(body, "ambientY"),
+    ) {
+        prefs.ambient_x = Some(if x == 0.0 { 0.0 } else { x });
+        prefs.ambient_y = Some(if y == 0.0 { 0.0 } else { y });
+    }
     Some(prefs)
 }
 
-fn preferences_json(prefs: &UiPreferences) -> String {
+pub fn preferences_json(prefs: &UiPreferences) -> String {
+    let coords = match (
+        prefs.ambient_x.filter(|v| v.is_finite()),
+        prefs.ambient_y.filter(|v| v.is_finite()),
+    ) {
+        (Some(x), Some(y)) => {
+            let nx = if x == 0.0 { 0.0 } else { x };
+            let ny = if y == 0.0 { 0.0 } else { y };
+            format!(r#","ambientX":{nx},"ambientY":{ny}"#)
+        }
+        _ => String::new(),
+    };
     format!(
-        r#"{{"theme":"{}","motion":"{}","ambientPosition":"{}","alwaysListeningOptIn":{},"backgroundOperation":{}}}"#,
-        prefs.theme, prefs.motion, prefs.ambient_position, prefs.always_listening_opt_in,prefs.background_operation
+        r#"{{"theme":"{}","motion":"{}","ambientPosition":"{}","alwaysListeningOptIn":{},"backgroundOperation":{},"keepRunning":{}{}}}"#,
+        prefs.theme,
+        prefs.motion,
+        prefs.ambient_position,
+        prefs.always_listening_opt_in,
+        prefs.background_operation,
+        prefs.background_operation,
+        coords
     )
 }
 
@@ -463,7 +513,7 @@ async fn window_mode(
         .prefs
         .lock()
         .map(|p| p.ambient_position.clone())
-        .unwrap_or_else(|_| "bottom-center".to_string());
+        .unwrap_or_else(|_| "free-float".to_string());
     let pos = query_param(&uri, "pos").unwrap_or(pos_default.as_str());
     let w = query_param(&uri, "w")
         .and_then(|v| v.parse::<f64>().ok())
@@ -554,7 +604,16 @@ async fn post_preferences(
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let next = parse_preferences(text).unwrap_or_default();
+    let prev_snapshot = state.prefs.lock().ok().map(|p| p.clone());
+    let mut next = parse_preferences(text).unwrap_or_default();
+    if next.ambient_x.is_none() || next.ambient_y.is_none() {
+        if let Some(prev) = prev_snapshot {
+            if prev.ambient_position == next.ambient_position {
+                next.ambient_x = prev.ambient_x;
+                next.ambient_y = prev.ambient_y;
+            }
+        }
+    }
     save_preferences(&next);
     let _ = state
         .tray
@@ -656,4 +715,59 @@ fn filtered(headers: &HeaderMap, allowed: &[&'static str]) -> HeaderMap {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_keep_running_true_and_free_float() {
+        let def = UiPreferences::default();
+        assert_eq!(def.background_operation, true);
+        assert_eq!(def.ambient_position, "free-float");
+        assert_eq!(def.ambient_x, None);
+        assert_eq!(def.ambient_y, None);
+    }
+
+    #[test]
+    fn parses_legacy_background_operation_and_new_keep_running() {
+        let legacy = parse_preferences(
+            r#"{"theme":"humanized","ambientPosition":"bottom-right","backgroundOperation":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.theme, "humanized");
+        assert_eq!(legacy.ambient_position, "bottom-right");
+        assert_eq!(legacy.background_operation, false);
+
+        let modern = parse_preferences(
+            r#"{"backgroundOperation":false,"keepRunning":true,"ambientX":320.5,"ambientY":-120}"#,
+        )
+        .unwrap();
+        assert_eq!(modern.background_operation, true);
+        assert_eq!(modern.ambient_x, Some(320.5));
+        assert_eq!(modern.ambient_y, Some(-120.0));
+    }
+
+    #[test]
+    fn rejects_partial_or_invalid_coordinates_and_roundtrips_json() {
+        let partial = parse_preferences(r#"{"ambientX":100,"ambientY":"bad"}"#).unwrap();
+        assert_eq!(partial.ambient_x, None);
+        assert_eq!(partial.ambient_y, None);
+
+        let prefs = UiPreferences {
+            theme: "ethereal".to_string(),
+            motion: "reduced".to_string(),
+            ambient_position: "free-float".to_string(),
+            always_listening_opt_in: true,
+            background_operation: true,
+            ambient_x: Some(410.5),
+            ambient_y: Some(620.0),
+        };
+        let encoded = preferences_json(&prefs);
+        assert!(encoded.contains(r#""keepRunning":true"#));
+        assert!(encoded.contains(r#""backgroundOperation":true"#));
+        let decoded = parse_preferences(&encoded).unwrap();
+        assert_eq!(decoded, prefs);
+    }
 }

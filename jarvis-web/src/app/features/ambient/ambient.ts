@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -8,21 +9,29 @@ import {
   inject,
   OnDestroy,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { finalize } from 'rxjs';
+import { finalize, of, Subscription, switchMap } from 'rxjs';
 
+import { resolveConsentDecision } from '../../core/chat/transcript-model';
+import { AMBIENT_BG_NOTICE_TEXT } from '../../core/desktop/desktop-behavior-model';
 import { toolHttpError } from '../../core/models/tool-vi';
-import { ChatService } from '../../core/services/chat-service';
+import { requestError } from '../../core/services/auth-service';
+import { ChatService, providerForModel } from '../../core/services/chat-service';
+import { CloudConsentService } from '../../core/services/cloud-consent-service';
 import { SpeechService } from '../../core/services/speech-service';
 import { ToolService } from '../../core/services/tool-service';
 import { VoiceSessionService } from '../../core/services/voice-session-service';
 import { WorkspaceState } from '../../core/services/workspace-state';
 import type { ChibiAvatarState } from '../../shared/chibi-avatar';
 import { AmbientApprovalComponent } from './ambient-approval';
+import { AmbientComposerComponent } from './ambient-composer';
 import type { AmbientSurfaceState, AmbientWindowSize } from './ambient-model';
 import {
   ambientSize,
+  canSubmitAmbientText,
+  estimateComposerLines,
   formatAmbientErrorMessage,
   formatAmbientOutcomeHeadline,
   formatAmbientPartialMessage,
@@ -40,6 +49,7 @@ export type { AmbientSurfaceState } from './ambient-model';
   imports: [
     AmbientShellComponent,
     AmbientApprovalComponent,
+    AmbientComposerComponent,
     AmbientVoiceComponent,
     AmbientStatusComponent,
   ],
@@ -63,18 +73,36 @@ export type { AmbientSurfaceState } from './ambient-model';
       (openWorkspace)="openWorkspace()"
       (closeWindow)="closeAmbient()"
       (closeCompleted)="closeCompletedAmbient()">
+      @if (
+        showBackgroundNotice() &&
+        effectiveState() !== 'waiting_approval' &&
+        effectiveState() !== 'cloud_consent'
+      ) {
+        <div class="bg-notice" role="status" data-tauri-drag-region>
+          <span class="bg-notice-text" data-tauri-drag-region>{{ bgNoticeText }}</span>
+          <button
+            type="button"
+            class="bg-notice-dismiss"
+            (mousedown)="$event.stopPropagation()"
+            (click)="dismissBackgroundNotice()"
+            aria-label="Ẩn thông báo chạy nền">
+            Đã hiểu
+          </button>
+        </div>
+      }
+
       @if (effectiveState() === 'cloud_consent' || effectiveState() === 'waiting_approval') {
         <nexa-ambient-approval
           [mode]="effectiveState() === 'cloud_consent' ? 'cloud_consent' : 'waiting_approval'"
           [request]="state.pendingApproval()"
           [queueCount]="state.pendingApprovalsCount()"
-          [transcript]="sanitizedTranscript()"
-          [consentNotice]="voice.notice()"
+          [transcript]="consentPreview()"
+          [consentNotice]="consentSubNotice()"
           [actionError]="actionError()"
-          [busy]="busyAction()"
+          [busy]="busyAction() || textSending()"
           (decide)="decideApproval($event.approvalId, $event.allow)"
-          (cancelConsent)="voice.cancel()"
-          (confirmConsent)="voice.confirm()" />
+          (cancelConsent)="cancelConsent()"
+          (confirmConsent)="confirmConsent()" />
       } @else if (
         effectiveState() === 'listening' ||
         effectiveState() === 'speaking' ||
@@ -105,6 +133,23 @@ export type { AmbientSurfaceState } from './ambient-model';
           (openWorkspace)="openWorkspace()"
           (retryVoice)="retryListening()" />
       }
+
+      @if (showComposer()) {
+        <nexa-ambient-composer
+          #ambientComposer
+          [draft]="textDraft()"
+          [expanded]="composerExpanded()"
+          [disabled]="composerDisabled()"
+          [canSend]="canSendText()"
+          [showMic]="showComposerMic()"
+          [idleMode]="effectiveState() === 'idle'"
+          [errorText]="textError()"
+          (draftChange)="onDraftChange($event)"
+          (expandedChange)="onComposerExpandedChange($event)"
+          (linesChange)="composerLines.set($event)"
+          (voiceClick)="startListening()"
+          (submitText)="sendTextMessage(false)" />
+      }
     </nexa-ambient-shell>
   `,
   styles: `
@@ -117,15 +162,75 @@ export type { AmbientSurfaceState } from './ambient-model';
       height: 100%;
       overflow: hidden;
     }
+
+    .bg-notice {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--nx-space-2);
+      padding: 4px var(--nx-space-2);
+      border-radius: var(--nx-radius-sm);
+      border: 1px solid var(--nx-border-subtle);
+      background: var(--nx-info-subtle);
+      color: var(--nx-text);
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .bg-notice-text {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .bg-notice-dismiss {
+      border: 0;
+      border-radius: var(--nx-radius-sm);
+      background: var(--nx-control-bg);
+      color: var(--nx-text-strong);
+      padding: 2px 6px;
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .bg-notice-dismiss:hover {
+      background: var(--nx-control-hover);
+    }
+
+    .bg-notice-dismiss:focus-visible {
+      outline: var(--nx-focus);
+      outline-offset: 2px;
+    }
+
+    @media (forced-colors: active) {
+      .bg-notice {
+        border-color: CanvasText;
+        background: Canvas;
+        color: CanvasText;
+      }
+
+      .bg-notice-dismiss {
+        border: 1px solid ButtonBorder;
+        background: ButtonFace;
+        color: ButtonText;
+      }
+    }
   `,
 })
 export class SentientAmbientComponent implements OnDestroy {
   private readonly tools = inject(ToolService);
   private readonly chatApi = inject(ChatService);
+  private readonly cloudConsents = inject(CloudConsentService);
   private readonly speech = inject(SpeechService);
   private readonly destroyRef = inject(DestroyRef);
   readonly voice = inject(VoiceSessionService);
   readonly state = inject(WorkspaceState);
+
+  private readonly ambientComposer = viewChild<AmbientComposerComponent>('ambientComposer');
+
+  readonly bgNoticeText = AMBIENT_BG_NOTICE_TEXT;
 
   readonly hovered = signal(false);
   readonly busyAction = signal(false);
@@ -133,8 +238,19 @@ export class SentientAmbientComponent implements OnDestroy {
   readonly micNotice = signal('');
   private readonly awakening = signal(false);
 
+  readonly textDraft = this.state.ambientTextDraft;
+  readonly composerExpanded = signal(false);
+  readonly composerLines = signal(1);
+  readonly textSending = signal(false);
+  readonly textError = signal('');
+  readonly pendingTextConsent = signal<string | null>(null);
+  readonly showBackgroundNotice = signal(false);
+  readonly lastTurnFromText = signal(false);
+
   private completionTimer: ReturnType<typeof setTimeout> | null = null;
   private awakenTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeSendSub: Subscription | null = null;
+  private textRetry: { fingerprint: string; key: string } | undefined;
   private previousVisible = false;
   private lastWindowSize: AmbientWindowSize | null = null;
   private lastWindowState: AmbientSurfaceState | null = null;
@@ -145,14 +261,55 @@ export class SentientAmbientComponent implements OnDestroy {
     if (!this.state.nativeVisible() && this.state.isDesktopShell()) {
       return 'hidden';
     }
-    if (this.voice.pending()) {
+    if (this.voice.pending() || this.pendingTextConsent() !== null) {
       return 'cloud_consent';
+    }
+    if (this.textSending() && this.ambientState() !== 'waiting_approval') {
+      return 'thinking';
     }
     if (this.state.voiceCancelled() && this.ambientState() === 'idle') {
       return 'cancelled';
     }
     return this.ambientState();
   });
+
+  readonly modelReady = computed(() => {
+    const model = this.state.selectedModel();
+    return (
+      model !== 'mock-fixed' &&
+      this.state.providers().some((p) => p.model === model && p.available)
+    );
+  });
+
+  readonly showComposer = computed(() => {
+    const eff = this.effectiveState();
+    return (
+      eff !== 'waiting_approval' &&
+      eff !== 'cloud_consent' &&
+      eff !== 'hidden' &&
+      eff !== 'listening'
+    );
+  });
+
+  readonly composerDisabled = computed(() => {
+    const eff = this.effectiveState();
+    return (
+      this.textSending() ||
+      eff === 'thinking' ||
+      eff === 'executing' ||
+      eff === 'speaking'
+    );
+  });
+
+  readonly showComposerMic = computed(
+    () =>
+      this.effectiveState() === 'idle' ||
+      (!this.composerDisabled() && this.effectiveState() !== 'cancelled'),
+  );
+
+  readonly canSendText = computed(() =>
+    canSubmitAmbientText(this.textDraft(), this.composerDisabled()),
+  );
 
   readonly avatarPaused = computed(
     () => !this.state.nativeVisible() && this.state.isDesktopShell(),
@@ -179,6 +336,21 @@ export class SentientAmbientComponent implements OnDestroy {
   readonly sanitizedTranscript = computed(() =>
     sanitizeAmbientText(this.state.liveTranscript(), '', 160),
   );
+
+  readonly consentPreview = computed(() => {
+    const pendingText = this.pendingTextConsent();
+    if (pendingText !== null) {
+      return sanitizeAmbientText(pendingText, '', 160);
+    }
+    return this.sanitizedTranscript();
+  });
+
+  readonly consentSubNotice = computed(() => {
+    if (this.pendingTextConsent() !== null) {
+      return 'Tin nhắn đang chờ xác nhận Cloud AI trước khi gửi.';
+    }
+    return this.voice.notice();
+  });
 
   readonly execLabel = computed(() =>
     sanitizeAmbientText(this.state.aiStateInfo().label, 'Đang xử lý yêu cầu', 72),
@@ -228,6 +400,14 @@ export class SentientAmbientComponent implements OnDestroy {
     void this.syncDesktopAmbientVisibility();
 
     effect(() => {
+      const visible = !this.state.isDesktopShell() || this.state.nativeVisible();
+      if (visible && this.state.backgroundNoticePending()) {
+        this.showBackgroundNotice.set(true);
+        this.state.markBackgroundNoticeSeen();
+      }
+    });
+
+    effect(() => {
       const visibleNow = this.state.nativeVisible();
       if (visibleNow && !this.previousVisible && !this.state.reducedMotion()) {
         this.triggerAwakening();
@@ -238,10 +418,13 @@ export class SentientAmbientComponent implements OnDestroy {
     effect(() => {
       const eff = this.effectiveState();
       const s = this.ambientState();
-      const transcriptLen = this.sanitizedTranscript().length;
+      const transcriptLen = this.consentPreview().length;
       const spokenLen = eff === 'speaking' ? this.spokenPreview().length : 0;
       const errLen = this.actionError().length;
       const copyLen = Math.max(transcriptLen, spokenLen);
+      const noticeVisible =
+        this.showBackgroundNotice() && eff !== 'waiting_approval' && eff !== 'cloud_consent';
+      const composerVisible = this.showComposer();
 
       const nextSize = ambientSize(
         eff,
@@ -250,6 +433,10 @@ export class SentientAmbientComponent implements OnDestroy {
           hasError: errLen > 0,
           hasWaveform: eff === 'listening' || eff === 'speaking',
           pendingQueueCount: this.state.pendingApprovalsCount(),
+          composerExpanded: composerVisible && this.composerExpanded(),
+          composerLines: this.composerLines(),
+          hasComposerError: composerVisible && this.textError().length > 0,
+          hasBackgroundNotice: noticeVisible,
         },
         {
           previous: this.lastWindowSize,
@@ -271,7 +458,17 @@ export class SentientAmbientComponent implements OnDestroy {
         clearTimeout(this.completionTimer);
         this.completionTimer = null;
       }
-      if (s === 'completion' && !this.hovered() && !this.voice.pending()) {
+      const autoHideAllowed =
+        s === 'completion' &&
+        !this.hovered() &&
+        !this.voice.pending() &&
+        !this.pendingTextConsent() &&
+        !this.composerExpanded() &&
+        !this.textDraft().trim() &&
+        !this.lastTurnFromText() &&
+        !this.showBackgroundNotice() &&
+        !this.state.keepRunningOnClose();
+      if (autoHideAllowed) {
         const turnId = this.state.latestTurn()?.id ?? null;
         this.completionTimer = setTimeout(() => {
           this.state.dismissAmbientOutcome(turnId);
@@ -284,6 +481,145 @@ export class SentientAmbientComponent implements OnDestroy {
   ngOnDestroy(): void {
     if (this.completionTimer) clearTimeout(this.completionTimer);
     if (this.awakenTimer) clearTimeout(this.awakenTimer);
+    this.activeSendSub?.unsubscribe();
+  }
+
+  onDraftChange(next: string): void {
+    this.textDraft.set(next);
+    if (this.textError()) {
+      this.textError.set('');
+    }
+  }
+
+  onComposerExpandedChange(expanded: boolean): void {
+    this.composerExpanded.set(expanded);
+    this.composerLines.set(expanded ? estimateComposerLines(this.textDraft()) : 1);
+  }
+
+  dismissBackgroundNotice(): void {
+    this.showBackgroundNotice.set(false);
+    this.state.markBackgroundNoticeSeen();
+  }
+
+  sendTextMessage(explicitConsent = false): void {
+    if (this.composerDisabled()) return;
+
+    const model = this.state.selectedModel();
+    const provider = providerForModel(model);
+    const consent = resolveConsentDecision({
+      draft: this.textDraft(),
+      provider,
+      alwaysConsented: this.cloudConsents.always(provider),
+      explicitConsent,
+      pendingConsentText: this.pendingTextConsent(),
+    });
+    if (consent.action === 'ignore' || !consent.content) {
+      this.pendingTextConsent.set(consent.nextPendingConsentText);
+      return;
+    }
+
+    if (!this.state.feed.connected()) {
+      this.pendingTextConsent.set(null);
+      this.composerExpanded.set(true);
+      this.textError.set('Chưa kết nối tới máy chủ NEXA.');
+      return;
+    }
+
+    if (!this.modelReady()) {
+      this.pendingTextConsent.set(null);
+      this.composerExpanded.set(true);
+      this.textError.set('Mô hình AI hiện chưa sẵn sàng. Hãy kiểm tra trong Cài đặt.');
+      return;
+    }
+
+    if (consent.action === 'require_consent') {
+      this.pendingTextConsent.set(consent.nextPendingConsentText);
+      this.textError.set('');
+      return;
+    }
+
+    const content = consent.content;
+    const payload = {
+      content,
+      provider,
+      model,
+      deviceId: this.state.selectedDeviceId() || null,
+      cloudConsent: explicitConsent,
+    };
+    const existingId = this.state.activeConversationId();
+    const fingerprint = JSON.stringify({ id: existingId, ...payload });
+    const key =
+      this.textRetry?.fingerprint === fingerprint ? this.textRetry.key : crypto.randomUUID();
+    this.textRetry = { fingerprint, key };
+
+    this.state.setApprovalSurface('ambient');
+    this.state.voiceCancelled.set(false);
+    this.state.lastChatError.set(false);
+    this.state.lastChatErrorMessage.set('');
+    this.textError.set('');
+    this.textSending.set(true);
+    this.lastTurnFromText.set(true);
+
+    const targetConv$ = existingId
+      ? of(existingId)
+      : this.chatApi.create(content.slice(0, 48)).pipe(
+          switchMap((c) => {
+            this.state.conversations.update((prev) => [c, ...prev]);
+            this.state.setActiveConversation(c.id);
+            return of(c.id);
+          }),
+        );
+
+    this.activeSendSub?.unsubscribe();
+    this.activeSendSub = targetConv$
+      .pipe(
+        switchMap((convId) => this.chatApi.send(convId, payload, key)),
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.textSending.set(false)),
+      )
+      .subscribe({
+        next: (turn) => {
+          this.textRetry = undefined;
+          this.pendingTextConsent.set(null);
+          this.textError.set('');
+          if (this.textDraft().trim() === content) {
+            this.textDraft.set('');
+          }
+          this.composerExpanded.set(false);
+          this.composerLines.set(1);
+          this.state.dismissAmbientOutcome(null);
+          this.state.turns.update((items) =>
+            items.some((i) => i.id === turn.id) ? items : [...items, turn],
+          );
+          this.state.chatThinking.set(turn.status === 'QUEUED' || turn.status === 'RUNNING');
+        },
+        error: (err: unknown) => {
+          this.pendingTextConsent.set(null);
+          this.composerExpanded.set(true);
+          if (err instanceof HttpErrorResponse && err.status >= 400 && err.status < 500) {
+            this.textRetry = undefined;
+          }
+          const msg = requestError(err, 'Không thể gửi yêu cầu tới NEXA.');
+          this.textError.set(msg);
+          this.state.lastChatErrorMessage.set(msg);
+        },
+      });
+  }
+
+  confirmConsent(): void {
+    if (this.pendingTextConsent() !== null) {
+      this.sendTextMessage(true);
+      return;
+    }
+    void this.voice.confirm();
+  }
+
+  cancelConsent(): void {
+    if (this.pendingTextConsent() !== null) {
+      this.pendingTextConsent.set(null);
+      return;
+    }
+    this.voice.cancel();
   }
 
   private async syncDesktopAmbientVisibility(): Promise<void> {
@@ -312,7 +648,16 @@ export class SentientAmbientComponent implements OnDestroy {
 
   @HostListener('window:keydown', ['$event'])
   onKeyDown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key !== 'Escape') return;
+    if (this.pendingTextConsent() !== null) {
+      this.cancelConsent();
+      return;
+    }
+    if (this.composerExpanded()) {
+      this.ambientComposer()?.collapseAndBlur();
+      return;
+    }
     if (this.state.listeningActive()) {
       this.stopListening();
       return;
@@ -321,6 +666,8 @@ export class SentientAmbientComponent implements OnDestroy {
   }
 
   closeAmbient(): void {
+    this.pendingTextConsent.set(null);
+    this.showBackgroundNotice.set(false);
     this.state.voiceCancelled.set(false);
     this.state.lastChatError.set(false);
     this.state.lastChatErrorMessage.set('');
@@ -344,11 +691,13 @@ export class SentientAmbientComponent implements OnDestroy {
   retryListening(): void {
     this.state.lastChatError.set(false);
     this.state.lastChatErrorMessage.set('');
+    this.lastTurnFromText.set(false);
     this.startListening();
   }
 
   startListening(): void {
     this.state.setApprovalSurface('ambient');
+    this.lastTurnFromText.set(false);
     this.voice.start();
   }
 
@@ -358,6 +707,7 @@ export class SentientAmbientComponent implements OnDestroy {
   }
 
   openWorkspace(): void {
+    this.showBackgroundNotice.set(false);
     this.stopListening();
     this.state.switchMode('workspace', '/');
   }
@@ -367,6 +717,9 @@ export class SentientAmbientComponent implements OnDestroy {
       (t) => t.status === 'QUEUED' || t.status === 'RUNNING',
     );
     if (!activeTurn || this.busyAction()) {
+      this.activeSendSub?.unsubscribe();
+      this.activeSendSub = null;
+      this.textSending.set(false);
       this.state.chatThinking.set(false);
       return;
     }
