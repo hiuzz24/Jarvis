@@ -53,11 +53,14 @@ public final class AgentProtocol {
             SpeechProtocol.Begin, SpeechProtocol.Chunk, SpeechProtocol.Stop, SpeechProtocol.Status {
     }
 
+    /** Every tool code plus a few version markers; 32 was exceeded once the tool list passed 25. */
+    public static final int MAX_CAPABILITIES = 64;
+
     public record Hello(String version, String platform, List<String> capabilities) implements Message {
         public Hello {
             if (version == null || !version.matches("[A-Za-z0-9][A-Za-z0-9.+_-]{0,31}")
                     || platform == null || !platform.matches("[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
-                    || capabilities == null || capabilities.size() > 32
+                    || capabilities == null || capabilities.size() > MAX_CAPABILITIES
                     || capabilities.stream().anyMatch(value -> value == null || !value.matches("[a-z][a-z0-9._-]{0,31}"))) {
                 throw new IllegalArgumentException("Invalid agent hello");
             }
