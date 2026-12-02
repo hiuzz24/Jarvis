@@ -391,6 +391,13 @@ function writeCollapsed(collapsed: boolean): void {
       padding-bottom: var(--nx-space-8);
     }
 
+    @media (max-height: 280px) {
+      .ambient-shell.browser-stage {
+        align-items: center;
+        padding-bottom: 0;
+      }
+    }
+
     .nx-shell {
       position: relative;
       height: 100dvh;
