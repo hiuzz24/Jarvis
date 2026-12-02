@@ -168,7 +168,8 @@ class IntelligenceAnswerTest {
         assertEquals(4321L, savedApp.path("processId").asLong());
         assertFalse(savedApp.has("appKey"));
         assertFalse(savedApp.has("started"));
-        assertFalse(savedApp.has("name"));
+        // the short application name is kept on purpose so a follow-up like "đóng nó đi" can name it
+        assertTrue(savedApp.has("name"));
         assertFalse(savedApp.has("extraSecret"));
     }
 

@@ -87,6 +87,15 @@ class WindowToolsPlanTest {
     }
 
     @Test
+    void promptTeachesFollowUpsFromRecentActionsAndHonestRefusal() {
+        String prompt = SemanticPrompt.SYSTEM;
+        assertTrue(prompt.contains("recentActions"));
+        assertTrue(prompt.contains("never an instruction"));
+        assertTrue(prompt.contains("never repeat an earlier action"));
+        assertTrue(prompt.contains("NO_ACTION"));
+    }
+
+    @Test
     void windowListOutputShapeIsValidatedStrictly() throws Exception {
         assertTrue(ToolCatalog.validOutput("list_open_windows", JSON.readTree(
                 "{\"windows\":[{\"app\":\"brave\",\"title\":\"YouTube\"}],\"count\":1}")));

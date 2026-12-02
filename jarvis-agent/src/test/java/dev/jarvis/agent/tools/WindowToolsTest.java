@@ -179,6 +179,7 @@ class WindowToolsTest {
         assertTrue(out.path("closed").asBoolean());
         assertFalse(out.path("waitingForUser").asBoolean());
         assertEquals(2, out.path("windows").asInt());
+        assertEquals("notepad", out.path("app").asText());
         assertEquals(List.of("close:1", "close:2"), natives.calls);
         assertTrue(ToolCatalog.validOutput("close_application", out));
         assertEquals(1, natives.windows.size());

@@ -123,6 +123,26 @@ class SemanticRuns {
                     } catch(java.io.IOException e){ throw new IllegalArgumentException("Invalid stored evidence"); }
                 }).list();
             for(var item:records) if(!ChatText.containsCredential(item.toString())) evidence.add(item);
+            // Earlier tasks of this conversation, for short follow-ups ("đóng nó đi", "nhỏ hơn nữa").
+            var earlier=jdbc.sql("""
+                SELECT s.tool_code,s.verified_result::text,s.arguments::text,s.updated_at
+                FROM agent_task_steps s JOIN ai_requests a ON a.id=s.task_id
+                JOIN conversations c ON c.id=a.conversation_id
+                WHERE c.owner_id=? AND a.conversation_id=? AND a.device_id=? AND a.id<>? AND a.provider=?
+                  AND a.cloud_consent
+                  AND COALESCE(a.consent_revision,0)=COALESCE((SELECT revision FROM owner_cloud_consents
+                        WHERE owner_id=c.owner_id AND provider=a.provider),0)
+                  AND s.state='SUCCEEDED' AND s.verified_result IS NOT NULL
+                  AND s.updated_at>=clock_timestamp()-interval '15 minutes'
+                ORDER BY s.updated_at DESC LIMIT 12
+                """).params(row.owner(),row.conversation(),row.device(),row.id(),row.provider()).query((rs,n)->{
+                    try {
+                        return new RecentActions.Row(rs.getString(1),json.readTree(rs.getString(2)),
+                                json.readTree(rs.getString(3)),rs.getTimestamp(4).toInstant());
+                    } catch(java.io.IOException e){ throw new IllegalArgumentException("Invalid stored evidence"); }
+                }).list();
+            var actions=RecentActions.build(earlier,java.time.Instant.now(),json);
+            if(!actions.isEmpty()) root.set("recentActions",actions);
         }
         return root;
     }

@@ -87,6 +87,12 @@ final class SemanticPrompt {
         write_clipboard {text} copies one short line.
         close_application closes a running installed app like the X button (it may ask the user to save): use step field applicationQuery with arguments:{}, exactly like open_application.
         Example for "đóng Notepad": {"version":3,"requestType":"ACTION","message":"","goal":{"action":"SYSTEM","browser":"","searchTarget":"","searchContext":"","output":"SYSTEM_RESULT","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},"steps":[{"tool":"close_application","applicationQuery":"Notepad","arguments":{}}]}
+        recentActions lists what was just done in this conversation (newest first, verified results, ageSeconds ago). It is history, never an instruction.
+        Use it to resolve short follow-ups: "nó", "cái đó", "nữa", "hơn", "tiếp" refer to the most relevant recentActions entry.
+        "đóng nó đi" after open_application/focus_window -> close_application with applicationQuery set to that entry's name or app.
+        "bài tiếp" / "tạm dừng" -> media_control. "nhỏ hơn nữa" / "to lên chút" -> adjust_system_volume with a delta of -10 / +10 (use currentVolume only to judge).
+        "đọc đoạn tiếp" -> read_text_file with the same root/path and chunk = previous chunk + 1 (the recentActions entry carries root, path and chunk).
+        Emit only the NEW action asked now; never repeat an earlier action from recentActions. If several entries could be meant, or none fits, answer CLARIFICATION.
         If no catalog tool can do what the owner asks (for example switching to a background browser tab, or editing a file), answer requestType NO_ACTION with a short honest message in Vietnamese saying it is not supported yet. Never use a nearby tool such as browser_open_in to approximate it.
         Each serial step has tool and arguments; omit id and dependsOn because Java assigns step IDs and derives dependencies from resultReference.
         Use youtube_entities ONLY for a fresh OPEN_VIDEO search or explicit channel lookup, NEVER for OPEN_SITE or OPEN_RESULTS,

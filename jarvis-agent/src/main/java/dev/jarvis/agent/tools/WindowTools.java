@@ -159,7 +159,8 @@ final class WindowTools {
             remaining = windowsOf(executable);
         }
         return WindowsTools.JSON.objectNode().put("closed", remaining.isEmpty())
-                .put("waitingForUser", !remaining.isEmpty()).put("windows", initial);
+                .put("waitingForUser", !remaining.isEmpty()).put("windows", initial)
+                .put("app", appName(executable.toString()));
     }
 
     private List<WindowInfo> windowsOf(Path executable) {

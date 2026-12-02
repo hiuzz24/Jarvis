@@ -360,7 +360,7 @@ class AgentTasks {
         }
         // Persist only the facts used by orchestration and final summaries.
         output.retain(List.of("tabId", "url", "videoId", "state", "advancedMs", "processId",
-                "applicationId", "cpuPercent", "usedBytes", "currentVolume", "drive", "usableBytes", "status", "browser", "launchPid"));
+                "applicationId", "cpuPercent", "usedBytes", "currentVolume", "muted", "name", "drive", "usableBytes", "status", "browser", "launchPid"));
         if ("browser_open_in".equals(tool.toolCode()) && step.arguments() != null && step.arguments().has("_selectedTitle")) {
             output.set("_selectedTitle", step.arguments().get("_selectedTitle"));
         }
