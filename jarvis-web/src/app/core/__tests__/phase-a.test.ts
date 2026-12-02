@@ -104,7 +104,7 @@ test('styles.scss declares all canonical tokens, theme palettes, legacy aliases,
 });
 
 test('route normalization, redirects, and Angular routes configuration stay aligned', () => {
-  assert.equal(SETTINGS_SECTIONS.length, 6);
+  assert.equal(SETTINGS_SECTIONS.length, 7);
   for (const section of SETTINGS_SECTIONS) {
     assert.equal(normalizeSettingsSection(section.id), section.id);
     assert.equal(normalizeSettingsSection(section.legacyTabId), section.id);

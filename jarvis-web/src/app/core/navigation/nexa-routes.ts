@@ -3,6 +3,7 @@ export type SettingsSectionId =
   | 'ai'
   | 'giong-noi'
   | 'quyen'
+  | 'bo-nho'
   | 'thiet-bi'
   | 'chan-doan';
 
@@ -11,6 +12,7 @@ export type LegacySettingsTabId =
   | 'ai'
   | 'voice'
   | 'privacy'
+  | 'memory'
   | 'devices'
   | 'diagnostics';
 
@@ -52,6 +54,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     icon: 'shield-check',
   },
   {
+    id: 'bo-nho',
+    legacyTabId: 'memory',
+    label: 'Bộ nhớ cá nhân',
+    description: 'Những điều bạn muốn NEXA nhớ: xem, sửa, xóa từng mục hoặc tắt hẳn',
+    icon: 'user',
+  },
+  {
     id: 'thiet-bi',
     legacyTabId: 'devices',
     label: 'Thiết bị và ứng dụng',
@@ -72,6 +81,7 @@ const LEGACY_TO_SECTION: Record<LegacySettingsTabId, SettingsSectionId> = {
   ai: 'ai',
   voice: 'giong-noi',
   privacy: 'quyen',
+  memory: 'bo-nho',
   devices: 'thiet-bi',
   diagnostics: 'chan-doan',
 };
@@ -81,6 +91,7 @@ const SECTION_TO_LEGACY: Record<SettingsSectionId, LegacySettingsTabId> = {
   ai: 'ai',
   'giong-noi': 'voice',
   quyen: 'privacy',
+  'bo-nho': 'memory',
   'thiet-bi': 'devices',
   'chan-doan': 'diagnostics',
 };

@@ -14,6 +14,7 @@ import { SettingsAiSection } from './sections/settings-ai';
 import { SettingsDevicesSection } from './sections/settings-devices';
 import { SettingsDiagnosticsSection } from './sections/settings-diagnostics';
 import { SettingsGeneralSection } from './sections/settings-general';
+import { SettingsMemorySection } from './sections/settings-memory';
 import { SettingsPermissionsSection } from './sections/settings-permissions';
 import { SettingsVoiceSection } from './sections/settings-voice';
 
@@ -26,6 +27,7 @@ import { SettingsVoiceSection } from './sections/settings-voice';
     SettingsDevicesSection,
     SettingsDiagnosticsSection,
     SettingsGeneralSection,
+    SettingsMemorySection,
     SettingsPermissionsSection,
     SettingsVoiceSection,
   ],
@@ -119,6 +121,9 @@ import { SettingsVoiceSection } from './sections/settings-voice';
             }
             @case ('quyen') {
               <nexa-settings-permissions />
+            }
+            @case ('bo-nho') {
+              <nexa-settings-memory />
             }
             @case ('thiet-bi') {
               <nexa-settings-devices />

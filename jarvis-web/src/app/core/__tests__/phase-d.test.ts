@@ -41,6 +41,7 @@ test('filterSettingsSearch supports empty query and diacritic-insensitive Vietna
     'ai',
     'giong-noi',
     'quyen',
+    'bo-nho',
     'thiet-bi',
     'chan-doan',
   ]);

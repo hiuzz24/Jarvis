@@ -3,6 +3,7 @@ export type SettingsSectionKey =
   | 'ai'
   | 'giong-noi'
   | 'quyen'
+  | 'bo-nho'
   | 'thiet-bi'
   | 'chan-doan';
 
@@ -31,11 +32,20 @@ const SECTION_ORDER: readonly SettingsSectionKey[] = [
   'ai',
   'giong-noi',
   'quyen',
+  'bo-nho',
   'thiet-bi',
   'chan-doan',
 ];
 
 export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
+  {
+    id: 'bo-nho-memory',
+    section: 'bo-nho',
+    sectionLabel: 'Bộ nhớ cá nhân',
+    title: 'Bộ nhớ cá nhân của NEXA',
+    description: 'Thêm, sửa, xóa những điều NEXA nhớ về bạn (dự án, thói quen, cách xưng hô) hoặc tắt hẳn.',
+    keywords: ['bo nho', 'ghi nho', 'nho', 'memory', 'du an', 'thoi quen', 'xung ho', 'quen'],
+  },
   {
     id: 'chung-color-mode',
     section: 'chung',

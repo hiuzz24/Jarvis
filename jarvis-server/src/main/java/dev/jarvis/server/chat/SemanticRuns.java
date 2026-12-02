@@ -144,6 +144,15 @@ class SemanticRuns {
             var actions=RecentActions.build(earlier,java.time.Instant.now(),json);
             if(!actions.isEmpty()) root.set("recentActions",actions);
         }
+        boolean memoryOn=jdbc.sql("SELECT metadata_value FROM app_metadata WHERE metadata_key=?")
+                .param("memory_enabled:"+row.owner()).query(String.class).optional().map("true"::equals).orElse(true);
+        if(memoryOn) {
+            var saved=jdbc.sql("SELECT id,kind,content,updated_at FROM owner_memories WHERE owner_id=? ORDER BY updated_at DESC LIMIT ?")
+                    .params(row.owner(),MemoryContext.MAX_ITEMS).query((rs,n)->new MemoryStore.Item(rs.getObject("id",java.util.UUID.class),
+                            rs.getString("kind"),rs.getString("content"),rs.getObject("updated_at",java.time.OffsetDateTime.class))).list();
+            var memories=MemoryContext.build(saved,json);
+            if(!memories.isEmpty()) root.set("memories",memories);
+        }
         return root;
     }
 
