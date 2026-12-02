@@ -73,6 +73,17 @@ final class WindowsFiles {
         return WindowsTools.JSON.objectNode().put("path", relative(root, file)).put("started", true).put("processId", pid);
     }
 
+    JsonNode readText(Map<String, String> args, BooleanSupplier permit) throws IOException {
+        Path root = root(args);
+        Path file = checked(root, args.get("path"));
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !TEXT.contains(extension(file))) {
+            throw new ToolFailure(Error.FILE_TYPE_BLOCKED);
+        }
+        WindowsTools.check(permit);
+        file = checked(root, args.get("path"));
+        return TextChunks.read(file, relative(root, file), Integer.parseInt(args.getOrDefault("chunk", "0")));
+    }
+
     JsonNode create(Map<String, String> args, BooleanSupplier permit) throws IOException {
         Path root = root(args);
         Path parent = checked(root, args.get("path"));

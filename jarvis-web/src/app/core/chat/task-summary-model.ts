@@ -117,6 +117,13 @@ const PERMISSION_LABELS: Readonly<Record<string, string>> = {
 
 const TOOL_VERBS_VI: Readonly<Record<string, { readonly active: string; readonly done: string; readonly base: string }>> = {
   open_application: { active: 'Đang mở ứng dụng…', done: 'Đã mở ứng dụng', base: 'Mở ứng dụng' },
+  close_application: { active: 'Đang đóng ứng dụng…', done: 'Đã gửi lệnh đóng ứng dụng', base: 'Đóng ứng dụng' },
+  list_open_windows: { active: 'Đang xem cửa sổ đang mở…', done: 'Đã xem cửa sổ đang mở', base: 'Xem cửa sổ đang mở' },
+  focus_window: { active: 'Đang chuyển cửa sổ…', done: 'Đã chuyển cửa sổ', base: 'Chuyển cửa sổ' },
+  media_control: { active: 'Đang điều khiển nhạc…', done: 'Đã gửi lệnh điều khiển nhạc', base: 'Điều khiển nhạc' },
+  lock_screen: { active: 'Đang khóa màn hình…', done: 'Đã khóa màn hình', base: 'Khóa màn hình' },
+  read_text_file: { active: 'Đang đọc tệp…', done: 'Đã đọc tệp', base: 'Đọc tệp văn bản' },
+  write_clipboard: { active: 'Đang chép vào clipboard…', done: 'Đã chép vào clipboard', base: 'Chép vào clipboard' },
   get_system_volume: { active: 'Đang kiểm tra âm lượng…', done: 'Đã kiểm tra âm lượng', base: 'Kiểm tra âm lượng' },
   set_system_volume: { active: 'Đang đặt âm lượng…', done: 'Đã đặt âm lượng', base: 'Đặt âm lượng' },
   adjust_system_volume: { active: 'Đang điều chỉnh âm lượng…', done: 'Đã điều chỉnh âm lượng', base: 'Điều chỉnh âm lượng' },

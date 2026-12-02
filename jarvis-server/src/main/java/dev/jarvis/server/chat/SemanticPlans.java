@@ -21,7 +21,7 @@ class SemanticPlans {
     private static final Set<String> UNION_TOOL_KEYS = Set.of(
             "query", "channel", "view", "order", "url", "browser", "limit", "name",
             "percent", "delta", "drive", "root", "path", "extension", "folderName",
-            "searchEngine", "absolutePath", "appKey", "action");
+            "searchEngine", "absolutePath", "appKey", "action", "chunk", "text");
     private static final Set<String> REFERENCE_ECHO_KEYS = Set.of(
             "source", "kind", "selection", "index", "title", "excludePrevious",
             "playbackRequested", "id", "dependsOn");
@@ -37,7 +37,16 @@ class SemanticPlans {
             "set_system_volume",
             "adjust_system_volume",
             "set_system_mute",
-            "open_application");
+            "open_application",
+            "close_application",
+            "list_open_windows",
+            "focus_window",
+            "media_control",
+            "lock_screen",
+            "write_clipboard",
+            "read_text_file");
+    /** Tools whose application is named by the model in applicationQuery and resolved by Java. */
+    private static final Set<String> APPLICATION_QUERY_TOOLS = Set.of("open_application", "close_application");
     private static final Set<String> OPEN_APPLICATION_ENUM_KEYS = loadOpenApplicationEnumKeys();
 
     private static Set<String> loadOpenApplicationEnumKeys() {
@@ -220,7 +229,7 @@ class SemanticPlans {
                 List<String> rawDeps = parseDependencies(step.get("dependsOn"), id);
                 String app = promotedApp != null ? promotedApp
                         : (step.has("applicationQuery") ? string(step.get("applicationQuery"), 100) : null);
-                if (app != null && (!code.equals("open_application") || app.isBlank() || !args.isEmpty()
+                if (app != null && (!APPLICATION_QUERY_TOOLS.contains(code) || app.isBlank() || !args.isEmpty()
                         || app.chars().anyMatch(Character::isISOControl))) throw invalid();
                 if (openSiteMode) {
                     if (!code.equals("browser_open_in") || steps.size() != 1 || step.has("resultReference") || step.has("playbackRequested"))
@@ -442,7 +451,7 @@ class SemanticPlans {
             boolean hasReference,
             boolean openResultsMode) {
         args.fieldNames().forEachRemaining(key -> { if (key.startsWith("_")) throw invalid(); });
-        if (code.equals("open_application") && (args.has("applicationId") || args.has("fingerprint")))
+        if (APPLICATION_QUERY_TOOLS.contains(code) && (args.has("applicationId") || args.has("fingerprint")))
             throw invalid("JAVA_OWNED_ARGUMENT");
         if (code.equals("browser_open_in") && (args.has("applicationId") || args.has("fingerprint") || args.has("mode")))
             throw invalid("JAVA_OWNED_ARGUMENT");

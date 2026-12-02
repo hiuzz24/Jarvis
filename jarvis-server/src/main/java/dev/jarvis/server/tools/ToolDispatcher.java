@@ -170,7 +170,7 @@ class ToolDispatcher {
                     && "HIGH".equals(decision.tool().riskLevel())) {
                 return true;
             }
-            if ("open_application".equals(code)
+            if (("open_application".equals(code) || "close_application".equals(code))
                     && (decision.application() == null || !decision.application().autoEligible())) {
                 return true;
             }

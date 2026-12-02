@@ -71,6 +71,13 @@ const BROWSER_NAMES: Readonly<Record<string, string>> = {
 
 const CATALOG_ACTIONS_VI: Readonly<Record<string, string>> = {
   open_application: 'mở ứng dụng trên máy tính',
+  close_application: 'đóng một ứng dụng đang chạy',
+  list_open_windows: 'xem các cửa sổ đang mở',
+  focus_window: 'chuyển sang một cửa sổ đang mở',
+  media_control: 'điều khiển trình phát nhạc',
+  lock_screen: 'khóa màn hình',
+  read_text_file: 'đọc một tệp văn bản',
+  write_clipboard: 'chép một dòng chữ vào clipboard',
   get_system_volume: 'xem âm lượng hiện tại',
   set_system_volume: 'đặt mức âm lượng hệ thống',
   adjust_system_volume: 'điều chỉnh âm lượng hệ thống',

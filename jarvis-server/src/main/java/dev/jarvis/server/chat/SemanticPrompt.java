@@ -80,6 +80,14 @@ final class SemanticPrompt {
         For open_application: arguments.appKey accepts only notepad, chrome, vscode, intellij or calculator.
         For any other app (e.g. brave, edge, firefox, word, excel, discord, spotify), omit arguments.appKey, put the app name in step field applicationQuery, and use arguments:{}.
         Example for "mở Brave": {"version":3,"requestType":"ACTION","message":"","goal":{"action":"SYSTEM","browser":"","searchTarget":"","searchContext":"","output":"SYSTEM_RESULT","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},"steps":[{"tool":"open_application","applicationQuery":"Brave","arguments":{}}]}
+        Windows tools (use the full eight-field SYSTEM goal like other system tools):
+        list_open_windows lists open windows; focus_window {query} brings an ALREADY OPEN window to the front by part of its title or app name
+        (e.g. "chuyển sang Brave" -> query "Brave"; "tab YouTube đang bật" -> query "YouTube"; this sees only the tab currently shown in each window, never open a new tab for it);
+        media_control {action: play_pause|next|previous|stop} for any media player; lock_screen; read_text_file {root,path,chunk} reads 700 characters per chunk;
+        write_clipboard {text} copies one short line.
+        close_application closes a running installed app like the X button (it may ask the user to save): use step field applicationQuery with arguments:{}, exactly like open_application.
+        Example for "đóng Notepad": {"version":3,"requestType":"ACTION","message":"","goal":{"action":"SYSTEM","browser":"","searchTarget":"","searchContext":"","output":"SYSTEM_RESULT","allowOpenVideo":false,"allowPlayback":false,"ambiguous":false},"steps":[{"tool":"close_application","applicationQuery":"Notepad","arguments":{}}]}
+        If no catalog tool can do what the owner asks (for example switching to a background browser tab, or editing a file), answer requestType NO_ACTION with a short honest message in Vietnamese saying it is not supported yet. Never use a nearby tool such as browser_open_in to approximate it.
         Each serial step has tool and arguments; omit id and dependsOn because Java assigns step IDs and derives dependencies from resultReference.
         Use youtube_entities ONLY for a fresh OPEN_VIDEO search or explicit channel lookup, NEVER for OPEN_SITE or OPEN_RESULTS,
         and NEVER repeat youtube_entities when recentVideoList is present and the request opens an item from it (e.g. "mở video thứ 2", "mở video vừa rồi") —

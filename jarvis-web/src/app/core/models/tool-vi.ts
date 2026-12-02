@@ -26,10 +26,17 @@ export const toolsVi = {
 
 export const groupsVi: Readonly<Record<string, string>> = {
   Applications: 'Ứng dụng', 'System & Audio': 'Hệ thống và âm thanh',
-  'File Manager': 'Tệp và thư mục', Browser: 'Trình duyệt',
+  'File Manager': 'Tệp và thư mục', Browser: 'Trình duyệt', Windows: 'Cửa sổ và tiện ích',
 };
 
 const catalog: Readonly<Record<string, readonly [string, string]>> = {
+  list_open_windows: ['Xem cửa sổ đang mở', 'Liệt kê ứng dụng và tiêu đề ngắn của các cửa sổ đang mở.'],
+  focus_window: ['Chuyển sang cửa sổ đang mở', 'Đưa một cửa sổ đang mở lên trước theo tiêu đề hoặc tên ứng dụng.'],
+  media_control: ['Điều khiển nhạc', 'Phát/tạm dừng, bài tiếp theo hoặc bài trước cho trình phát đang dùng.'],
+  lock_screen: ['Khóa màn hình', 'Khóa máy tính ngay lập tức.'],
+  read_text_file: ['Đọc tệp văn bản', 'Đọc từng đoạn ngắn của tệp .txt, .md hoặc .csv trong thư mục được phép.'],
+  write_clipboard: ['Chép vào clipboard', 'Đưa một dòng văn bản ngắn vào clipboard của Windows.'],
+  close_application: ['Đóng ứng dụng', 'Đóng ứng dụng đã cài như bấm nút X. Ứng dụng có thể hỏi bạn lưu trước khi đóng.'],
   open_application: ['Mở ứng dụng', 'Mở phần mềm đã được cài đặt và cho phép trên máy tính.'],
   get_system_volume: ['Xem âm lượng hiện tại', 'Xem mức âm lượng và trạng thái tắt tiếng của máy tính.'],
   set_system_volume: ['Đặt mức âm lượng', 'Điều chỉnh âm lượng hệ thống đến mức bạn chọn, từ 0% đến 100%.'],

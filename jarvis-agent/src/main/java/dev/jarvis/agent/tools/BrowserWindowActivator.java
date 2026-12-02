@@ -40,9 +40,19 @@ final class BrowserWindowActivator {
             VERIFY_WAIT_MS,
             pid -> ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
 
-    record WindowInfo(long hwnd, int pid, boolean visible, boolean toolWindow, boolean owned, boolean iconic, String exePath) {}
+    record WindowInfo(long hwnd, int pid, boolean visible, boolean toolWindow, boolean owned, boolean iconic,
+                      String exePath, String title) {
+        WindowInfo(long hwnd, int pid, boolean visible, boolean toolWindow, boolean owned, boolean iconic, String exePath) {
+            this(hwnd, pid, visible, toolWindow, owned, iconic, exePath, "");
+        }
+    }
 
     interface NativeWindows {
+        /** Posts WM_CLOSE (same as the X button); the app decides, e.g. it may ask to save. */
+        default boolean closeWindow(long hwnd) { return false; }
+        /** Sends one virtual media key (down+up). */
+        default boolean mediaKey(int virtualKey) { return false; }
+        default boolean lockWorkstation() { return false; }
         List<WindowInfo> listTopLevelWindows();
         long foregroundWindow();
         int windowThreadId(long hwnd);
@@ -208,7 +218,7 @@ final class BrowserWindowActivator {
         return normalized.toLowerCase(Locale.ROOT);
     }
 
-    private boolean activate(WindowInfo target, BooleanSupplier permit) {
+    boolean activate(WindowInfo target, BooleanSupplier permit) {
         if (!unlockedSupplier.getAsBoolean() || (permit != null && !permit.getAsBoolean())) return false;
         long hwnd = target.hwnd();
         if (target.iconic()) {
@@ -274,9 +284,10 @@ final class BrowserWindowActivator {
         void keybd_event(byte bVk, byte bScan, int dwFlags, BaseTSD.ULONG_PTR dwExtraInfo);
     }
 
-    private static final class Win32NativeWindows implements NativeWindows {
+    static final class Win32NativeWindows implements NativeWindows {
         private static final int WS_EX_TOOLWINDOW = 0x00000080;
         private static final int KEYEVENTF_KEYUP = 0x0002;
+        private static final int KEYEVENTF_EXTENDEDKEY = 0x0001;
         private static final int ASFW_ANY = -1;
 
         @Override
@@ -294,10 +305,43 @@ final class BrowserWindowActivator {
                 int pid = pidRef.getValue();
                 boolean iconic = visible && !toolWindow && !owned && User32Ext.INSTANCE.IsIconic(hwnd);
                 String exePath = visible && !toolWindow && !owned ? queryExePath(pid) : "";
-                windows.add(new WindowInfo(handle, pid, visible, toolWindow, owned, iconic, exePath));
+                String title = visible && !toolWindow && !owned ? windowTitle(hwnd) : "";
+                windows.add(new WindowInfo(handle, pid, visible, toolWindow, owned, iconic, exePath, title));
                 return true;
             }, null);
             return windows;
+        }
+
+        private static String windowTitle(WinDef.HWND hwnd) {
+            int length = Math.min(User32.INSTANCE.GetWindowTextLength(hwnd), 512);
+            if (length <= 0) return "";
+            char[] buffer = new char[length + 1];
+            int read = User32.INSTANCE.GetWindowText(hwnd, buffer, buffer.length);
+            return read <= 0 ? "" : new String(buffer, 0, read);
+        }
+
+        @Override
+        public boolean closeWindow(long hwnd) {
+            var result = new WinDef.DWORDByReference();
+            // SMTO_ABORTIFHUNG returns instead of waiting on a frozen app; WM_CLOSE never force-kills.
+            return User32.INSTANCE.SendMessageTimeout(toHwnd(hwnd), WinUser.WM_CLOSE, new WinDef.WPARAM(0),
+                    new WinDef.LPARAM(0), WinUser.SMTO_ABORTIFHUNG, 2000, result) != null;
+        }
+
+        @Override
+        public boolean mediaKey(int virtualKey) {
+            try {
+                User32Ext.INSTANCE.keybd_event((byte) virtualKey, (byte) 0, KEYEVENTF_EXTENDEDKEY, new BaseTSD.ULONG_PTR(0));
+            } finally {
+                User32Ext.INSTANCE.keybd_event((byte) virtualKey, (byte) 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+                        new BaseTSD.ULONG_PTR(0));
+            }
+            return true;
+        }
+
+        @Override
+        public boolean lockWorkstation() {
+            return User32.INSTANCE.LockWorkStation().booleanValue();
         }
 
         private static String queryExePath(int pid) {

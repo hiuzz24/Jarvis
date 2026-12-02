@@ -29,7 +29,12 @@ class AiAutoApprovalTest {
                 "browser_list_tabs",
                 "youtube_entities",
                 "youtube_find",
-                "youtube_media"
+                "youtube_media",
+                "close_application",
+                "list_open_windows",
+                "focus_window",
+                "media_control",
+                "lock_screen"
         );
         for (String code : allowed) {
             assertTrue(AiAutoApproval.allows(code, null), () -> "Expected allow for " + code);
@@ -42,6 +47,8 @@ class AiAutoApprovalTest {
                 "find_files",
                 "list_directory",
                 "list_allowed_roots",
+                "read_text_file",
+                "write_clipboard",
                 "future_unlisted_tool",
                 "",
                 "   "

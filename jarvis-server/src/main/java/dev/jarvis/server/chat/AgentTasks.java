@@ -347,7 +347,8 @@ class AgentTasks {
 
     private static final java.util.Set<String> FULL_RESULT_TOOLS = java.util.Set.of(
             "get_system_metrics", "get_battery_information", "get_disk_information",
-            "get_process_memory", "youtube_entities");
+            "get_process_memory", "youtube_entities", "list_open_windows", "focus_window", "media_control",
+            "lock_screen", "read_text_file", "write_clipboard", "close_application");
 
     static JsonNode safeResult(StepView step, ToolHistory.View tool) {
         var output = (ObjectNode) tool.execution().output().deepCopy();

@@ -9,7 +9,8 @@ import java.util.Set;
 /** Only explicitly enumerated operations can acquire a non-application automatic scope. */
 final class AutomaticScope {
     static final Set<String> READ_ONLY = Set.of("get_system_metrics", "get_disk_information",
-            "get_battery_information", "get_system_volume", "get_process_memory", "youtube_entities");
+            "get_battery_information", "get_system_volume", "get_process_memory", "youtube_entities",
+            "list_open_windows", "focus_window", "media_control", "lock_screen");
 
     /**
      * Scope marker for "YouTube in this browser": the YouTube home page, YouTube search results and strict

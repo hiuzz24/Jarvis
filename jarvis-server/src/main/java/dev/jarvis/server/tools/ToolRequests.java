@@ -85,7 +85,7 @@ public class ToolRequests {
                 && "HIGH".equals(decision.tool().riskLevel())) {
             return false;
         }
-        if ("open_application".equals(code)) {
+        if ("open_application".equals(code) || "close_application".equals(code)) {
             return arguments != null
                     && arguments.has("applicationId")
                     && arguments.has("fingerprint")

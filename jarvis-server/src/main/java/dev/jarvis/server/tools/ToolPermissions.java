@@ -43,7 +43,8 @@ class ToolPermissions {
                 .params(device, tool).query(Boolean.class).optional().orElseGet(() ->
                         jdbc.sql("SELECT code FROM tools WHERE id=?").param(tool).query(String.class).optional()
                                 .map(code -> "open_application".equals(code) || "youtube_entities".equals(code)
-                                        || ToolCatalog.browserTask(code)).orElse(false));
+                                        || ToolCatalog.browserTask(code)
+                                        || ToolCatalog.WINDOW_TOOLS.contains(code)).orElse(false));
     }
 
     Grant grant(UUID device, UUID tool) {

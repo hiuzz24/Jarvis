@@ -18,7 +18,43 @@ final class IntelligenceAnswer {
             case "get_disk_information" -> disk(result);
             case "get_process_memory" -> processes(result);
             case "youtube_entities" -> youtube(result);
+            case "list_open_windows", "focus_window", "media_control", "lock_screen", "read_text_file",
+                    "write_clipboard", "close_application" -> windowTools(code, result);
             default -> null;
+        };
+    }
+
+    private static String windowTools(String code, JsonNode r) {
+        if (r == null || !r.isObject()) return null;
+        return switch (code) {
+            case "list_open_windows" -> {
+                var items = new ArrayList<String>();
+                for (JsonNode w : r.path("windows")) {
+                    items.add(w.path("app").asText() + " (" + w.path("title").asText() + ")");
+                }
+                yield items.isEmpty() ? "Hiện không thấy cửa sổ ứng dụng nào đang mở."
+                        : "Đang mở " + items.size() + " cửa sổ: " + String.join("; ", items) + ".";
+            }
+            case "focus_window" -> r.path("focused").asBoolean()
+                    ? "Đã đưa cửa sổ " + r.path("app").asText() + " lên trước."
+                    : "Đã gọi cửa sổ " + r.path("app").asText() + " nhưng Windows chưa cho chuyển lên trước; biểu tượng đang nhấp nháy trên thanh tác vụ.";
+            case "media_control" -> switch (r.path("action").asText()) {
+                case "play_pause" -> "Đã gửi lệnh phát/tạm dừng nhạc.";
+                case "next" -> "Đã gửi lệnh bài tiếp theo.";
+                case "previous" -> "Đã gửi lệnh bài trước.";
+                default -> "Đã gửi lệnh dừng phát.";
+            };
+            case "lock_screen" -> "Đã khóa màn hình.";
+            case "write_clipboard" -> "Đã chép " + r.path("length").asInt() + " ký tự vào clipboard.";
+            case "close_application" -> r.path("waitingForUser").asBoolean()
+                    ? "Đã gửi lệnh đóng, nhưng ứng dụng đang chờ bạn lưu hoặc xác nhận trước khi đóng hẳn."
+                    : "Đã đóng ứng dụng.";
+            default -> {
+                int chunk = r.path("chunk").asInt() + 1, total = Math.max(1, r.path("totalChunks").asInt());
+                String more = r.path("truncated").asBoolean() ? " Còn đoạn tiếp theo." : "";
+                yield "Nội dung " + r.path("path").asText() + " (đoạn " + chunk + "/" + total + "): "
+                        + r.path("text").asText().strip() + more;
+            }
         };
     }
 

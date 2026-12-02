@@ -226,6 +226,19 @@ public final class InstalledApplications {
                 .put("started", true).put("processId", pid);
     }
 
+    /** The verified EXE of a cataloged application, for closing its windows. No process is started or hashed. */
+    Path closableExecutable(String id, String expected) {
+        Entry app = entries.get(id);
+        if (app == null) app = browserEntries.get(id);
+        if (app == null || !app.available() || !"EXE".equals(app.mechanism())) {
+            throw new ToolFailure(ToolProtocol.Error.EXECUTABLE_UNAVAILABLE);
+        }
+        if (!app.fingerprint().equals(expected)) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+        Path executable = Path.of(app.target());
+        if (!safePath(executable)) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+        return executable;
+    }
+
     <T> T withBrowser(String id, String expected, String browser, BooleanSupplier permit,
             BrowserLaunch<T> launch) throws Exception {
         Entry app = browserEntries.get(id);

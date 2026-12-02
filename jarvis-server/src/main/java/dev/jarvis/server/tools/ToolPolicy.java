@@ -74,7 +74,8 @@ class ToolPolicy {
             }
             return new Decision(Outcome.REQUIRE_APPROVAL, tool, connection, null, null, browser);
         }
-        boolean dynamic = "open_application".equals(code) && arguments.has("applicationId");
+        boolean dynamic = ("open_application".equals(code) || "close_application".equals(code))
+                && arguments.has("applicationId");
         var app = dynamic ? applications.find(device, arguments.path("applicationId").asText(),
                 arguments.path("fingerprint").asText()) : null;
         if (dynamic && app == null) return Decision.deny(Denial.INVALID_ARGUMENTS);

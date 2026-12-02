@@ -48,7 +48,15 @@ final class WindowsTools implements AutoCloseable {
             Map.entry("youtube_media", (a, permit) -> browser.media(a.get("tabId"), a.get("action"), a.get("url"), permit)),
             Map.entry("browser_read_page", (a, permit) -> browser.read(a.get("tabId"))),
             Map.entry("browser_list_tabs", (a, permit) -> browser.list()),
-            Map.entry("browser_close_tab", (a, permit) -> browser.closeTab(a.get("tabId"))));
+            Map.entry("browser_close_tab", (a, permit) -> browser.closeTab(a.get("tabId"))),
+            Map.entry("list_open_windows", (a, permit) -> WindowTools.INSTANCE.list(permit)),
+            Map.entry("focus_window", (a, permit) -> WindowTools.INSTANCE.focus(a.get("query"), permit)),
+            Map.entry("media_control", (a, permit) -> WindowTools.INSTANCE.media(a.get("action"), permit)),
+            Map.entry("lock_screen", (a, permit) -> WindowTools.INSTANCE.lock(permit)),
+            Map.entry("write_clipboard", (a, permit) -> WindowTools.INSTANCE.writeClipboard(a.get("text"), permit)),
+            Map.entry("read_text_file", (a, permit) -> files.readText(a, permit)),
+            Map.entry("close_application", (a, permit) -> WindowTools.INSTANCE.close(
+                    InstalledApplications.INSTANCE.closableExecutable(a.get("applicationId"), a.get("fingerprint")), permit)));
 
     Result run(Execute request, BooleanSupplier permitted) {
         var id = request.requestId();

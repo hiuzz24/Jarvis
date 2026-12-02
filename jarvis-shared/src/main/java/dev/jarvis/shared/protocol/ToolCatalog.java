@@ -45,7 +45,18 @@ public final class ToolCatalog {
         add("browser_close_tab", "Browser", "{\"type\":\"object\",\"properties\":{\"tabId\":{\"type\":\"string\",\"maxLength\":36,\"pattern\":\"[0-9a-f-]{36}\"}},\"required\":[\"tabId\"],\"additionalProperties\":false}", "{\"closed\":\"boolean\"}");
         add("list_allowed_roots", "File Manager", "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}", "{\"roots\":\"array\"}");
         add("register_allowed_root", "File Manager", "{\"type\":\"object\",\"properties\":{\"root\":{\"type\":\"string\",\"pattern\":\"CUSTOM_[A-Z0-9_]{1,20}\"},\"absolutePath\":{\"type\":\"string\",\"format\":\"local-absolute-path\",\"maxLength\":240}},\"required\":[\"root\",\"absolutePath\"],\"additionalProperties\":false}", "{\"root\":\"string\",\"registered\":\"boolean\"}");
+        add("list_open_windows", "Windows", "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}", "{\"windows\":\"array\",\"count\":\"integer\"}");
+        add("focus_window", "Windows", "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"maxLength\":60}},\"required\":[\"query\"],\"additionalProperties\":false}", "{\"focused\":\"boolean\",\"app\":\"string\",\"title\":\"string\"}");
+        add("media_control", "Windows", "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"play_pause\",\"next\",\"previous\",\"stop\"]}},\"required\":[\"action\"],\"additionalProperties\":false}", "{\"action\":\"string\",\"sent\":\"boolean\"}");
+        add("lock_screen", "Windows", "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}", "{\"locked\":\"boolean\"}");
+        add("read_text_file", "File Manager", "{\"type\":\"object\",\"properties\":{\"root\":{\"type\":\"string\",\"pattern\":\"DOCUMENTS|DOWNLOADS|DESKTOP|CUSTOM_[A-Z0-9_]{1,20}\"},\"path\":{\"type\":\"string\",\"format\":\"relative-path\",\"maxLength\":240},\"chunk\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":99}},\"required\":[\"root\",\"path\"],\"additionalProperties\":false}", "{\"path\":\"string\",\"chunk\":\"integer\",\"totalChunks\":\"integer\",\"text\":\"string\",\"truncated\":\"boolean\"}");
+        add("write_clipboard", "Windows", "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"maxLength\":240}},\"required\":[\"text\"],\"additionalProperties\":false}", "{\"written\":\"boolean\",\"length\":\"integer\"}");
+        add("close_application", "Applications", "{\"type\":\"object\",\"properties\":{\"applicationId\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"},\"fingerprint\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"applicationId\",\"fingerprint\"],\"additionalProperties\":false}", "{\"closed\":\"boolean\",\"waitingForUser\":\"boolean\",\"windows\":\"integer\"}");
     }
+
+    /** Read-only or low-impact window/media tools that the Owner may leave trusted. */
+    public static final java.util.Set<String> WINDOW_TOOLS =
+            java.util.Set.of("list_open_windows", "focus_window", "media_control", "lock_screen");
 
     private ToolCatalog() {}
 
@@ -210,6 +221,9 @@ public final class ToolCatalog {
 
     public static boolean sensitive(String value) { return SENSITIVE.matcher(value).find(); }
 
+    /** Masks secret-looking text so that useful output is not rejected as a whole by {@link #validOutput}. */
+    public static String redact(String value) { return SENSITIVE.matcher(value).replaceAll("[đã ẩn]"); }
+
     public static boolean https(String value) {
         try {
             var uri = URI.create(value);
@@ -275,6 +289,12 @@ public final class ToolCatalog {
                 continue;
             }
             if (!entry.isObject()) return false;
+            if ("windows".equals(key)) {
+                if (entry.size() != 2 || !entry.path("app").isTextual() || entry.path("app").asText().length() > 60
+                        || sensitive(entry.path("app").asText()) || !entry.path("title").isTextual()
+                        || entry.path("title").asText().length() > 60 || sensitive(entry.path("title").asText())) return false;
+                continue;
+            }
             if ("entries".equals(key)) {
                 if (entry.size() != 2 || !entry.path("path").isTextual() || !safePath(entry.path("path").asText())
                         || !entry.path("directory").isBoolean()) return false;
