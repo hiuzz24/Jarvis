@@ -15,6 +15,7 @@ final class IntelligenceAnswer {
                     gib(result, "usedBytes"), gib(result, "totalBytes"), result.path("usedPercent").asDouble(),
                     gib(result, "availableBytes"), result.path("cpuPercent").asDouble());
             case "get_battery_information" -> battery(result);
+            case "get_disk_information" -> disk(result);
             case "get_process_memory" -> processes(result);
             case "youtube_entities" -> youtube(result);
             default -> null;
@@ -51,7 +52,72 @@ final class IntelligenceAnswer {
         return "Đã xác minh điều hướng trang web" + (browser.isEmpty() ? "" : " bằng " + browser) + ".";
     }
 
-    private static double gib(JsonNode node, String key) { return node.path(key).asLong() / 1073741824.0; }
+    private static double gib(JsonNode node, String key) { return gib(node.path(key).asLong()); }
+    private static double gib(long bytes) { return bytes / 1073741824.0; }
+
+    private static String disk(JsonNode result) {
+        if (result == null || !result.isObject()) return null;
+        Long used = nonNegativeBytes(result, "usedBytes");
+        Long usable = nonNegativeBytes(result, "usableBytes");
+        if (used == null || usable == null) return null;
+
+        boolean approximateTotal = !result.hasNonNull("totalBytes");
+        long total;
+        if (approximateTotal) {
+            if (used > Long.MAX_VALUE - usable) return null;
+            total = used + usable;
+        } else {
+            Long parsedTotal = nonNegativeBytes(result, "totalBytes");
+            if (parsedTotal == null) return null;
+            total = parsedTotal;
+        }
+        if (total <= 0) return null;
+
+        double usedPercent;
+        if (result.hasNonNull("usedPercent")) {
+            Double parsedPercent = validPercent(result, "usedPercent");
+            if (parsedPercent == null) return null;
+            usedPercent = parsedPercent;
+        } else {
+            usedPercent = used * 100.0 / total;
+            if (!Double.isFinite(usedPercent) || usedPercent < 0.0 || usedPercent > 100.0) return null;
+        }
+
+        String drive = sanitizeDrive(result.get("drive"));
+        return String.format(VI,
+                approximateTotal
+                        ? "%s đã dùng %.1f GiB trên tổng khoảng %.1f GiB (%.1f%%). Còn trống %.1f GiB."
+                        : "%s đã dùng %.1f GiB trên tổng %.1f GiB (%.1f%%). Còn trống %.1f GiB.",
+                drive, gib(used), gib(total), usedPercent, gib(usable));
+    }
+
+    private static String sanitizeDrive(JsonNode driveNode) {
+        if (driveNode != null && driveNode.isTextual()) {
+            String raw = driveNode.textValue();
+            if (raw.matches("[A-Z]:?")) return "Ổ " + raw.charAt(0) + ":";
+        }
+        return "Ổ đĩa";
+    }
+
+    private static Long nonNegativeBytes(JsonNode node, String key) {
+        JsonNode value = node.get(key);
+        if (value == null || !value.isNumber()) return null;
+        if (value.isFloatingPointNumber()) {
+            double d = value.doubleValue();
+            if (!Double.isFinite(d) || d < 0.0 || d > Long.MAX_VALUE) return null;
+            return Math.round(d);
+        }
+        if (!value.canConvertToLong()) return null;
+        long bytes = value.longValue();
+        return bytes < 0 ? null : bytes;
+    }
+
+    private static Double validPercent(JsonNode node, String key) {
+        JsonNode value = node.get(key);
+        if (value == null || !value.isNumber()) return null;
+        double pct = value.doubleValue();
+        return Double.isFinite(pct) && pct >= 0.0 && pct <= 100.0 ? pct : null;
+    }
 
     private static String battery(JsonNode result) {
         if ("NO_BATTERY".equals(result.path("reason").asText())) return "Windows không phát hiện pin hệ thống.";

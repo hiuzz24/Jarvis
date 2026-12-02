@@ -345,16 +345,22 @@ class AgentTasks {
         chat.state(row, ChatStore.State.SUCCEEDED, null, row.tool());
     }
 
-    private static JsonNode safeResult(StepView step, ToolHistory.View tool) {
+    private static final java.util.Set<String> FULL_RESULT_TOOLS = java.util.Set.of(
+            "get_system_metrics", "get_battery_information", "get_disk_information",
+            "get_process_memory", "youtube_entities");
+
+    static JsonNode safeResult(StepView step, ToolHistory.View tool) {
         var output = (ObjectNode) tool.execution().output().deepCopy();
-        if (List.of("get_system_metrics", "get_battery_information", "get_process_memory", "youtube_entities").contains(tool.toolCode())) {
-            if (step.arguments().has("_browser")) output.set("_browser", step.arguments().get("_browser"));
+        if (FULL_RESULT_TOOLS.contains(tool.toolCode())) {
+            if (step.arguments() != null && step.arguments().has("_browser")) {
+                output.set("_browser", step.arguments().get("_browser"));
+            }
             return output;
         }
         // Persist only the facts used by orchestration and final summaries.
         output.retain(List.of("tabId", "url", "videoId", "state", "advancedMs", "processId",
                 "applicationId", "cpuPercent", "usedBytes", "currentVolume", "drive", "usableBytes", "status", "browser", "launchPid"));
-        if ("browser_open_in".equals(tool.toolCode()) && step.arguments().has("_selectedTitle")) {
+        if ("browser_open_in".equals(tool.toolCode()) && step.arguments() != null && step.arguments().has("_selectedTitle")) {
             output.set("_selectedTitle", step.arguments().get("_selectedTitle"));
         }
         return output;
