@@ -52,7 +52,22 @@
 .empty-composer-wrap {
   width: 100%;
   display: grid;
-  gap: var(--nx-space-3);
+  gap: 0;
+}
+
+.dock-stack {
+  display: grid;
+  gap: var(--nx-space-2);
+  margin: 0;
+  text-align: left;
+}
+
+.dock-stack.has-visible-card {
+  margin-bottom: var(--nx-space-2);
+}
+
+.empty-ws-error {
+  margin-top: var(--nx-space-2);
 }
 
 /* Active Conversation */
@@ -273,7 +288,11 @@
   max-width: 740px;
   margin: 0 auto;
   display: grid;
-  gap: var(--nx-space-2);
+  gap: 0;
+}
+
+.dock-ws-error {
+  margin-bottom: var(--nx-space-2);
 }
 
 .ws-error-block {

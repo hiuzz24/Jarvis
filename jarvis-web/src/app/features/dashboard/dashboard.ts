@@ -15,6 +15,10 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, finalize, of, switchMap } from 'rxjs';
 
 import {
+  buildApprovalQueue,
+  buildComposerStatus,
+} from '../../core/chat/approval-dock-model';
+import {
   buildTurnCopyText,
   canCancelTurnStatus,
   mergeCancelledTurn,
@@ -31,6 +35,7 @@ import { requestError } from '../../core/services/auth-service';
 import {
   ChatModel,
   ChatService,
+  modelDisplayName,
   Provider,
   providerForModel,
   Turn,
@@ -47,8 +52,8 @@ import { NexaSearchResultsComponent } from '../../shared/search-results';
 import { NexaSilkEntityComponent, SilkEntityState } from '../../shared/silk-entity';
 import { NexaTaskSummaryComponent } from '../../shared/task-summary';
 import { NexaComposerComponent } from '../../shared/ui/nexa-composer';
-import { ApprovalDialog } from '../tools/approval-dialog';
-import { NexaConsentDialogComponent } from '../tools/consent-dialog';
+import { NexaApprovalCardComponent } from '../tools/approval-card';
+import { NexaConsentCardComponent } from '../tools/consent-card';
 
 const TURN_ERRORS: Record<string, string> = {
   PROVIDER_UNAVAILABLE: 'Nhà cung cấp AI hiện không khả dụng.',
@@ -66,15 +71,18 @@ const TURN_ERRORS: Record<string, string> = {
 @Component({
   selector: 'jarvis-dashboard',
   imports: [
-    ApprovalDialog,
     JarvisIcon,
     MarkdownView,
+    NexaApprovalCardComponent,
     NexaComposerComponent,
-    NexaConsentDialogComponent,
+    NexaConsentCardComponent,
     NexaSearchResultsComponent,
     NexaSilkEntityComponent,
     NexaTaskSummaryComponent,
   ],
+  host: {
+    '(document:keydown.escape)': 'onEscapeKey()',
+  },
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.scss',
@@ -85,7 +93,6 @@ export class Dashboard implements OnDestroy {
   private readonly speechApi = inject(SpeechService);
   private readonly destroy = inject(DestroyRef);
 
-  private readonly dialog = viewChild(ApprovalDialog);
   private readonly scrollViewport = viewChild<ElementRef<HTMLElement>>('scrollViewport');
   private readonly composer = viewChild(NexaComposerComponent);
 
@@ -109,7 +116,9 @@ export class Dashboard implements OnDestroy {
   readonly copiedTurnId = signal<string | null>(null);
   readonly replayingTurnId = signal<string | null>(null);
 
-  readonly activeReceipt = signal<ToolRequest | null>(null);
+  readonly selectedApprovalId = signal<string | null>(null);
+  readonly approvalCollapsed = signal(false);
+  private readonly locallyDecidedIds = signal<ReadonlySet<string>>(new Set());
   readonly deciding = signal(false);
   readonly decisionError = signal('');
 
@@ -137,15 +146,58 @@ export class Dashboard implements OnDestroy {
     () => this.state.speechConfigured() && (this.state.voiceSettings()?.enabled ?? false),
   );
 
-  readonly pendingApproval = this.state.pendingApproval;
-
-  readonly reviewRequest = computed<ToolRequest | null>(() => {
-    const receipt = this.activeReceipt();
-    if (receipt) {
-      const live = this.feed.toolHistory().find((t) => t.id === receipt.id);
-      return live && toolProgress[live.status] >= toolProgress[receipt.status] ? live : receipt;
+  readonly pendingApprovals = computed<ToolRequest[]>(() => {
+    if (this.state.isDesktopShell() && (location.pathname === '/ambient') !== (this.state.approvalSurface() === 'ambient')) {
+      return [];
     }
-    return this.pendingApproval();
+    return buildApprovalQueue(this.feed.toolHistory(), this.locallyDecidedIds());
+  });
+
+  readonly approvalVideoTitles = computed<Readonly<Record<string, string>>>(() => {
+    const map: Record<string, string> = {};
+    const task = this.state.latestTask();
+    if (task?.steps) {
+      for (const step of task.steps) {
+        if (!step.requestId) continue;
+        const rawTitle = step.verifiedResult?.['_selectedTitle'] ?? step.arguments?.['title'];
+        if (typeof rawTitle === 'string' && rawTitle.trim()) {
+          map[step.requestId] = rawTitle.trim();
+        }
+      }
+    }
+    return map;
+  });
+
+  readonly availableModels = computed(() => {
+    const seen = new Set<string>();
+    const options: { readonly value: string; readonly label: string }[] = [];
+    for (const p of this.state.providers()) {
+      if (!p.available || seen.has(p.model)) continue;
+      seen.add(p.model);
+      options.push({ value: p.model, label: modelDisplayName(p.model) });
+    }
+    const current = this.model();
+    if (current && current !== 'mock-fixed' && !seen.has(current) && this.modelReady()) {
+      options.push({ value: current, label: modelDisplayName(current) });
+    }
+    return options;
+  });
+
+  readonly composerStatus = computed(() => {
+    const active = this.activeTurn();
+    return buildComposerStatus({
+      pendingApprovalCount: this.pendingApprovals().length,
+      consentOpen: this.pendingConsentText() !== null,
+      consentProvider: this.provider(),
+      sending: this.sending(),
+      pendingSendUncertain: this.pendingSend()?.state === 'uncertain_reconnect',
+      activeTurnStatus: active?.status ?? null,
+      taskSteps: active ? this.taskForTurn(active)?.steps ?? null : null,
+      runningToolCode: this.state.activeRunningTool()?.toolCode ?? null,
+      serverConnected: this.feed.connected(),
+      deviceOnline: this.state.deviceOnline(),
+      hasDevice: this.state.devices().length > 0,
+    });
   });
 
   constructor() {
@@ -186,12 +238,39 @@ export class Dashboard implements OnDestroy {
       }
     });
 
-    // Always surface any waiting approval safely
+    // Prune local optimistic approval locks once server feed updates status
     effect(() => {
-      const pending = this.pendingApproval();
-      if (pending && !this.seenApprovalIds.has(pending.id)) {
-        this.seenApprovalIds.add(pending.id);
-        this.openApproval(pending);
+      const history = this.feed.toolHistory();
+      const decided = this.locallyDecidedIds();
+      if (decided.size === 0) return;
+      const stillPending = new Set(
+        history.filter((t) => t.status === 'PENDING_APPROVAL').map((t) => t.id),
+      );
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of decided) {
+        if (stillPending.has(id)) next.add(id);
+        else changed = true;
+      }
+      if (changed) {
+        this.locallyDecidedIds.set(next);
+      }
+    });
+
+    // Auto-expand newly arriving pending approvals inside the non-blocking dock
+    effect(() => {
+      const queue = this.pendingApprovals();
+      const newItems = queue.filter((item) => !this.seenApprovalIds.has(item.id));
+      if (newItems.length > 0) {
+        for (const item of newItems) this.seenApprovalIds.add(item.id);
+        this.decisionError.set('');
+        this.approvalCollapsed.set(false);
+        if (!this.selectedApprovalId() || !queue.some((item) => item.id === this.selectedApprovalId())) {
+          this.selectedApprovalId.set(newItems[0].id);
+        }
+      }
+      if (queue.length === 0) {
+        this.decisionError.set('');
       }
     });
   }
@@ -275,7 +354,6 @@ export class Dashboard implements OnDestroy {
           this.retry = undefined;
           this.pendingSend.set(null);
           this.pendingConsentText.set(null);
-          this.activeReceipt.set(null);
           this.state.dismissAmbientOutcome(null);
           this.state.turns.update((items) =>
             items.some((i) => i.id === turn.id) ? items : [...items, turn],
@@ -432,28 +510,50 @@ export class Dashboard implements OnDestroy {
 
   openApproval(req: ToolRequest): void {
     this.decisionError.set('');
-    this.activeReceipt.set(req);
-    queueMicrotask(() => this.dialog()?.show());
+    this.selectedApprovalId.set(req.id);
+    this.approvalCollapsed.set(false);
   }
 
-  decide(allow: boolean | 'trust'): void {
-    const approval = this.reviewRequest()?.approval;
+  decide(event: { readonly request: ToolRequest; readonly allow: boolean | 'trust' }): void {
+    const approval = event.request.approval;
     if (!approval || this.deciding()) return;
     this.deciding.set(true);
     this.decisionError.set('');
     this.toolApi
-      .decide(approval.id, allow)
+      .decide(approval.id, event.allow)
       .pipe(
         takeUntilDestroyed(this.destroy),
         finalize(() => this.deciding.set(false)),
       )
       .subscribe({
-        next: (req) => {
-          this.activeReceipt.set(req);
-          this.dialog()?.close();
+        next: (updated) => {
+          if (updated.status !== 'PENDING_APPROVAL') {
+            this.locallyDecidedIds.update((prev) => {
+              const next = new Set(prev);
+              next.add(event.request.id);
+              return next;
+            });
+            if (this.selectedApprovalId() === event.request.id) {
+              this.selectedApprovalId.set(null);
+            }
+          }
         },
         error: (err: unknown) => this.decisionError.set(toolHttpError(err, toolsVi.saveDecision)),
       });
+  }
+
+  selectModel(model: string): void {
+    if (!this.state.providers().some((p) => p.available && p.model === model)) return;
+    if (model === this.model()) return;
+    this.state.setSelectedModel(model as ChatModel);
+    this.pendingConsentText.set(null);
+    this.commandError.set('');
+  }
+
+  onEscapeKey(): void {
+    if (this.pendingConsentText() !== null && !this.sending()) {
+      this.cancelCloudConsent();
+    }
   }
 
   copyTurn(turn: Turn): void {

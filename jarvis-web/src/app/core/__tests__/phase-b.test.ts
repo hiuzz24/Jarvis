@@ -290,9 +290,10 @@ test('dashboard stops using standalone ExecutionCard selector (consolidated into
 
   const dashTs = fs.readFileSync(path.join(jarvisWebSrc, 'features/dashboard/dashboard.ts'), 'utf8');
   assert.equal(dashTs.includes('showStandaloneTurnError'), true);
-  // Phase C dialogs remain untouched in Phase B
-  assert.match(dashHtml, /<nexa-consent-dialog/);
-  assert.match(dashHtml, /<jarvis-approval-dialog/);
+  // Phase C replaced fullscreen modals with non-blocking dock cards above the composer
+  assert.match(dashHtml, /<nexa-consent-card/);
+  assert.match(dashHtml, /<nexa-approval-card/);
+  assert.equal(/<nexa-consent-dialog|<jarvis-approval-dialog/.test(dashHtml), false);
 });
 
 test('reconcilePendingSend keeps pending when only pre-send historical turns match content, and clears only on a new matching turn or conversation switch', () => {

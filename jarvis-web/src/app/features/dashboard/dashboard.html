@@ -13,6 +13,29 @@
         <h1 class="empty-greeting">Tôi có thể giúp gì cho bạn?</h1>
 
         <div class="empty-composer-wrap">
+          <div
+            class="dock-stack"
+            [class.has-visible-card]="pendingApprovals().length > 0 || pendingConsentText() !== null">
+            <nexa-approval-card
+              [queue]="pendingApprovals()"
+              [selectedId]="selectedApprovalId()"
+              [collapsed]="approvalCollapsed()"
+              [busy]="deciding()"
+              [error]="decisionError()"
+              [videoTitlesByRequestId]="approvalVideoTitles()"
+              (selectedIdChange)="selectedApprovalId.set($event)"
+              (collapsedChange)="approvalCollapsed.set($event)"
+              (decision)="decide($event)" />
+
+            <nexa-consent-card
+              [open]="pendingConsentText() !== null"
+              [provider]="provider()"
+              [previewText]="pendingConsentText()"
+              [busy]="sending()"
+              (cancel)="cancelCloudConsent()"
+              (confirm)="confirmCloudConsent()" />
+          </div>
+
           <nexa-composer
             variant="empty"
             inputId="focus-command"
@@ -21,12 +44,18 @@
             [value]="draft()"
             [busy]="sending() || turnActive()"
             [canSubmit]="modelReady()"
+            [statusText]="composerStatus().text"
+            [statusTone]="composerStatus().tone"
+            [statusPulse]="composerStatus().pulse"
+            [models]="availableModels()"
+            [selectedModel]="model()"
             (valueChange)="draft.set($event); pendingConsentText.set(null)"
             (submitRequest)="sendCommand()"
-            (voiceClick)="activateVoiceAmbient()" />
+            (voiceClick)="activateVoiceAmbient()"
+            (modelChange)="selectModel($event)" />
 
           @if (commandError()) {
-            <p class="ws-error" role="alert">{{ commandError() }}</p>
+            <p class="ws-error empty-ws-error" role="alert">{{ commandError() }}</p>
           }
         </div>
       </div>
@@ -207,8 +236,32 @@
       <footer class="anchored-composer">
         <div class="composer-inner">
           @if (commandError()) {
-            <p class="ws-error" role="alert">{{ commandError() }}</p>
+            <p class="ws-error dock-ws-error" role="alert">{{ commandError() }}</p>
           }
+
+          <div
+            class="dock-stack"
+            [class.has-visible-card]="pendingApprovals().length > 0 || pendingConsentText() !== null">
+            <nexa-approval-card
+              [queue]="pendingApprovals()"
+              [selectedId]="selectedApprovalId()"
+              [collapsed]="approvalCollapsed()"
+              [busy]="deciding()"
+              [error]="decisionError()"
+              [videoTitlesByRequestId]="approvalVideoTitles()"
+              (selectedIdChange)="selectedApprovalId.set($event)"
+              (collapsedChange)="approvalCollapsed.set($event)"
+              (decision)="decide($event)" />
+
+            <nexa-consent-card
+              [open]="pendingConsentText() !== null"
+              [provider]="provider()"
+              [previewText]="pendingConsentText()"
+              [busy]="sending()"
+              (cancel)="cancelCloudConsent()"
+              (confirm)="confirmCloudConsent()" />
+          </div>
+
           <nexa-composer
             variant="docked"
             inputId="focus-command"
@@ -219,25 +272,18 @@
             [canSubmit]="modelReady()"
             [canStop]="turnActive()"
             [stopping]="cancellingTurnId() !== null"
+            [statusText]="composerStatus().text"
+            [statusTone]="composerStatus().tone"
+            [statusPulse]="composerStatus().pulse"
+            [models]="availableModels()"
+            [selectedModel]="model()"
             (valueChange)="draft.set($event); pendingConsentText.set(null)"
             (submitRequest)="sendCommand()"
             (stopRequest)="stopActiveTurn()"
-            (voiceClick)="activateVoiceAmbient()" />
+            (voiceClick)="activateVoiceAmbient()"
+            (modelChange)="selectModel($event)" />
         </div>
       </footer>
     </main>
   }
 </div>
-
-<nexa-consent-dialog
-  [open]="pendingConsentText() !== null"
-  [provider]="provider()"
-  [busy]="sending()"
-  (cancel)="cancelCloudConsent()"
-  (confirm)="confirmCloudConsent()" />
-
-<jarvis-approval-dialog
-  [request]="reviewRequest()"
-  [busy]="deciding()"
-  [error]="decisionError()"
-  (decision)="decide($event)" />
