@@ -5,7 +5,7 @@ import { WorkspaceState } from './workspace-state';
 import { CloudConsentService } from './cloud-consent-service';
 import { providerForModel, Turn } from './chat-service';
 import { VoiceObservation } from './device-feed';
-import { formatVoiceError, VoiceStatus } from '../settings/voice-status-model';
+import { formatVoiceError, SHORT_TRANSCRIPT_NOTICE, shouldAutoSend, VoiceStatus } from '../settings/voice-status-model';
 @Injectable({providedIn:'root'}) export class VoiceSessionService {
  readonly state=inject(WorkspaceState);private readonly auth=inject(AuthService);private readonly consent=inject(CloudConsentService);
  readonly pending=signal<VoiceObservation|null>(null);readonly notice=signal('');readonly enabled=signal(false);readonly background=signal(false);
@@ -57,7 +57,7 @@ import { formatVoiceError, VoiceStatus } from '../settings/voice-status-model';
    return;
   }
   if(e.state==='LISTENING'||e.state==='PARTIAL'){this.current=e.id;this.currentAt=e.at;this.state.listeningActive.set(true);this.state.liveTranscript.set(e.transcript);this.notice.set('');}
-  if(e.state==='FINAL'){this.state.listeningActive.set(false);this.state.liveTranscript.set(e.transcript);this.pending.set(e);this.current=null;if(this.consent.always(providerForModel(this.state.selectedModel())))void this.confirm(false);else this.notice.set('Transcript sẵn sàng. Cần Cloud Consent trước khi gửi AI.');}
+  if(e.state==='FINAL'){this.state.listeningActive.set(false);this.state.liveTranscript.set(e.transcript);this.pending.set(e);this.current=null;const always=this.consent.always(providerForModel(this.state.selectedModel()));if(shouldAutoSend(e.transcript,always))void this.confirm(false);else this.notice.set(always?SHORT_TRANSCRIPT_NOTICE:'Transcript sẵn sàng. Cần Cloud Consent trước khi gửi AI.');}
   if(e.state==='ERROR'||e.state==='CANCELLED'){this.current=null;this.state.listeningActive.set(false);const msg=e.state==='ERROR'?this.formatVoiceError(e.transcript):'Đã hủy ghi âm.';this.notice.set(msg);if(e.state==='ERROR'){this.state.lastChatErrorMessage.set(msg);this.state.lastChatError.set(true);}}
  }
  async confirm(explicit=true){const event=this.pending();if(!event||this.sending||this.submitted.has(event.id))return;const provider=providerForModel(this.state.selectedModel());if(provider==='mock'){this.notice.set('Chọn cloud model đã cấu hình trước khi gửi.');return;}this.sending=true;

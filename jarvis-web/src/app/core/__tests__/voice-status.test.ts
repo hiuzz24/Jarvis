@@ -93,6 +93,28 @@ test('the status panel is wired into settings-voice and the service reuses the s
   assert.match(section, /Tình trạng nhận diện giọng nói/);
   assert.doesNotMatch(section, /badge="Chưa khả dụng"/);
   const service = fs.readFileSync(path.join(root, 'core/services/voice-session-service.ts'), 'utf8');
-  assert.match(service, /import \{ formatVoiceError, VoiceStatus \}/);
+  assert.match(service, /import \{ formatVoiceError, [^}]*VoiceStatus \}/);
+  assert.match(service, /shouldAutoSend\(e\.transcript,always\)/);
   assert.doesNotMatch(service, /case 'ASR_UNAVAILABLE'/);
+});
+
+test('LOW_CONFIDENCE has its own Vietnamese message and is only a warning', async () => {
+  const { formatVoiceError, buildVoiceChecklist, voskBadge } = await import('../settings/voice-status-model.ts');
+  assert.match(formatVoiceError('LOW_CONFIDENCE'), /nghe chưa chắc/);
+  const last = buildVoiceChecklist(status({ lastObservation: { state: 'ERROR', ageMs: 1000, errorCode: 'LOW_CONFIDENCE' } }), {
+    agentOnline: true,
+    isDesktopShell: true,
+  }).find((i) => i.id === 'last')!;
+  assert.equal(last.tone, 'warn');
+  assert.equal(voskBadge(status({ lastObservation: { state: 'ERROR', ageMs: 1, errorCode: 'LOW_CONFIDENCE' } })).badge, 'Hoạt động');
+});
+
+test('only a transcript of two or more words is sent automatically', async () => {
+  const { shouldAutoSend, wordCount, SHORT_TRANSCRIPT_NOTICE } = await import('../settings/voice-status-model.ts');
+  assert.equal(wordCount('  mở   youtube '), 2);
+  assert.equal(wordCount(''), 0);
+  assert.equal(shouldAutoSend('giúp', true), false);
+  assert.equal(shouldAutoSend('mở youtube', true), true);
+  assert.equal(shouldAutoSend('mở youtube ở brave', false), false);
+  assert.match(SHORT_TRANSCRIPT_NOTICE, /một từ/);
 });

@@ -45,6 +45,15 @@ public final class VoiceCapture implements AutoCloseable {
   worker=Thread.ofVirtual().name("nexa-asr").start(()->capture(id,relinquishWake));
  }
  private void emit(UUID id,String state,String text){events.accept(new VoiceProtocol.Event(id,state,text.length()>1000?text.substring(0,1000):text));}
+ /** Sends FINAL, or LOW_CONFIDENCE for a doubtful result; the transcript itself is never logged. Returns false for an empty endpoint result. */
+ private boolean emitResult(UUID id,com.fasterxml.jackson.databind.JsonNode result,boolean reportEmpty){
+  String text=result.path("text").asText().strip();
+  if(text.isBlank()){if(reportEmpty)emit(id,"ERROR","NO_SPEECH");return reportEmpty;}
+  var score=AsrConfidence.score(result);
+  System.err.printf(Locale.ROOT,"NEXA ASR result words=%d confidence=%.2f minimum=%.2f%n",score.words(),score.average(),AsrConfidence.minimum());
+  if(AsrConfidence.acceptable(score,AsrConfidence.minimum()))emit(id,"FINAL",text);else emit(id,"ERROR","LOW_CONFIDENCE");
+  return true;
+ }
  private void capture(UUID id,Runnable relinquishWake){
   try {
    Path model=resolveModel(System.getProperty("jarvis.asr.model"),System.getProperty("jarvis.wake.model"));
@@ -52,6 +61,7 @@ public final class VoiceCapture implements AutoCloseable {
    if(!available.getAsBoolean()){emit(id,"ERROR","VOICE_DEVICE_UNAVAILABLE");return;}
    relinquishWake.run();
    try(Model loaded=new Model(model.toString());Recognizer recognizer=new Recognizer(loaded,16000)){
+    recognizer.setWords(true);
     if(!active.get()||!available.getAsBoolean())return;
     var format=new AudioFormat(16000,16,1,true,false);
     TargetDataLine capture=AudioInput.line(format);line=capture;
@@ -67,12 +77,11 @@ public final class VoiceCapture implements AutoCloseable {
       boolean endpoint=recognizer.acceptWaveForm(pcm,n);Arrays.fill(pcm,(byte)0);
       String next=json.readTree(recognizer.getPartialResult()).path("partial").asText();
       if(!next.equals(partial)&&frames%2==0){partial=next;emit(id,"PARTIAL",partial);}
-      if(endpoint&&voiced){String text=json.readTree(recognizer.getResult()).path("text").asText().strip();if(!text.isBlank()){emit(id,"FINAL",text);return;}}
+      if(endpoint&&voiced&&emitResult(id,json.readTree(recognizer.getResult()),false))return;
       if((voiced&&silence>=9)||(!voiced&&frames>=50))break;
      }
      if(!active.get()||!available.getAsBoolean()){emit(id,"CANCELLED","");return;}
-     String text=json.readTree(recognizer.getFinalResult()).path("text").asText().strip();
-     emit(id,text.isBlank()?"ERROR":"FINAL",text.isBlank()?"NO_SPEECH":text);
+     emitResult(id,json.readTree(recognizer.getFinalResult()),true);
     }finally{capture.close();line=null;}
    }
   }catch(InterruptedException cancelled){Thread.currentThread().interrupt();emit(id,"CANCELLED","");}

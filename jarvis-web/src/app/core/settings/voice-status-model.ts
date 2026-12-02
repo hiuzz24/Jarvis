@@ -43,12 +43,29 @@ export function formatVoiceError(code: string): string {
       return 'Thiết bị âm thanh Windows hiện chưa sẵn sàng.';
     case 'NO_SPEECH':
       return 'Không nhận diện được giọng nói. Vui lòng nói lại.';
+    case 'LOW_CONFIDENCE':
+      return 'Mình nghe chưa chắc nên không gửi đi. Hãy nói lại rõ hơn, gần micro hơn.';
     case 'ASR_RECOGNITION_FAILED':
       return 'Nhận dạng giọng nói gặp sự cố. Vui lòng thử lại.';
     default:
       return code || 'Thiết bị hoặc microphone chưa sẵn sàng.';
   }
 }
+
+/** A single recognized word is the typical shape of noise ("giúp"), so it is shown for review instead of being sent. */
+export const MIN_AUTO_SEND_WORDS = 2;
+
+export function wordCount(transcript: string): number {
+  const text = (transcript ?? '').trim();
+  return text ? text.split(/\s+/).length : 0;
+}
+
+export function shouldAutoSend(transcript: string, alwaysConsented: boolean): boolean {
+  return alwaysConsented && wordCount(transcript) >= MIN_AUTO_SEND_WORDS;
+}
+
+export const SHORT_TRANSCRIPT_NOTICE =
+  'Mình chỉ nghe được một từ. Hãy xem lại chữ vừa nhận rồi bấm gửi, để tránh gửi nhầm.';
 
 export function formatAge(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -125,7 +142,7 @@ export function buildVoiceChecklist(status: VoiceStatus | null, ctx: ChecklistCo
     last = {
       id: 'last',
       label: `Lần gần nhất (${formatAge(o.ageMs)}): lỗi`,
-      tone: o.errorCode === 'NO_SPEECH' ? 'warn' : 'bad',
+      tone: o.errorCode === 'NO_SPEECH' || o.errorCode === 'LOW_CONFIDENCE' ? 'warn' : 'bad',
       hint: formatVoiceError(o.errorCode ?? ''),
     };
   } else {
@@ -148,8 +165,9 @@ export function voskBadge(status: VoiceStatus | null): VoskBadge {
   const o = status?.lastObservation;
   if (!o) return { badge: 'Chưa kiểm tra', tone: '' };
   if (o.state === 'ERROR' && o.errorCode === 'ASR_UNAVAILABLE') return { badge: 'Thiếu mô hình', tone: 'danger' };
-  if (o.state === 'ERROR' && o.errorCode !== 'NO_SPEECH') return { badge: 'Gặp lỗi', tone: 'warning' };
-  if (o.state === 'FINAL' || (o.state === 'ERROR' && o.errorCode === 'NO_SPEECH')) {
+  const quiet = o.errorCode === 'NO_SPEECH' || o.errorCode === 'LOW_CONFIDENCE';
+  if (o.state === 'ERROR' && !quiet) return { badge: 'Gặp lỗi', tone: 'warning' };
+  if (o.state === 'FINAL' || (o.state === 'ERROR' && quiet)) {
     return { badge: 'Hoạt động', tone: 'success' };
   }
   return { badge: 'Chưa kiểm tra', tone: '' };
