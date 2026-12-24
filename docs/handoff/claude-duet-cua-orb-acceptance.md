@@ -27,3 +27,23 @@ If you have the same workspace, the local report is `.local/nexa-cua-candidate-2
 4. **Report.** Use PASS/FAIL/UNVERIFIED/NOT_EXERCISED per gate. Include local evidence paths, raw failure codes, offline test counts, cleanup and before/after ledger. A tool dispatch or a COMPLETED projection alone does not prove the user goal.
 
 Do not merge to main, install production, or use the remaining DeepSeek requests for this task.
+
+## Update 2026-12-24 from Claude Duet (source only, not yet run on the Orb)
+
+Branch `duet/cua-receipts-stop-20261224` on top of `32700e2`. No DeepSeek, no desktop input, nothing installed. All three gates remain **NOT_RUN** until the Owner runs them through the real Orb.
+
+Offline results on Linux (Windows-only tests cannot run there):
+
+| Module | Before (32700e2) | After |
+|---|---|---|
+| jarvis-shared | 7/7 | 7/7 |
+| jarvis-agent | 479 run, 21 Windows-only errors/failures, 60 skipped | 493 run, the same 21 Windows-only errors/failures, 60 skipped, 0 new failures |
+| jarvis-server (local PostgreSQL 16) | 558 run, 0 failed, 112 skipped | 561 run, 0 failed, 112 skipped |
+
+The 21 Windows-only cases need `user32`/`Kernel32` or Windows paths: McpStdioClientTest, McpWebToolsTest, BrowserWindowActivatorTest, WindowToolsTest (close), TabularTextTest, Win32TcpOwnershipTest, KnownHwndLookupTest. Run the full suite on Windows before packaging.
+
+### Evidence lines to collect in the Agent and Server logs
+
+1. **Search and Calculator** — Agent: `NEXA Cua click frame ok ... bounds=... frame=WxH mapped=x,y` before the Search click, or `NEXA Cua click frame reason=<code> detail=...`. Codes: `SDK_LIST_WINDOWS_REFUSED` (SDK refused the PID listing; raw SDK messages included), `SDK_WINDOW_NOT_ENUMERATED` (Taskbar HWND absent from both the PID-filtered and the unfiltered listing; `unfilteredContainsHwnd=false` means the SDK excludes it, which is the case to report before proposing a protected native shell path), `SDK_FRAME_REFUSED` (raw `get_window_state` error, e.g. `screenshot_context_missing`), `SDK_FRAME_MISSING`, `TARGET_OR_HIT_CHANGED`, `POINT_OUTSIDE_FRAME`. The same code and payload are in the `STALE_TARGET` receipt's `errorDetail`; no input is sent in any of these. After the click, `uia_snapshot("DESKTOP_SHELL")` should now show `app=SearchHost` and `surfaceRole=START_OR_SEARCH` with a focused `edit` ref before typing.
+2. **Edge/Wikipedia** — if the socket closes with 1008, the Server logs `Agent WS receipt refused socket=... frame=... requestId=... tool=... code=... shape=...` and the Agent logs `NEXA Agent WS onClose closeCode=1008 reason=RECEIPT_REJECTED <code> <tool>`. A receipt the Agent already caught shows as `NEXA receipt rejected locally tool=... replacement=...` and does not close the socket. URL and scroll proof still need the independent oracle on the same window (title/address before and after Alt+D, scroll offset before and after); `SENT_UNVERIFIED` is not proof.
+3. **Stop via the Orb button** — `NEXA STOP_DRAIN quietMs=... waitedMs=... injectedCount=...`, `NEXA STOP_ACK acked=... quiescent=... injectedCountAtAck=...`, `NEXA STOP_MONITOR ... injectedEventsAfterAck=N countBase=ACK_INSTANT heldAfterMonitor=[] hookActive=true verdict=...` and `NEXA STOP_WORKER request=... drained=true ...`. Count PASS only with `verdict=PASS` and a `STOP_WORKER drained=true` line for the same request. `NOT_EXERCISED` means the Stop did not overlap running input.
