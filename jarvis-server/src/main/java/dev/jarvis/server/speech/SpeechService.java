@@ -20,7 +20,6 @@ import java.util.concurrent.*;
 
 @Service
 public class SpeechService {
-    @org.springframework.beans.factory.annotation.Autowired private dev.jarvis.server.chat.CloudConsents cloudConsents;
     private final JdbcClient jdbc;
     private final AgentConnections agents;
     private final TtsProvider provider;
@@ -31,9 +30,12 @@ public class SpeechService {
     private final Map<UUID, Cached> cache = new ConcurrentHashMap<>();
     private volatile boolean ready;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    SpeechService(JdbcClient jdbc,AgentConnections agents,TtsProvider provider){this(jdbc,agents,provider,"","");}
+
     SpeechService(JdbcClient jdbc, AgentConnections agents, TtsProvider provider,
-            @Value("${QWEN_TTS_API_KEY:${QWEN_API_KEY:}}") String ttsKey,
-            @Value("${QWEN_API_KEY:}") String chatKey) {
+            String ttsKey,
+            String chatKey) {
         this.jdbc = jdbc; this.agents = agents; this.provider = provider;
         this.ttsKey = ttsKey; this.chatKey = chatKey;
     }
@@ -48,15 +50,16 @@ public class SpeechService {
 
     private Settings settings(UUID device) {
         return jdbc.sql("SELECT * FROM voice_settings WHERE device_id=?").param(device)
-                .query((row, n) -> new Settings(row.getBoolean("enabled"), row.getBoolean("automatic"),
-                        row.getBoolean("include_chat"), row.getString("voice"), row.getDouble("speed"),
-                        row.getInt("volume"))).optional().orElse(new Settings(false, true, false, "longanhuan_v3.1", 1, 70));
+                .query((row, n) -> new Settings(provider.available() && row.getBoolean("enabled"), provider.available() && row.getBoolean("automatic"),
+                        row.getBoolean("include_chat"), rvcEnabled()?"rvc22":row.getString("voice"), row.getDouble("speed"),
+                        row.getInt("volume"))).optional().orElse(new Settings(false, true, false, "disabled", 1, 70));
     }
 
     @Transactional
     public Settings configure(UUID owner, UUID device, Settings settings) {
         owns(owner, device);
-        if (!QwenTtsProvider.VOICES.contains(settings.voice()) || !Double.isFinite(settings.speed())
+        if (settings.enabled() && !provider.available()) throw new ResponseStatusException(HttpStatus.GONE,"TTS_DISABLED");
+        if (!settings.voice().matches("[A-Za-z0-9_.-]{1,80}") || !Double.isFinite(settings.speed())
                 || settings.speed() < 0.5 || settings.speed() > 2 || settings.volume() < 0 || settings.volume() > 100)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid voice settings.");
         stop(owner, device);
@@ -71,12 +74,17 @@ public class SpeechService {
         return settings;
     }
 
-    public Map<String, Object> catalog() {
-        return Map.of("model", QwenTtsProvider.MODEL, "configured", provider.available(),
-                "voices", List.of(Map.of("id", "longanhuan_v3.1", "name", "Long An Huan · Nữ"),
-                        Map.of("id", "longanlingxin_v3.1", "name", "Long An Lingxin · Nữ"),
-                        Map.of("id", "xunanchuan_v3.1", "name", "Xu Nanchuan · Nam")),
-                "maxCharacters", 600, "requestsPerMinute", 6, "requestsPerDay", 60);
+    public boolean localVoiceAvailable() { return provider.available(); }
+
+    private boolean rvcEnabled() { return provider instanceof VietnameseVoice v && v.rvcEnabled(); }
+    public Map<String,Object> catalog() {
+        if(rvcEnabled()) return Map.of("model","rvc22","configured",true,
+            "voices",List.of(Map.of("id","rvc22","name","Tiếng Việt · RVC 2.2")),
+            "maxCharacters",600,"requestsPerMinute",0,"requestsPerDay",0);
+        boolean local=provider.available();
+        return Map.of("model",local?"vais1000":"none","configured",local,
+            "voices",local?List.of(Map.of("id","vais1000","name","Tiếng Việt · VAIS1000")):List.of(),
+            "maxCharacters",600,"requestsPerMinute",0,"requestsPerDay",0);
     }
 
     public List<Job> jobs(UUID owner, UUID device) {
@@ -109,9 +117,18 @@ public class SpeechService {
     }
 
     public synchronized void replay(UUID owner, UUID device, UUID turn) {
+        replay(owner, device, turn, true);
+    }
+
+    public synchronized void replayCached(UUID owner, UUID device, UUID turn) {
+        replay(owner, device, turn, false);
+    }
+
+    private void replay(UUID owner, UUID device, UUID turn, boolean allowSynthesis) {
         owns(owner, device); requireEnabled(device);
         var audio = cache.get(device);
         if (audio == null || !Objects.equals(audio.turn(), turn) || audio.expires() < System.currentTimeMillis()) {
+            if (!allowSynthesis) throw new ResponseStatusException(HttpStatus.CONFLICT, "Audio expired or unavailable.");
             // An explicit first play is useful when automatic playback is off. Never retry an existing synthesis.
             int inserted = jdbc.sql("""
                     INSERT INTO speech_jobs(id,device_id,turn_id,phase)
@@ -133,11 +150,22 @@ public class SpeechService {
         // Replay is explicit, uses a new transfer ID, and never makes another cloud request.
         jdbc.sql("INSERT INTO speech_jobs(id,device_id,phase,status) VALUES (?,?,'REPLAY','SENDING')")
                 .params(replay.id,device).update();
-        active.put(device,replay);
-        replay.worker = Thread.ofVirtual().name("speech-replay").start(() -> {
-            try { send(replay, audio.bytes(), settings(device).volume()); }
-            catch (Exception failed) { finish(replay, "FAILED", "AUDIO_TRANSFER_FAILED"); }
-        });
+        Runnable startReplay = () -> {
+            active.put(device, replay);
+            replay.worker = Thread.ofVirtual().name("speech-replay").start(() -> {
+                try { send(replay, audio.bytes(), settings(device).volume()); }
+                catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); finishSafely(replay, "STOPPED", null); }
+                catch (Exception failed) { finishSafely(replay, "FAILED", "AUDIO_TRANSFER_FAILED"); }
+            });
+        };
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { startReplay.run(); }
+                    });
+        } else {
+            startReplay.run();
+        }
     }
 
     private void requireEnabled(UUID device) {
@@ -167,7 +195,7 @@ public class SpeechService {
             var job = find(running.id);
             if (job == null || "STOPPED".equals(job.status()) || !settings(running.device).enabled()) {
                 if (active.remove(running.device,running)) cancel(running);
-            } else if (!running.connection.equals(agents.toolConnection(running.device,SpeechProtocol.CAPABILITY))) {
+            } else if (running.connection == null || !running.connection.equals(agents.toolConnection(running.device,SpeechProtocol.CAPABILITY))) {
                 finish(running,"FAILED","AGENT_OFFLINE"); cancel(running);
             } else if (System.currentTimeMillis()-running.started>100_000) {
                 finish(running,"FAILED","AUDIO_TIMEOUT"); cancel(running);
@@ -184,7 +212,7 @@ public class SpeechService {
             var running = new Active(job.id(),job.deviceId(),agents.toolConnection(job.deviceId(),SpeechProtocol.CAPABILITY));
             var previous = active.put(job.deviceId(),running);
             if (previous != null) { finish(previous,"STOPPED",null); cancel(previous); }
-            running.worker = Thread.ofVirtual().name("qwen-speech").start(() -> synthesize(running,job));
+            running.worker = Thread.ofVirtual().name("speech-worker").start(() -> synthesize(running,job));
         }
     }
 
@@ -195,58 +223,90 @@ public class SpeechService {
                 throw new TtsProvider.Failure("VOICE_DISABLED_OR_STALE");
             if (running.connection == null) throw new TtsProvider.Failure("AGENT_OFFLINE_OR_UNSUPPORTED");
             if (!provider.available()) throw new TtsProvider.Failure("TTS_CONFIG_INVALID");
-            String text = "TEST".equals(job.phase()) ? "Xin chào, tôi là Jarvis. Tôi sẵn sàng hỗ trợ bạn bằng tiếng Việt." : text(job);
+            String text = "TEST".equals(job.phase()) ? "Xin chào, tôi là Nexa. Tôi sẵn sàng hỗ trợ bạn bằng tiếng Việt." : text(job);
             text = SpeechText.prepare(text,ttsKey,chatKey);
             if (text == null) throw new TtsProvider.Failure("SPEECH_CONTENT_WITHHELD");
             if (!reserve(running,text.length())) throw new TtsProvider.Failure("TTS_LOCAL_RATE_LIMIT");
-            UUID owner=jdbc.sql("SELECT owner_id FROM devices WHERE id=?").param(job.deviceId()).query(UUID.class).single();
-            if(cloudConsents.get(owner,"qwen").mode()==dev.jarvis.server.chat.CloudConsents.Mode.NEVER)throw new TtsProvider.Failure("CLOUD_CONSENT_DENIED");
-            var audio = provider.synthesize(text,settings.voice(),settings.speed());
+            if(Boolean.getBoolean("NEXA_SPEECH_TEST_DIAGNOSTICS")) {
+                String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                org.slf4j.LoggerFactory.getLogger(SpeechService.class).info("Speech selection phase={} characters={} sha256={}",job.phase(),text.length(),digest);
+            }
+            var audio = provider instanceof VietnameseVoice voice && voice.rvcEnabled()
+                ? voice.contextual(text,settings.voice(),settings.speed(),tone(job,text))
+                : provider.synthesize(text,settings.voice(),settings.speed());
+            if(Boolean.getBoolean("NEXA_SPEECH_TEST_DIAGNOSTICS"))
+                org.slf4j.LoggerFactory.getLogger(SpeechService.class).info("Speech output job={} engine={} tone={} bytes={}",
+                    job.id(),audio.usage().path("engine").asText(),audio.usage().path("tone").asText(),audio.wav().length);
             jdbc.sql("UPDATE speech_jobs SET usage=CAST(? AS jsonb) WHERE id=?")
                     .param(audio.usage().toString()).param(running.id).update();
-            if (active.get(running.device)!=running || !settings(running.device).enabled()) return;
+            if (Thread.currentThread().isInterrupted() || active.get(running.device)!=running || !settings(running.device).enabled()) {
+                finishSafely(running,"STOPPED",null);
+                return;
+            }
             if (cache.size() < 24 || cache.containsKey(running.device))
                 cache.put(running.device,new Cached(job.turnId(),audio.wav(),System.currentTimeMillis()+300_000));
             send(running,audio.wav(),settings.volume());
-        } catch (TtsProvider.Failure failure) { finish(running,"FAILED",failure.code); }
-        catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); finish(running,"STOPPED",null); }
-        catch (Exception unavailable) { finish(running,"FAILED","TTS_UNAVAILABLE"); }
+        } catch (TtsProvider.Failure failure) { finishSafely(running,"FAILED",failure.code); }
+        catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); finishSafely(running,"STOPPED",null); }
+        catch (Exception unavailable) { finishSafely(running,"FAILED","TTS_UNAVAILABLE"); }
     }
 
     private synchronized boolean reserve(Active running, int characters) {
         if (active.get(running.device)!=running) return false;
-        long minute = jdbc.sql("SELECT COALESCE(sum(api_calls),0) FROM speech_jobs WHERE created_at>clock_timestamp()-interval '1 minute'")
-                .query(Long.class).single();
-        long day = jdbc.sql("SELECT COALESCE(sum(api_calls),0) FROM speech_jobs WHERE created_at>=date_trunc('day',clock_timestamp())")
-                .query(Long.class).single();
-        if (minute>=6 || day>=60) return false;
-        return jdbc.sql("UPDATE speech_jobs SET api_calls=1,characters=? WHERE id=? AND status='SYNTHESIZING' AND api_calls=0")
+        return jdbc.sql("UPDATE speech_jobs SET characters=? WHERE id=? AND status='SYNTHESIZING' AND api_calls=0")
                 .params(characters,running.id).update()==1;
+    }
+
+    // Delivery only. Never classify user commands or change permissions.
+    private RvcVoice.Tone tone(Job job, String reply) {
+        if ("PENDING".equals(job.phase())) return RvcVoice.Tone.SERIOUS;
+        if (job.turnId()==null) return RvcVoice.tone(false,false,reply);
+        return jdbc.sql("""
+            SELECT a.status <> 'SUCCEEDED' OR (r.state IS NOT NULL AND r.state <> 'COMPLETED')
+                OR (t.status IS NOT NULL AND t.status <> 'SUCCEEDED') AS attention,
+              a.tool_request_id IS NOT NULL OR EXISTS (SELECT 1 FROM loop_calls c WHERE c.request_id=a.id)
+                OR EXISTS (SELECT 1 FROM agent_tasks x WHERE x.id=a.id) AS task
+            FROM ai_requests a LEFT JOIN loop_runs r ON r.request_id=a.id
+            LEFT JOIN tool_requests t ON t.id=a.tool_request_id WHERE a.id=?
+            """).param(job.turnId()).query((row,n)->RvcVoice.tone(row.getBoolean("attention"),
+                row.getBoolean("task"),reply)).optional().orElse(RvcVoice.Tone.SERIOUS);
     }
 
     private String text(Job job) throws Exception {
         return jdbc.sql("""
                 SELECT a.status ai_status,a.error_code,t.status tool_status,c.code tool_code,e.output,
-                  e.accepted_at,e.finished_at,m.content,task_result.content AS task_summary
-                FROM ai_requests a LEFT JOIN tool_requests t ON t.id=a.tool_request_id
+                  e.accepted_at,e.finished_at,coalesce(presentation.brief,m.content) AS content,task_result.content AS task_summary,native.state AS native_state,
+                  (SELECT coalesce(jsonb_agg(jsonb_build_object('tool',lc.tool_code,'action',lc.arguments->>'action',
+                    'key',CASE WHEN lc.arguments->>'action'='hotkey' THEN lc.arguments->>'text' END,'result',lc.result) ORDER BY lc.ordinal),'[]'::jsonb)
+                    FROM loop_calls lc WHERE lc.request_id=a.id)::text AS native_steps
+                FROM ai_requests a LEFT JOIN loop_runs native ON native.request_id=a.id
+                LEFT JOIN tool_requests t ON t.id=a.tool_request_id
                 LEFT JOIN tools c ON c.id=t.tool_id
                 LEFT JOIN tool_executions e ON e.request_id=t.id
                 LEFT JOIN messages m ON m.request_id=a.id AND m.kind='REPLY'
+                LEFT JOIN reply_presentations presentation ON presentation.request_id=a.id
+                  AND presentation.reply_sha256=encode(sha256(convert_to(m.content,'UTF8')),'hex')
                 LEFT JOIN agent_tasks task ON task.id=a.id
                 LEFT JOIN messages task_result ON task_result.request_id=task.id AND task_result.kind='TOOL_RESULT'
                 WHERE a.id=?
                 """).param(job.turnId()).query((row,n) -> {
                     String summary = row.getString("task_summary");
-                    if (summary != null) return summary;
+                    if (row.getString("native_state")!=null && !"PENDING".equals(job.phase())) {
+                        try {
+                            return SpeechText.nativeReply(row.getString("ai_status"),row.getString("native_state"),row.getString("content"),summary,
+                                AgentProtocol.mapper().readTree(row.getString("native_steps")));
+                        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) { return null; }
+                    }
+                    if (summary != null) return SpeechText.brief(summary);
                     String tool = row.getString("tool_code");
-                    if (tool == null) return "SUCCEEDED".equals(row.getString("ai_status")) ? row.getString("content")
+                    if (tool == null) return "SUCCEEDED".equals(row.getString("ai_status")) ? SpeechText.brief(row.getString("content"))
                             : "NEXA chưa hoàn tất được phản hồi. Hãy xem lỗi trong Chat.";
                     String state = row.getString("tool_status");
                     if ("PENDING".equals(job.phase()) && !"PENDING_APPROVAL".equals(state)) return null;
                     if ("SUCCEEDED".equals(state) && (row.getObject("accepted_at")==null || row.getObject("finished_at")==null)) return null;
                     try {
                         JsonNode output = row.getString("output")==null ? null : AgentProtocol.mapper().readTree(row.getString("output"));
-                        return SpeechText.tool(state,tool,output);
+                        return SpeechText.brief(SpeechText.tool(state,tool,output));
                     } catch (Exception invalid) { return null; }
                 }).optional().orElse(null);
     }
@@ -286,6 +346,19 @@ public class SpeechService {
 
     private void finish(Active running, String state, String error) {
         update(running.id,state,error); active.remove(running.device,running);
+    }
+    private void finishSafely(Active running, String state, String error) {
+        active.remove(running.device, running);
+        boolean interrupted = Thread.interrupted();
+        try {
+            update(running.id, state, error);
+        } catch (RuntimeException dbFailure) {
+            org.slf4j.LoggerFactory.getLogger(SpeechService.class)
+                    .warn("Speech cleanup DB update failed job={} state={} error={}",
+                            running.id, state, dbFailure.getClass().getSimpleName());
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
     private void update(UUID id, String state, String error) {
         int count = jdbc.sql("UPDATE speech_jobs SET status=?,error_code=?,updated_at=clock_timestamp() WHERE id=? AND status IN ('QUEUED','SYNTHESIZING','SENDING','RECEIVING','SPEAKING')")

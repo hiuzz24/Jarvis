@@ -36,6 +36,7 @@ export interface ToolPermission {
   trustedOptions?: readonly string[];
   trustedApplications?: Readonly<Record<string, string>> | null;
   trustedScope?: Readonly<Record<string, number | string>> | null;
+  emptyTrustedScope?: boolean;
 }
 
 export interface ToolRequest {

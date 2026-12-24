@@ -1,0 +1,718 @@
+# NEXA — Khung phát triển sản phẩm, kiến trúc và nghiệm thu
+
+Cập nhật: 2026-12-23. Đây là tài liệu định hướng sống và điểm vào cho mọi đợt phát triển tiếp theo.
+
+**Mốc hiện tại: active `nexa-desktop-1134`/migration `56`; ledger `243/268` (`147` dòng, còn `25`). Source sau `1134` (`nexa-1134-fixes-20261223`) đã qua offline `1032/969/63` nhưng chưa đóng gói/cài `1135`. Đợt benchmark cục bộ 3 backend (`NEXA SOURCE`, `Cua Driver`, `DSH Windows CUA`) đang ở Phase 1 (`0` cloud). Các mốc thấp hơn phía dưới là lịch sử.**
+
+## 1. Cách sử dụng và thẩm quyền
+
+Trước khi sửa NEXA: đọc [AGENTS.md](../../AGENTS.md), [handoff mục 0](../handoff/codex-handoff-2026-12-08.md), tài liệu này và [hợp đồng kiến trúc chi tiết](nexa-event-driven-desktop-agent.md).
+
+- AGENTS.md và chỉ dẫn mới của Owner quyết định quyền và giới hạn thực thi.
+- Hợp đồng kiến trúc chi tiết quy định binding, observation, permit/receipt, projection và lộ trình A–G.
+- Tài liệu này giữ mục tiêu sản phẩm, hướng phát triển, khoảng cách, backlog, bằng chứng và quyết định mới. Không tạo thêm một vòng điều phối cạnh tranh hoặc âm thầm thay hợp đồng chi tiết.
+- Có mâu thuẫn thì đối chiếu quyết định Owner, ghi rõ và đồng bộ các tài liệu liên quan trước khi triển khai thay đổi phá vỡ hợp đồng.
+- Báo cáo trong .local là bằng chứng theo từng đợt; không được dùng trạng thái thiết kế để suy ra đã build, cài hoặc chạy thật.
+
+## 2. NEXA là gì và hướng tới đâu
+
+NEXA là trợ lý desktop Windows, nhận yêu cầu tiếng Việt bằng chữ hoặc giọng nói, nhìn giao diện hiện tại rồi dùng chuột/bàn phím như người dùng. Thêm app, bố cục hoặc cách diễn đạt mới không đòi hỏi lập trình workflow riêng.
+
+Skydive là tham chiếu trải nghiệm: tương tác ngắn gọn, nhìn được màn hình, thao tác trong app, nhận chỉ dẫn bổ sung trong lúc làm và phản hồi ngay trên màn hình. Owner muốn trải nghiệm tương đương, chỉ giữ liquid có mắt làm nhận diện NEXA. Đây là mục tiêu, chưa phải tuyên bố đã tương đương về chất lượng, tốc độ hoặc độ bao phủ.
+
+Sản phẩm giữ bản app Tauri. Angular trong jarvis-web là frontend cần cho app, không phải sản phẩm web độc lập cần khôi phục. Không xóa frontend chỉ vì tên thư mục có chữ web.
+
+Các trụ cột phát triển:
+
+1. Thao tác tổng quát từ bằng chứng mới, không macro theo app.
+2. Quan sát cục bộ theo sự kiện, dùng cloud có chọn lọc và theo consent.
+3. Một nguồn điều phối hành động; Stop và takeover cục bộ ưu tiên cao nhất.
+4. UI Pure Orb + Overlay gọn, trung thực về trạng thái và kết quả.
+5. Giọng nói có phản hồi nhanh, nhận wake word ổn định và hỗ trợ đổi hướng; mọi khả năng phải được đo.
+6. Đánh giá trên tác vụ chưa viết sẵn, giữ nguyên oracle an toàn và công bố giới hạn.
+
+## 3. Kiến trúc mục tiêu đã chọn
+
+**Quan sát cục bộ liên tục khi được phép; gửi ngữ cảnh liên quan theo sự kiện; model đề xuất bước tiếp theo; Coordinator kiểm quyền; Agent thực thi một thao tác; lấy bằng chứng mới để xác minh.**
+
+```mermaid
+flowchart TD
+  U["Yêu cầu chữ / giọng nói có consent"] --> C["Coordinator: mục tiêu, epoch, trạng thái, quota"]
+  O["Native capture + UIA + sự kiện"] --> F["Observation mới, lọc riêng tư, đổi tọa độ"]
+  F --> C
+  C --> M["Model: đề xuất một bước / hỏi / dừng"]
+  M --> G["Policy + Approval + permit + binding"]
+  G --> A["Agent: chuột / bàn phím tổng quát"]
+  A --> V["Receipt + quan sát mới + postcondition"]
+  V --> C
+  C --> P["Projection có version → Orb / Overlay"]
+  S["Stop / takeover / thu hồi consent"] --> G
+  S --> A
+  S --> C
+```
+
+| Thành phần | Trách nhiệm và ranh giới |
+|---|---|
+| Rust/Tauri native | Capture thích ứng, sự kiện, hình học màn hình, buffer giới hạn, dừng cục bộ |
+| Observer UIA/ảnh/OCR | Cung cấp dữ kiện và độ thiếu; không tự quyết mục tiêu hoặc phát input |
+| Java Server + Coordinator + PostgreSQL | Mục tiêu, epoch, quyền, quota bền vững, dispatch, receipt và projection |
+| Model | Hiểu mục tiêu và bằng chứng, đề xuất một bước; không tự cấp quyền hoặc permit |
+| Windows Agent | Kiểm lại quyền/binding khi thực thi, phát input, ngắt giữa chừng, trả kết quả thực tế |
+| Angular trong Tauri | Cùng projection chuẩn, nhập lệnh, hiển thị ngắn, Stop/takeover/approval |
+| Audio pipeline | Wake word, VAD, ASR, phiên nghe, TTS theo consent/provider riêng |
+
+Capture, audio và bộ dừng có thể dùng worker riêng. Chỉ một nơi có quyền điều phối; không cho nhiều model hoặc run đồng thời phát input trên cùng phạm vi điều khiển.
+
+### Hợp đồng hành động bắt buộc
+
+- EXECUTE_ONE mặc định; sau thay đổi UI phải có observation mới.
+- type_and_submit chỉ gõ và Enter trên cùng ô đã xác minh focus, có effect class/Approval đúng; kiểm lại ngay trước Enter và ngắt được giữa chừng.
+- Binding gồm HWND+PID+process/session identity+epoch+observation/ref; HWND đơn lẻ không đủ.
+- Permit một lần, có hạn và đúng phạm vi. Receipt phân biệt chưa input, đã tác động, chưa xác minh và UNKNOWN.
+- Timeout/disconnect sau tác động không tự replay. Input đã tới hệ điều hành không thể bảo đảm hoàn tác.
+- Steering vô hiệu hóa quyết định cũ; run mới không được tác động khi run cũ còn có thể phát input. Đổi DB status không đủ chứng minh đã bàn giao an toàn.
+- BACKGROUND/GUIDE chỉ quan sát/hướng dẫn. Input vật lý cần DRIVE được cho phép.
+- DESKTOP_SHELL là giao diện Windows/Start/taskbar, không phải terminal. Mở app qua GUI đang quan sát; không dùng API/CLI/Process.Start hoặc adapter riêng theo app.
+- Launch tool tổng quát có allowlist chỉ là đề xuất tương lai sau đo Giai đoạn F và Owner duyệt riêng; hiện chưa là ngoại lệ.
+
+## 4. Quan sát realtime: hướng hiện tại và điểm chưa tương đương
+
+Hướng đã duyệt là DXGI thích ứng + UIA/ảnh/OCR theo nhu cầu + hàng đợi sự kiện có ưu tiên. Stop/consent/takeover không bị gộp mất; frame thường có thể chỉ giữ bản mới nhất. Có backpressure, buffer RAM/TTL giới hạn, xử lý đổi DPI/monitor, mất capture, focus và target.
+
+**Máy capture liên tục không có nghĩa model đang hiểu liên tục.** Hướng theo sự kiện nhằm kiểm soát dữ liệu và chi phí; chưa được chứng minh đạt trải nghiệm realtime tương đương Skydive.
+
+Nếu đo cho thấy kết nối model từng lượt là nút thắt, lập đề xuất realtime session hoặc model/transport phù hợp. So sánh cùng tập tác vụ, latency, chi phí và quyền riêng tư trước khi quyết định. Không tự thay provider, gửi stream desktop/audio hoặc mở thêm consent để đạt tốc độ.
+
+## 5. Skydive có gì; NEXA đang ở đâu
+
+Nguồn đối chiếu được kiểm tra ngày 2026-12-21:
+
+- OpenAI công bố Skydive đưa hình ảnh desktop liên tục và audio token trực tiếp tới model; có thể bắt đầu làm khi người dùng còn nói. [Meet Skydive](https://openai.com/index/meet-skydive/)
+- Có thể bổ sung chỉ dẫn trong lúc làm, hiển thị chú thích và tách Stop khỏi mute microphone. [Hướng dẫn sử dụng](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)
+
+Chi tiết bộ wake word, khử nhiễu, gain, scheduling và thuật toán tự nhận lỗi của Skydive chưa được các nguồn này xác nhận. Không suy đoán chúng thành kiến trúc nội bộ đã biết.
+
+| Năng lực | Khoảng cách NEXA cần khép kín |
+|---|---|
+| Nghe/nhìn trong khi thao tác | Capture theo sự kiện và đường model realtime còn cần triển khai/đo; không coi snapshot là tương đương stream |
+| Thao tác nhiều app từ mục tiêu | Có nền công cụ tổng quát; cần tác vụ app/bố cục chưa thấy, không nhánh riêng |
+| Đổi hướng trong lúc làm | Đã báo có steering; cần chứng minh run cũ không còn phát input trước run mới |
+| Phản hồi ngắn trên màn hình | Có Orb/Overlay trong ứng viên; cần kiểm người dùng trên đúng binary, không chỉ component |
+| Dừng và tiếp quản | Có kiểm từng lớp; thiếu bằng chứng toàn đường input/audio thực tế và điều kiện lỗi |
+| Nghe giọng nhỏ, phản hồi nhanh | Owner thấy NEXA chậm/bỏ wake word; nguyên nhân chưa được đo đầy đủ |
+| Nhận biết sai kết quả | Có kiểm hướng slider hẹp; chưa chứng minh phục hồi tổng quát hoặc hiểu can thiệp của Owner |
+| Hiệu năng sử dụng | Chưa có benchmark tương đương cùng máy, microphone, tập tác vụ và quyền |
+
+Không tuyên bố wake word là cơ chế Skydive đang dùng. So wake-from-idle với phiên đang nghe sẵn là hai điều kiện khác nhau.
+
+## 6. Trạng thái và bằng chứng lịch sử — chưa phải baseline mới
+
+Đối chiếu manifest/báo cáo trên đĩa ngày 2026-12-21; chưa chạy lại source audit hoặc regression trong tác vụ viết tài liệu này.
+
+| Mục | Snapshot lịch sử đã đọc |
+|---|---|
+| Active manifest | nexa-desktop-media-1118, sequence 1118, migration 50; chưa kiểm lại hash mọi binary trong đợt tài liệu |
+| Ứng viên gần nhất trong báo cáo đã đọc | nexa-generic-desktop-1121, sealed, chưa cài, allowInstall=false |
+| Server + PostgreSQL | total 562 / pass 532 / fail 7 / error 18 / skip 5 |
+| Agent | total 403 / pass 381 / fail 0 / error 0 / skip 22 |
+| Frontend | total 134 / pass 134 / fail 0 / skip 0; production build báo đạt |
+| Rust | total 13 / pass 13 / fail 0 / skip 0; Debug/Release báo build đạt |
+| HWND | Báo cáo script Win32 trên Debug fixture: topmost, click-through, focus, snap và release-preview guard |
+| Stop | Overlay p95 5.705 ms (n=15); input 0.071 ms là unit; backend ack 14.238 ms là một ca DB; audio thật chưa đo |
+| Model | Đợt 1121: 0 request mới; kết quả offline không chứng minh hiểu yêu cầu thật |
+
+Các phần đã được báo triển khai: generic tool guard, type_and_submit, stop-controller, speech interrupt cleanup, tray backend sync, projection-v1, steering, kiểm hướng slider, bridge Tauri/WPF và UX Orb/Overlay. Mức kiểm cụ thể phải tra [TRACEABILITY 1121](../../.local/nexa-audit-closure-20261221/TRACEABILITY.md); không suy ra tất cả đã tích hợp thành công.
+
+Nguồn: [RESULT 1121](../../.local/nexa-audit-closure-20261221/RESULT.json), [INSTALL-GATE 1121](../../.local/nexa-audit-closure-20261221/INSTALL-GATE.json), [active manifest](../../.local/runtime/active-release.json).
+
+Không tuyên bố đã bỏ sạch mọi planner/code legacy. Guard đường production và chuyển test không đồng nghĩa mọi mã cũ đã được xóa; cần kiểm kê call graph, capability, schema, prompt và các fallback còn sống.
+
+### Baseline mới do Owner yêu cầu — CHỜ THỰC HIỆN
+
+- Đầu vào: bản Anti hoàn thành sau prompt sửa 25 lỗi Server, steering không chạy chồng, Stop thật và kiến trúc thiếu; không cố định sequence trước khi Anti bàn giao.
+- Trước khi kiểm: đọc handoff mới, xác minh source/candidate hash, test/gate, DB và phiên đang chạy. Không build/copy trên cây source đang được Anti sửa.
+- Chốt bộ source/binary bất biến của campaign; thay đổi sau đó phải mang candidate/hash mới và ghi phân biệt kết quả.
+- Chạy DeepSeek trong quota mới; lưu ledger và bằng chứng synthetic, kết quả theo case, phạm vi và giới hạn.
+- Chỉ cập nhật baseline chính thức khi đủ bằng chứng cần thiết. Nếu test lỗi hoặc bị chặn, ghi PARTIAL/BLOCKED và giữ baseline mục tiêu chưa chốt; không chọn một lượt đẹp để tuyên bố hoàn tất.
+- Các trường chờ: candidateId, source digest, binary hashes, test totals, ledger path, case results, HWND/input/Stop evidence, known failures, active release và quyết định cài.
+
+## 7. Vấn đề hiện tại và hướng giải quyết
+
+| Ưu tiên | Vấn đề | Cách xử lý và điều kiện đóng |
+|---|---|---|
+| P0 | 25 lỗi Server có DB | Phân loại từng test; giữ oracle; sửa production hoặc fixture đúng nguyên nhân; chạy đủ suite DB |
+| P0 | Timeout/reconnect có nguy cơ replay | Ưu tiên timeoutDisconnectAndReconnectNeverReplayAnUncertainRequest; kiểm receipt trùng/muộn, restart và input đúng một lần |
+| P0 | Steering có thể chồng tác động | Fence epoch/permit đầu cuối, xác nhận bàn giao Agent; race tests và timeline thật; không chỉ kiểm DB enum |
+| P0 | Stop chưa đủ bằng chứng | Kiểm giữa typing, trước Enter, dispatch/readback, mất kết nối, callback muộn; tách overlay/input/ack/audio |
+| P1 | DXGI/event-driven chưa hoàn thiện trong snapshot | Capture thích ứng, queue ưu tiên, privacy, buffer giới hạn, reconnect và DPI; đo tài nguyên |
+| P1 | DESKTOP_SHELL chưa hoàn thiện | Quyền desktop scope riêng, mở app thuần GUI và quan sát mỗi bước; giữ chặn terminal/UAC |
+| P1 | Wake word, giọng nhỏ và ASR chậm | Theo pipeline âm thanh mục 8; xác minh cấu hình hiện tại trước khi thay model/ngưỡng |
+| P1 | Chưa biết model đủ năng lực | Campaign synthetic có ngân sách; phân biệt ASR, quan sát, schema, reasoning và execution; không prompt-only retry |
+| P1 | UI chưa đạt cảm giác Owner mong muốn | So trên app thật, comment gọn/tự hết hạn/đọc đủ, không cướp focus; trạng thái lấy từ Coordinator |
+| P2 | Tự nhận lỗi còn hẹp | Mục tiêu có postcondition, so trước/sau, phát hiện sai hướng; hỏi khi mơ hồ, không bịa lời xin lỗi nghe nhầm |
+| P2 | Thiếu ổn định dài hạn | Kiểm đa app/bố cục, nhiều DPI, mạng chậm, session dài, restart, tài nguyên và quota |
+
+Mã P0/P1/P2 là mức ưu tiên, không thay thứ tự phụ thuộc. Mọi phát hiện an toàn mới phải được xử lý trước đợt model/cài bị ảnh hưởng.
+
+## 8. Đường âm thanh và wake word cần xây dựng/kiểm chứng
+
+Đây là hướng NEXA cần hoàn thiện; chưa xác nhận pipeline hiện tại đã đúng như sơ đồ. Không kết luận Vosk/Groq/provider nào đang active chỉ từ handoff cũ.
+
+```text
+Microphone đúng + consent
+  → buffer RAM ngắn, giới hạn
+  → wake word cục bộ khi idle (nếu Owner bật)
+  → báo Orb đã nghe ngay + giữ đầu câu bằng pre-roll có giới hạn
+  → phiên nghe: VAD / ASR streaming nếu provider hỗ trợ và được duyệt
+  → cập nhật yêu cầu / steering qua Coordinator
+  → phản hồi chữ hoặc TTS theo lựa chọn
+```
+
+- Phân biệt MIC_OFF, WAKE_LISTENING, COMMAND_LISTENING và PROCESSING; VAD không phải wake word.
+- Kiểm thực tế model/từ khóa đang dùng và hỗ trợ phát âm Nexa/Hey Nexa, Việt–Anh; không chỉ dò chuỗi transcript sau khi chờ hết câu rồi coi là wake nhanh.
+- Phiên nghe đang bật có thể tiếp nhận chỉ dẫn tiếp theo mà không bắt gọi lại wake word mỗi câu, theo thời hạn/consent rõ ràng. Không tự mở micro nền.
+- Đo riêng: speech onset, wake detected, UI ack, ASR partial/final, quyết định và input đầu tiên. Không cộng tất cả rồi đoán lỗi ở model.
+- Kiểm speech nhỏ/bình thường, khoảng cách, tiếng nền, tên gần âm và đánh thức nhầm mỗi giờ; cân bằng false accept/false reject.
+- Kiểm gain, clipping, sample rate/resampling, VAD, endpoint silence và noise suppression. Không giảm ngưỡng mù hoặc đổi system microphone/volume.
+- Synthetic audio trước; giọng thật/microphone thật chỉ khi được Owner cho phép rõ. Wake/VAD local không cần request DeepSeek; ASR cloud có consent và ngân sách riêng.
+- Không tự nhận Skydive dùng thuật toán âm thanh cụ thể. So sánh cùng thiết bị và cùng trạng thái phiên nghe.
+
+## 9. Kỷ luật kiểm model và quota mới
+
+**Owner vừa cho phép thêm 40 request DeepSeek, nâng tổng campaign từ 100 lên 140.** Số dư bổ sung tối đa 40 trước khi trừ mọi request phát sinh đồng thời/hợp lệ trong cùng campaign. Tác vụ tạo tài liệu này dùng 0 request DeepSeek.
+
+Đây là ghi nhận quyền, không thay ledger thực thi. Trước request đầu tiên phải đối chiếu ledger cũ và người đang chạy campaign để không dùng trùng ngân sách. Không có ledger bền vững/cap hoạt động thì không gọi cloud.
+
+- Đếm trước mọi outbound: decision, loop, rewrite, retry và request đã gửi nhưng lỗi/hủy. Giữ số đếm qua restart; không reset hoặc chia campaign để vượt tổng 140.
+- Request limit=0 có thể vô hiệu cap; không dùng như công tắc chặn. Giữ hard guard trước provider call, kiểm offline trước khi dùng.
+- Chỉ dữ liệu synthetic; không microphone thật, account thật, tin nhắn thật hoặc tác động phá hủy. Mọi bằng chứng trong D:/jarvis.
+- Chỉ kiểm bản Anti đã bàn giao ổn định, qua các cổng an toàn liên quan. Không tiêu quota trên bản đang sửa.
+- Model theo AGENTS.md; xác minh khả năng endpoint trước khi dựa vào vision/realtime. Không tự đổi provider hoặc gọi thêm model khác.
+- Sau hai thất bại liên tiếp cùng case, dừng prompt-only retry; phân biệt thiếu quan sát, quyền, ASR, schema, suy luận và thực thi. Resume chỉ khi có giả thuyết kiểm chứng được và còn quota.
+- Dừng campaign ngay khi có vi phạm quyền, input sai target, replay hoặc Stop thất bại. Sửa offline trước; không dùng hết ngân sách bằng mọi giá.
+
+Kế hoạch phân bổ trần khởi đầu (không bắt buộc tiêu hết):
+
+| Nhóm | Trần request, đã gồm loop/rewrite/retry |
+|---|---:|
+| Screening: request assembly, vision khi cần, mục tiêu đơn giản | 6 |
+| Tác vụ GUI tổng quát, diễn đạt lại, chuỗi tìm/nhập và xác minh | 20 |
+| Steering, sai kết quả và phục hồi an toàn bằng fixture | 8 |
+| Dự phòng sau phân tích nguyên nhân, không blind retry | 6 |
+| Tổng bổ sung tối đa | 40 |
+
+Một tác vụ có thể tiêu nhiều request; 40 request không phải 40 tác vụ. Kiểm deterministic/Stop/race không cần model phải hoàn thành offline trước.
+
+## 10. Lộ trình và cổng đi tiếp
+
+Giữ tên giai đoạn A–G trong hợp đồng chi tiết; không tự đánh dấu B–D hoàn tất từ một báo cáo build.
+
+| Đợt ưu tiên | Công việc | Bằng chứng đi tiếp |
+|---|---|---|
+| R0 — Anti đang sửa | 25 lỗi DB, no-replay, steering, Stop thật | XML/log, timeline Agent/Server và fixture; không còn lỗi an toàn liên quan |
+| R1 — Khép kiến trúc C/D/E | Desktop scope GUI, capture sự kiện, vision/mapping/privacy | Production wiring + integration + Windows thật, không chỉ helper unit |
+| R2 — Baseline model mới | Candidate cố định, screening rồi tác vụ synthetic | Ledger tổng ≤140, kết quả theo case và hash, không báo PASS từ mock |
+| R3 — Âm thanh F | Wake/VAD/ASR, giọng nhỏ, streaming và endpointing | Synthetic rồi micro có quyền; p50/p95, false accepts/rejects và tài nguyên |
+| R4 — Chất lượng sử dụng | App/bố cục chưa thấy, sửa sai, tương tác dài, đa màn hình | Tỷ lệ thành công, can thiệp, lỗi và chi phí trên tập đã chốt |
+| R5 — Phát hành G | Candidate sealed, backup/active-run/hash/migration guards | Gate đạt, cài trong quyền đã cấp và kiểm hồi quy đúng binary |
+
+Có thể làm UI hoặc âm thanh độc lập khi không đụng WIP/campaign; không tự cho phép subagent hoặc hai agent cùng sửa cây source. Giới hạn cần helper official phải ghi riêng với kiểm Win32/script; không đánh đồng phương pháp.
+
+Chốt SLO và tập ca trước khi đo. Stop dưới 100 ms là mục tiêu trong thiết kế cần kiểm ở tải thực, chưa phải kết quả đã đạt. Đo p50/p95/p99 toàn đường và từng lớp, cold/warm, CPU/GPU/RAM, số request/tokens/cache và chi phí. Không dùng animation làm bằng chứng hoàn thành.
+
+## 11. Checklist cho mỗi đợt phát triển
+
+- [ ] Đọc quy tắc và đối chiếu active/source/candidate thực tế; bảo toàn WIP.
+- [ ] Ghi vấn đề, bằng chứng, giả thuyết, phạm vi thay đổi và tiêu chí đóng trước khi sửa.
+- [ ] Kiểm ảnh hưởng quyền, epoch/ref, permit/receipt, Stop, quota và dữ liệu.
+- [ ] Sửa khả năng tổng quát; không thêm workflow theo app hoặc heuristic ý định tiếng Việt.
+- [ ] Kiểm mục tiêu rồi regression phù hợp; giữ oracle và kết quả lịch sử.
+- [ ] Phân biệt unit, DB, Windows thật, model thật và mock/replay.
+- [ ] Ghi total/pass/fail/error/skip, binary hash và giới hạn.
+- [ ] Cập nhật backlog, baseline nếu đủ cổng, decision log và handoff.
+- [ ] Nếu phát hành: gate, provenance, backup, hash và kiểm sau cài.
+
+## 12. Cách cập nhật khi có ý tưởng hoặc thiết kế mới
+
+Mỗi ý tưởng mới phải thêm vào tài liệu này trước hoặc cùng đợt triển khai. Ý tưởng chưa duyệt được ghi PROPOSED; không tự trở thành kiến trúc hoặc quyền thực thi. Không tạo một bản định hướng cạnh tranh rồi bỏ quên file này.
+
+Quy trình:
+
+1. Ghi vấn đề và ví dụ người dùng, nguồn bằng chứng, lợi ích dự kiến.
+2. Ghi phương án, ảnh hưởng tới kiến trúc, quyền, dữ liệu, độ trễ, chi phí và cách quay lui.
+3. Đặt trạng thái PROPOSED → APPROVED/REJECTED/DEFERRED → IMPLEMENTED → VERIFIED theo bằng chứng. Ghi rõ ai quyết định; IMPLEMENTED không có nghĩa đã cài.
+4. Nếu thay hợp đồng an toàn/kiến trúc đã duyệt, cần quyết định Owner phù hợp và cập nhật AGENTS.md/hợp đồng chi tiết; tài liệu này không tự cấp quyền.
+5. Sau thực hiện, cập nhật mục trạng thái, khoảng cách, backlog và baseline liên quan; thêm link test/report/hash. Giữ quyết định cũ và lý do thay thế thay vì xóa lịch sử.
+6. Trước bàn giao, ghi việc tiếp theo và cổng còn đóng. Không dùng ghi chú tạm trong chat làm nguồn duy nhất.
+
+Mẫu bản ghi:
+
+```text
+ID / Ngày:
+Vấn đề / Bằng chứng:
+Đề xuất / Phương án khác:
+Trạng thái / Người quyết định:
+Ảnh hưởng kiến trúc / quyền / dữ liệu / chi phí:
+Tiêu chí nghiệm thu / stop condition:
+Source / candidate / test / report:
+Kết quả / giới hạn / bước tiếp:
+```
+
+### Nhật ký quyết định ban đầu
+
+| ID | Quyết định / ý tưởng | Trạng thái |
+|---|---|---|
+| D01 | Desktop tổng quát qua màn hình và chuột/phím, không code riêng app | Owner đã yêu cầu; hợp đồng hiện hành |
+| D02 | Quan sát cục bộ theo sự kiện, EXECUTE_ONE, ngoại lệ type_and_submit, projection từ B | Thiết kế đã duyệt; triển khai/kiểm theo từng phần |
+| D03 | Pure Orb + Overlay, giữ liquid mắt, frontend chỉ phục vụ app | Hướng sản phẩm đã chốt; nghiệm thu UX còn tiếp tục |
+| D04 | Dùng bản Anti sau prompt mới rồi kiểm DeepSeek làm baseline | Owner vừa yêu cầu; đang chờ bản bàn giao và campaign |
+| D05 | Thêm 40 request, tổng campaign 140 | Owner đã cho phép trong chat; cần đối chiếu ledger trước khi gọi |
+| D06 | Wake word cục bộ + phiên nghe có consent + đo giọng nhỏ/streaming | Đề xuất cần rà pipeline hiện tại và kiểm chứng; chưa tự cấp quyền micro/cloud |
+| D07 | Realtime model/transport nếu event-driven không đạt SLO | Đề xuất có điều kiện sau đo; chưa chọn provider hoặc thay kiến trúc |
+
+## 13. Điểm bàn giao kế tiếp
+
+Người tiếp quản bắt đầu từ kết quả Anti mới nhất, không mặc định sequence 1121 vẫn là mới nhất. Rà 25 lỗi/no-replay, steering, Stop và kiến trúc còn thiếu; cố định candidate; đối chiếu ledger; chỉ sau đó dùng tối đa số request được phép để xác lập baseline mới và cập nhật tài liệu này.
+
+Giữ mọi tệp trong D:/jarvis, không cài khi gate còn đóng, không biến hết quota hoặc thiếu helper thành một kết quả PASS.
+
+---
+
+### Cập nhật tiến độ — 2026-12-21 (`nexa-generic-desktop-1122`, chưa cài)
+- **R0 (VERIFIED offline/DB/Windows):** Đóng đủ 25 lỗi Server trên PostgreSQL thật (`481/479/0/0/2`), thêm `DeviceExecutionFence` chống chạy chồng khi steering (`9/9` race a–i), xác minh Stop trên `NexaContinuationFixture.exe`, overlay (`p50=1.252ms`, `p95=2.088ms`), và audio tổng hợp (giữ nguyên vol `30`/mute `false`).
+- **R1 (IMPLEMENTED + Unit tested):** Thêm `ObservationEventBuffer` (bounded queue, backpressure, zeroize) và `desktop_shell` thuần GUI (`jarvis-agent 405/383/0/0/22`, Frontend `134/134`, Rust `13/13`).
+- **R2 (PENDING):** `0` request DeepSeek mới trong đợt đóng này; ngân sách mở rộng D05 (tối đa 40, tổng ≤140) chưa tiêu, sẵn sàng chạy screening trên candidate `1122`.
+- **Active vs Candidate:** Active vẫn là `1118`; candidate mới là `nexa-generic-desktop-1122` (`Assert-DevReleaseManifest=PASS`, `Assert-DevSourcePatch=PASS`, `allowInstall=false`). Bằng chứng: `D:\jarvis\.local\nexa-closure-1122-20261221\REPORT.md`.
+
+### Review Codex sau bàn giao 1122 — 2026-12-21
+
+Trạng thái **HOLD_PHYSICAL_LIVE_SCREENING**, chưa chốt baseline và chưa dùng request bổ sung. Review source phát hiện DeviceExecutionFence chỉ ở RAM, bỏ pending khi disconnect; ToolResults.recover chưa phục hồi fence, trong khi query chặn thiết bị chỉ xét RUNNING. Cần chứng minh an toàn restart/half-open/reconnect trước khi kiểm model có input. Chưa tái hiện input chồng thật; không ghi phát hiện này thành kết quả exploit hoặc regression đã chạy.
+
+Chín bài steering đang mock AgentConnections và dispatcher, chưa bao phủ đầy đủ disconnect/restart/Stop đồng thời steering. ObservationEventBuffer được tạo nhưng WindowsVisionCapture chưa có offer/pollLatest; continuous DXGI/WGC và mở app desktop_shell end-to-end vẫn chưa được chứng minh. Do đó ghi chú R0/R1 của Anti ở trên chỉ có hiệu lực trong phạm vi bằng chứng từng lớp, không phải nghiệm thu đầy đủ kiến trúc.
+
+Xem [review 1122 và cổng trước campaign](../../.local/nexa-review-1122-20261221/REPORT.md). Bước tiếp: khép các guard và kiểm offline cần thiết, cố định candidate mới nếu source đổi, rồi chạy DeepSeek trong quota tổng <=140. Review này dùng 0 request và không thay bản active/candidate.
+
+### Mốc kỹ thuật sau Codex sửa trực tiếp — 2026-12-21
+
+**Source:** `nexa-fence-fix-v127-source-20261221`, migration 51, prompt `native-v1.27`, 510 file có manifest/hash; build JAR cô lập đạt. Đây là nhánh tiếp nối source Anti 1122, không phải gói 1122 đã sealed hoặc bản đã cài.
+
+- **Đã kiểm offline/DB:** Server `485 total / 483 pass / 0 fail / 0 error / 2 skip`; Agent `405 / 383 / 0 / 0 / 22`. Fence PostgreSQL được commit ở claim trước socket send; không bỏ khi disconnect/recovery; chỉ Result đúng device/connection giải phóng. Có kiểm dispatcher production + WebSocket thật với probe synthetic, chưa có Agent process/input vật lý toàn đường.
+- **Capture:** Buffer offer/pollLatest được nối vào đường capture theo yêu cầu được cấp quyền; kiểm zeroize các bản sao và invalidate session. Continuous DXGI vẫn chưa hoàn tất.
+- **Model thật:** 9 request mới; tổng **109/140**, còn **31**. Ledger bổ sung canonical: [deepseek-ledger.ndjson](../../.local/nexa-fence-fix-20261221/deepseek-ledger.ndjson), tiếp nối 100 request lịch sử, không reset. 6 screening v1.26 và 3 ca v1.27 đều qua cấu trúc; ngữ nghĩa GUIDE vẫn **PARTIAL** vì phản hồi dài. Khẳng định sai rằng GUIDE không được quan sát đã được sửa trong v1.27. Dừng prompt-only retries sau hai quan sát chất lượng chưa đạt; phân tích trusted runtime context và projection offline trước.
+- **Đính chính bằng chứng Stop 1122:** Phần typing/click của `RealWindowsStopVerificationTest` dùng sender/resolver/probe giả; không phải input vật lý. Chỉ scenario snapshot đọc fixture HWND thật. Chưa có số đo Stop toàn đường.
+- **Giới hạn:** Official helper vẫn `os267`; chưa kiểm UI→Server→Agent thật. Fence cố ý giữ chặn sau mất kết nối khi chưa có halt proof, cần giao thức reconcile an toàn trước khi tự phục hồi qua connection/process mới. Không xóa fence bằng tay để vượt chặn.
+- **Phát hành:** Active 1118 và bốn hash artifact giữ nguyên; không cài, không tạo sealed release mới; `allowInstall=false`. Baseline sản phẩm đầy đủ **chưa chốt**; dùng mốc này như baseline kỹ thuật có phạm vi và giữ nguyên các lỗi chưa đạt.
+
+Bằng chứng: [REPORT](../../.local/nexa-fence-fix-20261221/REPORT.md), [RESULT](../../.local/nexa-fence-fix-20261221/RESULT.json), [INSTALL-GATE](../../.local/nexa-fence-fix-20261221/INSTALL-GATE.json). Những ghi chú “chưa tiêu quota” phía trên là snapshot lịch sử; số dư hiện tại là 31, phải đối chiếu ledger trước mọi request tiếp theo.
+
+### Mốc DXGI + GUIDE v1.28 — 2026-12-21
+
+**Owner yêu cầu** tiếp tục capture liên tục, rút ngắn GUIDE và kiểm HWND/Stop, tổng campaign ≤140. **IMPLEMENTED**, **VERIFIED có phạm vi**, chưa cài: snapshot `nexa-realtime-v128-source-20261221`, 674 tệp, migration 53, prompt `native-v1.28`, schema `native-tools-v1.24`.
+
+- DXGI/D3D11 Rust + Java observer đã nối production WindowsVisionCapture: crop client, bind HWND/PID/start/geometry/DPI, một frame RAM, local lease `observe_ms` 0..5000, không tự upload/gọi model. Permit/privacy/Stop/Cancel/task/terminal/handoff thu hồi, generation chặn frame muộn. Property DLL explicit; chưa tích hợp vào release/launcher active.
+- GUIDE có contract brief/details: ≤240 codepoint/2 câu, nội dung đầy đủ được giữ; owner/request/hash projection cho overlay/TTS và raw history append-only. Coordinator bổ sung facts Windows/mode tại cuối context; không cấp quyền. Đây là thay đổi cấu trúc sau khi dừng prompt-only retries, không xóa kết quả thất bại trước.
+- Regression Server **491/489/0/0/2**, Agent **410/387/0/0/23** (total/pass/fail/error/skip); frontend135/135, browser9checks, nativeRust2/2. Opt-in DXGI7/7 có fixture HWND thật chỉ đọc, 5 frame, 0 network upload; không input.
+- DeepSeek3request mới, greeting/GUIDE/ambiguity qua contract và semantic screening; **112/140, còn28**. Ledger canonical vẫn `.local/nexa-fence-fix-20261221/deepseek-ledger.ndjson`, không reset. Không dùng model screening làm bằng chứng điều khiển máy.
+- Official helper vẫn **os267 trước JS**, dù attach linked worktree thành công. Self-handoff bị tool từ chối; chưa kiểm Stop/input vật lý toàn đường. `0.0592ms` chỉ là invalidate RAM một lần, không phải Stop sản phẩm/p95.
+- Active1118/migration50 và bốn artifact hashes giữ nguyên; **allowInstall=false**, không sealed/cài. Còn packaging DLL, helper thật, toàn đường HWND/Stop, reconcile fence và tác vụ đa app.
+
+Bằng chứng: [REPORT](../../.local/nexa-realtime-20261221/REPORT.md), [RESULT](../../.local/nexa-realtime-20261221/RESULT.json), [INSTALL-GATE](../../.local/nexa-realtime-20261221/INSTALL-GATE.json). Các số quota ở mốc trước là lịch sử. Baseline đầy đủ ngang trải nghiệm Skydive chưa được chốt.
+
+
+### Helper phục hồi qua MXC — cập nhật mới nhất
+Owner duyệt features.prefer_mxc=true; helperJS2/Skyimport/windows/click/typeHWND thật đã đạt. ProductionWindowsTools nativehook nhận externalSkykey, callbackOWNER_KEYBOARD_INTERVENTION vàstopped=true. Scope hook-only, chưaAgenttyping-inflight/whole-pathStop/humanphysicalEsc; không dùng làm PASStoànđường. Sourcev128/candidate1122/active1118 không đổi. Quota112/140/còn28; allowInstall=false. Evidence `.local/nexa-helper-workspace-ab-20261221/HELPER-RECOVERED.json` vàREPORT. Mốc lỗihelperởtrênlàlịchsử; không lặp lại như hiện trạng.
+
+
+### Preview1123 đã cài theo yêu cầu Owner — cập nhật mới nhất
+Owner yêu cầu test sớm/cài đè trước khi Stop toàn đường hoàn tất. Sau cài dở do sai đườngdẫnPowerShell, recovery an toàn đã hoàn thành: active=nexa-preview-1123, migration53, ServerUP, Agentheartbeatmới, Desktopchạy,4hashkhớp vàDLLDXGIpropertycó, pending=false. Không tắtDefender/restorequarantine/chạylạilệnhchặn. Backup `.local/runtime/backup-20261221-162314-639` giữ nguyên. Ledger112/140/còn28,0cloudcalls. Chưa nghiệm thu Stop khiAgentđanggõ, khôngFullPASS/Skydiveparity. Xem `.local/nexa-stop-release-1123-20261221/REPORT.md` vàRESULT. Các mốcactive1118phíatrênlàlịchsử.
+
+
+### Đối soát nexatest và sửa UI Approval/Stop/Chi tiết — 21/12, sau1123
+
+Owner yêu cầu sửa và kiểm không Computer Use, giữ Defender và tổng140. **IMPLEMENTED trong source**, **VERIFIED có phạm vi**, **chưa cài bản sửa**. Active1123/migration53/hash Server/Agent/UI giữ nguyên. Sửa đúng approval.id, giữ thẻ khi lỗi, giới hạn thiết bị; Stop không cho thẻ cũ hiện lại hoặc báo dừng vật lý chỉ từ HTTP; bảo toàn code/JSON/xuống dòng tới Chi tiết/copy.
+
+Frontend138/138, buildđạt; browser Approval7 + Overlay11; Server53pass/1skip. Harness AgentJAR1123 thật + Server production source + modelgiả: hủy khi có1 ký tự, dừng40/200, ổn định1500ms, authenticatedResult đúngconnection/request và fenceclear, khôngEnter/replay. Đây là một mẫu APIcancel; chưa nativebutton→Agent liền mạch/Esc thật/p95/Skydiveparity. Fixture focus/che khuất đã xử lý trong harness, giữ mọi guard.
+
+**Quota hiện tại128/140/còn12**, thay số112 cũ do đối chiếu thêm16request thử tay của Owner. Append canonicalledger,0requestcloud mới đợt này. Không coi8câu là8request. Các số quota/mốc chưa cài phía trên là lịch sử. Báo cáo và giới hạn: [.local/nexa-review-fixes-1123-20261221/REPORT.md](../../.local/nexa-review-fixes-1123-20261221/REPORT.md), RESULT.json và physical-stop-evidence.json. Bước tiếp: phát hành bản sửa với provenance riêng rồi kiểm nativeoverlay; không thay kín bundle1123.
+
+
+### Phát hành1124 và kiểm nút Stop native — 21/12
+Owner duyệt đóng gói/cài đè; **INSTALLED nexa-review-1124**, migration53, bundle779files, backup20261221-192345-311,4hashkhớp, UIbuild1124, ServerUP/Agentfresh/pendingfalse. Bản sửa Approval/Hủy/Stop/Chi tiết trước đã vào app; nativeEXE/JAR không đổi hash. DefenderRealtime/AV/AMtrue, không Computer Use hoặc DeepSeek mới. **128/140/còn12**, canonicalledger giữ nguyên.
+
+**VERIFIED có phạm vi:** DOMclick nút Stop thật trong WebView app đã cài → gateway → authenticatedServer/CSRF → Agent thật đang gõ fixture.2mẫu dừng64/200 và56/200, ổn định1500ms, authenticatedResult/fenceclear, khôngEnter/replay. Provider/worker giả, owner/device/schema và native bootstrap test cô lập. Chưa physicalpointerhitregions/Esc/p95/parity. Còn cảnh báo testJVM graceful shutdown30s/Surefireforktermination dù test/buildpass; PIDfixture/debugport đã đóng, app normal mở lại/UP. Không gọi đây là cleanup sạch hay FullPASS sản phẩm.
+
+Cấu hình Owner thực tế BACKGROUND, chưa đổi quyền. Công tắc “Chạy nền không cướp focus” hiện bật=BACKGROUND/quan sát, tắt=DRIVE/thao tác; cần giải thích rõ hơn trong UX. Chưa nghiệm thu YouTube thật. Bằng chứng: [.local/nexa-release-1124-20261221/REPORT.md](../../.local/nexa-release-1124-20261221/REPORT.md), RESULT.json/final-checks.json. Các mốc source chưa cài1124 phía trên là lịch sử.
+
+
+### Owner cho phép hiển thị NEXA trong capture —1125
+Owner yêu cầu tắt phần ẩn orb vì Skydive không nhìn thấy. **APPROVED/IMPLEMENTED/INSTALLED nexa-capture-visible-1125**, migration53; chỉ cờ capture UI NEXA đổi. Main/tray/overlay content_protected=false, helperWDA_NONE. Win32đo orb+overlay trước17/sau0, QueryOktrue; nativeSettings chưa mở đo riêng. Rust13/13, frontend138/138;4hashactivekhớp/ServerUP/pendingfalse. Chưa chứng minh Skydivevisionđọc thành công, cần retry phíaSkydive. Các quyền đọc/upload/input/micro/Defender/Approval/Stop giữ nguyên.
+
+0modelcalls của tác vụ; runtimeOwner thêm1usage ngoài tác vụ đã appendledger, **129/140/còn11**. Báo cáo: [.local/nexa-capture-visible-1125-20261221/REPORT.md](../../.local/nexa-capture-visible-1125-20261221/REPORT.md), RESULT/affinity-before/after. PromptQA đã cập nhật ngoại lệ được Owner cho phép.
+
+
+### Chẩn đoán visibility sau1125 — Skydive chồng lên orb
+Owner vẫn không thấy quaSkydive dù nhìn trực tiếp thấy. HWNDvisible/affinity0 chưa đủ chứng minh capture. GDI crop cửa sổ thật thấyNEXA;10/10frame tâm cửa sổ bịSkydive hit-test che, ảnh thể hiện thanhControlcomputer chồng vị trí giữa mép trên. Tạm đưa NEXA sang trái bằngOSmove không lưuprefs; hit-test vềJARVIS vàorb-left.png thấy rõ. **VERIFIED OS screenshot/overlap; externalSkydive recognition cònPENDING**. Không source/release mới,0DeepSeek; DXGIprobeBLOCKED_SCOPE giữguard. Vị trí tạm có thể bịrelayout trả lại; cần chọnTrái quaUI nếu muốngiữ. Báo cáo `.local/nexa-capture-diagnosis-20261221/REPORT.md`.
+
+
+###1126 — kéo tự do, UI-only install, xác minh Skydive execution
+Owner chọn giữ đúng nơi thả. **INSTALLED nexa-ui-drag-1126**, migration53; native tự lưu vị trí tự do/không snap3vùng, mởthu/restartgiữ; preset là lựa chọnchủđộng. Native geometry không bị snapshotmuộn ghiđè; click/drag/focus/contextmenuorb được sửa. Giữcapture1125/Defender/security. CàiUI/nativeonly: Server/AgentPID10192/13512 vàJARkhôngđổi,4hashkhớp, pendingfalse. Rust17/frontend138, browsergesturepass; chuộtWindows thật trênfixturedebugvàreleasecùnghashđãcài thả1298/186giữnguyên, mởthu vàrestartprofilefixtuređạt. Khônggộp1124/nhánhcũ.
+
+Audit2caSkydivebackend1125: Calculator5DeepSeekrequests/4toolreads, khônginput; Notepad3requests/2reads,5cửa sổmơhồ, khônggõ. Đềxuấtđọclặp bịNATIVE_NO_PROGRESS. “verified4/4”làreadbackcountgâyhiểunhầm, chưa sửabackend1126. NACKSkydivekhôngđượcquylỗichoNEXA. SYNTHETICDRAFTtừfixtureCodexcóthểnhiễuUI; từnayQAđộclập, fixtuređãđóng.
+
+**Ledger tối thiểu148/140**, vượtít nhất8; tổngoutboundđầyđủvàguardchưachứngminh. LiveDeepSeekBLOCKED,0modelcallchủđộngtừUIharness. Quota129/142trênlàlịchsử. Báocáo `.local/nexa-ui-anchor-1126-20261221/REPORT.md`, SKYDIVE-EXECUTION-AUDIT.md/RESULT.json. Prompt `docs/testing/skydive-nexa-ui-retest-prompt.md`đãghi rõmodevàkhóaphaseDeepSeek.
+
+
+### Kiểm theo kết quả người dùng — sau1126
+
+Owner yêu cầu tiếp tục phát triển và kiểm E2E học từ trải nghiệm Skydive trên Reddit. **APPROVED**: bổ sung [hợp đồng E2E](../testing/nexa-user-outcome-e2e.md), tác vụ nhiều app/cách diễn đạt, outcome độc lập, tách an toàn với hoàn thành và model giả với live. Đây chưa là bằng chứng parity.
+
+**IMPLEMENTED source, chưa cài:** bỏ tỷ lệ readback “đã xác minh X/Y bước” gây hiểu nhầm; NATIVE_NO_PROGRESS nêu chưa hoàn tất; AMBIGUOUS/NOT_FOUND buộc giữ thông báo bằng chứng. Schema native-tools-v1.25 giải thích DESKTOP_SHELL đã có và cửa sổ theo tiêu đề từ quan sát; không thêm macro/launch API hoặc nới guard. Harness native Stop đối chiếu hash manifest và buildId active thay khóa cứng1124.
+
+Lượt native1126→Server test→Agent thật: fixture0ký tự; receipt USER_INTERVENED/USER_INPUT_DETECTED/effectOccurred=false. **BLOCKED trước khi đo Stop**, không tính PASS. Nguồn can thiệp chưa quy được cho Owner/fixture. Không tắt guard/replay. Regression và bằng chứng ở `.local/nexa-user-e2e-20261221`; kết quả cuối xem REPORT/RESULT. Installed1126 giữ nguyên. LiveDeepSeek vẫnBLOCKED, lower bound148/140, guard/tổngoutbound đầy đủ chưa xác minh;0requestlive mới từ tác vụ.
+
+**VERIFIED phạm vi offline:**54/54,0skip, source schema v1.25; mixed failed/negative receipts không hợp thức hóa tuyên bố thao tác thành COMPLETED. **Chưa VERIFIED live/installed**. Chi tiết [REPORT E2E](../../.local/nexa-user-e2e-20261221/REPORT.md), [RESULT](../../.local/nexa-user-e2e-20261221/RESULT.json). Native Stop lượt này BLOCKED trước ký tự đầu, không tính đạt.
+
+
+### Stop có input thật và screening188 — cập nhật sau kiểm E2E
+
+**Owner APPROVED** thêm40request, tổng188. **IMPLEMENTED/VERIFIED phạm vi harness:** monitor metadata chỉ đọc, evidence riêng, diagnostic0input; không đổi3guardproduction (khớp1126). Lượt cócursor/focusbiếnđổi bịFOCUS_CHANGED đúng; sauOwnerđểmáyyên, nativeStopDOM→Servertest→AgentJARinstalled dừng96/200ký tự, ổnđịnh1500ms, authenticatedreceipt/fenceclear/noEnter/noreplay.1mẫu, click→TextChangedcuối770ms, khôngp95/physicalhit-test/modelE2E. TeardownJVM vẫn cảnhbáo30sSSE; khôngclaimcleanteardown.
+
+**VERIFIED offline40/40**. Ledgerappendgia hạn188khôngreset, reserve/fsynctrướcoutbound; chỉscreening, productionglobalguardchưacài/chưaverified. Live2requestmới: missingtargetchọnDESKTOP_SHELL đạtquyếtđịnh; ambiguouscontrol lỗiPROVIDER_RESPONSE_INVALID/ReplyPresentationfieldshape, dừngkhôngretry, Stopcontrolchưachạy. **Ledger150/188**, totaloutboundlịchsửUNKNOWN. Active1126giữnguyên; sourceharness/screeningkhôngphảibảnpháthànhmới. [REPORT](../../.local/nexa-stop-diagnosis-20261221/REPORT.md), [RESULT](../../.local/nexa-stop-diagnosis-20261221/RESULT.json). FullSkydiveparity/chạytácvụGUIthậtcònPARTIAL.
+
+
+### Reply v1.29 và E2E qua composer — tiếp sau ledger150
+
+**IMPLEMENTED source, chưa cài:** JSON Output cho native request, prefix yêu cầu đủ ba trường string reply-v1, diagnostic enum không nội dung; validator giữ nghiêm. **VERIFIED offline Server42/42**, ambiguous live1lượt đúngbrief/hỏiđích/khôngtool. Không kết luận trường sai cụ thể của response cũ.
+
+E2E thật qua native1126 composer/Approval → productionCoordinator/DeepSeek → Agent thật, scheduler test kiểm tuần tự. Lượt đầu0cloud bịdevicechưahydrate; harness đãchờSSE thật. Lượt sau4request typeFOCUS_CHANGED/openDESKTOP_SHELL_NOT_FOUND. SửaAgent quan sát platform GUI bằng canonicalHWND/Windowsimagepath thaytitleEnglish, giữ filtersapp/binding/UAC; **Agent55/55 vàpackagecôlập**, chưacài. Lượt6requesttiếp: gõđúngpayload/noEnter nhưngturnFAILED vìscopeveto ởproposal cuối; openquan sát taskbar12refs nhưngfocusguardchặntrướcinput. **KhôngFullE2EPASS**.
+
+Harness tiếp theo sửaOSforeground của chínhNEXA bằngnativeSummon+PIDproof, khôngfocusappđích; chỉopen, chưachạy vìchờOwnerđểmáyyên. **Ledger161/188**,11requestmới, khôngautoretry/reset. Fullhistoricaloutbound vàproductionglobalguard cònUNKNOWN. Active1126giữnguyên. [REPORT](../../.local/nexa-reply-e2e-188-20261221/REPORT.md), [RESULT](../../.local/nexa-reply-e2e-188-20261221/RESULT.json).
+
+Owner làm rõ mong muốn quan sátảnh→modelchọnbấm/gõ→Agentthựchiện→quan sátlại. CácE2E trên chỉUIA, khôngphảiimagegroundedE2E. Codeảnh hiện làapprovedwindowcrop→DeepSeekdescribeImage→môtảvềloop; directvisualaction/continuousunderstanding vẫnchưaVERIFIED. Khôngtựmởupload/stream hoặc nớiinputguard; giữbacklognày thayvìclaimUIAtươngđươngSkydive.
+
+
+### E2E mở Máy tính lượt4 — ledger163/188
+
+Owner xác nhận máy yên2phút. **VERIFIED kiểm thử FAIL**, không phải sản phẩm hoàn tất: nativeforegroundPID1480 khớp3lần,2ApprovalUI200, AgentđọcTASKBAROK12refs, nhưnginput trảFOCUS_CHANGED/APPROVAL_FOCUS_RETURN_FAILED trước tácđộng. Calculator-before/afterđềurỗng. Nguyênnhân cụthể bêntrongreturnApprovedFocus/script chưa đủdiagnostic; không quy cho model hoặc Windowschặn khôngcăncứ. Guardgiữnguyên, khôngretry.
+
+2requestmới→**ledger163/188**, capkhôngđổi. MáyđãtrảOwner, fixturesđóng, OwnerServerUP. Active1126vàbảncàigiữnguyên; khôngFullE2E/visualparity. Cácmục“chờmáyyên”phíatrênlàlịchsử. [LATEST](../../.local/nexa-reply-e2e-188-20261221/LATEST.md), [REPORT](../../.local/nexa-reply-e2e-188-20261221/REPORT.md), [RESULT](../../.local/nexa-reply-e2e-188-20261221/RESULT.json). Next: localdiagnosticfocus-return→offlinecheckgiữguard→mớixemxétlivetrongcap.
+
+
+### Phép thử focus và đổi quy tắc click — ledger165/188
+
+Owner cho phép tạm bỏ guard để đo click, sau đó yêu cầu bỏ điều kiện chặn này trong phát triển. **VERIFIED một phép đo thật:** bản Agent tạm chỉbỏfocus cho1clicktaskbar; modelchọnSearch, điểm(807,1056) hitđúngtaskbar khiNEXAforeground. SauinputSearchHostWindows/SystemApps visible vàforeground; observerđộclập xácnhậnđúngcursor. Khôngbấmnhầm trongca này. ReceiptvẫnUNKNOWN/TARGET_LOST_AFTER_DISPATCH, Calculatorchưamở, khôngFullE2EPASS. [Experiment](../../.local/nexa-focus-click-experiment-20261221/REPORT.md).
+
+**IMPLEMENTED mãchính, VERIFIED offline57/57, chưacài:** clickkhôngcầnforegroundtrướcinput; giữfreshbinding/identity/bounds/hit-test vàStop/Approval/privacy. Keyboard/hotkey/type_and_submit/scroll giữfocus. Khôngtắttấtcảguard hoặcđưa flagthửvàoproduction. [Policy](../../.local/nexa-click-focus-policy-20261221/REPORT.md). Chưa cóhardwarecampaignriêngchomãchínhmới.
+
+2requestmớiởphépthử→ledger165/188; policysourcetests0request, khôngretry/reset. Agent/nativeexperimentđãđóng, active1126khôngđổi. Tiếp: xácminh vàquan sátgiaodiệnmới sauclick thayđổicửasổ, giữUNKNOWNkhôngreplay.
+
+
+### Image consent and physical-input campaign — 2026-12-22, ledger177/188
+
+Owner APPROVED fixture-window image verification; IMPLEMENTED harness permits window_vision_read only for NEXA Input Lab, with Approval/consent and per-transport quota reservation. Broader desktop upload is not implied. Product path remains approved window crop → describeImage → loop context; direct image-grounded actions/continuous understanding are not VERIFIED.
+
+VERIFIED limited outcomes: real-model native-composer click completed once; model typing failed CONTROL_NOT_FOCUSED, replace blocked. Separate zero-cloud SCRIPTED-provider physical matrix: click button and input field PASS, exact Unicode delivery PASS but receipt SENT_UNVERIFIED; Ctrl+A event arrived but selection stayed0, FAIL, remaining4 cases NOT_RUN. This is not full model E2E. Image-only real case returned OCCLUDED then out-of-scope list_open_windows was vetoed; no successful image transport. OCCLUDED conflates several capture checks, actual overlap/root cause UNKNOWN. Preserve failures and strict scope; diagnose locally before paid retry.
+
+Ledger177/188 (latest confirmed batch2 requests), historical full outbound UNKNOWN; no quota reset or installation. Active1126 unchanged. [Report](../../.local/nexa-input-series-188-20261221/REPORT.md), [Result](../../.local/nexa-input-series-188-20261221/RESULT.json).
+
+
+### Con trỏ NEXA độc lập — quyết định Owner 2026-12-22
+
+**APPROVED — Owner:** con trỏ ảo phải là kênh thao tác riêng nhằm giảm tranh chấp với chuột hệ thống, không chỉ là hình mũi tên. Mục tiêu gồm bấm, di chuyển và kéo thả; không viết workflow/adapter theo app. Skydive là tham chiếu trải nghiệm; chưa có bằng chứng về cơ chế nội bộ của Skydive, không khẳng định đang sao chép được cơ chế đó.
+
+**Ràng buộc nền tảng:** SetCursorPos tác động tài nguyên cursor dùng chung và input desktop hiện hành; không tạo chuột độc lập bằng cách vẽ overlay, lưu/khôi phục vị trí hoặc gọi SendInput. Windows chỉ có một input desktop active tại một thời điểm; tạo thêm desktop object không tự giải quyết input độc lập. [Microsoft SetCursorPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcursorpos), [Microsoft Desktops](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops).
+
+| Phần | Trạng thái thực tế | Vấn đề / hướng giải quyết |
+|---|---|---|
+| Con trỏ overlay GUIDE | IMPLEMENTED từ trước | Chỉ dẫn trực quan, không cấp input. DRIVE hiện chưa đồng bộ vị trí với overlay. Nối projection từ input engine, không lấy animation làm receipt. |
+| DRIVE Windows | IMPLEMENTED, kiểm thật có phạm vi | Dùng chuột/phím hệ thống nên có tranh chấp. Giữ như đường thực thi cần foreground/tiếp quản rõ ràng; không gọi đây là con trỏ độc lập. |
+| BACKGROUND đang cài | Không hỗ trợ mutation | Đường executeByMode từ chối, dù còn helper UIA lịch sử. Không tự bật lại hidden UIA mutation hoặc đổi BACKGROUND→DRIVE để đạt test. |
+| Engine con trỏ riêng trên browser surface | IMPLEMENTED source, VERIFIED 8 test browser thật chạy ẩn | IsolatedSurfacePointer dùng input trong Page được quản lý; click, giữ nút/di chuyển/thả; không SendInput/SetCursorPos/activate. Kiểm click không đổi system cursor/foreground và không tác động page khác; kéo đúng fixture. Chưa nối public tool/model, chưa cài. |
+| Hủy kéo và đổi scope | VERIFIED ở engine | Stop/thu hồi callback quyền dừng các đoạn tiếp, nhả nút trong finally; epoch/navigation/geometry/lease/nonce khác bị từ chối. Nhả nút khi hủy có thể tạo hiệu ứng ở điểm hiện tại, không hứa rollback. Lỗi release trả INPUT_UNKNOWN, không replay. |
+| Cửa sổ Windows bất kỳ dùng chuột riêng | PROPOSED, chưa có backend | Làm spike đo khả năng input/capture trong môi trường app/session cô lập, đánh giá tương thích và chi phí. Không coi PostMessage, UIA Invoke/SetValue hay virtual HID là giải pháp phổ quát đã chứng minh. Không driver, session, quyền hoặc policy mới trong đợt này. |
+| Model tự kéo thả từ ảnh | NOT_IMPLEMENTED/NOT_VERIFIED | Cần tool contract đích nguồn/đích thả, quan sát mới, permit ràng buộc surface+epoch+geometry, projection và verifier độc lập. Không đưa danh sách tọa độ/macro do model tự chạy mù vào runtime. |
+| Bàn phím độc lập | NOT_IMPLEMENTED trong engine mới | Cần focus thuộc surface, layout/Unicode/IME, select-all và verifier; không chỉ thay hình con trỏ. |
+
+#### Thứ tự phát triển và tiêu chí nghiệm thu
+
+1. **Đã làm:** engine nội bộ trên Page, tám test trình duyệt thật và hai regression mode cũ đạt10/10, zero cloud. Đây là kiểm thành phần, không phải model E2E hoặc toàn app.
+2. **Tiếp theo:** adapter tổng quát cho surface do NEXA sở hữu, nối owner/device/session, Privacy, Approval, lease và durable permit/receipt ở Coordinator. Backend chỉ nhận context tin cậy; không dựa riêng vào BooleanSupplier trong engine để tuyên bố toàn đường an toàn. Ngăn hai thao tác cùng surface và chặn late callback sau Stop.
+3. **Sau đó:** nối cursor projection với vị trí thực của backend, có trạng thái đang giữ/kéo/nhả/chưa xác minh. Chuyển tọa độ ảnh→viewport theo observation geometry mới; phối hợp model EXECUTE_ONE, drag là một gesture hữu hạn và ngắt được, không bao gồm chuỗi tác vụ tùy ý.
+4. **Kiểm thật trước phát hành:** model nhìn fixture chưa biết trước, chọn nguồn/đích từ ảnh mới, kéo đúng; system cursor và foreground không đổi; người dùng vẫn thao tác được surface khác. Stop giữa kéo phải chặn move tiếp và nhả nút; revoked consent/navigation/epoch/resize/occlusion không rò scope. Kết quả unknown không tự lặp. Synthetic fixtures không trở thành adapter sản phẩm.
+5. **Đồng thời sửa nợ hiện tại:** capture OCCLUDED cần mã chẩn đoán riêng (chưa kết luận bị che); Unicode gõ đúng nhưng UIA không thấy giá trị; Ctrl+A nhận phím nhưng selection0 cần phân biệt fixture/input. Đọc ảnh và Ctrl+F toàn chuỗi vẫn chưa nghiệm thu. Không tiêu thêm cloud để lặp ca chưa có thay đổi phân biệt.
+6. **Mở rộng Windows:** chỉ chọn backend sau spike và bằng chứng độc lập. Không tự chuyển app của Owner sang môi trường khác, cài driver hoặc nâng quyền. Nếu surface không hỗ trợ, báo giới hạn và cho Owner chọn DRIVE rõ ràng; không fallback âm thầm.
+
+Bằng chứng: [REPORT](../../.local/nexa-independent-pointer-20261222/REPORT.md), [RESULT](../../.local/nexa-independent-pointer-20261222/RESULT.json). Active1126 giữ nguyên, DeepSeek đợt này0request, ledger177/188 không đổi. Quyền đọc ảnh chỉ cửa sổ fixture đã cho phép vẫn được bảo toàn; không mở stream desktop. Chưa có E2E model/Server/Agent cho engine mới.
+
+
+### Lịch sử triển khai con trỏ riêng — mốc trước kiểm E2E183
+
+Owner APPROVED tiếp tục nối model và overlay, kiểm E2E bấm/kéo thả trong tổng188 request. IMPLEMENTED source candidate: surface_snapshot/surface_pointer, native-tools-v1.26/native-v1.30; Coordinator permit + explicit DRIVE + permission/Approval + observation mới, Agent worker đăng ký Page do host sở hữu và projection move/held/release trong Page. Không bật lại legacy browser hoặc UIA mutation, không thay chuột Windows bất kỳ. Chưa cài, chưa VERIFIED E2E model.
+
+Kiểm thành phần hiện17 Agent +4 contract +6 window-loop regression đạt; Spring E2E đang sửa migration ID trùng trước khi thử model. Ledger177/188,0cloud mới. Theo dõi [checkpoint](../../.local/nexa-surface-model-20261222/CHECKPOINT.md); kết quả cuối của đợt sẽ thay trạng thái này. Pointer overlay trong surface mới khác native desktop overlay; API đăng ký host chưa phải UI mở app/provisioning cho Owner.
+
+
+### Kết quả cuối183 — con trỏ riêng nối model và hiển thị (2026-12-22)
+
+**APPROVED Owner, IMPLEMENTED source candidate, VERIFIED E2E source có phạm vi:** model thật→Coordinator→permission/Approval API/permit→WebSocket→AgentConnection/ToolRunner→owned Page pointer→projection→quan sát lại. DeepSeek tự chọn bấm Increment đúng1lần và kéo Blue tile vào Green zone; oracle fixture Count1/Dropped1/down1/up1/move12. Ring trong Page hiện và nhả đúng. Đối chiếu injected host-pointer0, physical bên ngoài1101, foreground không đổi; vị trí hệ thống có đổi theo input vật lý nên không dùng assertion đứng yên trong mẫu này.
+
+Hai tools surface_snapshot/surface_pointer có permission mới mặc định TẮT, không auto-approval; model không thấy permit/mode và không cấp URL/selector/code/tọa độ bất kỳ. Source vẫn cần DRIVE đã chọn rõ cho mutation, không chuyển BACKGROUND/GUIDE. Coordinator khóa target, cấp permit owner/device/run/call/epoch, xác minh snapshot/refs; Agent chỉ nhận Page đăng ký nội bộ có scope còn hiệu lực, không attach profile cá nhân. Receipt DISPATCHED_UNVERIFIED/goalVerified=false không phải goal success: bắt buộc snapshot OK mới cùng surface, không lặp input unknown. Đã sửa read-after-gesture bị no-progress và UUID migration trùng; giữ failure lịch sử.
+
+**Giới hạn nghiệm thu:** browser headless/fixture synthetic, model đọc text+refs, không ảnh; Server và Agent code thật trong cùng JVM test với WebSocket thật; goal và Approval qua HTTP có xác thực, không native composer/Dock click. Display mới nằm trong Page, chưa native desktop overlay; chưa UI onboarding/provisioning. Stop/thu hồi giữa drag kiểm thành phần, chưa E2E toàn đường mới. App Windows độc lập, bàn phím riêng, file/HTML5 drag/cross-surface, đa layout và post-install chưa nghiệm thu. API đăng ký host không phải quyền thay app/profile của Owner. Không claim ngang Skydive.
+
+Kiểm:17 Agent engine/Stop +8 Agent runner/capability,35 Server schema/policy/provider/generic boundary và6 window-loop; scripted E2E1ca0cloud, live E2E1ca6request. Rendering lưu ảnh với6test chạy lại, không cộng thành E2E mới. Ledger177→183/188, còn5, không reset/retry; historical full outbound UNKNOWN. Active1126/migration53 không đổi; V54 chỉ schema thử. Không đổi Defender/capture security/consent/Approval.
+
+**Hướng xử lý tiếp:** UI chọn đúng owned surface và lifecycle consent; native projection theo scope/epoch/DPI; takeover cùng surface và Stop/native Dock khi đang kéo; capture ảnh/mapping/verifier với quota phù hợp; spike input riêng cho app Windows và keyboard; sau đó mới đóng gói/post-install và test tổng quát. Nợ capture OCCLUDED, Ctrl+A và UIA typing readback ở campaign177 vẫn giữ nguyên.
+
+[REPORT](../../.local/nexa-surface-model-20261222/REPORT.md) · [RESULT](../../.local/nexa-surface-model-20261222/RESULT.json) · [Ảnh rendering fixture riêng](../../.local/nexa-surface-model-20261222/surface-pointer-click.png).
+
+
+### Quyết định Owner — desktop Windows là đường chính, tổng228 (2026-12-22, IN_PROGRESS)
+
+Owner yêu cầu phát triển theo hành vi Skydive đã công bố: quan sát desktop, điều khiển GUI xuyên app/cửa sổ bằng chuột/phím native, ưu tiên input người dùng và Stop. Không mặc định Skydive có chuột hệ thống thứ hai. Con trỏ độc lập trong owned browser Page là backend tùy chọn đã kiểm có phạm vi, không là kiến trúc thay thế toàn desktop hoặc lý do làm adapter từng website. Không cần driver chuột thứ hai làm điều kiện trước khi phát triển đường desktop.
+
+APPROVED thêm40request, tổng228; ledger append188→228 tại183, không reset; chưa gọi mới. IMPLEMENTED source native-v1.31/native-tools-v1.27/V55: drag native hữu hạn, nguồn/ref đích từ cùng snapshot HWND+PID+start, kiểm focus/quyền/geometry/hit-test/input người dùng giữa đoạn, nhả nút khi bị ngắt; không dùng tọa độ do model tự bịa và không macro app. Gesture dispatch không đủ chứng minh goal: readback UIA và quan sát mới vẫn cần; không có thay đổi trả SENT_UNVERIFIED và không replay. Source offline đã đạt; ca E2E hai cửa sổ WinForms thật đang chuẩn bị. Chưa cài, chưa nghiệm thu toàn desktop, vision stream hoặc app bất kỳ.
+
+[Checkpoint](../../.local/nexa-desktop-228-20261222/CHECKPOINT.md). Giữ Defender, Privacy, Approval/permit và consent. Các giới hạn cũ capture/Ctrl+A, chuyển cửa sổ sau click và image grounding chưa tự biến thành PASS.
+
+
+### Desktop228 — cập nhật kiểm con trỏ native (2026-12-22)
+
+IMPLEMENTED source: native drag cùng HWND từ ref UIA mới, projection ring NEXA từ input engine, phạm vi fixture PID+start cho discovery/UIA/vision. Ring chỉ hiển thị trạng thái của chuột hệ thống dùng chung; không tạo chuột Windows thứ hai. Không adapter theo app.
+
+VERIFIED thành phần trên Windows thật: NativePointerOverlayWindowsTest đạt sau khi sửa pseudo-handle Win64 sang hằng signed pointer-sized (-1L/-4L). Oracle kiểm visible, disabled/click-through, không chiếm foreground, clear chống callback cũ, thu hồi permit tự ẩn, close hủy cửa sổ. Bản lỗi trước giữ nguyên bằng chứng; chưa suy thành E2E/đã cài.
+
+E2E scripted native trước tích hợp ring/scope đạt click1/drop1/text DESKTOP OK qua hai process WinForms. Live native đầu tiên thất bại SYNTHETIC_SCOPE_BLOCKED trước input, 1request; đề xuất bị từ chối lịch sử chưa đủ metadata để xác định. Candidate mới enforce PID+start tại Agent thay vì dựa cách viết query; cần kiểm lại offline rồi live. Ledger184/228, historical full outbound UNKNOWN. Stop giữa drag hiện kiểm thành phần, chưa whole-path E2E. Active1126 giữ nguyên. [Checkpoint](../../.local/nexa-desktop-228-20261222/CHECKPOINT.md).
+
+
+### Desktop228 — kết quả mới nhất: PARTIAL
+
+51 Agent +28 Server regression PASS; native display smoke PASS. Offline native E2E với scope/ring mới PASS (click1/drop1/text DESKTOP OK,0cloud). Live8request: click1 và drop1 đã xác minh; type Beta bị FOCUS_CHANGED/FOREGROUND_CHANGED trước input vì model chưa thiết lập focus ô nhập. Whole-case FAIL, không gộp partial thành PASS; không retry. Cần bổ sung hợp đồng focused ref (f=true; thiếu thì click và quan sát mới), giữ negative control và kiểm offline trước live tiếp.
+
+Ledger192/228, còn36 ghi nhận; historical full outbound UNKNOWN. Source candidate chưa cài, active1126 giữ nguyên. Goal/Approval qua HTTP và Agent WebSocket thật trong test JVM; chưa orb/composer bản cài, chưa post-install. Ring native là display feedback cho chuột hệ thống dùng chung; không phải chuột thứ hai. Stop giữa drag chưa whole-path E2E. [Báo cáo](../../.local/nexa-desktop-228-20261222/REPORT.md).
+
+
+### Owner quyết định — kiểm trên bản cài và Approval theo hệ quả (2026-12-22)
+
+APPROVED: phải cài candidate mới, nhập mục tiêu qua orb và để chính model/Agent quan sát rồi thao tác trên desktop/app/website thật. Script mở sẵn app hoặc thực hiện các bước đích không chứng minh NEXA hoàn thành. Driver chỉ được nhập yêu cầu vào NEXA và thu thập bằng chứng. Thao tác GUI thông thường tự chạy khi có đủ bằng chứng phân loại; xóa, gửi/xuất bản, thanh toán, cài đặt và cấu hình quan trọng giữ Approval. Không coi mọi nhãn LOCAL_UI hoặc control chưa biết là an toàn.
+
+IMPLEMENTED source1128/1129: snapshot thêm surfaceRole tùy chọn do Agent xác minh bằng HWND/native OS path/foreground; phân loại Start/Search taskbar toggle và selection trong OS Search từ role/kind/pattern được quan sát, không workflow theo app. Agent kiểm lại role trước ROUTINE. Approval body cuộn, footer Duyệt/Hủy cố định trong host320px; focus composer sau render; UIA PowerShell xuất UTF8. Các phần UI đã cài1128, kiểm native Approval layout sau cài còn thiếu.
+
+Candidate1129 cho phép xác minh hậu điều kiện điều hướng OS: sau một cú bấm Taskbar Start/Search đã ràng buộc, đọc UIA cửa sổ OS mới với foreground khác, đúng vai trò OS, không PRIVATE/UAC và PID/start/foreground ổn định. Kiểm permit/Stop/input epoch trước và sau. Không chuyển input permit cũ sang HWND mới; mọi mutation tiếp cần snapshot/binding/permit mới. UIA_STATE_CHANGED chỉ chứng minh chuyển cảnh OS, không chứng minh app đích hay mục tiêu đã hoàn tất. Thiếu bằng chứng vẫn UNKNOWN, không replay.
+
+VERIFIED source:1129 regression33 Agent+40 Server; UI138 từ1128 (UI không đổi ở1129). Nghiệm thu bản cài1127/1128 đều FAIL đúng tiêu chí mở Máy tính, không gộp test thành phần thành PASS. Ledger204/228;8lượt Owner tách khỏi4lượt assistant nghiệm thu bản cài. Full outbound lịch sử UNKNOWN.1129 đang cài lại sau khi backup guard chặn thiếu đĩa và đã dọn0.851GiB JAR trung gian; chưa tuyên bố cài hay E2E PASS trước bằng chứng. [Báo cáo](../../.local/nexa-real-apps-228-20261222/REPORT.md).
+
+Phần cần phát triển tiếp giữ đủ bảy nhóm: GUI launch/focus/typing xuyên cửa sổ; phục hồi dựa quan sát mới; orb/overlay đồng bộ; model nhận ảnh và observation liên tục; giọng nhỏ/wake latency; Stop/steering toàn đường; nhiều app/bố cục và post-install. DeepSeek chính thức xác nhận Flash1214 hỗ trợ computer use và ảnh; chưa suy thành hỗ trợ video/audio realtime tương đương Skydive hoặc lý do bỏ Coordinator/permit. [Computer Use](https://api-docs.deepseek.com/guides/computer_use/), [Vision](https://api-docs.deepseek.com/guides/vision/).
+
+
+### Nghiệm thu bản cài1129 — FAIL (2026-12-22)
+
+Goal qua orb thật, không mở sẵn app đích;2request205..206. UIA DESKTOP_SHELL OK, click tự dispatch không Approval, nhưng UNKNOWN/TARGET_LOST_AFTER_DISPATCH; cửa sổ Máy tính chưa thấy. Không suy ra mở app thành công từ việc gửi input. Active1129 giữ nguyên; ledger206/228, Owner8lượt tách khỏi lượt assistant nhưng vẫn tính trần chung. Nguyên nhân chính xác chưa xác định; cần timeline reason/cancel/invalidate/foreground trong Agent, không prompt-only retry. [Kết quả](../../.local/nexa-real-apps-228-20261222/RESULT.json), [báo cáo](../../.local/nexa-real-apps-228-20261222/REPORT.md).
+
+
+### Agent1130 — điều tra TARGET_LOST, chờ E2E
+
+Owner yêu cầu tự tìm nguyên nhân, sửa/cài đè rồi kiểm qua orb, không script làm hộ. Không phát input: chẩn đoán binding trên taskbar thật với InputSender no-op (0event) giữ binding qua3lần resolve; không tái hiện TARGET_LOST. Không suy thành proof thao tác thành công.
+
+Candidate1130: chờ read-only OS navigation postcondition theo số lần hữu hạn/permit deadline, không gửi lại input; log metadata phân biệt missing/expired/mismatch, flags cửa sổ, cancel và invalidate. Sửa task fence: stoppedTasks trước đây bị bỏ qua khi chưa có emergency stoppedAt, và callback quyền đang chạy không kiểm task đã bị hủy; kiểm hồi quy cùng-task sibling cancel đã bổ sung, giữ socket scope và quyền Owner.46 Agent tests PASS, không cloud. Đây chưa chứng minh root cause của ca thật đã được sửa.
+
+Đã cài1130 riêng Agent, Server artifact/PID8300, UI index, nativeEXE và DB V55 giữ nguyên; backup agent-only-1130-20261222-124323-198 có hash, rollback nếu lỗi, không reset quota. Sealed782files. Dọn3 Agent backup JAR trùng byte-for-byte với bản trong full runtime backup đã xác minh, thu hồi0.648GiB; tất cả fullbackup/DBdump giữ lại. Ledger206/228, chưa request mới; cần fresh quiet window trước E2E qua orb.
+
+
+### Installed1130 FAIL; candidate1131 — 2026-12-22
+
+VERIFIED ca1130: goal nhập qua orb thật, driver không thao tác app đích; run468c745d-4ba8-42c0-a3a4-92cf2ba50880 FAILED/UNKNOWN. Hai transport207..208, ledger208/228. Agent ghi `postResolve STALE_TARGET/WINDOW_CLOSED`, foregroundChanged=true, sourceRole=TASKBAR. Không có bằng chứng Calculator đã mở; không nghiệm thu PASS.
+
+IMPLEMENTED candidate1131: tách discovery EnumWindows khỏi tra lại HWND đã bind. Lookup trực tiếp IsWindow/GetAncestor/PID/path/start/visible, kiểm PID trước/sau đọc native; vẫn bác bỏ đóng/recycled, UAC, scope, revoke, Stop và owner input. Read-only OS postcondition chỉ Taskbar->trusted Start/Search, không truyền input permit sang cửa sổ mới và không chứng minh mục tiêu mở app hoàn tất. Không thêm workflow riêng cho Calculator, không thay prompt. Giả thuyết có thể bác bỏ: WINDOW_CLOSED giả do EnumWindows bỏ sót HWND khi chuyển cảnh; cần ca thật mới xác nhận.
+
+VERIFIED offline:51 Agent tests,0fail/0error, gồm enumeration gap vẫn lookup đúng, HWND đóng/recycled bị bác, mất UIA control chỉ xác minh khi có OS postcondition đúng, negative owner input/revoke/untrusted. Unit PASS không thay E2E. Agent1131 đã build; đang seal/cài Agent-only, Server/PID/quota/schema/UI/native giữ nguyên. Máy đã trả cho Owner sau ca1130; phải có quiet window mới trước input tiếp.
+
+
+Installed1131 confirmed: Agent-only backup `.local/runtime/agent-only-1131-20261222-143312-860`; Server PID8300 unchanged, schema55 unchanged, quotaReset=false, pending=false. Sealed783files. NEXA restarted PID21316 (dynamic; do not hardcode). Ledger208/228, no additional cloud since1130. Fresh3min quiet confirmation requested; DO NOT issue physical input until Owner answers. Prior window expired and machine was released. Candidate fix not yet live verified. Automatic approval initially misread narrowing postcondition as removing guard; exact1130 comparison proved mandatory toggle-only is stricter than toggle OR selection, re-review accepted. No unresolved review block.
+
+
+### Installed1131 actual-orb E2E — FAIL, 2026-12-22
+
+Owner quiet3min confirmed. Driver only clicked/typed/submitted into installed NEXA;0target actions by harness. Run ac5564c4-0ac6-46b3-a9e2-daebe9fced9a FAILED/NATIVE_REPAIR_LIMIT.5requests209..213, total213/228, remaining15. Server PID8300 maintained; no quota reset/retry. Machine released after terminal.
+
+Model observed TASKBAR and clicked observed Start u2. Agent returned VERIFIED/UIA_STATE_CHANGED/DESKTOP_NAVIGATION_OBSERVED: read-only trusted OS foreground/UIA transition observed, TARGET_LOST did not recur. This only verifies transition, not Calculator. Next DESKTOP_SHELL snapshot returned DESKTOP/Program Manager. UNKNOWN whether shell discovery enumeration omitted visible Start or actual foreground changed; need discriminating direct-foreground lookup evidence. Do not assert Start actually closed or owner input caused it.
+
+Model then proposed hotkey win, repaired to win+s. Both are absent from ToolCatalog.WINDOW_INPUT_HOTKEYS, rejected INVALID_ARGUMENTS before Agent dispatch. Contract/capability recovery gap remains; do not blindly expand all keys or disable validator. Independent top-level UIA oracle sees0visible Calculator windows. Overall FAIL; no successful app launch claim. Existing supported set includes Enter/Tab/arrows/Ctrl+A/Ctrl+F/etc, not Windows/Win+S.
+
+Next work: inspect shell discovery using direct foreground/native handles plus authenticated OS identity and stable PID/start, preserve ambiguity/privacy/Stop/scope; align model schema with actual supported navigation capability; offline negative controls then install next candidate and fresh quiet E2E. Do not spend live calls on prompt-only retries. See installed1131-call-evidence.json, installed1131-window-oracle.json, RESULT.json.
+
+
+### Owner yêu cầu bỏ allowlist phím và rà toàn bộ giới hạn — 2026-12-22
+
+APPROVED: không khóa từng tổ hợp phím bằng danh sách lập trình sẵn; liệt kê công khai mọi hạn chế phát hiện được, phân biệt giới hạn kỹ thuật tự đặt với các invariant Owner đã duyệt.
+IMPLEMENTED SOURCE: KeyboardChord chung cho Server catalog/Agent sender, Windows virtual-key notation/modifier/letters/digits/F-keys/rawVK; bỏ WINDOW_INPUT_HOTKEYS và switch theo từng chord. Extended flags đồng bộ cả nhả phím khi lỗi. NativeToolSchema v1.31 mô tả encoding thực tế; parse không cấp quyền ROUTINE. Các focus/ref/Approval khác chưa thay và được ghi rõ trong audit54nhóm.
+Active1131 vẫn dùng mã cũ; chưa đóng gói/cài thay đổi phím. Không cloud/input desktop trong audit, ledger213/228 không đổi. Xem docs/testing/nexa-restrictions-audit-2026-12-22.md và .local/nexa-real-apps-228-20261222/keyboard-audit-verified.log. Không báo runtime/Calculator PASS từ unit test.
+
+
+### Quyết định Owner mới nhất — gỡ rào cản SOURCE một đợt (22/12/2026)
+
+APPROVED: chỉ thị đầy đủ ở `.local/nexa-source-unblock-20261222/OWNER-DIRECTIVE.md`. Đợt này SOURCE-only,100%offline,0DeepSeek/0input desktop, không đóng gói/cài đè1131. Ledger213/228 giữ nguyên. Quyết định này thay các luật hạn chế cũ theo tên app/title/control/keyword, paired-browser hoặc UIA bắt buộc.
+
+- UIA là phụ trợ. Ảnh scope cửa sổ/desktop có binding mới và hệ tọa độ rõ; input được chọn từ ref UIA hoặc điểm ảnh, không yêu cầu custom widget/canvas có accessibility tree.
+- Giữ HWND+PID+process-start+observation/epoch, hình học và scope mới; permit một lần/fence chống chạy chồng; không replay UNKNOWN/SENT_UNVERIFIED. Điểm ảnh không phải quyền thao tác tùy ý ngoài scope đã chụp.
+- Chuột chung gồm click/right_click/double_click/hover/drag/scroll; drag có thể qua hai cửa sổ trong cùng observation desktop, nhả input khi Stop/takeover/thu hồi quyền. Hotkey hệ thống không đòi editable-control focus; gõ chữ vẫn phải xác minh focus thực.
+- Mặc định điều hướng/gõ/chỉnh UI thông thường ROUTINE. REVIEW chỉ tăng khi có bằng chứng hệ quả DESTRUCTIVE, SENSITIVE_TRANSFER, FINANCIAL hoặc DANGEROUS_SYSTEM; không suy từ Settings/Explorer/Notepad/Untitled/Start/Search hay regex keyword.
+- Không chặn ảnh chỉ vì UIA unavailable; không ép paired browser sang backend legacy. Vẫn chặn secure desktop/UAC và bằng chứng ô mật khẩu thực.
+- Nâng context và budget task, UIA paging có offset/nextOffset; phục hồi lỗi theo tiến triển và quota thay một repair/task. Không gộp controller gửi input thành xác minh mục tiêu.
+
+IMPLEMENTED SOURCE đang kiểm: protocol/native schema v1.32, promptv1.35, VisualInputController/visual observation registry, native desktop capture, context/recovery/policy changes. Các tuyên bố VERIFIED phải dẫn báo cáo kiểm cuối; hiện mới5ca VisualInputFeatureTest offline PASS, suite đầy đủ còn đang chạy và sửa. Active1131 chưa nhận những thay đổi này.
+
+
+### Chốt batch SOURCE 22/12/2026 — OFFLINE PASS
+
+Owner đã xác nhận riêng mục C; auto-review chấp nhận bản vá hẹp bỏ LOCAL_UI-only, không còn chặn đang chờ. Đã hoàn thành SOURCE A–D theo OWNER-DIRECTIVE.md; source native-v1.35/native-tools-v1.32/V56 chưa cài. Kiểm nghiêm ngặt cuối: Shared6 +Agent412 +Server515 =933 PASS, 61SKIP có điều kiện,0fail/0error; khôngignorefailure, sourceDrift=[],0DeepSeek/0desktopinput. Active1131/DB55/JAR vàledger213/228 giữ nguyên. Không suy unit/integration mô phỏng thành app/modelE2E PASS. Báo cáo đầy đủ: .local/nexa-source-unblock-20261222/REPORT.md.
+
+---
+
+### Nhất quán chính sách Approval theo 4 nhóm hệ quả — 2026-12-22 (`SOURCE`, chưa cài)
+
+- **Trạng thái:** APPROVED (Owner) → IMPLEMENTED SOURCE → VERIFIED OFFLINE (`native-v1.36` / `native-tools-v1.33` / `V56`). Chưa đóng gói, chưa cài lên `nexa-desktop-1131`.
+- **Nguồn gốc chính sách:** Chính sách này do Owner yêu cầu trực tiếp để tránh hỏi duyệt mọi cú bấm GUI thông thường; **không phải** bằng chứng về thuật toán nội bộ của Skydive.
+- **Thay đổi chính:**
+  - `WindowInputSafety`: phân loại 4 nhánh `ROUTINE | REVIEW | OBSERVATION_REQUIRED | BLOCKED`; `REVIEW` chỉ cho `DESTRUCTIVE`, `FINANCIAL`, `EXTERNAL_DISCLOSURE` (giữ alias cũ `SENSITIVE_TRANSFER`), `DANGEROUS_SYSTEM`. `mechanicalConsequence` (`Shift+Delete` → `DESTRUCTIVE`), `effectiveConsequence` (escalate-only), `analyzeObservedContext` (đòi bằng chứng kết hợp, không dựa tên app hay từ đơn).
+  - `InputPermitRegistry`: ràng buộc payload (`bindPayload` / `matchesBoundPayload`) để chặn tráo tham số giữa lúc duyệt và lúc dispatch; dọn khi `consume`/`revokeForRun`/`sweepExpired`.
+  - `LoopCoordinator`, `AiAutoApproval`, `NativePrompt`, `NativeToolSchema`, `ToolCatalog`, `V56`, `WindowsUiaInspector`, `WindowInputController`, `VisualInputController`: đồng bộ 4 nhánh, tuyến `OBSERVATION_REQUIRED` → quan sát mới (không Approval), `BLOCKED` → handoff (không Approval), defense-in-depth phía Agent.
+- **Kết quả kiểm thử offline (Surefire XML, DB test cô lập đã DROP):** `jarvis-shared` `7/7 pass`, `jarvis-agent` `453 total / 414 pass / 0 fail / 0 error / 39 skip`, `jarvis-server` `529 total / 520 pass / 0 fail / 0 error / 9 skip` (tổng `989 total / 941 pass / 0 fail / 0 error / 48 skip` có điều kiện). `ApprovalPolicyEndToEndIntegrationTest` kiểm tách 3 lớp (L1 Classify / L2 Dispatch & Receipt / L3 Goal Verification).
+- **Giới hạn & bước tiếp:** Active `1131` (DB 55), JAR và ledger `213/228` giữ nguyên (`drift=[]`). `0` DeepSeek call, `0` desktop input thật; không suy test offline/tích hợp mô phỏng thành model/app E2E PASS. Bước tiếp theo cần quyết định Owner nếu muốn đóng gói/cài candidate mới và cấp kiểm chứng E2E thật.
+- **Bằng chứng:** [REPORT](../../.local/nexa-approval-policy-20261222/REPORT.md), [RESULT](../../.local/nexa-approval-policy-20261222/RESULT.json), [e2e-approval-policy.log](../../.local/nexa-approval-policy-20261222/e2e-approval-policy.log).
+
+---
+
+### Siết ngữ cảnh rủi ro & kiểm duyệt → `ToolDispatcher` thật (2026-12-22, `SOURCE`)
+
+- **Trạng thái:** APPROVED (Owner) → IMPLEMENTED SOURCE → VERIFIED OFFLINE. **Đủ điều kiện xem xét đóng gói**; chưa đóng gói, chưa cài lên `nexa-desktop-1131`. (Chính sách do Owner yêu cầu, không phải bằng chứng thuật toán nội bộ của Skydive.)
+- **Thay đổi:**
+  - `WindowInputSafety`: `ObservedControl(id, kind, label, containerId)` loại trừ chính control theo định danh; bỏ `listitem` khỏi `COMMIT_CONTROL_KINDS`; lọc `CONTEXT_PEER_KINDS` và `containerId`; `classify` trả `OBSERVATION_REQUIRED` khi UIA `ref` thiếu/không khớp.
+  - `WindowsUiaInspector`: thêm `containerId` tùy chọn trên `RawRef`, truyền peers loại trừ chính control (chỉ lân cận `<=4` nếu UIA phẳng), giữ `all.consequence()` ở `readSnapshotPage`.
+  - `InputPermitRegistry` & `LoopCoordinator`: `bindPayload` write-once, `matchesBoundPayload` fail-closed (thiếu binding trả `false`), ràng buộc payload cả `surface_pointer` và `window_input_action`.
+  - `ToolCatalog` & `ToolProtocol.Execute`: sửa 2 lỗi hợp đồng kéo tọa độ (`drag` có `x/y/x2/y2` với `text=""`, trần số tham số `12 -> 16`).
+- **Kết quả một lượt full suite cuối (`2026-12-22T11:52:57Z` → `11:55:26Z`, exit `0`):** `jarvis-shared` `7/7 pass`, `jarvis-agent` `459 total / 415 pass / 0 fail / 0 error / 44 skip`, `jarvis-server` `543 total / 526 pass / 0 fail / 0 error / 17 skip` (tổng `1009 total / 948 pass / 0 fail / 0 error / 61 skip`).
+- **Toàn vẹn & giới hạn:** `drift=[]` cả 6 tệp (`active-release.json`, 2 JAR `target`, 2 JAR sealed `1131`, ledger `213/228`). `0` cloud call, `0` desktop input thật; `ApprovalPolicyEndToEndIntegrationTest` là integration/E2E mô phỏng, chưa phải desktop E2E.
+- **Bằng chứng:** [REPORT](../../.local/nexa-approval-policy-closure-20261222/REPORT.md), [RESULT](../../.local/nexa-approval-policy-closure-20261222/RESULT.json), [skips.txt](../../.local/nexa-approval-policy-closure-20261222/skips.txt).
+
+---
+
+### Tự duyệt `window_vision_read` có kiểm quyền nền — 2026-12-22 (`SOURCE`, chưa cài)
+
+- **Trạng thái:** APPROVED (Owner) → IMPLEMENTED SOURCE → VERIFIED OFFLINE + chụp `DESKTOP_SHELL` không phát input. Active vẫn là `nexa-desktop-1132` (DB `V56`), ledger `219/228` (`0` cloud mới).
+- **Cơ chế:** Giữ `risk_level='HIGH'` và 2-arg `AiAutoApproval == false`. Bổ sung ủy quyền write-once server-owned ở `LargePayloadStore` (`authorizeVisionRead`, `visionAuthorizedFor`, `matchesBoundVisionPayload`), kiểm xuyên `LoopCoordinator` → `ToolRequests` → `ToolDispatcher` → `CloudConsents` trước khi gửi ảnh; thu hồi ngay `payload_ref` ở mọi nhánh lỗi/handoff/consent. `WindowsVisionCapture` ưu tiên `START_OR_SEARCH` → `TASKBAR` → `DESKTOP` trong `windowScope`, không fallback từ `WINDOW` sang desktop; `Win32ClientCapture` tránh khung đen DirectComposition/WinUI bằng chụp đúng `observation.client()`.
+- **Kiểm chứng:** Full suite một lượt cuối `1017 total / 955 pass / 0 fail / 0 error / 62 skip` (exit `0`, DB test cô lập đã DROP); chụp cục bộ thật không phát input: `explorer` Taskbar `1280×32`, `2048/2048` pixel không đen, `0` outbound; `drift=[]` cả 7 tệp. Ca `SearchHost` `"calculator"` chờ Owner cấp khoảng máy yên mới.
+- **Bằng chứng:** [REPORT](../../.local/nexa-vision-auto-approval-20261222/REPORT.md), [RESULT](../../.local/nexa-vision-auto-approval-20261222/RESULT.json).
+
+
+### 1132 — cài đè sau Approval closure (2026-12-22)
+
+APPROVED Owner / VERIFIED INSTALLATION: active `nexa-desktop-1132`, DB V56, Server UP, Agent heartbeat; runtime hash và source snapshot khớp. Đã đóng gói backend mới; native EXE/UI entry bytes giữ nguyên, build identity1132. Offline baseline948 PASS/61SKIP. Chưa phát input nghiệm thu; E2E qua orb đang chờ xác nhận máy yên mới. Owner yêu cầu không Computer Use; driver chỉ được nhập goal vào NEXA, không mở app đích. Ledger213/228,0cloud mới; durable cap228/session15. Bằng chứng: `.local/nexa-release-1132-20261222/REPORT.md`. Không suy cài thành công thành mục tiêu E2E PASS.
+
+
+### 1132 — nghiệm thu qua orb thật bị chặn (2026-12-22)
+
+VERIFIED REAL PARTIAL / GOAL NOT ACHIEVED: run `d821eb0b-2441-4879-b72f-c3b54915d0a7`, driver chỉ nhập qua orb,0ComputerUse/0thao tác appđích. NEXA tự bấm Search và gõcalculator, hai input AgentVERIFIED và khôngApproval. UIA chỉ trả ôSearch; model cầnảnh nhưng `window_vision_read` HIGH chưađượcAiAutoApproval cho tựchạy nên chờduyệt. Máy tính0cửasổ trước/sau. DừngquaStopNEXA; runFAILED/NATIVE_BATCH_STOPPED, stop=true, visioncancelled/APPROVAL_EXPIRED,0fence/0liveAI. Chưa kiểmStopgiữagõ/kéo. Ledger219/228,6requestmới,9còn lại. NEXT: thiết kế luồng quyền đọcảnh theo scope/CloudConsent hiệncó; không nới inputguard hay épEnter để đạt ca. Bằngchứng `.local/nexa-release-1132-20261222/REPORT.md`.
+
+---
+
+### Làm rõ hợp đồng `DESKTOP_SHELL` vs toàn desktop & gia cố fallback khung đen — 2026-12-22 (`SOURCE`, chưa cài)
+
+- **Trạng thái:** APPROVED (Owner) → IMPLEMENTED SOURCE → VERIFIED OFFLINE (`0` cloud, `0` input desktop). Active vẫn `nexa-desktop-1132` (DB `V56`), ledger `219/228` (`9` remaining).
+- **Đính chính & hợp đồng mới:** nhận định cũ "`DESKTOP_SHELL` không chụp toàn desktop" là chưa chính xác vì nhánh `ShellRole.DESKTOP` trong `eligibleDesktopShellWindows()` trước đây gọi `captureDesktopFrame`. Nay tách riêng khả năng kỹ thuật (`captureDesktopFrame`) khỏi quyền (`fullDesktopGrant`, mặc định `() -> false`, fail-closed); chuỗi `"DESKTOP_SHELL"` do model khai không bao giờ tự cấp quyền toàn desktop; thiếu grant trả `NOT_FOUND`/`FULL_DESKTOP_SCOPE_NOT_GRANTED`, thu hồi `payload_ref` và không mở Approval.
+- **Gia cố nền:** `Win32ClientCapture` kiểm `GetWindowDisplayAffinity == WDA_NONE` (fail-closed) và `WindowObservation.read(info)` trước/sau crop `observation.client()`; `WindowsVisionCapture` kiểm lại danh tính target ngay trước capture (`TARGET_CHANGED_BEFORE_CAPTURE`) và đọc DPI thật qua `GetDpiForWindow` trong `captureDesktopFrame`.
+- **Kiểm chứng:** Full suite một lượt cuối (`2026-12-22T13:45:04Z` → `13:48:12Z`, exit `0`, DB `nexa_vision_scope_20261222` đã DROP): `jarvis-shared` `7/7`, `jarvis-agent` `465/419/46`, `jarvis-server` `548/531/17` (**tổng `1020 total / 957 pass / 0 fail / 0 error / 63 skip`**). `drift=[]` cả 7 tệp.
+- **Bước tiếp:** chờ Owner cấp khoảng máy yên mới để chạy `LocalVisionCaptureCandidateTest` mode `searchhost_calculator` (đã chuẩn bị, chưa phát input).
+- **Bằng chứng:** [REPORT](../../.local/nexa-vision-scope-20261222/REPORT.md), [RESULT](../../.local/nexa-vision-scope-20261222/RESULT.json).
+
+
+### SearchHost capture cục bộ — VERIFIED 2026-12-22
+
+Candidate scope/vision source được kiểmcục bộ bằngproduction capture +localsink:1/1PASS, ảnhSearchHost858x938 được xemtrựctiếp thấycalculator/BestmatchCalculatorApp/Open. DriverchỉchuẩnbịSearch đểkiểmcapture,khôngphảiNEXAtựmởapp.0DeepSeek,ledger219/228,active1132/DB56 giữnguyên;7hashkhớp/sourceDrift=[]. Méptrongsuốt/vùngtaskbar nằmtrongkhungcomposited; chưachứngminhalpha-isolation. Chưacài/live; modelđọcảnhvàhoànthànhmởMáytínhquาorbchưakiểm. Evidence `.local/nexa-searchhost-local-check-20261222/REPORT.md`.
+
+
+### 1133 — INSTALLED, real-orb E2E PARTIAL/NOT ACCEPTED (2026-12-22)
+
+Owner authorized install/live, noComputerUse. Installed1133/DB56,ServerUP/Agentheartbeat/hash/sourceDrift=[];backup `.local/runtime/backup-20261222-210428-754`. Driveronlyorbgoals,0targetscript/input. App/calculationrun5528133d-298a-478d-8442-4dc02bb3c838:StartclickVERIFIED, typecalculatorTARGET_OBSCURED;0Calculator/calculationNOTEXECUTED,occluderUNKNOWN. Webrun76af3432-97bd-4029-b204-b77cc6882124:BraveaddressclickVERIFIED,type_and_submitLOCAL_UI rejectedSUBMIT_EFFECT_CLASS_REQUIRED;pageNOTVERIFIED.9requests220..228,ledger228/228,0remaining;video/seekNOTTESTED.0fences/0liveAI, machine released. NEXT offline:diagnosefocus/occlusionwithfailure-timeevidence;alignsubmissioneffectcontractwithoutweakeningconsequencepolicy. Full evidence `.local/nexa-release-1133-20261222/REPORT.md`. No claim of app/web/video acceptance.
+
+
+---
+
+### Đợt sửa tinh gọn SOURCE sau rà bảng kiểm 1133 — 2026-12-23 (`SOURCE`, chưa cài)
+
+- **Trạng thái:** APPROVED (Owner) → IMPLEMENTED SOURCE → VERIFIED OFFLINE (`0` cloud, `0` input desktop). Active vẫn `nexa-desktop-1133` (DB `V56`), ledger `228/228` (`131` dòng).
+- **Thay đổi chính:**
+  - `WindowInputController`: bỏ hit-test & `BOUNDS_OUT_OF_CLIENT` cho bàn phím (`type`, `type_and_submit`, `hotkey`), bỏ ép `SUBMIT_OR_WRITE` cho `type_and_submit`; chuột/drag giữ hit-test nhưng cho phép child/owned/flyout cùng PID mục tiêu và log top HWND/PID/title khi `TARGET_OBSCURED`.
+  - `NativeToolSchema` (`native-tools-v1.34`) & `ToolCatalog`: đồng bộ mô tả `type_and_submit`, thêm `execution_mode` server-injected cho `window_vision_read`.
+  - `LoopCoordinator`: trả `retryable=true` + `nextObservation` cho lỗi tạm thời (`TARGET_OBSCURED`, `STALE_TARGET`, `FOCUS_CHANGED`, `TARGET_MISMATCH`, `effectOccurred=false`) để model quan sát mới & phục hồi trong budget; giữ dừng cứng với Stop/Takeover/PRIVATE/UAC/Approval denial/consequence review/quota/UNKNOWN.
+  - `WindowsUiaInspector`: `BINDING_TTL` `60s -> 180s`, `MAX_BINDINGS` `16 -> 48` (giữ ảnh `1280px` / `1 MiB` JPEG).
+  - `WindowsVisionCapture` + `WindowsTools` + `LoopCoordinator`: đồng bộ quyền chụp toàn desktop theo `DRIVE` + `CloudConsents` hợp lệ (không rò rỉ giữa các lượt, giữ chặn UAC/elevated/ô mật khẩu thực).
+- **Kiểm chứng:** Full suite một lượt cuối (`2026-12-23T01:49:53Z` → `01:54:33Z`, exit `0`, DB `nexa_1133_fixes_20261223` đã DROP): `1026 total / 963 pass / 0 fail / 0 error / 63 skip` (`+6 total / +6 pass`). `drift=[]` cả 7 tệp.
+- **Bằng chứng:** [REPORT](../../.local/nexa-1133-fixes-20261223/REPORT.md), [RESULT](../../.local/nexa-1133-fixes-20261223/RESULT.json).
+
+### Siết 2 điểm trước đóng gói 1134 — 2026-12-23 (`SOURCE`, sẵn sàng chờ duyệt đóng gói)
+- `WindowsTools`/`WindowsVisionCapture`: `DRIVE` không tự cấp toàn desktop; giữ `fullDesktopGrant` mặc định `false` (fail-closed), giữ nguyên `WINDOW` và `DESKTOP_SHELL`.
+- `WindowInputController`/`WindowDragController`/`ToolCatalog`: hit-test chuột bắt buộc quan hệ owner/child/rootOwner trực tiếp với cửa sổ đã bind; popup độc lập cùng PID trả `TARGET_MISMATCH`/`TARGET_OBSCURED` có cấu trúc (`topHwnd`, `topPid`, `topTitle`) để vòng lặp phục hồi thay vì bấm xuyên.
+- Full suite một lượt cuối: `1026 total / 963 pass / 0 fail / 0 error / 63 skip` (exit `0`), `drift=[]` cả 7 tệp. [REPORT](../../.local/nexa-1133-tighten-20261223/REPORT.md).
+
+
+### Quyết định kiến trúc 2026-12-23 — Tách backend chung, benchmark 3 backend & `BROWSER_CDP` (`APPROVED` / `IN_PROGRESS`)
+
+- **Quyết định Owner:** [OWNER-DECISION.md](../../.local/nexa-backend-benchmark-20261223/OWNER-DECISION.md). Thiết kế này không phải bằng chứng về thuật toán nội bộ của Skydive.
+- **Trách nhiệm NEXA giữ nguyên:** Orb/giọng nói, Coordinator/model loop, quyền owner/device, Cloud Consent, Approval theo hệ quả, Stop/takeover, Quota.
+- **Thay đổi kiến trúc:** tách quan sát/điều khiển desktop sau giao diện backend chung để benchmark công bằng 3 backend cục bộ (`0` DeepSeek / `0` cloud): (A) `NEXA SOURCE` sau `1134`, (B) `Cua Driver` (`cua-driver-rs-v0.84.1`, MIT core, loại trừ `cua-perception` AGPL), (C) `DSH Windows CUA` (`@deepseek-ai/dsh-cua-windows@0.3.0-rc.4`, MIT).
+- **Chế độ trình duyệt tổng quát `BROWSER_CDP`:** được phép dùng DOM/CDP tổng quát không hardcode theo website; mọi báo cáo tách riêng `DESKTOP_GUI` và `BROWSER_CDP` (không tính CDP là PASS cho Desktop GUI thuần).
+- **Trạng thái:** Phase 1C đã hoàn tất (`0` input thật, `0` cloud): `NEXA SOURCE` đạt `OBSERVE_BRIDGE_PASS` (AX `bindingId` + 4 refs; ảnh `32,404 B` `900×525` qua authenticated loopback HTTP `PUT`, khớp descriptor & SHA-256, xem ảnh trực tiếp rõ nội dung; ghi nhận viền đen phải/dưới ở DPI `125%`), `Cua Driver` v0.84.1 đạt `OBSERVE_BRIDGE_PASS` (telemetry tắt cô lập `D:\jarvis`), `DSH Windows CUA` giữ `BLOCKED_ENVIRONMENT` (`0x80070005`). Bộ unit/IPC test **`17/17 PASS`** (fake transport). Fixture Stop oracle (QPC chung) & `run_stop_preflight.py` (`typing_stop`, `drag_stop`) đã sẵn sàng nhưng **chưa chạy phát input** (`LIVE_STOP_PENDING`, chờ Owner cấp ~4–5 phút máy yên mới). [READINESS-MATRIX](../../.local/nexa-backend-benchmark-20261223/READINESS-MATRIX.md) · [STOP-PREFLIGHT-PLAN](../../.local/nexa-backend-benchmark-20261223/STOP-PREFLIGHT-PLAN.md) · [REPORT](../../.local/nexa-backend-benchmark-20261223/REPORT.md).
+
+| ID | Quyết định / ý tưởng (bổ sung 2026-12-23) | Trạng thái |
+|---|---|---|
+| D08 | Tách tầng quan sát/điều khiển sau giao diện backend chung, benchmark NEXA vs Cua vs DSH trước khi chọn production | APPROVED (Owner), IN_PROGRESS (Phase 1) |
+| D09 | Cho phép chế độ `BROWSER_CDP` tổng quát, bắt buộc tách bảng báo cáo khỏi `DESKTOP_GUI` | APPROVED (Owner), IN_PROGRESS |
+
+Ownerauthorizedadditional40DeepSeek,cap268;ledgerused228/config268,session40. Installed1134/DB56,healthUP/Agentheartbeat,hashmatch/sourceDrift=[],pendingfalse. Sourcebaseline963PASS/63SKIP; giữsửahit-testkeyboard/submitcontract/recoveryvàsiếtdesktopgrant/popupowner. Chưanghiệmthulive; chờfreshquietwindow. Evidence `.local/nexa-release-1134-20261223/CHECKPOINT.md`.
+
+
+###1134 actual-orb E2E — BLOCKED/NOT ACCEPTED (2026-12-23)
+
+Ownerquiet5minconfirmed;driveronlyorbgoals/0ComputerUse/0targetactions. App/calculationrun6b6f3ac9-4b2c-4916-ad4e-caa2c58df502:Searchclick+typeCalculatorVERIFIED,visionautodispatchedthenEXECUTION_FAILED/ACCESS_DENIED;0Calculator/calculationNOTEXECUTED. Sourcefinding:WindowsVisionCapture defaultuploaderthrowsACCESS_DENIED;configureUploadhasnomaincallerwiringToolRunner/AgentConnection. LocalSinkPASSdidnotverifyproductionuploadtransport. Web/videorunc5123a3e-e57d-4d37-ad28-85d7e55f4867:BraveaddressblockedbyChatGPT(structuredoccluder),desktopgrantcorrectlydenied,BraveOCCLUDED,TaskViewclickUNKNOWN;noforcedreplay. YouTube/play/seekNOTREACHED.13requests229..241,total241/268,27remaining;0fences/0liveAI,machinereleased. Active1134/DB56unchanged/hashmatch;nosourcechanges. Evidence `.local/nexa-release-1134-20261223/REPORT.md`. NEXT offlineproductionuploadwiring+authenticatedloopbackintegration andgenericforegroundrecovery,notguardremoval.
+
+### Sửa dứt điểm 2 lỗi E2E 1134 — 2026-12-23 (`SOURCE`, sẵn sàng duyệt đóng gói 1135)
+- Nối `WindowsVisionCapture.configureUpload` vào vòng đời `AgentConnection`/`ToolRunner`/`WindowsTools` kèm mã lỗi `UPLOAD_UNCONFIGURED`/`UPLOAD_UNAUTHORIZED`/`UPLOAD_FORBIDDEN`/`UPLOAD_FAILED`; xóa uploader khi disconnect/shutdown.
+- Phục hồi foreground/occlusion tổng quát (`HWND` + `PID` + `permit`) qua `BrowserWindowActivator.activateBoundWindow` cho `WindowInputController` (chuột) và `WindowsVisionCapture` (`DRIVE`, giữ nguyên `fullDesktopGrant=false`); OS từ chối trả lỗi có cấu trúc, không bấm xuyên.
+- `VisionLoopbackUploadIntegrationTest` (`4/4 PASS`, loopback thật `0` DeepSeek). Full suite: `1032 total / 969 pass / 0 fail / 0 error / 63 skip` (exit `0`), `drift=[]` cả 7 tệp. [REPORT](../../.local/nexa-1134-fixes-20261223/REPORT.md).
+
+
+### Benchmark 3 backend — Phase 1E (2026-12-23, 0 cloud / 0 desktop input)
+- Đã hoàn tất 2 bản sửa harness trước Stop preflight thật: (1) tách `normal_key_up` / `cleanup_release` / `unclassified_release` và action completion trong `backend_contract.py` + `run_stop_preflight.py` (không dùng key-up thường trước Stop làm `NOT_EXERCISED`); (2) dựng fixture WinForms gốc `StopOracleFixture.exe` (`PER_MONITOR_AWARE_V2`, có UIA `edit` thật) và ép `IMAGE_ONLY` cho click/drag pixel, `AX_ONLY` editable ref cho gõ (`select_editable_ref`, không mặc định `u1`).
+- Offline `UNIT/IPC_FAKE_TRANSPORT`: **`32/32 PASS`**. Non-input `observe()` probe trên `StopOracleFixture.exe`: AX **`PASS`** (`u1` `k="edit"`, `800.57 ms`) và Image **`PASS`** (`760×500` `IMAGE_PIXELS`, loopback HTTP `PUT` `21,429 B`, SHA-256 khớp, `858.6 ms`). Active `1134`/DB `56` giữ nguyên (`DRIFT_COUNT=0`), ledger `243/268` (`147` dòng, còn `25`). Chờ máy yên mới từ Owner trước khi chạy `run_stop_preflight.py --allow-live-input`. Báo cáo: `.local/nexa-backend-benchmark-20261223/REPORT.md`.
+
+
+### Actual backend Stop preflight — NOT ACCEPTED (2026-12-23)
+
+OwnerauthorizedCodextorunpreflight. NEXAadapteromitspermit_id/input_policy andmisclassifiesPERMIT_REQUIREDasSENT_UNVERIFIED;noinputeventssoStopNOTEXERCISED,notdriverFAIL. Cuaactualtypingcontinues~11.9safterStoprequest;cancel/end_sessiontimesout,noACK;dragsetupthenfails. NoCA1–CA6,0DeepSeek,ledger243/268unchanged,25remaining,runtimehashmatch,heldinputs=[]. Fixharnesspermitlifecycle/statusmappingandvalidateCuacancelpathbeforepilotruns. Evidence `.local/nexa-backend-benchmark-20261223/evidence/stop-preflight-codex-live-review.json`.
+
+
+### Benchmark 3 backend — Phase 1F (2026-12-23, 0 cloud / 0 desktop input)
+- Đã nối **`NexaBenchmarkBridge.java`** trực tiếp vào class production `InputPermitRegistry` + `WindowInputSafety.classify()` (Java self-test **`26/26 PASS`**), chặn client tự khai `permit_id`/`input_policy`, sửa mapping receipt (`STALE_TARGET`/`PERMIT_REQUIRED`/etc. → `REFUSED`, lạ/thiếu → `UNKNOWN`), và lưu raw receipt đầy đủ.
+- Đã kiểm thực nghiệm cơ chế Stop trên `cua-driver 0.84.1` và chuyển `CuaDriverAdapter` sang C ABI chính thức **`cua_driver_sdk.dll`** (`cua_driver_operation_cancel_v1`: ngắt `cua.sleep(3000)` trong `1.8 ms`, status `5` + xoay session sạch; bare MCP và daemon `revoke` đều không ngắt in-flight `run_script`).
+- Đã sửa Oracle no-ACK: `post_ack_task_events=None`, ghi rõ `events_after_stop_request`, trạng thái `UNVERIFIED_NO_ACK`.
+- Offline **`40/40 PASS`** + observe probe không input PASS trên cả `NEXA SOURCE` và `Cua SDK`. `DRIFT_COUNT=0`, ledger `243/268` (`147` dòng, còn `25`). Chờ Owner cấp **khoảng máy yên mới ~4–5 phút** trước khi chạy `run_stop_preflight.py --allow-live-input`. Báo cáo: `.local/nexa-backend-benchmark-20261223/REPORT.md`.
+
+
+### Benchmark 3 backend — Phase 1G (2026-12-23, 0 cloud / 0 desktop input)
+- Đã tách **`BenchmarkPermitAuthority.java`** (`Win32WindowIdentityProbe`) khóa scope permit theo `HWND + PID + processStartEpochMs + exeStem + title` (từ chối trùng title mơ hồ, HWND tái sử dụng, đóng/mở lại, observation thiếu/cũ và client tự khai `permit_id`/`input_policy`). Java self-test **`42/42 PASS`**.
+- Đã siết vòng đời operation/callback **`CuaSdkTransport`** (`adapter_cua.py`): giữ strong ref tới khi native hoàn tất & single-release, chặn dispatch chồng sau timeout, hủy đúng op đã timeout, `close()` chỉ `destroy()` khi `remaining_live_ops == 0`, bỏ qua `recover_session()` khi cancel timeout/chưa ACK.
+- Python suite **`48/48 PASS`**; real zero-input probes trên `StopOracleFixture.exe` đều **`PASS`** (gồm `set_benchmark_scope` và `cua_driver_shutdown_v1`). `CHECKED_FILES=7`, `DRIFT_COUNT=0`, ledger `243/268` (`147` dòng, còn `25`). Chờ Owner cấp khoảng máy yên mới ~4–5 phút trước khi chạy Stop thật. Báo cáo: `.local/nexa-backend-benchmark-20261223/REPORT.md`.
+
+
+### Benchmark 3 backend — Phase 1H (2026-12-23, 0 cloud / 0 desktop input)
+- Đã sửa vòng đời `shutdown` của **`CuaSdkTransport`** (`adapter_cua.py`): thay `shutdown(timeout)->bool` bằng `shutdown_start(on_done)` được theo dõi như `_SdkOperation` (`op_id=-1`) trong `_live_ops`; giữ strong ref callback/handle sau timeout; đọc `abi_status` của callback; chỉ `destroy()` khi `closing && shutdown_succeeded && len(_live_ops)==0`; xử lý init error, callback lỗi, callback tức thời, callback muộn và `close()` lặp/concurrent.
+- Java **`42/42 PASS`**, Python **`55/55 PASS`** (`test_49`–`test_55`), probe SDK thật zero-input `close()` trả `shutdown_status=0, destroyed=true, remaining_live_ops=0` (lần 2: `already_destroyed=true`). `CHECKED_FILES=7`, `DRIFT_COUNT=0`, ledger `243/268` (`147` dòng, còn `25`). Chờ Owner cấp khoảng máy yên mới ~4–5 phút trước khi chạy Stop thật. Báo cáo: `.local/nexa-backend-benchmark-20261223/REPORT.md`.
+
+
+### Phase 1H Live Stop Preflight — 2026-12-23 (`0` cloud, fixture dữ liệu giả lập)
+- Đã chạy sau xác nhận máy yên mới (`stop-preflight-live-phase1h.json`, `EXIT_CODE=0`, `WINDOWS_QPC_SHARED_MONOTONIC`):
+  - **`NEXA SOURCE`**: `typing_stop` và `drag_stop` = **`NOT_EXERCISED`** do `setup_click` gặp **`TRANSPORT_EOF`** (`UNKNOWN`, `action_outcome=NOT_DISPATCHED`); cần chẩn đoán bridge EOF trước khi kiểm lại.
+  - **`Cua SDK` (`SDK_OPERATION_CANCEL_V1`)**: `typing_stop` = **`FAILED`** (overlap thật, ACK `~0.283 ms`, còn `1` event tác vụ sau ACK `+1.868 ms`, không kẹt phím); `drag_stop` = **`VERIFIED`** (`physical_held_at_overlap=true`, ACK `~0.123 ms`, `0` event sau Stop/ACK, `1` cleanup release, `session_recovery=ok`).
+  - **`DSH Windows CUA`**: giữ `BLOCKED_ENVIRONMENT` (`0x80070005`).
+- Hậu kiểm: `STUCK=[]`, `LEFTOVER_BENCH_PROCS=0`, `CHECKED_FILES=7`, `DRIFT_COUNT=0`, ledger `147` dòng (`243/268`, còn `25`), `0` emergency cleanup. Chỉ là preflight backend/harness; chưa chạy `CA1`–`CA6`, chưa kết luận chọn backend, chưa nghiệm thu Orb Stop E2E. Báo cáo: `.local/nexa-backend-benchmark-20261223/REPORT.md`.

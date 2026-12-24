@@ -1,0 +1,303 @@
+[
+  {
+    "code": "adjust_system_volume",
+    "name": "Adjust volume",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "audio_control",
+    "name": "List active audio endpoints, switch output, set an app's volume or mute the default microphone",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "browser_close_tab",
+    "name": "Close managed tab",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "browser_list_tabs",
+    "name": "Managed tabs",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "browser_open_in",
+    "name": "Mở URL trong trình duyệt chỉ định",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 35
+  },
+  {
+    "code": "browser_open_tab",
+    "name": "Open browser tab",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 40
+  },
+  {
+    "code": "browser_open_url",
+    "name": "Open website",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 40
+  },
+  {
+    "code": "browser_read_page",
+    "name": "Read managed page",
+    "risk_level": "HIGH",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "browser_search_web",
+    "name": "Search Google",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 40
+  },
+  {
+    "code": "close_application",
+    "name": "Close a running installed application gracefully (it may ask to save first)",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 20
+  },
+  {
+    "code": "create_directory",
+    "name": "Create folder",
+    "risk_level": "HIGH",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "display_control",
+    "name": "Adjust brightness, set light or dark theme, send display-off or open display settings",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "file_control",
+    "name": "file control",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "find_files",
+    "name": "Find files",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "focus_window",
+    "name": "Bring an already open window to the front by title or application name",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "get_battery_information",
+    "name": "Battery",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "get_disk_information",
+    "name": "Disk usage",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "get_process_memory",
+    "name": "Đọc RAM theo tiến trình",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 12
+  },
+  {
+    "code": "get_system_metrics",
+    "name": "CPU and RAM",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "get_system_volume",
+    "name": "Current volume",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "list_allowed_roots",
+    "name": "List approved folders",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "list_directory",
+    "name": "Browse folder",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "list_open_windows",
+    "name": "List open windows (application name and short title)",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "lock_screen",
+    "name": "Lock the Windows screen",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "media_control",
+    "name": "Play/pause, next or previous track for any media player",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "media_now_playing",
+    "name": "media now playing",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 12
+  },
+  {
+    "code": "network_info",
+    "name": "network info",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "nexa_control",
+    "name": "NEXA Controls",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "open_application",
+    "name": "Open Notepad",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "open_file",
+    "name": "Open text file",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "read_text_file",
+    "name": "Read a text file in an approved folder (700 characters per chunk)",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "register_allowed_root",
+    "name": "Approve a local folder",
+    "risk_level": "HIGH",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "set_system_mute",
+    "name": "Set mute",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "set_system_volume",
+    "name": "Set volume",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "site_search",
+    "name": "site search",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 12
+  },
+  {
+    "code": "system_info",
+    "name": "system info",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "tab_titles",
+    "name": "tab titles",
+    "risk_level": "LOW",
+    "enabled": true,
+    "timeout_seconds": 12
+  },
+  {
+    "code": "video_control",
+    "name": "video control",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 12
+  },
+  {
+    "code": "window_control",
+    "name": "Arrange existing user windows on the selected device",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  {
+    "code": "write_clipboard",
+    "name": "Copy a short single-line text to the clipboard",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  {
+    "code": "youtube_entities",
+    "name": "Tìm kênh và video YouTube",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 50
+  },
+  {
+    "code": "youtube_find",
+    "name": "Tìm video công khai trên YouTube",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 30
+  },
+  {
+    "code": "youtube_media",
+    "name": "Điều khiển video YouTube",
+    "risk_level": "MEDIUM",
+    "enabled": true,
+    "timeout_seconds": 38
+  }
+]

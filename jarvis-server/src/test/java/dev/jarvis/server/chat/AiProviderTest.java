@@ -40,7 +40,7 @@ class AiProviderTest {
         assertEquals("MODEL_NOT_ALLOWED", provider(true, "unknown-model", http).status("unknown-model").reason());
         assertTrue(provider(true, "qwen-plus-character", http).status("qwen-plus-character").available());
         assertEquals("PROVIDER_CONFIG_INVALID", new QwenCloudProvider(
-                new AiSettings("mock", new AiSettings.Qwen(true, BASE, "", "qwen-plus-character"), limits(20)),
+                new LegacyAiSettings("mock", new LegacyAiSettings.Qwen(true, BASE, "", "qwen-plus-character"), limits(20)),
                 json, http).status("qwen-plus-character").reason());
         verifyNoInteractions(http);
     }
@@ -147,7 +147,7 @@ class AiProviderTest {
     }
 
     private QwenCloudProvider provider(boolean enabled, String model, HttpClient http) {
-        return new QwenCloudProvider(new AiSettings("mock", new AiSettings.Qwen(enabled, BASE, KEY, model),
+        return new QwenCloudProvider(new LegacyAiSettings("mock", new LegacyAiSettings.Qwen(enabled, BASE, KEY, model),
                 limits(20)), json, http);
     }
 

@@ -31,6 +31,7 @@ import java.util.concurrent.TimeoutException;
 public final class AgentConnection {
 
     private final URI url;
+    private final int port;
     private static final int MAX_RETRY_MS = 15_000;
     private final ObjectMapper json = AgentProtocol.mapper();
     private final HttpClient http;
@@ -38,23 +39,82 @@ public final class AgentConnection {
     private final ToolRunner tools = new ToolRunner();
     private final dev.jarvis.agent.voice.SpeechPlayback speech = new dev.jarvis.agent.voice.SpeechPlayback();
     private dev.jarvis.agent.voice.WakeWordTray wakeWord;
-    private final dev.jarvis.agent.voice.VoiceCapture voice = new dev.jarvis.agent.voice.VoiceCapture(this::emitVoice,()->this.socket!=null&&!this.stopping&&!speech.active());
+    private final dev.jarvis.agent.voice.VoiceCapture voice = new dev.jarvis.agent.voice.VoiceCapture(this::emitVoice,()->this.socket!=null&&!this.stopping&&!speech.active(),this::emitVoiceAudio);
     public void attachWakeWord(dev.jarvis.agent.voice.WakeWordTray tray){wakeWord=tray;}
     public boolean voiceBusy(){return voice.active()||speech.active();}
-    public void wakeActivated(java.util.UUID id){emitVoice(new dev.jarvis.shared.protocol.VoiceProtocol.Event(id,"ACTIVATED",""));voice.start(id,()->{if(wakeWord!=null)wakeWord.relinquish();});}
+    private void emitVoiceAudio(dev.jarvis.shared.protocol.VoiceAudio audio) {
+        var connection = socket;
+        if (connection == null) return;
+        try {
+            synchronized (connection) {
+                connection.sendBinary(audio.encode(), true).get(4, TimeUnit.SECONDS);
+            }
+        } catch (Exception failed) {
+            emitVoice(new dev.jarvis.shared.protocol.VoiceProtocol.Event(audio.id(),"ERROR","VOICE_AGENT_DISCONNECTED"));
+        } finally {
+            java.util.Arrays.fill(audio.pcm(), (byte)0);
+        }
+    }
+    public void wakeActivated(java.util.UUID id) {
+        // The server rechecks the desktop lease and Groq consent before sending Start.
+        emitVoice(new dev.jarvis.shared.protocol.VoiceProtocol.Event(id,"ACTIVATED",""));
+    }
     private void emitVoice(dev.jarvis.shared.protocol.VoiceProtocol.Event event){var s=socket;if(s!=null)try{send(s,event);}catch(Exception failed){voice.cancel(null);}}
     private volatile boolean stopping;
     private volatile WebSocket socket;
+    private volatile String activeCredential;
     private final java.util.concurrent.atomic.AtomicBoolean refreshingApps = new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean refreshingBrowsers = new java.util.concurrent.atomic.AtomicBoolean();
 
     public AgentConnection(HttpClient http, int port, String version, String platform) {
         this.http = http;
+        this.port = port;
         this.url = URI.create("ws://127.0.0.1:" + port + "/ws/agent");
-        this.hello = new Hello(version, platform,
-                "Windows".equals(platform) ? java.util.stream.Stream.concat(dev.jarvis.shared.protocol.ToolCatalog.capabilities().stream(),java.util.stream.Stream.of(dev.jarvis.shared.protocol.VoiceProtocol.CAPABILITY)).toList() : List.of());
+        this.hello = new Hello(version, platform, desktopCapabilities(platform));
     }
 
+    static java.util.List<String> desktopCapabilities(String platform) {
+        if (!"Windows".equals(platform)) return java.util.List.of();
+        return java.util.stream.Stream.concat(
+                dev.jarvis.shared.protocol.DesktopInteractionPolicy.TOOLS.stream().sorted(),
+                java.util.stream.Stream.of(dev.jarvis.shared.protocol.VoiceProtocol.CAPABILITY,
+                        dev.jarvis.shared.protocol.VoiceAudio.CAPABILITY,
+                        dev.jarvis.shared.protocol.ToolProtocol.TASK_SCOPE_CAPABILITY)).toList();
+    }
+
+    private static Hello withDefaultBrowser(Hello hello) {
+        if (!"Windows".equals(hello.platform())) return hello;
+        try {
+            String id = com.sun.jna.platform.win32.Advapi32Util.registryGetStringValue(
+                    com.sun.jna.platform.win32.WinReg.HKEY_CURRENT_USER,
+                    "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice","ProgId");
+            return browserHello(hello,id);
+        } catch (com.sun.jna.platform.win32.Win32Exception | LinkageError unavailable) {
+            // A missing association must not prevent the Agent from connecting.
+            return hello;
+        }
+    }
+
+    static Hello browserHello(Hello hello, String id) {
+        if (id == null || hello.capabilities().size() >= AgentProtocol.MAX_CAPABILITIES) return hello;
+        String family = switch (id.toLowerCase(java.util.Locale.ROOT)) {
+            case "bravehtml" -> "brave";
+            case "chromehtml" -> "chrome";
+            case "msedgehtm" -> "edge";
+            default -> id.matches("(?i)FirefoxURL-[0-9a-f]{8,32}") ? "firefox" : null;
+        };
+        if (family == null) return hello;
+        var caps = new java.util.ArrayList<>(hello.capabilities());
+        caps.add(ApplicationProtocol.HTTPS_DEFAULT + family);
+        return new Hello(hello.version(),hello.platform(),caps);
+    }
+
+    public java.util.concurrent.CompletableFuture<Void> registerOwnedSurface(String id,java.util.function.Supplier<com.microsoft.playwright.Page> factory,java.util.function.BooleanSupplier authorized,Runnable cleanup) {
+        return tools.registerOwnedSurface(id,factory,authorized,cleanup);
+    }
+    public java.util.Map<String,Long> pointerDiagnostics(){return tools.pointerDiagnostics();}
+    public java.util.concurrent.CompletableFuture<Void> restrictNativeProcesses(java.util.Map<Long,Long> identities){return tools.restrictNativeProcesses(identities);}
+    public java.util.Map<String,Long> pointerOverlayDiagnostics(){return tools.pointerOverlayDiagnostics();}
     public boolean run(String credential) throws InterruptedException {
         int backoff = 500;
         while (!stopping) {
@@ -96,15 +156,21 @@ public final class AgentConnection {
             return Result.RETRY;
         }
         socket = connection;
+        activeCredential = credential;
+        tools.configureVisionUpload(http, port, () -> {
+            WebSocket current = socket;
+            String cred = activeCredential;
+            return (current != null && !stopping && !current.isOutputClosed()) ? cred : null;
+        });
         boolean online = false;
         try {
             if (stopping) {
                 return Result.RETRY;
             }
-            send(connection, hello);
+            send(connection, withDefaultBrowser(hello));
             for (long sequence = 1; !stopping; sequence++) {
                 CompletableFuture<HeartbeatAck> ack = listener.expect(sequence);
-                send(connection, new Heartbeat(sequence, Instant.now().toString()));
+                send(connection, new Heartbeat(sequence, Instant.now().toString(),tools.connectedBrowsers()));
                 Object outcome = CompletableFuture.anyOf(ack, listener.closed).get(7, TimeUnit.SECONDS);
                 if (outcome instanceof Integer closeCode) {
                     return closed(closeCode, online);
@@ -123,6 +189,9 @@ public final class AgentConnection {
         } catch (ExecutionException | TimeoutException | JsonProcessingException disconnected) {
             return closed(listener.closed.getNow(1006), online);
         } finally {
+            activeCredential = null;
+            tools.clearVisionUpload();
+            tools.onDisconnected();
             speech.stop();
             voice.cancel(null);if(wakeWord!=null)wakeWord.configure(false);
             socket = null;
@@ -140,6 +209,8 @@ public final class AgentConnection {
 
     public void shutdown() {
         stopping = true;
+        activeCredential = null;
+        tools.clearVisionUpload();
         tools.close();
         speech.close();
         voice.close();
@@ -211,8 +282,11 @@ public final class AgentConnection {
         }
 
         private boolean receive(WebSocket connection, Message message) {
-            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Control control){if(wakeWord!=null)wakeWord.configure(control.enabled());return true;}
-            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Start start){voice.start(start.id(),()->{if(wakeWord!=null)wakeWord.relinquish();});return true;}
+            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Control control){
+                if(wakeWord!=null)wakeWord.configure(control.enabled());
+                return true;
+            }
+            if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Start start){voice.start(start.id(),start.cloudAsr(),()->{if(wakeWord!=null)wakeWord.relinquish();});return true;}
             if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Stop stop){voice.cancel(stop.id());return true;}
             if (message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Begin
                     || message instanceof dev.jarvis.shared.protocol.SpeechProtocol.Chunk

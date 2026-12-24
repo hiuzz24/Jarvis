@@ -47,7 +47,7 @@ class SherpaWakeWordDetectorTest {
                         falseTriggers++;
                     }
                 }
-                System.out.printf("KWS WAV %s expected=%s detectionAtMs=%d%n", wav.getFileName(), expected, hit);
+                System.out.printf("KWS WAV sample=%d expected=%s detectionAtMs=%d%n", positives + negatives, expected, hit);
             }
             System.out.printf("KWS WAV summary detected=%d/%d misses=%d falseTriggers=%d/%d%n",
                     detections, positives, positives - detections, falseTriggers, negatives);
@@ -55,6 +55,10 @@ class SherpaWakeWordDetectorTest {
             assertTrue(detections > 0, "Pinned detector must recognize Nexa in a positive fixture");
             assertEquals(0, falseTriggers);
             measureSilence(detector);
+            // A single hit is only a smoke test. Evaluate a full acceptance corpus separately.
+            if (positives >= 20 && negatives >= 20) {
+                assertTrue(100L * detections >= 95L * positives, "Wake recall below 95% on supplied fixtures");
+            }
         }
     }
 

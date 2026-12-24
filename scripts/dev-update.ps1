@@ -135,8 +135,14 @@ function Install-DevRelease($Release, [int]$Schema) {
         if ((Get-DevHash $installPath) -ne $Release.agentSha256) { throw 'Agent SHA-256 mismatch.' }
         Start-DevAgent $installPath
         if ((Get-DevHash $agentPath) -ne $Release.agentSha256) { throw 'Agent da cai co SHA-256 khong dung.' }
-        $stage = 'Angular'
-        Start-DevWeb
+        $stage = 'Desktop assets'
+        if ($Release.format -eq 2) {
+            foreach ($assets in @(Get-DevDesktopAssetPaths)) {
+                if ((Get-DevHash (Join-Path $assets 'index.html')) -ne $Release.uiIndexSha256) {
+                    throw 'Desktop UI index SHA-256 mismatch.'
+                }
+            }
+        }
         $stage = 'active release'
         $temporary = "$activeReleasePath.pending"
         $activeFields = @('id','sequence','migration','serverSha256','agentSha256','uiIndexSha256','bundleFilesSha256','sourceManifestSha256')

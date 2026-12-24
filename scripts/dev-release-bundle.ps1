@@ -76,6 +76,7 @@ function Assert-DevReleaseManifest($Release, [string]$Directory, [int]$Schema) {
     Assert-DevReleaseHash $Directory 'source-manifest.json' $Release.sourceManifestSha256
     Assert-DevReleaseHash $Directory 'web-source-baseline.json' $Release.webSourceBaselineSha256
     $inventoryFolders = @('angular','source')
+    if (Test-Path -LiteralPath (Join-Path $Directory 'extension')) { $inventoryFolders += 'extension' }
     if ($updatesDesktopExe -or (Test-Path -LiteralPath (Join-Path $Directory 'desktop'))) { $inventoryFolders += 'desktop' }
     foreach ($folder in $inventoryFolders) {
         foreach ($item in Get-ChildItem -LiteralPath (Join-Path $Directory $folder) -Recurse -Force) {

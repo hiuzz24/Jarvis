@@ -48,6 +48,8 @@ public final class WakeWordTray implements AutoCloseable {
     private MenuItem status;
     private CheckboxMenuItem toggle;
     private JDialog popup;
+    private JDialog microphone;
+    private BooleanSupplier busy = () -> false;
     private java.util.function.Consumer<java.util.UUID> activation;
 
     private WakeWordTray(boolean configured, BooleanSupplier desktop, WakeWordController.OpenCapture capture) {
@@ -59,11 +61,12 @@ public final class WakeWordTray implements AutoCloseable {
     public static WakeWordTray start(Runnable exit) { return start(exit,null,()->false); }
 
     public static WakeWordTray start(Runnable exit,java.util.function.Consumer<java.util.UUID> activation,BooleanSupplier busy) {
+        try { VoiceCapture.logModels(); } catch (RuntimeException | LinkageError diagnosticsOnly) { }
         Path model = Path.of(System.getProperty("jarvis.wake.model",
                 Path.of(".local", "wake-models", SherpaWakeWordDetector.MODEL).toString()));
         var tray=start(SherpaWakeWordDetector.available(model), ()->WindowsDesktop.unlocked()&&!busy.getAsBoolean(),
                 MicrophoneCapture.using(() -> new SherpaWakeWordDetector(model)), exit);
-        tray.activation=activation; return tray;
+        tray.activation=activation; tray.busy=busy; return tray;
     }
 
     static WakeWordTray start(boolean configured, BooleanSupplier desktop, WakeWordController.OpenCapture capture,
@@ -85,6 +88,16 @@ public final class WakeWordTray implements AutoCloseable {
         toggle = new CheckboxMenuItem("Always Listening");
         toggle.addItemListener(event -> {if(activation==null)setEnabled(toggle.getState());else {toggle.setState(enabled.get());icon.displayMessage("NEXA","Configure Always Listening in NEXA Settings.",TrayIcon.MessageType.INFO);}});
         menu.add(toggle);
+        var input = new MenuItem("Thiết lập micro…");
+        input.addActionListener(e -> {
+            if (closed.get()) return;
+            if (microphone == null || !microphone.isDisplayable()) {
+                microphone = MicrophoneSettings.create(() ->
+                        !closed.get() && !enabled.get() && !busy.getAsBoolean() && WindowsDesktop.unlocked());
+            }
+            microphone.setVisible(true);
+        });
+        menu.add(input);
         var dashboard = new MenuItem("Open Angular Dashboard");
         dashboard.addActionListener(event -> openDashboard());
         menu.add(dashboard);
@@ -160,11 +173,20 @@ public final class WakeWordTray implements AutoCloseable {
         icon.setToolTip("NEXA · " + label);
         icon.setImage(micImage(color));
         if (state == WakeWordController.State.ACTIVATED) {
-            Toolkit.getDefaultToolkit().beep();
-            if(activation!=null) activation.accept(java.util.UUID.randomUUID()); else showPopup();
+            if (activation == null) showPopup();
+            else if (!worker.isShutdown()) worker.execute(() -> {
+                if (!canGreet()) return;
+                WakeGreeting.play(this::canGreet);
+                if (canGreet()) activation.accept(java.util.UUID.randomUUID());
+                controller.dismiss(System.nanoTime());
+            });
         } else if (popup != null) {
             popup.setVisible(false);
         }
+    }
+
+    private boolean canGreet() {
+        return enabled.get() && !closed.get() && !busy.getAsBoolean() && WindowsDesktop.unlocked();
     }
 
     private void showPopup() {
@@ -259,6 +281,7 @@ public final class WakeWordTray implements AutoCloseable {
             if (popup != null) {
                 popup.dispose();
             }
+            if (microphone != null) microphone.dispose();
             if (icon != null) {
                 SystemTray.getSystemTray().remove(icon);
             }

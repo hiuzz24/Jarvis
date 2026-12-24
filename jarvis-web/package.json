@@ -6,7 +6,6 @@
     "node": "^24.0.0"
   },
   "scripts": {
-    "start": "ng serve",
     "build": "ng build"
   },
   "dependencies": {

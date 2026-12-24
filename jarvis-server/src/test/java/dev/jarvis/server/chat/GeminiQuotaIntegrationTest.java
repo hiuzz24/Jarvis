@@ -15,8 +15,15 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="JARVIS_TEST_DB_URL",matches="jdbc:postgresql:.+")
+@org.springframework.context.annotation.Import(GeminiQuotaIntegrationTest.LegacyQuota.class)
 @SpringBootTest(classes=JarvisServerApplication.class,webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,useMainMethod=SpringBootTest.UseMainMethod.ALWAYS)
 class GeminiQuotaIntegrationTest {
+ // Retired adapter lives in test sources only. Keep transactional admission under Spring.
+ @org.springframework.boot.test.context.TestConfiguration
+ static class LegacyQuota {
+  @org.springframework.context.annotation.Bean GeminiSettings settings(){return new GeminiSettings("fixture","quota-test",30,5,"low",true,4096);}
+  @org.springframework.context.annotation.Bean GeminiQuotaStore store(JdbcClient db,GeminiSettings cfg){return new GeminiQuotaStore(db,cfg);}
+ }
  static final String SCHEMA="gquota_"+UUID.randomUUID().toString().replace("-","");
  @DynamicPropertySource static void db(DynamicPropertyRegistry r){
   r.add("spring.datasource.url",()->System.getenv("JARVIS_TEST_DB_URL")+"?currentSchema="+SCHEMA);

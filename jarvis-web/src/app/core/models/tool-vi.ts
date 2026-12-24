@@ -8,8 +8,8 @@ export const toolsVi = {
   loading: 'Đang tải công cụ của thiết bị…', needsAgent: 'Cần Windows Agent trực tuyến để dùng công cụ.',
   permission: 'Quyền truy cập', settings: 'Cài đặt công cụ', trusted: 'Hành động tin cậy',
   scope: 'Địa chỉ được phép tự mở', chooseScope: 'Chọn địa chỉ', grantTrust: 'Cấp quyền tin cậy',
-  trustHelp: 'JARVIS chỉ tự mở đúng địa chỉ đã cấp. Chọn Luôn hỏi hoặc Chặn để thu hồi.',
-  trustUsed: 'JARVIS dùng quyền tin cậy bạn đã cấp.',
+  trustHelp: 'NEXA chỉ tự mở đúng địa chỉ đã cấp. Chọn Luôn hỏi hoặc Chặn để thu hồi.',
+  trustUsed: 'NEXA dùng quyền tin cậy bạn đã cấp.',
   enable: 'Bật quyền', disable: 'Tắt quyền', openNotepad: 'Mở Notepad', openSelected: 'Mở ứng dụng đã chọn',
   enabled: 'Đã bật', disabled: 'Đã tắt', risk: 'Mức rủi ro', process: 'Mã tiến trình',
   uncertain: 'Kiểm tra thiết bị trước khi gửi lại yêu cầu.', approved: 'Đã phê duyệt',
@@ -17,7 +17,7 @@ export const toolsVi = {
   empty: 'Chưa có lịch sử thực thi', result: 'Dữ liệu từ Agent', review: 'Xem yêu cầu phê duyệt',
   approval: 'Yêu cầu xác nhận', approve: 'Cho phép', deny: 'Từ chối', close: 'Đóng',
   tool: 'Công cụ', parameters: 'Thông tin thao tác', approvalExpiry: 'Hạn phê duyệt',
-  confirm: 'Bạn có đồng ý cho JARVIS thực hiện thao tác này trên thiết bị đã chọn?',
+  confirm: 'Bạn có đồng ý cho NEXA thực hiện thao tác này trên thiết bị đã chọn?',
   decided: 'Yêu cầu đã có quyết định.', commandHint: 'Nhập “Mở Notepad” hoặc “Open Notepad”.',
   readPermissions: 'Không thể tải quyền của thiết bị.', loadTools: 'Không thể tải danh sách công cụ.',
   savePermission: 'Không thể cập nhật quyền truy cập.', createRequest: 'Không thể tạo yêu cầu công cụ.',
@@ -26,10 +26,33 @@ export const toolsVi = {
 
 export const groupsVi: Readonly<Record<string, string>> = {
   Applications: 'Ứng dụng', 'System & Audio': 'Hệ thống và âm thanh',
-  'File Manager': 'Tệp và thư mục', Browser: 'Trình duyệt',
+  'File Manager': 'Tệp và thư mục', Browser: 'Trình duyệt', Windows: 'Cửa sổ và tiện ích',
 };
 
 const catalog: Readonly<Record<string, readonly [string, string]>> = {
+  nexa_control: ['Điều khiển NEXA', 'Dừng tác vụ hoặc giọng đọc, chuyển giao diện và chép câu trả lời sau khi xác nhận.'],
+  list_open_windows: ['Xem cửa sổ đang mở', 'Liệt kê ứng dụng và tiêu đề ngắn của các cửa sổ đang mở.'],
+  focus_window: ['Chuyển sang cửa sổ đang mở', 'Đưa một cửa sổ đang mở lên trước theo tiêu đề hoặc tên ứng dụng.'],
+  vision_counter: ['Bộ đếm thử NEXA','Chỉ mở hoặc tăng bộ đếm thử một lần. Luôn cần duyệt riêng.'],
+  window_assist: ['Hỗ trợ cửa sổ', 'Đếm thành phần cửa sổ. Chỉ đặt tiêu điểm trong Notepad và Word. Duyệt riêng từng lần.'],
+  window_control: ['Điều khiển cửa sổ', 'Bố trí cửa sổ. Có thể cuộn hoặc chuyển thẻ trong Notepad và Word khi ứng dụng hỗ trợ.'],
+  audio_control: ['Điều khiển thiết bị âm thanh', 'Xem thiết bị, chọn đầu ra, chỉnh âm lượng từng ứng dụng và micro mặc định.'],
+  system_info: ["Thông tin máy", "Xem mức dùng CPU, thời gian chạy hoặc cấu hình máy."],
+  network_info: ["Thông tin kết nối", "Xem trạng thái Internet, tên Wi-Fi đã che hoặc địa chỉ IPv4 nội bộ."],
+  file_control: ["Tệp và thư mục được phép", "Mở tài liệu, mở thư mục hoặc kiểm tra thông tin trong vùng được cấp quyền."],
+  site_search: ["Tìm trên website", "Mở trang kết quả, bản đồ, trang dịch hoặc tìm playlist trong trình duyệt đã chọn."],
+  video_control: ["Điều khiển video YouTube", "Gửi lệnh cố định tới tab YouTube do NEXA quản lý."],
+  personal_tab: ["Điều khiển tab cá nhân", "Dùng tiện ích NEXA trên trình duyệt đã ghép đôi. Luôn yêu cầu duyệt."],
+  tab_titles: ["Xem tên các tab", "Chỉ đọc tên tab đã rút gọn và hiển thị tạm thời."],
+  media_now_playing: ["Xem bài đang phát", "Đọc tiêu đề và nghệ sĩ từ phiên media Windows."],
+  display_control: ['Điều khiển hiển thị', 'Điều chỉnh độ sáng, đổi giao diện, tắt màn hình hoặc mở cài đặt.'],
+  browser_media: ['Âm thanh video YouTube', 'Tắt/bật tiếng đúng video đã chọn trong tab YouTube; không đổi âm thanh Windows.'],
+  media_control: ['Điều khiển nhạc', 'Phát/tạm dừng, bài tiếp theo hoặc bài trước cho trình phát đang dùng.'],
+  lock_screen: ['Khóa màn hình', 'Khóa máy tính ngay lập tức.'],
+  file_preview: ['Xem trước thay đổi tệp', 'Xem nguồn, đích, hash và xung đột; chưa đổi tên hay xóa tệp.'],
+  read_text_file: ['Đọc tệp và bảng dữ liệu', 'Đọc văn bản hoặc giá trị CSV/XLSX có giới hạn trong thư mục được phép.'],
+  write_clipboard: ['Chép vào clipboard', 'Đưa một dòng văn bản ngắn vào clipboard của Windows.'],
+  close_application: ['Đóng ứng dụng', 'Đóng ứng dụng đã cài như bấm nút X. Ứng dụng có thể hỏi bạn lưu trước khi đóng.'],
   open_application: ['Mở ứng dụng', 'Mở phần mềm đã được cài đặt và cho phép trên máy tính.'],
   get_system_volume: ['Xem âm lượng hiện tại', 'Xem mức âm lượng và trạng thái tắt tiếng của máy tính.'],
   set_system_volume: ['Đặt mức âm lượng', 'Điều chỉnh âm lượng hệ thống đến mức bạn chọn, từ 0% đến 100%.'],
@@ -39,19 +62,29 @@ const catalog: Readonly<Record<string, readonly [string, string]>> = {
   get_disk_information: ['Kiểm tra dung lượng ổ đĩa', 'Xem tổng dung lượng và dung lượng còn trống của ổ đĩa.'],
   get_battery_information: ['Xem thông tin pin', 'Xem phần trăm pin và trạng thái sạc.'],
   get_process_memory: ['Đọc RAM theo tiến trình', 'Xem mức dùng bộ nhớ làm việc của các tiến trình Windows.'],
-  list_allowed_roots: ['Xem thư mục được phép', 'Xem các thư mục JARVIS được quyền truy cập.'],
+  list_allowed_roots: ['Xem thư mục được phép', 'Xem các thư mục NEXA được quyền truy cập.'],
   register_allowed_root: ['Cấp quyền truy cập thư mục', 'Đề xuất cấp quyền truy cập một thư mục cục bộ.'],
   list_directory: ['Xem nội dung thư mục', 'Liệt kê tệp và thư mục con ở vị trí đã cấp quyền.'],
   find_files: ['Tìm kiếm tệp', 'Tìm tệp theo tên trong những thư mục bạn đã cấp quyền.'],
   open_file: ['Mở tệp', 'Mở tệp văn bản được hỗ trợ trong thư mục đã cấp quyền.'],
   create_directory: ['Tạo thư mục', 'Tạo thư mục mới bên trong thư mục đã cấp quyền.'],
-  browser_open_url: ['Mở trang web', 'Truy cập địa chỉ website trong trình duyệt do JARVIS quản lý.'],
+  browser_open_url: ['Mở trang web', 'Truy cập địa chỉ website trong trình duyệt do NEXA quản lý.'],
   browser_open_in: ['Mở trang trong trình duyệt chỉ định', 'Mở liên kết hoặc trang tìm kiếm bằng trình duyệt đã chọn.'],
   browser_open_tab: ['Mở tab mới', 'Mở một tab mới tại địa chỉ đã nhập.'],
-  browser_search_web: ['Tìm kiếm trên Internet', 'Tìm từ khóa trên Google trong trình duyệt JARVIS.'],
+  browser_search_web: ['Tìm kiếm trên Internet', 'Tìm từ khóa trên Google trong trình duyệt NEXA.'],
   browser_read_page: ['Đọc nội dung trang web', 'Lấy tiêu đề và đoạn văn bản hiển thị trong tab đã chọn.'],
-  browser_list_tabs: ['Xem danh sách tab', 'Xem các tab đang mở trong trình duyệt JARVIS.'],
-  browser_close_tab: ['Đóng tab', 'Đóng tab do JARVIS quản lý theo mã tab.'],
+  browser_list_tabs: ['Xem danh sách tab', 'Xem các tab đang mở trong trình duyệt NEXA.'],
+  browser_close_tab: ['Đóng tab', 'Đóng tab do NEXA quản lý theo mã tab.'],
+  browser_snapshot: ['Đọc thành phần trang', 'Chụp danh sách rút gọn các nút và ô nhập đang hiển thị trên tab trình duyệt đã cấp quyền.'],
+  browser_click: ['Bấm trên trang', 'Bấm vào một thành phần tương tác đã xác minh trên tab trình duyệt được cấp quyền.'],
+  browser_type: ['Nhập chữ trên trang', 'Nhập văn bản không nhạy cảm vào ô nhập đã xác minh trên tab trình duyệt được cấp quyền.'],
+  browser_scroll: ['Cuộn trang web', 'Cuộn khung nhìn của tab trình duyệt đã cấp quyền lên, xuống, đầu hoặc cuối trang.'],
+  web_search: ['Tra cứu web công khai', 'Tìm kiếm nguồn công khai không dùng cookie hay lịch sử cá nhân và trả về trích dẫn đã xác minh.'],
+  uia_snapshot: ['Đọc nút trên cửa sổ ứng dụng', 'Chụp danh sách rút gọn các nút điều khiển của một cửa sổ ứng dụng Windows không phải trình duyệt.'],
+  uia_invoke: ['Bấm nút trên cửa sổ ứng dụng', 'Thực hiện thao tác chọn/bấm/bật-tắt theo UI Automation đã xác minh trên cửa sổ ứng dụng.'],
+  window_vision_read: ['Đọc hình ảnh cửa sổ (Vision)', 'Chụp chỉ-xem một cửa sổ ứng dụng không phải trình duyệt khi UIA không đọc được. Luôn yêu cầu bạn duyệt.'],
+  window_input_action: ['Thao tác chuột/phím có xác minh', 'Bấm, gõ chữ hoặc gửi phím tắt an toàn trên điều khiển UIA đã xác minh của cửa sổ ứng dụng. Luôn yêu cầu bạn duyệt.'],
+  screen_annotate: ['Chú thích lên màn hình', 'Vẽ khung nổi bật, mũi tên hoặc nhãn hướng dẫn NEXA xuyên chuột trên cửa sổ ứng dụng đã xác minh. Chỉ hiển thị trực quan, tự tắt sau vài giây.'],
   youtube_entities: ['Tìm kênh và video YouTube', 'Tìm kiếm và quan sát danh sách kênh hoặc video công khai trên YouTube.'],
   youtube_find: ['Tìm video trên YouTube', 'Tìm video phù hợp trong phiên trình duyệt được quản lý.'],
   youtube_media: ['Điều khiển phát video YouTube', 'Phát, tạm dừng hoặc tắt tiếng video trong phiên được quản lý.'],
@@ -62,6 +95,10 @@ const values: Readonly<Record<string, string>> = {
   vscode: 'VS Code', intellij: 'IntelliJ IDEA', google: 'Google',
   mute: 'Tắt tiếng', unmute: 'Bật tiếng', toggle: 'Đảo trạng thái',
   DOCUMENTS: 'Tài liệu', DOWNLOADS: 'Tải xuống', DESKTOP: 'Màn hình nền',
+  up: 'Cuộn lên', down: 'Cuộn xuống', top: 'Về đầu trang', bottom: 'Xuống cuối trang',
+  show: 'Hiển thị chú thích', clear: 'Xóa chú thích', box: 'Khung nổi bật', arrow: 'Mũi tên chỉ dẫn',
+  callout: 'Thẻ hướng dẫn', cyan: 'Xanh lam', amber: 'Vàng hổ phách', emerald: 'Xanh lục',
+  rose: 'Đỏ hồng', window: 'Toàn bộ cửa sổ',
 };
 
 const fields: Readonly<Record<string, string>> = {
@@ -70,6 +107,9 @@ const fields: Readonly<Record<string, string>> = {
   path: 'Đường dẫn tương đối', query: 'Từ khóa', extension: 'Phần mở rộng tệp',
   limit: 'Số kết quả tối đa', folderName: 'Tên thư mục mới', url: 'Địa chỉ', searchEngine: 'Công cụ tìm kiếm',
   tabId: 'Mã tab', browser: 'Trình duyệt', channel: 'Kênh YouTube', view: 'Chế độ xem', order: 'Thứ tự sắp xếp',
+  snapshot_id: 'Mã ảnh chụp trang', ref: 'Mã phần tử', text: 'Nội dung nhập', direction: 'Hướng cuộn',
+  binding_id: 'Mã cửa sổ', style: 'Kiểu hiển thị', color: 'Màu sắc', label: 'Nhãn hướng dẫn',
+  step: 'Bước số', duration_seconds: 'Thời gian hiển thị (giây)', effect_class: 'Phân loại tác động',
 };
 
 const placeholders: Readonly<Record<string, string>> = {
@@ -130,7 +170,7 @@ const errors: Readonly<Record<string, string>> = {
   NAVIGATION_HTTP_ERROR: 'Agent nhận phản hồi web lỗi hoặc chưa xác nhận được địa chỉ đích.',
   VOLUME_NOT_CONFIRMED: 'Âm lượng thực tế chưa đạt mức yêu cầu.',
   UNVERIFIED_AGENT_RESULT: 'Chưa có kết quả xác nhận từ Agent.',
-  UNVERIFIED_ACTION_CLAIM: 'JARVIS đã chặn lời xác nhận thao tác vì chưa có kết quả từ Agent.',
+  UNVERIFIED_ACTION_CLAIM: 'NEXA đã chặn lời xác nhận thao tác vì chưa có kết quả từ Agent.',
   TAB_NOT_FOUND: 'Không tìm thấy tab.', TAB_LIMIT: 'Đã đạt số tab tối đa.',
   YOUTUBE_SELECTION_REQUIRED: 'Chưa chọn được video hoặc kênh phù hợp trong kết quả YouTube đã xác minh.',
   YOUTUBE_CONTEXT_REQUIRED: 'Chưa có danh sách video YouTube đã xác minh trong hội thoại.',
@@ -141,12 +181,20 @@ const errors: Readonly<Record<string, string>> = {
   BROWSER_NOT_INSTALLED: 'Không tìm thấy trình duyệt được yêu cầu trên máy.',
   BROWSER_AMBIGUOUS: 'Có nhiều bản cài đặt trình duyệt phù hợp.',
   BROWSER_IDENTITY_CHANGED: 'Danh tính ứng dụng trình duyệt đã thay đổi. Hãy quét lại ứng dụng.',
-  PLAYBACK_NOT_VERIFIED: 'Đã mở liên kết nhưng chưa xác minh được trạng thái phát video.',
+  BROWSER_SNAPSHOT_UNAVAILABLE: 'Chưa xác minh lại được trình duyệt, hãy thử lại.',
+  BROWSER_CONTEXT_REQUIRED: 'Chưa xác định được tab do NEXA quản lý.',
+  PLAYBACK_NOT_VERIFIED: 'Chưa xác minh được trạng thái phát video.',
   PLAYBACK_BLOCKED: 'Trình phát video bị chặn hoặc chưa thể phát tự động.',
   PLAYBACK_TIMEOUT: 'Quá thời gian chờ xác minh phát video.',
   TARGET_CLOSED: 'Trang hoặc trình duyệt đã đóng trước khi hoàn tất xác minh.',
   TIMEOUT: 'Thao tác đã quá thời gian.', CANCELLED: 'Thao tác đã bị hủy.', TIMED_OUT: 'Tác vụ đã hết thời gian.',
   REQUIRES_RECONCILIATION: 'Chưa xác định được kết quả bước đã gửi. Các bước sau đã dừng.',
+  BROWSER_TARGET_MISMATCH: 'Đích trình duyệt hoặc ảnh chụp trang đã thay đổi. Hãy chụp lại trước khi thao tác.',
+  PRIVATE: 'Phát hiện trang nhạy cảm (mật khẩu, OTP hoặc thanh toán). NEXA đã dừng để bạn tự thao tác.',
+  WAITING_USER: 'Phát hiện ô nhập hoặc nút nhạy cảm. Vui lòng tự thao tác trực tiếp trên trình duyệt.',
+  UAC_SECURE_DESKTOP: 'Gặp hộp thoại quyền quản trị (UAC) hoặc màn hình bảo mật Windows. Vui lòng tự xác nhận trực tiếp trên màn hình.',
+  CLARIFICATION_LIMIT: 'NEXA đã dừng hỏi thêm để tránh lặp lại. Hãy nêu rõ mục tiêu cụ thể hoặc chọn yêu cầu khác.',
+  NATIVE_OBSERVATION_REQUIRED: 'Cần quan sát lại trạng thái mới sau khi bạn thao tác xong trước khi xác nhận hoàn tất.',
 };
 export const toolTitleByCode = (code: string): string => catalog[code]?.[0] ?? code;
 export const toolError = (code: string): string => errors[code] ?? `Công cụ gặp lỗi (mã ${code}).`;
@@ -156,7 +204,7 @@ export function toolHttpError(error: unknown, fallback: string): string {
   if (!(error instanceof HttpErrorResponse)) return fallback;
   const code = error.error?.code;
   if (typeof code === 'string') return toolError(code);
-  if (error.status === 0 || error.status >= 500) return 'Không thể kết nối JARVIS. Hãy kiểm tra Server.';
+  if (error.status === 0 || error.status >= 500) return 'Không thể kết nối NEXA. Hãy kiểm tra Server.';
   if (error.status === 401 || error.status === 403) return 'Phiên đăng nhập hoặc quyền truy cập đã hết hiệu lực.';
   return fallback;
 }

@@ -47,25 +47,17 @@
               "optimization": false,
               "extractLicenses": false,
               "sourceMap": true
+            },
+            "orb-preview": {
+              "optimization": false,
+              "sourceMap": false,
+              "extractLicenses": false,
+              "outputPath": "dist/orb-preview",
+              "browser": "src/orb-preview.ts",
+              "tsConfig": "tsconfig.orb-preview.json"
             }
           },
           "defaultConfiguration": "production"
-        },
-        "serve": {
-          "builder": "@angular/build:dev-server",
-          "options": {
-            "host": "127.0.0.1",
-            "proxyConfig": "proxy.conf.json"
-          },
-          "configurations": {
-            "production": {
-              "buildTarget": "jarvis-web:build:production"
-            },
-            "development": {
-              "buildTarget": "jarvis-web:build:development"
-            }
-          },
-          "defaultConfiguration": "development"
         }
       }
     }

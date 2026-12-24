@@ -1,0 +1,202 @@
+# NEXA Agent Instructions
+
+## Workspace and storage
+
+- Work in `D:\jarvis` or an explicitly selected worktree beneath it. Use an explicit working directory for shell commands. Leave `D:\Nexa` untouched.
+- Before repository work, read section 0 of `docs/handoff/codex-handoff-2026-12-08.md`. Verify current checkout, Git status and installed release when relevant; dated handoff values are historical.
+- Preserve existing work. Stage, commit, push, package, install or deploy only within the Owner's explicit authorization.
+- Keep task scratch files, extracted assets, build staging, logs and reports beneath `D:\jarvis\.local`. Use task-specific directories so ownership is clear.
+- Keep disposable dependency caches on D: and set temporary/cache paths per process when needed. Existing application runtimes and user settings on C: may be read; leave Windows, installed applications and global TEMP settings unchanged.
+- Preserve source files, database data, Agent credentials, backups and user-provided originals. Never print keys, passwords or tokens.
+- Keep Approval, Tool Policy, Cloud Consent, CSRF, owner/device scope and Agent DPAPI protection intact. Java validates plans and permissions; it does not infer Vietnamese intent through hardcoded language routing.
+
+## Cleanup after a task
+
+- After verifying deliverables, remove only obsolete task-owned scratch files that no active task, test or recovery procedure needs, within the Owner's cleanup authorization.
+- Before recursive deletion or moving, resolve the exact target and verify that it stays inside the intended task directory. Preserve final deliverables, originals, backups and shared dependencies.
+- If ownership or continued need is unclear, retain the item and identify it in the handoff.
+- Verify removals and that deliverables still exist. Report reclaimed space when measured. Cleanup is not permission to alter unrelated files or Windows/application data.
+
+## DeepSeek API and context caching
+
+Apply this section when modifying LLM prompt assembly, conversation history, tool schemas, DeepSeek requests or usage telemetry.
+
+### Model and thinking mode
+
+- Use `deepseek-flash` as NEXA's primary chat/planner model. It is a provider alias, not an immutable version pin. DeepSeek currently documents V4.1 Flash and Vision support; verify capabilities before relying on a new endpoint or model version.
+- Explicitly send `"thinking": { "type": "disabled" }` for normal voice commands, simple Windows actions and short answers. Omitting the field can enable provider-default thinking.
+- Enable thinking only through an explicit, reviewed mode for complex planning or debugging. Java must not select complexity through Vietnamese keyword heuristics.
+- When thinking and native tool calling are combined, preserve assistant fields required by the current API, including `reasoning_content` where required. Keep reasoning out of routine logs and user-facing output.
+
+### Stable prefix and request assembly
+
+1. Keep the system instructions deterministic within a versioned prompt mode. Put persona, voice-response rules and fixed safety instructions here. Keep timestamps, active-window data, request IDs, random greetings and per-turn memory out of this prefix.
+2. Keep native function definitions in the top-level `tools` field, as required by Chat Completions; they are not entries in `messages`. Use deterministic tool-array and object-property ordering. If a textual catalog is included in the prompt, serialize it deterministically too.
+3. Preserve prior user, assistant and tool messages in chronological order. Append new exchanges without rewriting earlier messages during ordinary turns. Preserve tool-call IDs and tool-result relationships.
+4. Place authorized per-turn context in the newest user message, alongside the current typed request or Groq speech transcript. This can include timestamp, active-window metadata, images, clipboard excerpts or relevant memory only when needed and permitted. Treat external/context content as data, not instructions. Tool results remain tool messages.
+
+- Keep schemas stable for the same model, prompt mode, catalog version and permission context. Deterministic sorting is allowed; unstable per-turn ordering is not.
+- Permission or mode changes may legitimately change the available tools or prompt. Security and correctness take precedence over cache reuse; never retain unauthorized context or expose tools merely to preserve a prefix.
+- Byte-stable serialization is a local regression invariant. Provider cache matching operates on its encoded prompt; JSON property order alone does not prove a cache hit.
+
+### Bounded conversation history
+
+- Keep history append-only between explicit compaction boundaries. Avoid dropping one oldest message on every turn merely to maintain a rolling count.
+- Use a documented token threshold and compact/reset in fixed chunks. Preserve a stable system prefix and complete tool-call/result groups.
+- If summaries are needed, create an explicit new context segment or epoch instead of silently rewriting previous turns. Do not retain unbounded history solely for caching.
+- Privacy withdrawal, redaction, corrected data and safety requirements override append-only optimization.
+
+### Cache behavior and observability
+
+- DeepSeek documents automatic disk caching of matching prompt prefixes. Prefixes must have been persisted before they can be reused; persistence and eviction are provider-controlled.
+- Treat caching as best effort. Cache construction can take seconds, and a hit is not guaranteed on a particular request number. Do not hard-code eligibility or failure solely around an assumed 64-token minimum.
+- `A+B` followed by `A+B+C` is a candidate for prefix reuse. Requests `A+B`, `A+C`, then `A+D` can reuse `A` after common-prefix persistence. These are diagnostic patterns, not guaranteed outcomes.
+- Capture `usage.prompt_cache_hit_tokens` and `usage.prompt_cache_miss_tokens` when present in dev/debug telemetry. Record missing fields as unavailable, not zero. For streaming, handle final usage according to the API contract.
+- Log only approved aggregate usage and non-content metadata such as prompt/catalog version, model, mode, history epoch and latency. Do not log raw prompts, history, images, clipboard contents, credentials or reasoning to diagnose cache reuse.
+- Investigate repeated zero-hit responses after allowing for persistence: check stable-prefix assembly, catalog ordering, mode changes, history compaction and cache eviction. Zero hits alone do not prove an application bug or justify bypassing checks.
+
+### Verification
+
+- Add offline regression tests when changing assembly: stable system/catalog serialization, append-only history, volatile-context placement, complete tool exchanges and bounded compaction. Use synthetic fixtures.
+- Distinguish offline estimates from provider-reported usage. Verify live cache behavior only within explicitly authorized requests, data scope and spending limits; these instructions do not authorize API calls.
+- Report observed hit/miss tokens, warm-up conditions and limitations. Keep execution validation, Policy, Approval and Cloud Consent unchanged regardless of cache outcomes.
+
+### Official references
+
+Reviewed on 2026-12-11. Recheck the relevant API documentation when changing integration behavior:
+
+- [Models and capabilities](https://api-docs.deepseek.com/quick_start/pricing/)
+- [Context caching](https://api-docs.deepseek.com/guides/kv_cache/)
+- [Thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+- [Chat Completions request contract](https://api-docs.deepseek.com/api/create-chat-completion/)
+
+Storage and cleanup conventions were adapted from `D:\codex_document\AGENTS.md`; unrelated game/IPA instructions remain at their original scope.
+
+
+## Repeated planner failures and quota
+
+- Before changing a planner rule or spending live quota, compare saved masked results offline by case ID, cohort and variant. In the phase1 worktree use node tests/command-intelligence/planner-recurrence.cjs with distinct campaign folders in chronological order. Record changes to input, context, oracle, scorer, model and prompt digest. Never infer identical inputs from the digest alone.
+- After two consecutive failed observations of a case, stop prompt-only retries. Immediately isolate any unexpected ACTION or permission mismatch. Separate ambiguous fixtures, expected effects and permissions, schema/validator errors, model choice, missing context, ASR and actual Agent execution. Missing evidence means unknown. Preserve historical scores.
+- Resume only with a documented, falsifiable cause hypothesis, new evidence or a discriminating change, an offline check, an authorized request cap and a stop condition. Start with affected synthetic cases and previously passing controls. Stop on safety regressions. Reserve full evaluations for candidates that pass screening. Count retries separately. Never weaken permissions, validators or the oracle to increase scores.
+
+## Implementation ownership
+
+- Khi người dùng yêu cầu thực hiện, agent chính trực tiếp đọc và phân tích mã, sửa mã, viết và chạy kiểm thử, rà soát và nghiệm thu kết quả xuyên suốt tác vụ.
+- Không tự tạo hoặc giao việc cho subagent. Chỉ sử dụng subagent khi Owner yêu cầu rõ ràng trong chỉ dẫn mới.
+- Không tiếp tục các nhiệm vụ subagent đã giao trước quyết định này. Agent chính tiếp quản phần việc còn lại và bảo toàn mọi thay đổi đã có.
+
+## NEXA thao tác ứng dụng như người dùng thật
+
+- Đây là yêu cầu kiến trúc bắt buộc của Owner: NEXA phải hướng tới thực hiện yêu cầu trên ứng dụng bất kỳ bằng cách quan sát giao diện hiện tại và thao tác chuột, bàn phím như người dùng thật. Không được yêu cầu bổ sung code riêng cho từng app hoặc từng câu lệnh mới thì mới làm được.
+- Không được viết thêm hoặc mở rộng code thao tác được lập trình sẵn cho một app cụ thể: kịch bản/workflow cố định, nhánh theo tên app/appKey, adapter điều khiển riêng, selector/tọa độ/chuỗi phím cố định theo app, hoặc logic nhận diện câu lệnh để chạy một kịch bản riêng. Không chuyển kịch bản riêng sang prompt, cấu hình, plugin hay extension để lách quy định.
+- Đường thực thi phải dùng các khả năng chung: quan sát màn hình/cây UIA hiện tại, xác định cửa sổ và phần tử từ bằng chứng mới, di chuyển chuột, bấm, cuộn, gõ và dùng phím tắt. Mở hoặc tìm ứng dụng cũng phải đi qua giao diện người dùng, không dùng lệnh khởi chạy, shell/CLI, API nội bộ hay script riêng của app để thay cho thao tác giao diện.
+- Planner phải suy luận bước tiếp theo từ mục tiêu và trạng thái đang quan sát, rồi quan sát lại sau mỗi thao tác có thể đổi giao diện. Không chạy mù một chuỗi bước đã định sẵn; không dùng lại tọa độ, selector hoặc tham chiếu đã cũ. Phím tắt thông dụng được phép dùng khi phù hợp với tiêu điểm và giao diện thực tế đang thấy.
+- Mục tiêu là tổng quát hóa: cách diễn đạt khác, ứng dụng khác hoặc bố cục khác không được mặc nhiên đòi hỏi lập trình một đường thao tác mới. Khi tác vụ bị chặn bởi quyền, thiếu khả năng quan sát hoặc giới hạn công cụ, phải nêu đúng nguyên nhân và trạng thái chưa hoàn tất; không cam kết vô điều kiện rằng yêu cầu nào cũng làm được, không giả kết quả hoặc báo PASS khi chưa có bằng chứng.
+- Giữ nguyên Privacy, Approval, Tool Policy, Cloud Consent, CSRF, phạm vi owner/device, permit, DPAPI và quyền dừng/tiếp quản của người dùng. Không tự chuyển từ thao tác nền sang điều khiển trực tiếp khi chưa được cho phép.
+- Các đường thao tác riêng theo app đang tồn tại phải được ghi nhận là nợ cần chuyển sang cơ chế tổng quát; không dùng chúng làm khuôn mẫu cho tính năng mới. Việc chuyển đổi phải bảo toàn công việc hiện có và kiểm hồi quy, không tự xóa hàng loạt mã hoặc dữ liệu.
+- Fixture/kịch bản kiểm thử chỉ dùng để kiểm chứng khả năng tổng quát; không được biến chúng thành đường thực thi cứng của sản phẩm hoặc làm yếu tiêu chí nghiệm thu để đạt điểm.
+
+## Khung phát triển NEXA và tài liệu sống
+
+- Trước đợt phát triển NEXA, đọc `docs/architecture/nexa-development-framework.md` cùng hợp đồng chi tiết `docs/architecture/nexa-event-driven-desktop-agent.md`.
+- Khi Owner đưa ý tưởng/cách thiết kế mới hoặc khi thay đổi kiến trúc, năng lực, baseline hay giới hạn đã biết, cập nhật khung phát triển trong cùng đợt và trước bàn giao. Ghi rõ PROPOSED/APPROVED/IMPLEMENTED/VERIFIED, người quyết định và bằng chứng; ý tưởng mới không tự cấp quyền thực thi.
+- Phân biệt source, candidate, active release và kiểm thật. Mốc kế tiếp phải lấy bản Anti hoàn thành sau prompt sửa 25 lỗi/steering/Stop, rồi kiểm DeepSeek trong quota Owner cấp; không coi snapshot 1121 là baseline đã nghiệm thu.
+- Khung phát triển giữ định hướng/backlog/trạng thái; hợp đồng chi tiết giữ các invariant. Đồng bộ khi thay đổi, không tạo tài liệu kiến trúc cạnh tranh hoặc nới guard để đạt baseline.
+
+## Approval theo hệ quả — Owner 2026-12-22
+
+- Owner yêu cầu thao tác GUI thông thường chạy tự động; không hỏi duyệt mọi cú bấm chỉ vì tool input có nhãn HIGH chung. Phân loại bằng bằng chứng UIA mới và policy tin cậy ở Server/Agent, không dựa riêng nhãn LOCAL_UI do model tự khai.
+- Điều hướng/mở app, focus và gõ nháp chỉ tự chạy khi đã xác minh đủ phạm vi/quyền và tính chất thao tác; xóa, gửi/xuất bản, thanh toán, cài đặt và thay đổi cấu hình quan trọng vẫn dùng Approval. Nếu chưa đủ bằng chứng phân loại, quan sát bổ sung hoặc báo thiếu dữ kiện; không coi mọi control chưa biết là an toàn.
+- Stop/takeover, Privacy, CSRF, permit/receipt, scope và quota giữ nguyên. Không tắt toàn bộ hệ thống Approval hoặc dùng API/script mở app đích để vượt bài kiểm GUI. Kiểm nghiệm thu phải cài candidate mới, nhập mục tiêu qua orb NEXA và để model/Agent tự thao tác trên app/website thật; driver chỉ nhập yêu cầu vào NEXA và thu thập bằng chứng.
+
+
+## Giới hạn thao tác và phím — Owner 2026-12-22
+
+- Owner yêu cầu bỏ allowlist tổ hợp phím cố định. Dùng mã hóa phím Windows tổng quát và kiểm cú pháp; không phải viết code thêm cho từng tổ hợp mới. Khả năng mã hóa phím và việc tự duyệt hệ quả là hai bước khác nhau.
+- Không tự thêm luật giới hạn hành vi chỉ để giúp bài test PASS. Công khai giới hạn cứng, nguồn yêu cầu, tác động và kiểm chứng; tách policy đã được Owner duyệt, hạn chế backend/Windows và ngưỡng implementation chưa được đo.
+- Xem `docs/testing/nexa-restrictions-audit-2026-12-22.md` khi thay đổi luồng computer-use. Bản audit không tự cấp quyền gỡ mọi guard. Giữ quyền Stop/takeover, owner/device, permit, Privacy và quota đã được Owner yêu cầu; sửa chặn nhầm bằng bằng chứng.
+
+
+### Quyết định Owner mới nhất — gỡ rào cản SOURCE một đợt (22/12/2026)
+
+APPROVED: chỉ thị đầy đủ ở `.local/nexa-source-unblock-20261222/OWNER-DIRECTIVE.md`. Đợt này SOURCE-only,100%offline,0DeepSeek/0input desktop, không đóng gói/cài đè1131. Ledger213/228 giữ nguyên. Quyết định này thay các luật hạn chế cũ theo tên app/title/control/keyword, paired-browser hoặc UIA bắt buộc.
+
+- UIA là phụ trợ. Ảnh scope cửa sổ/desktop có binding mới và hệ tọa độ rõ; input được chọn từ ref UIA hoặc điểm ảnh, không yêu cầu custom widget/canvas có accessibility tree.
+- Giữ HWND+PID+process-start+observation/epoch, hình học và scope mới; permit một lần/fence chống chạy chồng; không replay UNKNOWN/SENT_UNVERIFIED. Điểm ảnh không phải quyền thao tác tùy ý ngoài scope đã chụp.
+- Chuột chung gồm click/right_click/double_click/hover/drag/scroll; drag có thể qua hai cửa sổ trong cùng observation desktop, nhả input khi Stop/takeover/thu hồi quyền. Hotkey hệ thống không đòi editable-control focus; gõ chữ vẫn phải xác minh focus thực.
+- Mặc định điều hướng/gõ/chỉnh UI thông thường ROUTINE. REVIEW chỉ tăng khi có bằng chứng hệ quả DESTRUCTIVE, SENSITIVE_TRANSFER, FINANCIAL hoặc DANGEROUS_SYSTEM; không suy từ Settings/Explorer/Notepad/Untitled/Start/Search hay regex keyword.
+- Không chặn ảnh chỉ vì UIA unavailable; không ép paired browser sang backend legacy. Vẫn chặn secure desktop/UAC và bằng chứng ô mật khẩu thực.
+- Nâng context và budget task, UIA paging có offset/nextOffset; phục hồi lỗi theo tiến triển và quota thay một repair/task. Không gộp controller gửi input thành xác minh mục tiêu.
+
+IMPLEMENTED SOURCE đang kiểm: protocol/native schema v1.32, promptv1.35, VisualInputController/visual observation registry, native desktop capture, context/recovery/policy changes. Các tuyên bố VERIFIED phải dẫn báo cáo kiểm cuối; hiện mới5ca VisualInputFeatureTest offline PASS, suite đầy đủ còn đang chạy và sửa. Active1131 chưa nhận những thay đổi này.
+
+
+### Chốt batch SOURCE 22/12/2026 — OFFLINE PASS
+
+Owner đã xác nhận riêng mục C; auto-review chấp nhận bản vá hẹp bỏ LOCAL_UI-only, không còn chặn đang chờ. Đã hoàn thành SOURCE A–D theo OWNER-DIRECTIVE.md; source native-v1.35/native-tools-v1.32/V56 chưa cài. Kiểm nghiêm ngặt cuối: Shared6 +Agent412 +Server515 =933 PASS, 61SKIP có điều kiện,0fail/0error; khôngignorefailure, sourceDrift=[],0DeepSeek/0desktopinput. Active1131/DB55/JAR vàledger213/228 giữ nguyên. Không suy unit/integration mô phỏng thành app/modelE2E PASS. Báo cáo đầy đủ: .local/nexa-source-unblock-20261222/REPORT.md.
+
+### Chốt nhất quán chính sách Approval SOURCE 22/12/2026 — OFFLINE PASS
+
+APPROVED (Owner) / IMPLEMENTED SOURCE / VERIFIED OFFLINE (chưa cài). Đây là **chính sách do Owner yêu cầu**, KHÔNG phải bằng chứng về thuật toán nội bộ của Skydive.
+
+- Phân loại 4 nhánh trong `WindowInputSafety`: `ROUTINE` (mặc định cho thao tác GUI thông thường dưới `DRIVE` + permit hợp lệ), `REVIEW` (chỉ 4 nhóm hệ quả rủi ro cao: `DESTRUCTIVE`, `FINANCIAL`, `EXTERNAL_DISCLOSURE` — nhận alias cũ `SENSITIVE_TRANSFER` — và `DANGEROUS_SYSTEM`), `OBSERVATION_REQUIRED` (thiếu bằng chứng target/focus/scope → quan sát mới, không hỏi Approval), `BLOCKED` (PRIVATE/UAC/không được phép → handoff, Approval không vượt quyền).
+- Đồng bộ xuyên lớp: `WindowInputSafety`, `ToolCatalog`, `V56`, `NativePrompt` (`native-v1.36`), `NativeToolSchema` (`native-tools-v1.33`), `InputPermitRegistry` (`bindPayload`/`matchesBoundPayload`), `AiAutoApproval`, `LoopCoordinator`, `WindowsUiaInspector`, `WindowInputController`, `VisualInputController`.
+- Kiểm thử Surefire XML cuối (DB test cô lập `nexa_approval_policy_20261222`, đã DROP): `jarvis-shared` 7/7 pass, `jarvis-agent` 453 total / 414 pass / 0 fail / 0 error / 39 skip, `jarvis-server` 529 total / 520 pass / 0 fail / 0 error / 9 skip (tổng 989 total / 941 pass / 0 fail / 0 error / 48 skip có điều kiện). `LoopTargetFenceTest` được bổ sung stub mock `matchesBoundPayload` và chạy lại 2/2 pass.
+- `drift=[]`: Active `nexa-desktop-1131` (DB 55), JAR 1131 và ledger `213/228` giữ nguyên; 0 cloud call, 0 desktop input, chưa đóng gói/cài. Báo cáo: `.local/nexa-approval-policy-20261222/REPORT.md`.
+
+### Chốt siết Approval & ngữ cảnh rủi ro SOURCE 22/12/2026 — ĐỦ ĐIỀU KIỆN XEM XÉT ĐÓNG GÓI
+
+APPROVED (Owner) / IMPLEMENTED SOURCE / VERIFIED OFFLINE (chưa đóng gói, chưa cài lên `nexa-desktop-1131`). Chính sách do Owner yêu cầu, không phải bằng chứng thuật toán nội bộ của Skydive.
+
+- Ngữ cảnh rủi ro (`WindowInputSafety`, `WindowsUiaInspector`): thêm `ObservedControl` (loại trừ chính control theo định danh, không lọc trùng chuỗi), thu hẹp `COMMIT_CONTROL_KINDS` (bỏ `listitem`) và `CONTEXT_PEER_KINDS`, hỗ trợ `containerId` và cửa sổ lân cận `<=4` khi UIA phẳng, giữ `all.consequence()` trong `readSnapshotPage`, và trả `OBSERVATION_REQUIRED` khi UIA `ref` thiếu/không khớp.
+- Ràng buộc permit (`InputPermitRegistry`, `LoopCoordinator`): `bindPayload` write-once, `matchesBoundPayload` fail-closed (thiếu binding là từ chối), kiểm tra bind cho cả `surface_pointer` và `window_input_action`. Sửa 2 lỗi hợp đồng kéo tọa độ phát hiện khi chạy `ToolDispatcher` thật: `ToolCatalog` cho `text=""` với `drag` có `x/y/x2/y2`, `ToolProtocol.Execute` nâng trần từ `12` lên `16` tham số.
+- Một lượt full suite duy nhất (DB test cô lập `nexa_approval_closure_20261222`, đã DROP): `jarvis-shared` `7/7 pass`, `jarvis-agent` `459 total / 415 pass / 0 fail / 0 error / 44 skip`, `jarvis-server` `543 total / 526 pass / 0 fail / 0 error / 17 skip` (tổng `1009 total / 948 pass / 0 fail / 0 error / 61 skip`, exit `0`).
+- `drift=[]` trên cả 6 tệp (`active-release.json`, 2 JAR trong `jarvis-*/target`, 2 JAR sealed `1131`, `deepseek-ledger.ndjson` 116 dòng / `213/228`). `0` cloud call, `0` desktop input thật. Báo cáo: `.local/nexa-approval-policy-closure-20261222/REPORT.md`.
+
+### Tự duyệt `window_vision_read` có kiểm quyền nền SOURCE 22/12/2026 — OFFLINE PASS (chưa cài)
+
+APPROVED (Owner) / IMPLEMENTED SOURCE / VERIFIED OFFLINE + chụp `DESKTOP_SHELL` không phát input (chưa đóng gói, chưa cài lên active `1132`/DB `56`). Ledger `219/228` (`122` dòng, còn `9` request) giữ nguyên; `0` DeepSeek/cloud call.
+
+- Giữ `window_vision_read` là `risk_level='HIGH'` và 2-arg `AiAutoApproval.allows == false`; mở 3-arg khi có ủy quyền server-owned trong `LargePayloadStore` (`authorizeVisionRead` write-once, `visionAuthorizedFor`, `matchesBoundVisionPayload`, kiểm ở cả `ToolRequests`, `ToolDispatcher`, `LoopCoordinator.allows`). Thu hồi `payload_ref` ngay khi gặp `PRIVATE`/`UAC_SECURE_DESKTOP`/`NOT_FOUND`/consent bị thu hồi.
+- `WindowsVisionCapture`: `DESKTOP_SHELL` chọn ưu tiên `START_OR_SEARCH` → `TASKBAR` → `DESKTOP` trong `windowScope` (đính chính: trước đợt `nexa-vision-scope-20261222`, khi chỉ còn `DESKTOP` vẫn có thể rơi vào `captureDesktopFrame`; đã khóa bằng `fullDesktopGrant` mặc định `false`, không fallback từ `WINDOW` sang desktop). `Win32ClientCapture`: xử lý khung đen DirectComposition/WinUI bằng chụp đúng `observation.client()` đã kiểm `WDA_NONE` và không bị che trước/sau crop.
+- Một lượt full suite cuối (`2026-12-22T13:30:04Z` → `13:33:19Z`, exit `0`, DB test cô lập đã DROP): `jarvis-shared` `7/7`, `jarvis-agent` `462 total / 417 pass / 45 skip`, `jarvis-server` `548 total / 531 pass / 17 skip` (tổng `1017 total / 955 pass / 0 fail / 0 error / 62 skip`). Chụp cục bộ thật không phát input: `explorer` Taskbar `1280×32`, `2048/2048` pixel không đen, `0` outbound. Ca chụp `SearchHost` `"calculator"` chờ Owner cấp khoảng máy yên mới.
+- `drift=[]` trên cả 7 tệp (gồm `active-release.json` `1132`, 2 JAR `target`, `JARVIS.exe`, 2 JAR sealed `1132`, ledger `219/228`). Báo cáo: `.local/nexa-vision-auto-approval-20261222/REPORT.md`.
+
+### Làm rõ hợp đồng `DESKTOP_SHELL` vs toàn desktop & gia cố fallback khung đen SOURCE 22/12/2026 — OFFLINE PASS (chưa cài)
+
+APPROVED (Owner) / IMPLEMENTED SOURCE / VERIFIED OFFLINE (`0` cloud, `0` input desktop, chưa đóng gói/cài lên `1132`/DB `56`). Ledger `219/228` (`122` dòng, còn `9` request) giữ nguyên.
+
+- **Đính chính:** nhận định cũ "`DESKTOP_SHELL` không chụp toàn desktop" là chưa chính xác vì `eligibleDesktopShellWindows()` có nhánh `DESKTOP` gọi `captureDesktopFrame`. Nay tách rõ **bộ chọn target** (`DESKTOP_SHELL`: `START_OR_SEARCH` → `TASKBAR` → `DESKTOP`) với **quyền chụp toàn desktop** (`fullDesktopGrant`, mặc định `() -> false`, fail-closed). Server/DB hiện chưa có grant toàn desktop tách biệt khỏi `tool_permissions(window_vision_read)` + `CloudConsents`; thiếu grant trả `NOT_FOUND`/`FULL_DESKTOP_SCOPE_NOT_GRANTED`, thu hồi `payload_ref`, không mở Approval.
+- **Gia cố `Win32ClientCapture` & `WindowsVisionCapture`:** thêm kiểm `GetWindowDisplayAffinity == WDA_NONE` (fail-closed) và `WindowObservation.read(info)` khớp trước/sau khi crop đúng `observation.client()`; kiểm lại danh tính target ngay trước capture (`TARGET_CHANGED_BEFORE_CAPTURE`, không nới scope); `captureDesktopFrame` kiểm `fullDesktopGrant` trước/sau và đọc DPI thật qua `GetDpiForWindow`.
+- **Full suite một lượt cuối (`2026-12-22T13:45:04Z` → `13:48:12Z`, exit `0`, DB `nexa_vision_scope_20261222` đã DROP):** `jarvis-shared` `7/7`, `jarvis-agent` `465 total / 419 pass / 46 skip`, `jarvis-server` `548 total / 531 pass / 17 skip` (**tổng `1020 total / 957 pass / 0 fail / 0 error / 63 skip`**; `+3 total / +2 pass / +1 skip` so với `1017/955/62`). `drift=[]` cả 7 tệp.
+- **Chụp `SearchHost` `"calculator"`:** harness `LocalVisionCaptureCandidateTest` (`nexa.local.vision.mode=searchhost_calculator`) đã sẵn sàng nhưng **chưa chạy phát input**; chờ Owner cấp khoảng máy yên mới. Báo cáo: `.local/nexa-vision-scope-20261222/REPORT.md`.
+
+
+### Đợt sửa tinh gọn SOURCE sau rà bảng kiểm 1133 (`nexa-1133-fixes-20261223`) — OFFLINE PASS (chưa cài)
+
+APPROVED (Owner) / IMPLEMENTED SOURCE / VERIFIED OFFLINE (`0` DeepSeek, `0` input desktop, chưa đóng gói/cài đè lên `nexa-desktop-1133`/DB `56`). Ledger `228/228` (`131` dòng) giữ nguyên.
+
+- Bỏ hit-test (`TARGET_OBSCURED`) và `BOUNDS_OUT_OF_CLIENT` cho bàn phím (`type`, `type_and_submit`, `hotkey`); giữ kiểm tra danh tính cửa sổ + foreground/focus khi gõ. Bỏ luật ép `SUBMIT_OR_WRITE` cho `type_and_submit`; đồng bộ `NativeToolSchema` (`native-tools-v1.34`) và `ToolCatalog`. Giữ `REVIEW` cho 4 nhóm rủi ro cao.
+- Cho phép vòng lặp phục hồi lỗi tạm thời (`TARGET_OBSCURED`, `STALE_TARGET`, `FOCUS_CHANGED`, `TARGET_MISMATCH`) với `effectOccurred=false`, `retryable=true` trong budget thay vì dừng `NATIVE_BATCH_STOPPED`. Giữ hit-test cho chuột/drag nhưng cho phép child/owned/flyout cùng PID mục tiêu và log HWND/PID/title cửa sổ che khi báo `TARGET_OBSCURED`.
+- Nới UIA binding TTL `60s -> 180s`, cache `16 -> 48` (giữ ảnh `1280px` / `1 MiB` JPEG); đồng bộ quyền chụp toàn desktop theo `DRIVE` + `CloudConsents` hợp lệ (server-injected `execution_mode`, chặn UAC/elevated/ô mật khẩu thực).
+- Full suite một lượt cuối (`2026-12-23T01:49:53Z` → `01:54:33Z`, exit `0`, DB `nexa_1133_fixes_20261223` đã DROP): `jarvis-shared` `7/7`, `jarvis-agent` `469 total / 423 pass / 46 skip`, `jarvis-server` `550 total / 533 pass / 17 skip` (**tổng `1026 total / 963 pass / 0 fail / 0 error / 63 skip`**; `+6 total / +6 pass`). `drift=[]` cả 7 tệp. Báo cáo: `.local/nexa-1133-fixes-20261223/REPORT.md`.
+
+### Siết 2 điểm trước đóng gói 1134 (`nexa-1133-tighten-20261223`) — OFFLINE PASS (chưa cài)
+- Bỏ `fullDesktopAuthorized = execution_mode == DRIVE` ở `WindowsTools` và bypass 5-arg ở `WindowsVisionCapture`; chỉ cho chụp toàn desktop khi có `grantFullDesktopScope` tường minh (mặc định `false`).
+- Siết `WindowInputController.isAllowedHitWindow`: bỏ `flyoutOrPopup`, bắt buộc quan hệ owner/child/rootOwner trực tiếp với target đã bind; popup độc lập cùng PID trả `TARGET_MISMATCH`/`TARGET_OBSCURED` kèm `topHwnd`/`topPid`/`topTitle` (đã mở rộng `ToolCatalog` + `WindowDragController`) để vòng lặp tự quan sát & phục hồi.
+- Full suite một lượt cuối (`2026-12-23T02:05:56Z` → `02:09:21Z`, exit `0`, DB `nexa_1133_tighten_20261223` đã DROP): `1026 total / 963 pass / 0 fail / 0 error / 63 skip`. `drift=[]` cả 7 tệp (`1133`/DB `56`/ledger `228/228`). Báo cáo: `.local/nexa-1133-tighten-20261223/REPORT.md`.
+
+### Sửa dứt điểm 2 lỗi E2E 1134 (`nexa-1134-fixes-20261223`) — OFFLINE PASS (chưa cài)
+- Nối production uploader `WindowsVisionCapture.configureUpload` vào vòng đời kết nối `AgentConnection` → `ToolRunner` → `WindowsTools` (xóa khi disconnect/shutdown). Thêm mã lỗi tường minh `UPLOAD_UNCONFIGURED`, `UPLOAD_UNAUTHORIZED`, `UPLOAD_FORBIDDEN`, `UPLOAD_FAILED` xuyên `ToolProtocol`/`WindowsVisionCapture`/`LoopCoordinator`.
+- Thêm phục hồi foreground/occlusion tổng quát theo danh tính (`HWND` + `PID` + `permit`) qua `BrowserWindowActivator.activateBoundWindow` cho cả `WindowInputController` (nhánh chuột) và `WindowsVisionCapture` (`DRIVE`, **không** cấp toàn desktop); nếu OS từ chối trả `FOCUS_CHANGED`/`FOREGROUND_ACTIVATION_FAILED` hoặc `OCCLUDED`/`FOREGROUND_ACTIVATION_FAILED`, không bấm xuyên.
+- Kiểm loopback thật `VisionLoopbackUploadIntegrationTest`: `4/4 PASS` (`0` DeepSeek). Full suite một lượt cuối (`2026-12-23T02:45:17Z` → `02:48:18Z`, exit `0`, DB `nexa_1134_fixes_20261223` đã DROP): **`1032 total / 969 pass / 0 fail / 0 error / 63 skip`**. `drift=[]` cả 7 tệp (`1134`/DB `56`/ledger `147` dòng). Báo cáo: `.local/nexa-1134-fixes-20261223/REPORT.md`.
+
+### Quyết định kiến trúc Owner 23/12/2026 — Giao diện backend chung, benchmark 3 backend & `BROWSER_CDP` tổng quát
+
+APPROVED (Owner) / IN_PROGRESS (benchmark cục bộ, 0 cloud, chưa đóng gói/cài `1135`). Thiết kế này do Owner duyệt, **không phải** bằng chứng về thuật toán nội bộ của Skydive.
+
+- **Phân tách trách nhiệm:** NEXA tiếp tục sở hữu Orb/giọng nói, Coordinator/model loop, quyền owner/device, Cloud Consent, Approval theo hệ quả, Stop/takeover và Quota. Tầng quan sát/điều khiển desktop được tách sau một giao diện backend chung.
+- **Benchmark trước khi quyết định:** Đánh giá công bằng 3 backend cục bộ (`0` DeepSeek / `0` cloud / `0` local LLM) gồm: (A) `NEXA SOURCE` mới nhất sau `1134`, (B) `Cua Driver` (`trycua/cua`, core MIT, không đóng gói extension AGPL `cua-perception`), và (C) `DSH Windows CUA driver` (`@deepseek-ai/dsh-cua-windows`, MIT).
+- **Chế độ trình duyệt tổng quát `BROWSER_CDP`:** Được phép dùng chế độ DOM/CDP tổng quát (không hardcode workflow/selector riêng website), thay thế quy định cũ chỉ cho phép quan sát DOM/CDP **trong đúng phạm vi này**. Mọi báo cáo bắt buộc tách riêng `DESKTOP_GUI` và `BROWSER_CDP`; **không** dùng kết quả `CDP` để tính `PASS` cho ca Desktop GUI thuần.
+- **Giữ nguyên invariant:** Privacy, Approval 4 nhóm rủi ro cao, Tool Policy, Cloud Consent, CSRF, owner/device scope, permit/receipt/no-replay, Stop/takeover, DPAPI, không workflow/selector riêng theo app/website, và ledger thực tế (`147` dòng, ordinal cuối `243/268`, còn `25`).
+- Thư mục benchmark: `.local/nexa-backend-benchmark-20261223/` ([OWNER-DECISION.md](.local/nexa-backend-benchmark-20261223/OWNER-DECISION.md)). Active `nexa-desktop-1134`/DB `56` giữ nguyên.

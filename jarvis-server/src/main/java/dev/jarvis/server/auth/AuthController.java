@@ -65,7 +65,23 @@ class AuthController {
     OwnerService.Owner login(@RequestBody @Valid Credentials input, HttpServletRequest request,
             HttpServletResponse response) {
         limits.login();
-        var owner = owners.authenticate(input.username(), input.password());
+        return establish(owners.authenticate(input.username(), input.password()), request, response);
+    }
+
+    @PostMapping(path = "/auth/desktop", consumes = MediaType.APPLICATION_JSON_VALUE)
+    OwnerService.Owner desktop(@RequestBody Boot input, HttpServletRequest request, HttpServletResponse response) {
+        limits.login();
+        if (!"http://127.0.0.1:8080".equals(request.getHeader("Origin")) || !DesktopBoot.verify(input.proof()))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        return establish(owners.desktopOwner(), request, response);
+    }
+
+    record Boot(String proof) {
+        @Override public String toString() { return "Boot[redacted]"; }
+    }
+
+    private OwnerService.Owner establish(OwnerService.Owner owner, HttpServletRequest request,
+            HttpServletResponse response) {
         request.getSession();
         request.changeSessionId();
         tokens.saveToken(null, request, response);

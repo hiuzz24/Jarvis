@@ -43,12 +43,12 @@ class TraceRedactionFixtureTest {
         String releaseId = "nexa-session-12-stabilization-audit";
 
         List<AiTurns.TraceEvent> events = List.of(
-                AiTurns.trace(releaseId, turnId, SemanticPrompt.VERSION, null, requestId, "AI_REQUEST_CREATED", null, null, 0L),
-                AiTurns.trace(releaseId, turnId, SemanticPrompt.VERSION, null, requestId, "AI_RESPONSE_RECEIVED", null, null, 142L),
-                AiTurns.trace(releaseId, turnId, SemanticPrompt.VERSION, "step_search", requestId, "PLAN_COMPILED", null, "NONE", 150L),
-                AiTurns.trace(releaseId, turnId, SemanticPrompt.VERSION, "step_search", requestId, "EVIDENCE_VERIFIED", null, "RESULTS_VERIFIED", 520L),
-                AiTurns.trace(releaseId, turnId, SemanticPrompt.VERSION, "step_open", requestId, "VALIDATION_FAILED", "TOOL_ARGUMENTS@/steps/1/arguments", "NONE", 545L),
-                AiTurns.trace(releaseId, turnId, SemanticPrompt.VERSION, null, requestId, "FINAL_RESPONSE_CREATED", "SEMANTIC_PROPOSAL_INVALID", null, 550L));
+                AiTurns.trace(releaseId, turnId, 4, null, requestId, "AI_REQUEST_CREATED", null, null, 0L),
+                AiTurns.trace(releaseId, turnId, 4, null, requestId, "AI_RESPONSE_RECEIVED", null, null, 142L),
+                AiTurns.trace(releaseId, turnId, 4, "step_search", requestId, "PLAN_COMPILED", null, "NONE", 150L),
+                AiTurns.trace(releaseId, turnId, 4, "step_search", requestId, "EVIDENCE_VERIFIED", null, "RESULTS_VERIFIED", 520L),
+                AiTurns.trace(releaseId, turnId, 4, "step_open", requestId, "VALIDATION_FAILED", "TOOL_ARGUMENTS@/steps/1/arguments", "NONE", 545L),
+                AiTurns.trace(releaseId, turnId, 4, null, requestId, "FINAL_RESPONSE_CREATED", "SEMANTIC_PROPOSAL_INVALID", null, 550L));
 
         for (AiTurns.TraceEvent event : events) {
             String serialized = AiTurns.traceJson(JSON, event);
@@ -60,7 +60,7 @@ class TraceRedactionFixtureTest {
             assertEquals(releaseId, tree.path("releaseId").asText());
             assertEquals(turnId.toString(), tree.path("turnId").asText());
             assertEquals(requestId.toString(), tree.path("requestId").asText());
-            assertEquals(SemanticPrompt.VERSION, tree.path("planVersion").asInt());
+            assertEquals(4, tree.path("planVersion").asInt());
             assertTrue(AiTurns.TRACE_STAGES.contains(tree.path("stage").asText()));
             if (tree.has("evidenceKind")) {
                 assertTrue(AiTurns.TRACE_EVIDENCE_KINDS.contains(tree.path("evidenceKind").asText()));
@@ -112,46 +112,5 @@ class TraceRedactionFixtureTest {
             assertFalse(tree.has("elapsedMs"), "Negative elapsedMs must be dropped");
         }
 
-        SemanticPlans plans = new SemanticPlans(JSON);
-        String hostileProposal = """
-                {
-                  "requestType": "ACTION",
-                  "message": "Video Title Sentinel Stream - Cookie: SID=fake_session_sentinel_value - AIzaFakeGeminiSentinelKey987654321",
-                  "steps": [
-                    {
-                      "id": "C:\\\\Users\\\\owner\\\\Profile 2",
-                      "tool": "youtube_entities",
-                      "arguments": {
-                        "query": "truc tiep game team dut",
-                        "cookieHeader": "Cookie: SID=fake_session_sentinel_value",
-                        "apiKey": "sk-fake-qwen-sentinel-key-0001",
-                        "profilePath": "C:\\\\Users\\\\owner\\\\AppData\\\\Local\\\\BraveSoftware\\\\User Data\\\\Profile 2"
-                      }
-                    },
-                    {
-                      "tool": "browser_open_in",
-                      "arguments": {
-                        "browser": "brave",
-                        "url": "https://evil.example/watch?v=dQw4w9WgXcQ",
-                        "bearer": "Bearer fake_oauth_bearer_sentinel"
-                      },
-                      "resultReference": {
-                        "source": "AIzaFakeGeminiSentinelKey987654321"
-                      }
-                    }
-                  ]
-                }
-                """;
-        JsonNode shape = plans.diagnosticShape(hostileProposal, tools());
-        String shapeJson = JSON.writeValueAsString(shape);
-        String shapeLower = shapeJson.toLowerCase(Locale.ROOT);
-        for (String sentinel : hostileSentinels) {
-            assertFalse(shapeLower.contains(sentinel.toLowerCase(Locale.ROOT)), "Sentinel leaked in diagnosticShape: " + shapeJson);
-        }
-        assertEquals("ACTION", shape.path("requestType").asText());
-        assertEquals(2, shape.path("steps").size());
-        assertTrue(shape.path("steps").get(0).path("hasId").asBoolean(), "diagnosticShape reports boolean hasId without leaking raw id");
-        assertFalse(shape.path("steps").get(0).has("id"), "Raw id value must never appear in diagnosticShape");
-        assertEquals("<step>", shape.path("steps").get(1).path("reference").asText());
     }
 }

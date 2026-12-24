@@ -83,9 +83,28 @@ foreach($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','
 $clock.Restart()
 $before=$items.Count
 if(!$browserOnly -and !$env:JARVIS_DISCOVERY_PORTABLE){
-Get-StartApps -ErrorAction SilentlyContinue | Where-Object AppID -Match '^[A-Za-z0-9._-]+![A-Za-z0-9._-]+$' | ForEach-Object {
- Add-App $_.Name $_.AppID 'PACKAGED_REGISTRATION' '' 'AUMID'
-}
+$registered=@{}
+$packageIdPattern='^[A-Za-z0-9._-]+![A-Za-z0-9._-]+$'
+try {
+ Get-StartApps -ErrorAction Stop | Where-Object AppID -Match $packageIdPattern | ForEach-Object {
+  if($_.Name){
+   Add-App $_.Name $_.AppID 'PACKAGED_REGISTRATION' '' 'AUMID'
+   $registered[$_.AppID]=$true
+  }
+ }
+} catch { [Console]::Error.WriteLine('JARVIS Start catalog unavailable') }
+# Read the Windows applications folder without opening Start or moving focus.
+# Never resolve arbitrary files, protocol handlers, command lines or shortcuts here.
+try {
+ $folder=(New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder')
+ foreach($entry in $folder.Items()){
+  $appId=[string]$entry.Path
+  if($appId -match $packageIdPattern -and !$registered.ContainsKey($appId) -and $entry.Name){
+   Add-App $entry.Name $appId 'PACKAGED_REGISTRATION' '' 'AUMID'
+   $registered[$appId]=$true
+  }
+ }
+} catch { [Console]::Error.WriteLine('JARVIS AppsFolder unavailable') }
 }
 if($env:JARVIS_DISCOVERY_PORTABLE){
  $file=[IO.Path]::GetFullPath($env:JARVIS_DISCOVERY_PORTABLE)

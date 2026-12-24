@@ -1,0 +1,1810 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.jarvis.server.tools.*;
+import dev.jarvis.shared.protocol.ToolCatalog;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import java.time.OffsetDateTime;
+import java.util.*;
+/** Native adapter orchestration. Network calls are deliberately outside database transactions. */
+@Service class LoopCoordinator implements ToolExecutionGuard {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LoopCoordinator.class);
+    private ApplicationCatalog applicationCatalog;
+    @org.springframework.beans.factory.annotation.Autowired
+    void applicationCatalog(ApplicationCatalog catalog) { applicationCatalog=catalog; }
+    private final LoopStore loops;
+    private final ChatStore chats;
+    private final CloudConsents consents;
+    private final ToolRequests requests;
+    private final ToolHistory history;
+    private final DeepSeekCloudProvider provider;
+    private final AiUsage usage;
+    private final AiSettings.Limits limits;
+    private final ObjectMapper json;
+    private final TransactionTemplate tx;
+    private LargePayloadStore payloads;
+    private InputPermitRegistry permits;
+    private MemoryStore memories;
+    private DeviceExecutionFence executionFence;
+    private static final Set<String> RECOVERABLE_INPUT_STATUSES = Set.of("STALE_TARGET", "FOCUS_CHANGED", "TARGET_MISMATCH", "TARGET_OBSCURED");
+    private static final Set<String> NON_RECOVERABLE_INPUT_REASONS = Set.of("CONSEQUENCE_REQUIRES_REVIEW", "CODE_EXECUTION_BLOCKED", "PERMIT_REQUIRED", "PERMIT_REPLAYED");
+    private ExecutionModeRegistry executionModes;
+    private boolean streamingEnabled;
+    private final LoopLatencyMetrics latencyMetrics = new LoopLatencyMetrics();
+    LoopLatencyMetrics.Snapshot latencySnapshot(UUID runId) { return latencyMetrics.snapshot(runId); }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void payloadStore(LargePayloadStore payloads) { this.payloads = payloads; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void permitRegistry(InputPermitRegistry permits) { this.permits = permits; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void memoryStore(MemoryStore memories) { this.memories = memories; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void executionFence(DeviceExecutionFence executionFence) { this.executionFence = executionFence; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void executionModeRegistry(ExecutionModeRegistry executionModes) { this.executionModes = executionModes; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void streamingEnabled(@Value("${nexa.agent.loop.streaming.enabled:false}") boolean streamingEnabled) { this.streamingEnabled = streamingEnabled; }
+    LoopCoordinator(LoopStore loops,ChatStore chats,CloudConsents consents,ToolRequests requests,ToolHistory history, DeepSeekCloudProvider provider,AiUsage usage,AiSettings settings,ObjectMapper json,PlatformTransactionManager tm, @Value("${nexa.agent.loop.enabled:false}") boolean enabled) {
+        this.loops=loops;
+        this.chats=chats;
+        this.consents=consents;
+        this.requests=requests;
+        this.history=history;
+        this.provider=provider;
+        this.usage=usage;
+        this.limits=settings.limits();
+        this.json=json;
+        this.tx=new TransactionTemplate(tm);
+        // Single native lane for every new request.
+    }
+    boolean handles(UUID id) {
+        return loops.exists(id);
+    }
+    CoordinatorProjection projection(UUID owner, UUID conversationId) {
+        String mode = executionModes == null ? ExecutionModeRegistry.BACKGROUND : executionModes.get(owner);
+        UUID targetConversation = conversationId;
+        if (targetConversation == null) {
+            var convs = chats.conversations(owner);
+            if (convs != null && !convs.isEmpty()) targetConversation = convs.getFirst().id();
+        }
+        if (targetConversation == null) return CoordinatorProjection.idle(null, mode);
+        var rows = chats.turns(owner, targetConversation);
+        if (rows == null || rows.isEmpty()) return CoordinatorProjection.idle(targetConversation, mode);
+        UUID latestId = rows.getLast().id();
+        var run = loops.find(latestId).filter(r -> owner.equals(r.owner())).orElse(null);
+        var chatRow = chats.find(latestId).filter(r -> owner.equals(r.owner())).orElse(null);
+        var calls = run == null ? List.<LoopStore.Call>of() : loops.calls(run.id());
+        boolean fencePending = executionFence != null && run != null && run.device() != null
+                && executionFence.hasPendingUncertain(run.device());
+        return CoordinatorProjection.fromRun(run, chatRow, calls, mode, fencePending);
+    }
+    void steerActiveRun(UUID activeRunId, UUID owner) {
+        tx.executeWithoutResult(s -> steerActiveRunInTx(activeRunId, owner));
+    }
+    void steerActiveRunInTx(UUID activeRunId, UUID owner) {
+        var r = locked(activeRunId);
+        if (r == null || r.terminal() || !owner.equals(r.owner())) return;
+        abort(r, "CANCELLED", "SUPERSEDED_BY_STEERING");
+    }
+    private String managedReadUrl(List<NativeMessage> messages,String tab) {
+        String latest=null;
+        for(var m:messages)if("tool".equals(m.role())&&m.content()!=null)try{var b=json.readTree(m.content());var d=b.path("data");if("verified".equals(b.path("status").asText())&&tab.equals(d.path("tabId").asText())&&ToolCatalog.https(d.path("url").asText()))latest=d.path("url").asText();}catch(Exception ignored){}
+        return latest;
+    }
+    private String managedDraftQuery(List<NativeMessage> messages,String app) {
+        String latest=null;
+        for(var m:messages)if("tool".equals(m.role())&&m.content()!=null)try{
+            var body=json.readTree(m.content());var d=body.path("data");
+            if("verified".equals(body.path("status").asText())&&d.has("appKey"))
+                latest=d.path("isolatedDraft").asBoolean()&&"vscode".equals(d.path("appKey").asText())&&d.path("windowQuery").asText().matches("^NEXA_DRAFT_[a-f0-9]{12}$")?d.path("windowQuery").asText():null;
+        }catch(Exception ignored){}
+        return latest!=null&&(Set.of("code","vscode","visual studio code").contains(app.toLowerCase(Locale.ROOT))||latest.equals(app))?latest:null;
+    }
+    private static final int MAX_MODEL_REQUESTS = LoopStore.MAX_MODEL_REQUESTS;
+    private static final Set<String> DAILY_READ_ONLY = Set.of(
+            "get_system_metrics", "get_disk_information", "get_battery_information",
+            "get_system_volume", "network_info", "media_now_playing",
+            "list_open_windows", "list_allowed_roots", "find_files", "read_text_file", "file_preview", "browser_read_page", "youtube_find");
+    private static final Set<String> DAILY_MUTATING = Set.of(
+            "set_system_volume", "adjust_system_volume", "set_system_mute",
+            "display_control", "focus_window", "open_application", "lock_screen",
+            "open_file", "browser_open_url", "browser_search_web", "youtube_media");
+
+    private void probeDailyTools(UUID owner, UUID device, Set<String> tools) {
+        var empty = json.createObjectNode();
+        Map<String, ObjectNode> probes = new LinkedHashMap<>();
+        for (String code : List.of("get_system_metrics", "get_battery_information", "get_system_volume",
+                "media_now_playing", "list_open_windows", "lock_screen", "list_allowed_roots")) {
+            probes.put(code, empty);
+        }
+        probes.put("get_disk_information", json.createObjectNode().put("drive", "C"));
+        probes.put("set_system_volume", json.createObjectNode().put("percent", 50));
+        probes.put("adjust_system_volume", json.createObjectNode().put("delta", 5));
+        probes.put("set_system_mute", json.createObjectNode().put("mode", "mute"));
+        probes.put("network_info", json.createObjectNode().put("action", "online"));
+        probes.put("display_control", json.createObjectNode().put("action", "dark"));
+        probes.put("focus_window", json.createObjectNode().put("query", "Notepad"));
+        probes.put("open_application", json.createObjectNode().put("appKey", "notepad"));
+        probes.put("find_files", json.createObjectNode().put("root", "DOCUMENTS").put("query", "report").put("limit", 5));
+        probes.put("file_preview",json.createObjectNode().put("root","DOCUMENTS").put("changes","[{\"operation\":\"delete\",\"path\":\"sample.txt\"}]"));
+        probes.put("read_text_file", json.createObjectNode().put("root", "DOCUMENTS").put("path", "notes.txt").put("chunk", 0));
+        probes.put("open_file", json.createObjectNode().put("root", "DOCUMENTS").put("path", "notes.txt"));
+        probes.put("browser_read_page", json.createObjectNode().put("tabId", "00000000-0000-0000-0000-000000000000"));
+        probes.put("youtube_find", json.createObjectNode().put("tabId","00000000-0000-0000-0000-000000000000").put("query","video"));
+        probes.put("youtube_media", json.createObjectNode().put("tabId","00000000-0000-0000-0000-000000000000").put("action","pause").put("url","https://www.youtube.com/watch?v=aqz-KE-bpKQ"));
+        probes.put("browser_open_url", json.createObjectNode().put("url", "https://example.org"));
+        probes.put("browser_search_web", json.createObjectNode().put("query", "status").put("searchEngine", "google"));
+        probes.put("window_vision_read", json.createObjectNode().put("app", "Blender").put("question", "Read status"));
+        probes.put("window_input_action", json.createObjectNode()
+                .put("binding_id", "win_0123456789abcdef").put("snapshot_id", "uia_0123456789abcdef")
+                .put("ref", "u1").put("action", "click").put("effect_class", "LOCAL_UI").put("text", ""));
+        probes.put(ToolCatalog.SCREEN_ANNOTATE, json.createObjectNode()
+                .put("action", "clear").put("binding_id", "").put("snapshot_id", "").put("ref", "")
+                .put("style", "box").put("color", "cyan").put("label", "").put("step", 0).put("duration_seconds", 8));
+        for (var entry : probes.entrySet()) {
+            if (requests.validateProposal(owner, device, entry.getKey(), entry.getValue()) == null) {
+                tools.add(entry.getKey());
+            }
+        }
+    }
+
+    void create(ChatStore.Row row) {
+        if(row.nexaTarget()!=null||!"deepseek".equals(row.provider()))return;
+        var tools=new TreeSet<String>();
+        // Generic capabilities only; probe existing permissions, never grant them.
+        if (row.device()!=null) {
+            var probes=new LinkedHashMap<String,ObjectNode>();
+            probes.put("list_open_windows",json.createObjectNode());
+            probes.put("uia_snapshot",json.createObjectNode().put("app","current window"));
+            probes.put("surface_snapshot",json.createObjectNode().put("surface_id","srf_0000000000000000"));
+            probes.put("surface_pointer",json.createObjectNode().put("surface_id","srf_0000000000000000").put("snapshot_id","snp_0000000000000000").put("ref","p1").put("target_ref","p1").put("action","click"));
+            probes.put("window_vision_read",json.createObjectNode().put("app","current window").put("question","Read visible controls"));
+            probes.put("window_input_action",json.createObjectNode()
+                    .put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef")
+                    .put("ref","u1").put("action","click").put("effect_class","LOCAL_UI").put("text",""));
+            probes.put(ToolCatalog.SCREEN_ANNOTATE,json.createObjectNode()
+                    .put("action","clear").put("binding_id","").put("snapshot_id","").put("ref","")
+                    .put("style","box").put("color","cyan").put("label","").put("step",0).put("duration_seconds",8));
+            for(var probe:probes.entrySet())
+                if(requests.validateProposal(row.owner(),row.device(),probe.getKey(),probe.getValue())==null)tools.add(probe.getKey());
+        }
+        String initialUser = row.input();
+        String handoffReason = null;
+        int clarificationCount = 0;
+        UUID resumedFromId = null;
+        var priorOpt = loops.findWaitingUserInConversation(row.owner(), row.conversation());
+        if (priorOpt.isPresent()) {
+            var prior = priorOpt.get();
+            loops.cancel(prior);
+            loops.releaseTargets(prior.id());
+            var priorChat = chats.find(prior.id()).orElse(null);
+            if (priorChat != null && priorChat.status() == ChatStore.State.WAITING_TOOL) {
+                chats.state(priorChat, ChatStore.State.CANCELLED, prior.handoffReason(), priorChat.tool());
+            }
+            if (Objects.equals(prior.device(), row.device()) && OffsetDateTime.now().isBefore(prior.deadline())) {
+                initialUser = NativeGuidancePolicy.buildResumeUserMessage(row.input(), prior);
+                handoffReason = prior.handoffReason();
+                clarificationCount = "CLARIFICATION".equals(prior.handoffReason()) ? prior.clarificationCount() : 0;
+                resumedFromId = prior.id();
+            }
+        }
+        if(executionModes!=null&&"BACKGROUND".equals(executionModes.get(row.owner())))
+            initialUser += "\n\n[Authenticated device execution mode: BACKGROUND. Observe or guide only. Physical input requires an explicit authorized DRIVE mode. Do not focus_window or silently switch to DRIVE. Unsupported actions must stop.]";
+        var epoch = Optional.ofNullable(loops.loadEpoch(row.owner(), row.conversation()))
+                .orElseGet(NativeConversationContext.EpochState::initial);
+        var priorTurns = Optional.ofNullable(chats.nativeHistory(row, epoch.anchorCreatedAt(), 24))
+                .orElse(List.of());
+        com.fasterxml.jackson.databind.node.ArrayNode relevantMemories = null;
+        if (memories != null && row.consent() && memories.enabled(row.owner())) {
+            var saved = memories.list(row.owner(), MemoryStore.MAX_ITEMS);
+            if (saved != null && !saved.isEmpty()) {
+                relevantMemories = MemoryContext.relevant(saved, row.input(), json);
+            }
+        }
+        var ctx = NativeConversationContext.assemble(epoch, priorTurns, initialUser, relevantMemories, limits.maxContextMessages());
+        if (ctx.compacted()) {
+            loops.saveEpoch(row.owner(), row.conversation(), ctx.nextEpoch());
+        }
+        if (ctx.messages().size() == 1 && ctx.epoch() == 1) {
+            loops.create(row, tools, ctx.messages().getFirst().content(), handoffReason, clarificationCount, resumedFromId);
+        } else {
+            loops.create(row, tools, ctx.messages(), handoffReason, clarificationCount, resumedFromId, ctx.epoch());
+        }
+    }
+    void recover() {
+        // An unanswered model request is not replayed after a crash. It may have been billed.
+        for(UUID id:loops.interrupted())fail(id,"NATIVE_MODEL_INTERRUPTED");
+    }
+    void reconcile() {
+        for(UUID id:loops.active())try {
+            resolvePendingVision(id);
+            tx.executeWithoutResult(s->advance(id));
+        }
+        catch(RuntimeException ex) {
+            fail(id,"NATIVE_RECONCILE_FAILED");
+        }
+    }
+    private record PendingVisionWork(
+            UUID runId, long revision, long epoch, String callId, String app, String title,
+            String question, UUID receipt, byte[] rawJpeg, UUID executionId, JsonNode observation) {}
+
+    private void resolvePendingVision(UUID id) {
+        if (payloads == null) return;
+        PendingVisionWork work = tx.execute(s -> {
+            var r = locked(id);
+            if (r == null || r.terminal() || !valid(r)) return null;
+            var active = loops.calls(id).stream().filter(c -> !c.state().equals("FINAL")).findFirst().orElse(null);
+            if (active == null || active.request() == null || !"window_vision_read".equals(active.code())) return null;
+            var v = history.get(r.owner(), active.request());
+            if (v == null || v.status() != ToolState.SUCCEEDED || !ChatText.verified(v) || v.execution() == null
+                    || v.execution().output() == null) return null;
+            var data = v.execution().output();
+            if (!ToolCatalog.validOutput("window_vision_read", data)
+                    || !"CAPTURED".equals(data.path("status").asText())) return null;
+            String ref = data.path("payloadRef").asText();
+            if (!ref.equals(v.arguments().path("payload_ref").asText())) return null;
+            String question = active.arguments().path("question").asText();
+            LargePayloadStore.StoredPayload stored;
+            try {
+                stored = payloads.readForCloud(ref, r.owner(), r.device(), r.id(), active.id(), active.target(),
+                        consents.valid(r.id()), true);
+            } catch (LargePayloadStore.PayloadException ex) {
+                stopBatch(r, active, envelope("unknown", "VISION_PAYLOAD_" + ex.code().name(), false, false), "NATIVE_BATCH_STOPPED");
+                return null;
+            } finally {
+                payloads.revoke(ref);
+            }
+            UUID receipt;
+            try {
+                receipt = usage.reserveImage(r.owner(), ChatText.bytes(question));
+            } catch (AiProvider.Failure ex) {
+                java.util.Arrays.fill(stored.bytes(), (byte) 0);
+                stopBatch(r, active, envelope("failed", ex.code(), false, false), ex.code());
+                return null;
+            }
+            UUID execId = history.executionId(r.owner(), v.id()).orElse(null);
+            return new PendingVisionWork(r.id(), r.revision(), r.epoch(), active.id(),
+                    data.path("app").asText(""), data.path("title").asText(""),
+                    question, receipt, stored.bytes(), execId, data.deepCopy());
+        });
+        if (work == null) return;
+
+        // Clean JPEG and invoke read-only DeepSeek Vision strictly outside any DB transaction.
+        DeepSeekCloudProvider.Description description = null;
+        String visionError = null;
+        byte[] cleanPixels = null;
+        try {
+            cleanPixels = VisionController.cleanJpegBytes(work.rawJpeg());
+            Boolean permitted = tx.execute(status -> {
+                var current = locked(work.runId());
+                if (current == null || current.terminal() || current.stop() || current.revision() != work.revision()
+                        || current.epoch() != work.epoch() || !valid(current)) return false;
+                var call = loops.calls(current.id()).stream().filter(c -> c.id().equals(work.callId())
+                        && !"FINAL".equals(c.state())).findFirst().orElse(null);
+                return call != null && loops.ownsTarget(current, call.target())
+                        && requests.validateProposal(current.owner(),current.device(),call.code(),call.arguments()) == null;
+            });
+            if (!Boolean.TRUE.equals(permitted)) throw new AiProvider.Failure("CLOUD_CONSENT_REVOKED");
+            consents.requireValid(work.runId());
+            description = provider.describeImage(work.question(), cleanPixels);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            visionError = "NATIVE_INTERRUPTED";
+        } catch (AiProvider.Failure failure) {
+            visionError = failure.code();
+        } catch (Exception malformed) {
+            visionError = "INVALID_IMAGE";
+        } finally {
+            java.util.Arrays.fill(work.rawJpeg(), (byte) 0);
+            if (cleanPixels != null) java.util.Arrays.fill(cleanPixels, (byte) 0);
+        }
+
+        final var finalDesc = description;
+        final String finalErr = visionError;
+        tx.executeWithoutResult(s -> {
+            var r = locked(work.runId());
+            if (r == null || r.terminal() || r.revision() != work.revision() || r.epoch() != work.epoch() || !valid(r)) return;
+            var active = loops.calls(r.id()).stream().filter(c -> c.id().equals(work.callId()) && !c.state().equals("FINAL")).findFirst().orElse(null);
+            if (active == null) return;
+            if (finalErr != null || finalDesc == null) {
+                stopBatch(r, active, envelope("failed", Objects.toString(finalErr, "VISION_FAILED"), false, false),
+                        Objects.toString(finalErr, "VISION_FAILED"));
+                return;
+            }
+            usage.recordImage(work.receipt(), finalDesc.usage());
+            if (sensitive(finalDesc.text())) {
+                stopBatch(r, active, envelope("unknown", "SENSITIVE_CONTENT", false, false), "SENSITIVE_CONTENT");
+                return;
+            }
+            var out = envelope("verified", "AGENT_READBACK", false, false);
+            if (work.executionId() != null) out.put("executionId", work.executionId().toString());
+            var data = json.createObjectNode()
+                    .put("status", "VERIFIED")
+                    .put("app", work.app())
+                    .put("title", work.title())
+                    .put("description", finalDesc.text());
+            for(String field:List.of("bindingId","snapshotId","ref","coordinateSpace","width","height","consequence"))if(work.observation().has(field))data.set(field,work.observation().get(field));
+            out.set("data", data);
+            loops.finish(r.id(), active, out);
+        });
+    }
+    void process(UUID id)throws InterruptedException {
+        Work work=tx.execute(s->claim(id));
+        if(work==null)return;
+        NativeReply reply;
+        long startedNanos = System.nanoTime();
+        try {
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            consents.requireValid(id);
+            reply = streamingEnabled
+                    ? provider.requestNativeStreaming(work.messages(), work.tools(),
+                        () -> !Thread.currentThread().isInterrupted() && consents.valid(id))
+                    : provider.requestNative(work.messages(), work.tools());
+        }
+        catch(InterruptedException ex) {
+            fail(id,"NATIVE_INTERRUPTED");
+            throw ex;
+        }
+        catch(AiProvider.Failure ex) {
+            fail(id,ex.code());
+            return;
+        }
+        catch(RuntimeException ex) {
+            fail(id,"NATIVE_PROVIDER_FAILED");
+            return;
+        }
+        long latencyMs = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+        latencyMetrics.recordModel(work.id(), latencyMs);
+        Map<String,JsonNode> bindings=new HashMap<>();
+        if(applicationCatalog!=null && work.tools().contains("open_application") && reply.toolCalls().size()==1) {
+            var call=reply.toolCalls().getFirst();
+            if("open_application".equals(call.name()) && call.arguments()!=null
+                    && "installed".equals(call.arguments().path("mode").asText())
+                    && NativeToolSchema.validationError(call.name(),call.arguments())==null
+                    && !sensitive(call.arguments().toString())) {
+                var run=loops.find(id).orElse(null);
+                if(run!=null && !run.terminal() && !run.stop() && consents.valid(id)) {
+                    try {
+                        var app=applicationCatalog.resolveInstalled(run.owner(),run.device(),call.arguments().path("appKey").asText());
+                        if(app!=null)bindings.put(call.id(),json.createObjectNode().put("applicationId",app.id()).put("fingerprint",app.fingerprint()));
+                    } catch(InterruptedException e) { fail(id,"NATIVE_INTERRUPTED");throw e; }
+                    catch(org.springframework.web.server.ResponseStatusException unavailable) { LOG.info("Installed app catalog unavailable"); }
+                }
+            }
+        }
+        if(applicationCatalog!=null && work.tools().contains("browser_open_in") && reply.toolCalls().size()==1) {
+            var c=reply.toolCalls().getFirst();
+            if("browser_open_in".equals(c.name()) && c.arguments()!=null
+                    && NativeToolSchema.validationError(c.name(),c.arguments())==null) {
+                var run=loops.find(id).orElse(null);
+                if(run!=null && !run.terminal() && !run.stop() && consents.valid(id)) try {
+                    var app=applicationCatalog.resolveBrave(run.owner(),run.device());
+                    if(app!=null)bindings.put(c.id(),json.createObjectNode().put("applicationId",app.id())
+                            .put("fingerprint",app.fingerprint()).put("mode","normal").put("browser","brave")
+                            .put("url",c.arguments().path("url").asText()));
+                } catch(InterruptedException e){ fail(id,"NATIVE_INTERRUPTED");throw e; }
+                catch(org.springframework.web.server.ResponseStatusException ignored){LOG.info("Browser unavailable");}
+            }
+        }
+        tx.executeWithoutResult(s->complete(work,reply,latencyMs,bindings));
+    }
+    record Work(UUID id,long revision,long epoch,List<NativeMessage> messages,Set<String> tools) {
+    }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ReplyPresentationStore replyPresentations;
+
+    private Work claim(UUID id) {
+        var r=locked(id);
+        if(r==null||r.terminal()||!r.state().equals("QUEUED"))return null;
+        if(!valid(r))return null;
+        var row=chats.find(id).orElseThrow();
+        var allMessages=loops.messages(id);
+        var messages=Optional.ofNullable(loops.modelMessages(id,allMessages)).filter(view->!view.isEmpty()).orElse(allMessages);
+        if(NativeRunContext.due(messages,limits.maxContextMessages(),limits.maxContextBytes(),json)) {
+            var projected=NativeRunContext.compact(allMessages,loops.calls(id),r.historyEpoch()+1,json);
+            if(projected.size()>=limits.maxContextMessages() || ChatText.bytes(loops.write(projected))>limits.maxContextBytes()) {
+                terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;
+            }
+            loops.checkpointContext(id,allMessages.size(),projected);
+            r=loops.find(id).orElseThrow();messages=projected;
+            LOG.info("Native context checkpoint historyEpoch={} sourceMessages={} modelMessages={}",r.historyEpoch(),allMessages.size(),messages.size());
+        }
+        messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
+                loops.calls(id).stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code()) && c.result()!=null && "verified".equals(c.result().path("status").asText())));
+        if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;}
+        int bytes=ChatText.bytes(loops.write(messages));
+        if(r.requests()>=MAX_MODEL_REQUESTS) {
+            terminal(r,"FAILED","NATIVE_REQUEST_LIMIT");
+            return null;
+        }
+        if(bytes>limits.maxContextBytes()) {
+            terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");
+            return null;
+        }
+        // Reserve the same local quotas as legacy for every request, including repairs/final responses.
+        String error=usage.reserve(row,DeepSeekCloudProvider.MODEL,ChatText.bytes(provider.buildNativeRequest(messages,r.tools()).toString())+limits.maxOutputTokens());
+        if(error!=null) {
+            terminal(r,"FAILED",error);
+            return null;
+        }
+        loops.reserve(r);
+        r=loops.transition(r,"THINKING");
+        chats.state(row,ChatStore.State.RUNNING,null,row.tool());
+        return new Work(id,r.revision(),r.epoch(),messages,r.tools());
+    }
+    private void complete(Work work,NativeReply reply,long latencyMs,Map<String,JsonNode> bindings) {
+        var r=locked(work.id());
+        if(r==null)return;
+        usage.record(work.id(),reply.usage());
+        var u = reply.usage();
+        LOG.info("Native loop turn telemetry model={} mode=native promptVersion={} schemaVersion={} historyEpoch={} inputTokens={} outputTokens={} cacheHitTokens={} cacheMissTokens={} latencyMs={}",
+                DeepSeekCloudProvider.MODEL, r.promptVersion(), r.schemaVersion(), r.historyEpoch(),
+                u == null ? "unavailable" : u.inputTokens(),
+                u == null ? "unavailable" : u.outputTokens(),
+                u == null || u.cacheHitTokens() == null ? "unavailable" : u.cacheHitTokens(),
+                u == null || u.cacheMissTokens() == null ? "unavailable" : u.cacheMissTokens(),
+                latencyMs);
+        if(r.terminal()||r.revision()!=work.revision()||r.epoch()!=work.epoch()||!valid(r))return;
+        chats.actualModel(r.id(),DeepSeekCloudProvider.MODEL);
+        r=loops.transition(r,"VALIDATING");
+        long valStart = System.nanoTime();
+        var batch=new ArrayList<>(reply.toolCalls());
+        if(reply.content()!=null&&sensitive(reply.content())) {
+            terminal(r,"FAILED","SENSITIVE_CONTENT");
+            return;
+        }
+        if (!batch.isEmpty() && r.repairs().contains("FINAL_REPLY_REWRITE")) { terminal(r, r.stop() ? "FAILED" : "COMPLETED", r.stop() ? "NATIVE_BATCH_STOPPED" : null); return; }
+        if(batch.isEmpty() && surfaceNeedsObservation(loops.calls(r.id()))) { terminal(r,"FAILED","SURFACE_POST_OBSERVATION_REQUIRED");return; }
+        if(batch.isEmpty()) {
+            String text=Objects.toString(reply.content(),"").strip();
+            if(text.isEmpty()||sensitive(text)) {
+                terminal(r,"FAILED","NATIVE_RESPONSE_INVALID");
+                return;
+            }
+            // Execution receipts remain authoritative. Never let free text assert an OS effect.
+            var runCalls = loops.calls(r.id());
+            var citationCheck = WebSearchCitations.verify(text, runCalls);
+            if(!citationCheck.valid()) {
+                terminal(r,"FAILED","NATIVE_CITATION_INVALID");
+                return;
+            }
+            boolean hasFreshVerified = runCalls.stream().anyMatch(c->c.result()!=null&&c.result().path("status").asText().equals("verified"));
+            boolean allResultsVerified = !runCalls.isEmpty() && runCalls.stream().allMatch(c ->
+                    c.result()!=null && "verified".equals(c.result().path("status").asText()) &&
+                    !Set.of("AMBIGUOUS","NOT_FOUND").contains(c.result().path("data").path("status").asText()));
+            if(r.resumedFromId()!=null && NativeGuidancePolicy.isHandoffCode(r.handoffReason())
+                    && !hasFreshVerified
+                    && (ChatText.claimsDeviceAction(text)||ChatText.promisesDeviceAction(text))) {
+                terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
+                return;
+            }
+            if (!r.stop() && allResultsVerified && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
+                loops.append(r.id(), "assistant", "[Unverified draft for rewrite only; not evidence]\n" + text, null, null);
+                loops.append(r.id(), "user", "Rewrite the preceding unverified draft, preserving useful non-action information. Do not assert or promise device actions. Do not call tools; verified execution evidence will be appended by the server.", null, null);
+                loops.repair(r.id(), "FINAL_REPLY_REWRITE");
+                queue(r);
+                return;
+                
+            }
+            if(r.stop()||ChatText.claimsDeviceAction(text)||ChatText.promisesDeviceAction(text)) {
+                terminal(r,r.stop()||!allResultsVerified?"FAILED":"COMPLETED",r.stop()?"NATIVE_BATCH_STOPPED":allResultsVerified?null:"NATIVE_RESULT_UNVERIFIED");
+                return;
+            }
+            var outcome = NativeGuidancePolicy.classifyContentReply(text, runCalls, r.clarificationCount());
+            String finalText = WebSearchCitations.formatWithSources(text, citationCheck.citedSources());
+            if(outcome == NativeGuidancePolicy.ReplyOutcome.CLARIFICATION_LIMIT) {
+                finalText = NativeGuidancePolicy.clarificationLimitNotice(finalText);
+            }
+            if (r.repairs().contains("FINAL_REPLY_REWRITE")) finalText = finalText + "\n\n" + summary(runCalls, null);
+            if(sensitive(finalText)) {
+                terminal(r,"FAILED","SENSITIVE_CONTENT");
+                return;
+            }
+            if(executionModes!=null && "GUIDE".equals(executionModes.get(r.owner())) && reply.brief()==null && text.codePointCount(0,text.length())>240) {
+                terminal(r,"FAILED","NATIVE_REPLY_BRIEF_REQUIRED");return;
+            }
+            loops.append(r.id(),"assistant",reply.rawContent(),null,null);
+            var row=chats.find(r.id()).orElseThrow();
+            chats.message(r.id(),row.conversation(),"REPLY",finalText);
+            if(replyPresentations!=null && reply.brief()!=null)replyPresentations.save(row.owner(),row.id(),finalText,reply.brief());
+            loops.releaseTargets(r.id());
+            cancelObservationLeases(r);
+            if(payloads!=null)payloads.revokeForRun(r.id());
+            if(permits!=null)permits.revokeForRun(r.id());
+            var stageStats = latencyMetrics.finishAndRemove(r.id());
+            LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
+                    outcome.name(), stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
+                    stageStats.dispatchMs(), stageStats.verificationMs());
+            switch(outcome) {
+                case COMPLETED_ACTION -> {
+                    loops.transition(r,"COMPLETED",null,0);
+                    chats.decision(r.id(),"ACTION");
+                    if(r.calls()>0 && needsVisibleEvidence(runCalls,finalText)) chats.taskSummary(r.id(),row.conversation(),summary(runCalls,null));
+                    chats.state(row,ChatStore.State.SUCCEEDED,null,row.tool());
+                }
+                case COMPLETED_CHAT -> {
+                    loops.transition(r,"COMPLETED",null,0);
+                    chats.decision(r.id(),"CHAT");
+                    if(r.calls()>0 && needsVisibleEvidence(runCalls,finalText)) chats.taskSummary(r.id(),row.conversation(),summary(runCalls,null));
+                    chats.state(row,ChatStore.State.SUCCEEDED,null,row.tool());
+                }
+                case GUIDED_HELP -> {
+                    loops.transition(r,"GUIDED_HELP","GUIDED_HELP",0);
+                    chats.decision(r.id(),"GUIDED_HELP");
+                    chats.state(row,ChatStore.State.SUCCEEDED,null,row.tool());
+                }
+                case CLARIFICATION -> {
+                    loops.transition(r,"WAITING_USER","CLARIFICATION",r.clarificationCount()+1);
+                    chats.decision(r.id(),"CLARIFICATION");
+                    chats.state(row,ChatStore.State.SUCCEEDED,null,row.tool());
+                }
+                case CLARIFICATION_LIMIT -> {
+                    loops.transition(r,"GUIDED_HELP","CLARIFICATION",r.clarificationCount());
+                    chats.decision(r.id(),"GUIDED_HELP");
+                    chats.state(row,ChatStore.State.SUCCEEDED,"CLARIFICATION_LIMIT",row.tool());
+                }
+            }
+            return;
+        }
+        if(r.stop()) {
+            terminal(r,"FAILED","NATIVE_EXECUTION_STOPPED");
+            return;
+        }
+        if(!LoopStore.fitsToolBudget(r.calls(),batch.size())) {
+            terminal(r,"FAILED","NATIVE_CALL_LIMIT");
+            return;
+        }
+        if (batch.size()>1 && batch.stream().anyMatch(c -> ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) || "surface_pointer".equals(c.name()))) {
+            terminal(r,"FAILED","NATIVE_CALL_INVALID");
+            return;
+        }
+        var old=loops.calls(r.id());
+        var ids=new HashSet<String>();
+        for(var c:old)ids.add(c.id());
+        String invalid=null;
+        String invalidPath=null;
+        boolean repair=false;
+        var batchFingerprints=new HashSet<String>();
+        var activeSnap = latestVerifiedSnapshot(old);
+        var activeUia = latestVerifiedUiaSnapshot(old);
+        for(int index=0;index<batch.size();index++) {
+            var c=batch.get(index);
+            if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
+                terminal(r,"FAILED","NATIVE_CALL_INVALID");
+                return;
+            }
+            if(!r.tools().contains(c.name()) || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(c.name())) {
+                terminal(r,"FAILED","NATIVE_TOOL_UNAUTHORIZED");
+                return;
+            }
+            String schemaErr=NativeToolSchema.validationError(c.name(),c.arguments());
+            if(schemaErr==null && ("browser_open_in".equals(c.name()) || ("open_application".equals(c.name()) && "installed".equals(c.arguments().path("mode").asText())))) {
+                var bound=bindings.get(c.id());
+                if(bound==null) {
+                    terminal(r,"FAILED","APPLICATION_NOT_RESOLVED");
+                    return;
+                }
+                c=new NativeToolCall(c.id(),c.name(),bound.toString(),bound,null);
+                batch.set(index,c);
+            }
+            String fp=fingerprint(c.name(),c.arguments(),r.device());
+            if(!batchFingerprints.add(fp)||isNoProgressDuplicate(old,c.name(),fp)) {
+                terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                return;
+            }
+
+            if(schemaErr!=null||ToolCatalog.arguments(c.name(),c.arguments())==null) {
+                invalid=c.id();
+                invalidPath=Objects.toString(schemaErr,"$:catalog_rejected");
+                repair=true;
+            }
+            else if(("browser_click".equals(c.name())||"browser_type".equals(c.name())||"browser_media".equals(c.name()))
+                    && (activeSnap==null || !activeSnap.matches(c.arguments().path("browser").asText(), c.arguments().path("snapshot_id").asText()))) {
+                invalid=c.id();
+                invalidPath="$.snapshot_id:stale_or_missing";
+                repair=true;
+            }
+            else if(("uia_invoke".equals(c.name())||ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
+                    || (ToolCatalog.SCREEN_ANNOTATE.equals(c.name()) && "show".equals(c.arguments().path("action").asText())))
+                    && (activeUia==null || !activeUia.matches(c.arguments().path("binding_id").asText(), c.arguments().path("snapshot_id").asText()))) {
+                invalid=c.id();
+                invalidPath="$.binding_id:stale_or_missing";
+                repair=true;
+            }
+            else if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) && observedFocusMissing(old,c.arguments())) {
+                invalid=c.id();
+                invalidPath="$.ref:focus_required_click_then_observe";
+                repair=true;
+            }
+            else if("surface_pointer".equals(c.name()) && !surfaceMatches(old,c.arguments())) {
+                invalid=c.id();invalidPath="$.snapshot_id:stale_surface";repair=false;
+            }
+            else {
+                String denied=requests.validateProposal(r.owner(),r.device(),c.name(),c.arguments());
+                if(denied!=null) {
+                    invalid=c.id();
+                    repair=false;
+                    break;
+                }
+            }
+        }
+        // Assistant and complete batch are durable before the first request can become dispatchable.
+        loops.append(r.id(),"assistant",reply.content(),json.valueToTree(reply.toolCalls()),null);
+        int ordinal=old.size();
+        for(var c:batch)loops.add(r.id(),c,ordinal++,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));
+        r=loops.find(r.id()).orElseThrow();
+        if(invalid!=null) {
+            NativeToolCall offending=null;
+            for(var item:batch)if(item.id().equals(invalid))offending=item;
+            String fp=fingerprint(offending.name(),offending.arguments(),r.device());
+            boolean retry=repair&&r.requests()<MAX_MODEL_REQUESTS;
+            for(var c:loops.calls(r.id()))if(c.state().equals("PENDING")) {
+                var result=envelope(c.id().equals(invalid)?"failed":"cancelled",c.id().equals(invalid)?(repair?"INVALID_ARGUMENTS":"PERMISSION_DENIED"):"NOT_EXECUTED",false,retry&&c.id().equals(invalid));
+                if(repair&&c.id().equals(invalid))result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
+                loops.finish(r.id(),c,result);
+            }
+            if(retry) {
+                loops.repair(r.id(),fp);
+                queue(r);
+            }
+            else terminal(r,"FAILED",repair?"NATIVE_REPAIR_LIMIT":"NATIVE_PERMISSION_DENIED");
+            return;
+        }
+        latencyMetrics.recordValidationApproval(r.id(), Math.max(0L, (System.nanoTime() - valStart) / 1_000_000L));
+        r=loops.transition(r,"EXECUTING");
+        advance(r.id());
+    }
+    private void advance(UUID id) {
+        var r=locked(id);
+        if(r==null||r.terminal()||!valid(r))return;
+        var calls=loops.calls(id);
+        var active=calls.stream().filter(c->!c.state().equals("FINAL")).findFirst();
+        if(active.isEmpty()) {
+            queue(r);
+            return;
+        }
+        var c=active.get();
+        if(c.request()==null) {
+            // Exact arguments are immutable; permissions, consent and deadline are checked again now.
+            if("browser_click".equals(c.code())||"browser_type".equals(c.code())||"browser_media".equals(c.code())) {
+                var snap = latestVerifiedSnapshot(calls);
+                if(snap==null || !snap.matches(c.arguments().path("browser").asText(), c.arguments().path("snapshot_id").asText())) {
+                    staleBeforeDispatch(r,c,"STALE_SNAPSHOT");
+                    return;
+                }
+            }
+            if("uia_invoke".equals(c.code())||ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
+                    || (ToolCatalog.SCREEN_ANNOTATE.equals(c.code()) && "show".equals(c.arguments().path("action").asText()))) {
+                var uiaSnap = latestVerifiedUiaSnapshot(calls);
+                if(uiaSnap==null || !uiaSnap.matches(c.arguments().path("binding_id").asText(), c.arguments().path("snapshot_id").asText())) {
+                    staleBeforeDispatch(r,c,"STALE_UIA_SNAPSHOT");
+                    return;
+                }
+            }
+            if ("browser_media".equals(c.code())) {
+                var snap=latestVerifiedSnapshot(calls);
+                if(snap==null||!mediaTarget(snap.observation(),c.arguments())) {
+                    stopBatch(r,c,envelope("denied","MEDIA_TARGET_MISMATCH",false,false));return;
+                }
+            }
+            String error=requests.validateProposal(r.owner(),r.device(),c.code(),c.arguments());
+            if(error!=null) {
+                stopBatch(r,c,envelope("denied","PERMISSION_DENIED",false,false));
+                return;
+            }
+            if(r.device()!=null && requests.hasPendingUncertainOnDevice(r.device())) {
+                // Do NOT propose or dispatch a new action while a previously dispatched run on this device
+                // has not confirmed stopping. Never silently time out into overlapping input.
+                handoffToUser(r,c,envelope("waiting_user","STEERING_HANDOFF_UNCERTAIN",null,false),"WAITING_USER");
+                return;
+            }
+            if(!loops.acquireTarget(r,c.target())) {
+                stopBatch(r,c,envelope("denied","TARGET_BUSY",false,false));
+                return;
+            }
+            if("surface_pointer".equals(c.code()) && !surfaceMatches(calls,c.arguments())) {
+                stopBatch(r,c,envelope("failed","STALE_SURFACE",false,false));return;
+            }
+            JsonNode proposeArgs = c.arguments();
+            if("surface_pointer".equals(c.code())) {
+                if(permits==null||executionModes==null||!"DRIVE".equals(executionModes.get(r.owner()))){stopBatch(r,c,envelope("failed","SURFACE_DRIVE_AUTHORIZATION_REQUIRED",false,false));return;}
+                var issued=permits.issue(r.owner(),r.device(),r.id(),c.id(),c.target(),c.arguments().path("surface_id").asText(),c.arguments().path("snapshot_id").asText(),c.arguments().path("ref").asText()+">"+c.arguments().path("target_ref").asText(),c.arguments().path("action").asText(),"LOCAL_UI",r.epoch(),r.deadline().toInstant());
+                proposeArgs=((ObjectNode)c.arguments().deepCopy()).put("permit_id",issued.permitId()).put("execution_mode","DRIVE");
+                if(!permits.bindPayload(issued.permitId(),proposeArgs)){
+                    permits.consume(issued.permitId());
+                    stopBatch(r,c,envelope("failed","INPUT_PERMIT_BIND_FAILED",false,false));
+                    return;
+                }
+            } else if ("window_vision_read".equals(c.code())) {
+                if (payloads == null) {
+                    stopBatch(r, c, envelope("failed", "PAYLOAD_CHANNEL_UNAVAILABLE", false, false));
+                    return;
+                }
+                if (!consents.valid(r.id())) {
+                    abort(r, "FAILED", "CLOUD_CONSENT_REVOKED");
+                    return;
+                }
+                var alloc = payloads.allocate(r.owner(), r.device(), r.id(), c.id(), c.target(),
+                        dev.jarvis.shared.protocol.LargePayloadProtocol.Kind.IMAGE, "image/jpeg",
+                        1_048_576, java.time.Duration.ofSeconds(150));
+                String mode = executionModes == null ? ExecutionModeRegistry.BACKGROUND : executionModes.get(r.owner());
+                proposeArgs = ((ObjectNode) c.arguments().deepCopy()).put("payload_ref", alloc.ref()).put("execution_mode", mode);
+                if (!payloads.authorizeVisionRead(alloc.ref(), r.owner(), r.device(), r.id(), c.id(), c.target(), proposeArgs)) {
+                    payloads.revoke(alloc.ref());
+                    stopBatch(r, c, envelope("failed", "VISION_PAYLOAD_BIND_FAILED", false, false));
+                    return;
+                }
+            } else if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
+                if (permits == null) {
+                    stopBatch(r, c, envelope("failed", "INPUT_PERMIT_UNAVAILABLE", false, false));
+                    return;
+                }
+                JsonNode observed = null;
+                var prevCalls = loops.calls(id);
+                String targetBid = c.arguments().path("binding_id").asText("");
+                String targetSid = c.arguments().path("snapshot_id").asText("");
+                for (int i = prevCalls.size() - 1; i >= 0; i--) {
+                    var previous = prevCalls.get(i);
+                    if (Set.of("uia_snapshot", "window_vision_read").contains(previous.code())
+                            && previous.result() != null
+                            && "verified".equals(previous.result().path("status").asText())) {
+                        var candidate = previous.result().path("data");
+                        if (targetBid.equals(candidate.path("bindingId").asText(""))
+                                && targetSid.equals(candidate.path("snapshotId").asText(""))) {
+                            observed = candidate;
+                            break;
+                        }
+                    }
+                }
+                var inputTier = dev.jarvis.shared.protocol.WindowInputSafety.classify(observed, c.arguments());
+                if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.OBSERVATION_REQUIRED) {
+                    staleBeforeDispatch(r, c, "STALE_UIA_SNAPSHOT");
+                    return;
+                }
+                if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.BLOCKED) {
+                    String blockedStatus = observed == null ? "" : observed.path("status").asText("");
+                    if (Set.of("PRIVATE", "UAC_SECURE_DESKTOP").contains(blockedStatus)) {
+                        handoffToUser(r, c, envelope("waiting_user", blockedStatus, false, false), blockedStatus);
+                    } else {
+                        stopBatch(r, c, envelope("denied", "ACTION_BLOCKED", false, false));
+                    }
+                    return;
+                }
+                var effectiveConsequence = dev.jarvis.shared.protocol.WindowInputSafety.effectiveConsequence(observed, c.arguments());
+                var issued = permits.issue(
+                        r.owner(), r.device(), r.id(), c.id(), c.target(),
+                        c.arguments().path("binding_id").asText(),
+                        c.arguments().path("snapshot_id").asText(),
+                        c.arguments().path("ref").asText(),
+                        c.arguments().path("action").asText(),
+                        c.arguments().path("effect_class").asText(),
+                        r.epoch(),
+                        r.deadline().toInstant());
+                var copy = ((ObjectNode) c.arguments().deepCopy()).put("permit_id", issued.permitId())
+                        .put("input_policy", inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE ? "ROUTINE" : "REVIEW");
+                if (effectiveConsequence != dev.jarvis.shared.protocol.WindowInputSafety.Consequence.NONE) {
+                    copy.put("consequence", effectiveConsequence.name());
+                }
+                if (executionModes != null) {
+                    copy.put("execution_mode", executionModes.get(r.owner()));
+                }
+                if (!permits.bindPayload(issued.permitId(), copy)) {
+                    permits.consume(issued.permitId());
+                    stopBatch(r, c, envelope("failed", "INPUT_PERMIT_BIND_FAILED", false, false));
+                    return;
+                }
+                if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE) {
+                    permits.authorizeRoutine(issued.permitId(), observed, copy);
+                }
+                proposeArgs = copy;
+            }
+            var p=requests.propose(r.owner(),UUID.nameUUIDFromBytes((id+":"+c.id()).getBytes(java.nio.charset.StandardCharsets.UTF_8)),r.device(),c.code(),proposeArgs,ToolRequests.TrustSource.AI_AUTO,"browser_read_page".equals(c.code())?managedReadUrl(loops.messages(r.id()),c.arguments().path("tabId").asText()):null);
+            if(p.request()==null) {
+                stopBatch(r,c,envelope("denied","POLICY_DENIED",false,false));
+                return;
+            }
+            var v=p.request();
+            loops.link(id,c,v);
+            r=loops.transition(r,v.status()==ToolState.PENDING_APPROVAL?"WAITING_APPROVAL":"EXECUTING");
+            var row=chats.find(id).orElseThrow();
+            chats.state(row,ChatStore.State.WAITING_TOOL,null,v.id());
+            chats.taskSummary(id,row.conversation(),v.status()==ToolState.PENDING_APPROVAL?"Đang chờ bạn duyệt thao tác. Các bước tiếp theo chưa được gửi.":"Đang chờ kết quả từ Agent.");
+            return;
+        }
+        var v=history.get(r.owner(),c.request());
+        if(v!=null&&v.status()==ToolState.SUCCEEDED&&ToolCatalog.temporaryResult(v.toolCode(),v.arguments())) {
+            var detailed=history.detail(r.owner(),c.request());
+            if(detailed!=null)v=detailed;
+        }
+        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(c.code(),c.arguments(),v.arguments())) {
+            requests.cancelRunStep(r.owner(),c.request());
+            stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false));
+            return;
+        }
+        if(Set.of(ToolState.QUEUED,ToolState.RUNNING,ToolState.PENDING_APPROVAL).contains(v.status())) {
+            String next=v.status()==ToolState.PENDING_APPROVAL?"WAITING_APPROVAL":"EXECUTING";
+            if(!next.equals(r.state()))loops.transition(r,next);
+            return;
+        }
+        long verifyStart = System.nanoTime();
+        JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
+        long verifyMs = Math.max(0L, (System.nanoTime() - verifyStart) / 1_000_000L);
+        latencyMetrics.recordVerification(r.id(), verifyMs);
+        if (v.execution() != null && v.execution().dispatchedAt() != null && v.execution().finishedAt() != null) {
+            long execMs = Math.max(0L, java.time.Duration.between(v.execution().dispatchedAt(), v.execution().finishedAt()).toMillis());
+            if ("uia_snapshot".equals(v.toolCode()) || "browser_snapshot".equals(v.toolCode()) || "window_vision_read".equals(v.toolCode())) {
+                latencyMetrics.recordObservation(r.id(), execMs);
+            } else {
+                latencyMetrics.recordDispatch(r.id(), execMs);
+            }
+        }
+        if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())&&"SENT_UNVERIFIED".equals(result.path("code").asText())){
+            // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
+            // the consumed observation/permit can never dispatch the same action again.
+            loops.finish(id,c,result);queue(loops.find(id).orElseThrow());return;
+        }
+        if(!result.path("status").asText().equals("verified")) {
+            if("waiting_user".equals(result.path("status").asText())) {
+                String stopCode = result.path("code").asText("WAITING_USER");
+                handoffToUser(r, c, result, stopCode);
+                return;
+            }
+            if (result.path("retryable").asBoolean(false)
+                    && "failed".equals(result.path("status").asText())
+                    && result.path("effectOccurred").isBoolean() && !result.path("effectOccurred").asBoolean()
+                    && !r.stop()
+                    && r.requests() < MAX_MODEL_REQUESTS
+                    && OffsetDateTime.now().isBefore(r.deadline())
+                    && (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || "uia_invoke".equals(c.code()))) {
+                loops.finish(id, c, result);
+                for (var other : loops.calls(id)) {
+                    if (!other.state().equals("FINAL")) {
+                        loops.finish(id, other, envelope("cancelled", "NOT_EXECUTED", false, false));
+                    }
+                }
+                queue(loops.find(id).orElseThrow());
+                return;
+            }
+            String resultCode = result.path("code").asText("NATIVE_BATCH_STOPPED");
+            String termCode = ("SENT_UNVERIFIED".equals(resultCode) || "UNKNOWN".equals(resultCode))
+                    ? resultCode : "NATIVE_BATCH_STOPPED";
+            stopBatch(r,c,result,termCode);
+            return;
+        }
+        loops.finish(id,c,result);
+        if("browser_snapshot".equals(c.code())) {
+            loops.pruneOldSnapshots(id, c.id());
+        }
+        advance(id);
+    }
+    // Only before dispatch. Never retry an operation with uncertain effects.
+    private void staleBeforeDispatch(LoopStore.Run r,LoopStore.Call current,String reason) {
+        if(current.request()!=null || r.requests()>=MAX_MODEL_REQUESTS) {
+            stopBatch(r,current,envelope("failed",reason,false,false),"NATIVE_BATCH_STOPPED");
+            return;
+        }
+        var result=envelope("failed",reason,false,true);
+        result.put("nextObservation",reason.equals("STALE_SNAPSHOT")?"browser_snapshot":"uia_snapshot");
+        loops.finish(r.id(),current,result);
+        for(var other:loops.calls(r.id())) if(!other.state().equals("FINAL"))
+            loops.finish(r.id(),other,envelope("cancelled","NOT_EXECUTED",false,false));
+        loops.repair(r.id(),fingerprint(current.code(),current.arguments(),r.device()));
+        queue(loops.find(r.id()).orElseThrow());
+    }
+    private void stopBatch(LoopStore.Run r,LoopStore.Call current,JsonNode result) {
+        stopBatch(r,current,result,"NATIVE_BATCH_STOPPED");
+    }
+    private void stopBatch(LoopStore.Run r,LoopStore.Call current,JsonNode result,String terminalCode) {
+        loops.finish(r.id(),current,result);
+        for(var c:loops.calls(r.id()))if(!c.state().equals("FINAL"))loops.finish(r.id(),c,envelope("cancelled","NOT_EXECUTED",false,false));
+        loops.stop(r.id());
+        r=loops.find(r.id()).orElseThrow();
+        terminal(r,"FAILED",terminalCode);
+    }
+    private void handoffToUser(LoopStore.Run r,LoopStore.Call current,JsonNode result,String handoffCode) {
+        cancelObservationLeases(r);
+        loops.finish(r.id(),current,result);
+        for(var c:loops.calls(r.id()))if(!c.state().equals("FINAL"))loops.finish(r.id(),c,envelope("cancelled","NOT_EXECUTED",false,false));
+        loops.stop(r.id());
+        loops.releaseTargets(r.id());
+        if(payloads!=null)payloads.revokeForRun(r.id());
+        if(permits!=null)permits.revokeForRun(r.id());
+        var stageStats = latencyMetrics.finishAndRemove(r.id());
+        LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
+                "WAITING_USER", stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
+                stageStats.dispatchMs(), stageStats.verificationMs());
+        r=loops.find(r.id()).orElseThrow();
+        loops.transition(r,"WAITING_USER",handoffCode,r.clarificationCount());
+        var row=chats.find(r.id()).orElseThrow();
+        chats.decision(r.id(),"HANDOFF");
+        String text="STEERING_HANDOFF_UNCERTAIN".equals(result.path("code").asText())
+                ? "Tác vụ trước chưa xác nhận dừng hẳn trên thiết bị nên NEXA đã tạm dừng để tránh thao tác chồng lấn. Hãy kiểm tra cửa sổ hiện tại rồi tiếp tục khi an toàn."
+                : "USER_INTERVENED".equals(result.path("data").path("status").asText())
+                ? "Bạn vừa tiếp quản; tôi đã dừng. Kết quả trước đó chưa được xác minh."
+                : "BACKGROUND_UNSUPPORTED".equals(result.path("data").path("status").asText())
+                ? "Chưa thao tác: chế độ nền không dùng chuột/phím. Cần bạn cho phép chế độ điều khiển trực tiếp."
+                : "code_update".equals(result.path("destination").asText())
+                ? "VS Code đang cập nhật nên chưa thể mở bản nháp. Hãy lưu công việc và đóng VS Code để hoàn tất cập nhật. NEXA chưa bấm hay gõ gì."
+                : "browser_tab".equals(result.path("destination").asText())
+                ? "Chưa xác định được đúng tab trên Brave. Bạn muốn dùng tab nào? NEXA đã dừng để tránh mở trùng."
+                : "facebook_messages".equals(result.path("destination").asText())
+                ? "Facebook đã chuyển sang trang khác. Chưa xác nhận mở được hộp thư Messenger. Nếu cần đăng nhập, bạn hãy tự đăng nhập trong trình duyệt riêng của NEXA."
+                : NativeGuidancePolicy.handoffMessage(handoffCode);
+        chats.taskSummary(r.id(),row.conversation(),text);
+        chats.controlReply(row,text);
+        ChatStore.State chatState = row.tool() != null ? ChatStore.State.WAITING_TOOL : ChatStore.State.FAILED;
+        String chatCode = "STEERING_HANDOFF_UNCERTAIN".equals(result.path("code").asText())
+                ? "STEERING_HANDOFF_UNCERTAIN" : handoffCode;
+        chats.state(row, chatState, chatCode, row.tool());
+    }
+    private void queue(LoopStore.Run r) {
+        if(r.requests()>=MAX_MODEL_REQUESTS) {
+            terminal(r,"FAILED","NATIVE_REQUEST_LIMIT");
+            return;
+        }
+        loops.transition(r,"QUEUED");
+        var row=chats.find(r.id()).orElseThrow();
+        chats.state(row,ChatStore.State.QUEUED,null,row.tool());
+    }
+    private LoopStore.Run locked(UUID id) {
+        var r=loops.find(id).orElse(null);
+        if(r==null)return null;
+        chats.lockOwner(r.owner());
+        return loops.find(id).orElseThrow();
+    }
+    private boolean valid(LoopStore.Run r) {
+        if(r.terminal())return false;
+        if(!NativePrompt.VERSION.equals(r.promptVersion())||!NativeToolSchema.VERSION.equals(r.schemaVersion())) {
+            abort(r,"FAILED","NATIVE_VERSION_CHANGED");
+            return false;
+        }
+        if(!OffsetDateTime.now().isBefore(r.deadline())) {
+            abort(r,"EXPIRED","NATIVE_DEADLINE");
+            return false;
+        }
+        if(!consents.valid(r.id())) {
+            abort(r,"FAILED","CLOUD_CONSENT_REVOKED");
+            return false;
+        }
+        var row=chats.find(r.id()).orElseThrow();
+        if(!r.owner().equals(row.owner())||!Objects.equals(r.device(),row.device())||row.status()==ChatStore.State.CANCELLED) {
+            abort(r,"CANCELLED","NATIVE_SCOPE_CHANGED");
+            return false;
+        }
+        return true;
+    }
+    void cancel(UUID id) {
+        var r=locked(id);
+        if(r==null||r.terminal())return;
+        abort(r,"CANCELLED","CANCELLED");
+    }
+    void fail(UUID id,String code) {
+        tx.executeWithoutResult(s-> {
+            var r=locked(id);if(r!=null&&!r.terminal())abort(r,"FAILED",code);
+        });
+    }
+    private void abort(LoopStore.Run r,String state,String code) {
+        var allCalls=loops.calls(r.id());
+        for(var c:allCalls) {
+            if(!c.state().equals("FINAL")) {
+                Boolean effect=false;
+                if(c.request()!=null) {
+                    boolean safe=requests.cancelRunStep(r.owner(),c.request());
+                    if(!safe)effect=null;
+                }
+                loops.finish(r.id(),c,envelope(effect==null?"unknown":"cancelled",code,effect,false));
+            } else if(r.device()!=null && ToolCatalog.SCREEN_ANNOTATE.equals(c.code())
+                    && "show".equals(c.arguments().path("action").asText()) && c.request()!=null) {
+                requests.cancelOverlay(r.device(), c.request());
+            }
+        }
+        terminal(r,state,code);
+    }
+    private void cancelObservationLeases(LoopStore.Run r) {
+        for(var c:loops.calls(r.id()))if(c.request()!=null && "window_vision_read".equals(c.code()) && c.arguments().path("observe_ms").asInt(0)>0)
+            requests.cancelObservationLease(r.owner(),c.request());
+    }
+    private void terminal(LoopStore.Run r,String state,String code) {
+        cancelObservationLeases(r);
+        if(state.equals("CANCELLED"))loops.cancel(r);
+        else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);
+        else loops.transition(r,state);
+        loops.releaseTargets(r.id());
+        if(payloads!=null)payloads.revokeForRun(r.id());
+        if(permits!=null)permits.revokeForRun(r.id());
+        var stageStats = latencyMetrics.finishAndRemove(r.id());
+        LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
+                state, stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
+                stageStats.dispatchMs(), stageStats.verificationMs());
+        var row=chats.find(r.id()).orElseThrow();
+        // This is server-rendered evidence, never mixed assistant filler or an unsupported completion claim.
+        var completedCalls=loops.calls(r.id());
+        String text=summary(completedCalls,code);
+        if ("COMPLETED".equals(state) && code==null) {
+            String effect=mediaEffect(completedCalls);
+            if(effect!=null) text=effect;
+        }
+        if(state.equals("COMPLETED"))loops.append(r.id(),"assistant",text,null,null);
+        chats.taskSummary(r.id(),row.conversation(),text);
+        chats.controlReply(row,text);
+        chats.state(row,state.equals("COMPLETED")?ChatStore.State.SUCCEEDED:state.equals("CANCELLED")?ChatStore.State.CANCELLED:ChatStore.State.FAILED,code,row.tool());
+    }
+    // Keep complete tool receipts in loop_calls. Suppress only generic duplicate success text.
+    static boolean needsVisibleEvidence(List<LoopStore.Call> calls,String reply) {
+        if(reply==null || reply.isBlank() || calls.isEmpty()) return true;
+        for(var c:calls) {
+            if(c.result()==null || !"verified".equals(c.result().path("status").asText()))return true;
+            if(Set.of("AMBIGUOUS","NOT_FOUND").contains(c.result().path("data").path("status").asText()))return true;
+        }
+        return !summary(calls,null).endsWith("Xem kết quả công cụ để biết trạng thái thực tế.");
+    }
+
+    static String mediaEffect(List<LoopStore.Call> calls) {
+        if (calls.isEmpty() || calls.stream().anyMatch(c -> c.result()==null ||
+                !"verified".equals(c.result().path("status").asText()))) return null;
+        var last=calls.getLast();
+        if (!"youtube_media".equals(last.code())) return null;
+        var data=last.result().path("data");
+        if (!ToolCatalog.validManagedMediaResult(data,last.arguments())) return null;
+        return switch(data.path("state").asText()) {
+            case "SEEKED_TO" -> {
+                int seconds=last.arguments().path("positionSeconds").asInt();
+                yield "Đã tua đến %d:%02d.".formatted(seconds/60,seconds%60);
+            }
+            case "PAUSED_VERIFIED" -> "Video đã tạm dừng.";
+            case "RESUMED_VERIFIED", "PLAYING_VERIFIED" -> "Video đang phát.";
+            case "MUTED" -> "Đã tắt tiếng video.";
+            case "UNMUTED" -> "Đã bật tiếng video.";
+            default -> null;
+        };
+    }
+    static String summary(List<LoopStore.Call> calls,String code) {
+        long verified=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("verified")).count();
+        long sent=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("sent")&&c.result().path("code").asText().equals("MEDIA_KEY_SENT")).count();
+        if(code==null && verified==1 && calls.size()==1 && "browser_open_in".equals(calls.getFirst().code())){
+            var data=calls.getFirst().result().path("data");
+            String site=messengerTarget(data.path("url").asText())?"Messenger":"YouTube";
+            return ("OPENED".equals(data.path("tab").asText())?"Đã mở ":"Đã dùng lại tab ")+site+" trên Brave.";
+        }
+        if ("APPLICATION_NOT_RESOLVED".equals(code))
+            return "Không xác định được duy nhất một ứng dụng đã cài theo tên đó. Bạn cho mình tên đầy đủ như trong Start nhé.";
+        if (code==null && verified==1 && calls.size()==1 && "open_application".equals(calls.getFirst().code())) {
+            var observed=calls.getFirst().result().path("data");
+            String name=observed.path("name").asText("");
+            if (observed.path("windowVerified").asBoolean(false) && NativeToolSchema.validDisplayName(name))
+                return "Đã mở "+name+" và xác nhận cửa sổ đang hiển thị.";
+        }
+        String evidence=""; // Authenticated receipts are not completed task steps.
+        if(calls.stream().anyMatch(c -> c.result()!=null && "MEDIA_STATE_UNVERIFIED".equals(c.result().path("code").asText())))
+            return evidence+"Đã yêu cầu điều khiển phiên media nhưng chưa xác minh được trạng thái phát. NEXA đã dừng và không tự gửi lại lệnh.";
+        if("CLOUD_TOKEN_BUDGET".equals(code) || "NATIVE_REQUEST_LIMIT".equals(code))
+            return evidence+"Đã hết hạn mức trước khi hoàn tất. NEXA đã lưu kết quả từng bước và dừng, không tự thực hiện lại.";
+        if(sent>0)return evidence+"Agent đã gửi phím điều khiển media, nhưng chưa xác minh trạng thái phát. Các bước tiếp theo chưa được thực hiện.";
+        if("PRIVATE".equals(code)||"WAITING_USER".equals(code)||"UAC_SECURE_DESKTOP".equals(code))return evidence+NativeGuidancePolicy.handoffMessage(code);
+        if("NATIVE_OBSERVATION_REQUIRED".equals(code))return evidence+"Cần quan sát lại trạng thái mới sau khi bạn thao tác xong trước khi xác nhận hoàn tất.";
+        if("NATIVE_CITATION_INVALID".equals(code))return evidence+"Câu trả lời chứa mã nguồn hoặc liên kết không khớp với kết quả tra cứu đã xác minh nên đã bị chặn.";
+        if("NATIVE_RESULT_UNVERIFIED".equals(code))return evidence+"Chưa có kết quả Agent đã xác minh; không thể xác nhận thao tác đã hoàn tất. Lượt xử lý đã dừng.";
+        if("SENT_UNVERIFIED".equals(code)||"UNKNOWN".equals(code))return evidence+"Tín hiệu chuột/phím có thể đã được gửi nhưng chưa xác minh được thay đổi trạng thái UIA. NEXA đã dừng và không tự bấm lại.";
+        if ("NATIVE_NO_PROGRESS".equals(code)) {
+            boolean ambiguous=calls.stream().anyMatch(c -> c.result()!=null &&
+                    "AMBIGUOUS".equals(c.result().path("data").path("status").asText()));
+            return ambiguous
+                    ? "Chưa hoàn tất: chưa xác định được duy nhất cửa sổ đích. NEXA đã dừng để tránh thao tác nhầm."
+                    : "Chưa hoàn tất: chưa có tiến triển được xác minh. NEXA đã dừng và không tự lặp lại thao tác.";
+        }
+        if(code==null&&verified>0) {
+            for(var c:calls) if("browser_media".equals(c.code())&&c.result()!=null&&"verified".equals(c.result().path("status").asText()))
+                return evidence+(c.result().path("data").path("muted").asBoolean()?"Đã xác minh video trong tab YouTube được chọn đã tắt tiếng.":"Đã xác minh video trong tab YouTube được chọn đã bật tiếng.");
+            for(var c:calls) if ("media_control".equals(c.code()) && c.result()!=null
+                    && "verified".equals(c.result().path("status").asText())
+                    && "MEDIA_STATE_VERIFIED".equals(c.result().path("code").asText())) {
+                String action=c.result().path("data").path("action").asText();
+                return evidence+switch(action) {
+                    case "pause" -> "Đã xác minh phiên media Windows đang tạm dừng.";
+                    case "resume" -> "Đã xác minh phiên media Windows đang phát.";
+                    case "stop" -> "Đã xác minh phiên media Windows đã dừng phát.";
+                    default -> "Xem kết quả công cụ để biết trạng thái thực tế.";
+                };
+            }
+            for(var c:calls) {
+                if("system_info".equals(c.code())&&c.result()!=null&&"verified".equals(c.result().path("status").asText())) {
+                    var uptimeNode=c.result().path("data").path("uptimeSeconds");
+                    if(uptimeNode.isNumber()&&uptimeNode.asLong()>=0) {
+                        return evidence+"Thời gian hoạt động máy: "+formatUptime(uptimeNode.asLong())+".";
+                    }
+                }
+                if("media_now_playing".equals(c.code())&&c.result()!=null&&"verified".equals(c.result().path("status").asText())) {
+                    String title=c.result().path("data").path("title").asText("").strip();
+                    String artist=c.result().path("data").path("artist").asText("").strip();
+                    String playback = c.result().path("data").path("playbackStatus").asText("Unknown");
+                    String label = switch(playback) {
+                        case "Paused" -> "đang tạm dừng";
+                        case "Stopped" -> "đã dừng phát";
+                        case "Playing" -> "đang phát";
+                        default -> "có nội dung";
+                    };
+                    if(!title.isEmpty()) {
+                        return evidence+"Phiên media Windows báo "+label+" \""+title+"\""
+                                +(artist.isEmpty()?"":" · "+artist)
+                                +" (dữ liệu phiên media Windows, chưa xác minh riêng tab trình duyệt).";
+                    }
+                    return evidence+"Phiên media Windows chưa báo tiêu đề; trạng thái: "+playback+". Thiếu metadata không chứng minh tab trình duyệt đã đóng.";
+                }
+            }
+            return evidence+"Chưa có bằng chứng xác nhận hoàn tất mục tiêu. Xem kết quả công cụ để biết trạng thái thực tế.";
+        }
+        return evidence+(code==null?"Xem kết quả công cụ để biết trạng thái thực tế.":"Lượt xử lý đã dừng ("+code+"). Bước chưa có xác nhận không được coi là hoàn tất.");
+    }
+    private static String formatUptime(long totalSeconds) {
+        long days=totalSeconds/86400;
+        long hours=(totalSeconds%86400)/3600;
+        long minutes=(totalSeconds%3600)/60;
+        long seconds=totalSeconds%60;
+        var parts=new ArrayList<String>();
+        if(days>0)parts.add(days+" ngày");
+        if(hours>0)parts.add(hours+" giờ");
+        if(minutes>0)parts.add(minutes+" phút");
+        if(parts.isEmpty())parts.add(seconds+" giây");
+        return String.join(" ",parts);
+    }
+    static boolean messengerTarget(String url) {
+        try {
+            var uri=java.net.URI.create(url);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getRawUserInfo()==null
+                    && (uri.getPort()==-1 || uri.getPort()==443)
+                    && Set.of("facebook.com","www.facebook.com","m.facebook.com").contains(
+                            Objects.toString(uri.getHost(),"").toLowerCase(Locale.ROOT))
+                    && uri.normalize().getRawPath().matches("/messages(?:/.*)?");
+        } catch(IllegalArgumentException invalid) { return false; }
+    }
+    private JsonNode result(UUID owner,ToolHistory.View v,ActiveSnapshot snapshot) {
+        if(v.status()==ToolState.SUCCEEDED&&ChatText.verified(v)&&v.execution().output()!=null) {
+            var data=v.execution().output();
+            if("browser_open_in".equals(v.toolCode())) {
+                if(!ToolCatalog.validOutput(v.toolCode(),data) || !data.has("navigationReceipt")
+                        || !data.path("applicationId").equals(v.arguments().path("applicationId"))
+                        || !data.path("url").equals(v.arguments().path("url")) || !"brave".equals(data.path("browser").asText()))
+                    return envelope("waiting_user","PRIVATE",true,false);
+                var receipt=envelope("verified","BRAVE_ADDRESS_VERIFIED",true,false);
+                receipt.set("data",json.createObjectNode().put("browser","brave").put("url",data.path("url").asText())
+                        .put("tab",data.path("navigationReceipt").asText()));
+                return receipt;
+            }
+            if("browser_open_url".equals(v.toolCode()) && messengerTarget(v.arguments().path("url").asText())
+                    && !messengerTarget(data.path("url").asText())) {
+                // Do not feed private redirects, query strings or titles back into the model.
+                return envelope("waiting_user","PRIVATE",true,false).put("destination","facebook_messages");
+            }
+            int maxBytes = Set.of("read_text_file","file_preview").contains(v.toolCode()) ? 4096
+                    : "surface_snapshot".equals(v.toolCode()) ? 3500
+                    : "browser_snapshot".equals(v.toolCode()) ? ToolCatalog.MAX_BROWSER_SNAPSHOT_BYTES
+                    : "web_search".equals(v.toolCode()) ? ToolCatalog.MAX_WEB_SEARCH_BYTES
+                    : "uia_snapshot".equals(v.toolCode()) ? ToolCatalog.MAX_UIA_SNAPSHOT_BYTES : 2048;
+            if(sensitive(data.toString())||ChatText.bytes(data.toString())>maxBytes)return envelope("unknown","RESULT_FILTERED",null,false);
+            // A media key receipt proves sending, not playback state. Do not advance a dependent mutation.
+            if(v.toolCode().equals("media_control")) {
+                if (!ToolCatalog.validOutput("media_control", data)
+                        || !data.path("action").asText().equals(v.arguments().path("action").asText()))
+                    return envelope("unknown", "RESULT_UNVERIFIED", null, false);
+                if (ToolCatalog.verifiedMediaResult(data, v.arguments())) {
+                    var out = envelope("verified", "MEDIA_STATE_VERIFIED", data.path("sent").asBoolean(), false);
+                    history.executionId(owner,v.id()).ifPresent(execution -> out.put("executionId", execution.toString()));
+                    out.set("data", data);
+                    return out;
+                }
+                return envelope(data.path("sent").asBoolean() ? "sent" : "unknown",
+                        data.has("verified") ? "MEDIA_STATE_UNVERIFIED" : "MEDIA_KEY_SENT", data.path("sent").asBoolean(), false);
+            }
+            if("web_search".equals(v.toolCode())) {
+                if(!ToolCatalog.validOutput("web_search", data))return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                var out=envelope("verified","AGENT_READBACK",false,false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                out.set("data", data);
+                return out;
+            }
+            if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(v.toolCode())) {
+                if("surface_pointer".equals(v.toolCode()) && permits!=null)permits.consume(v.arguments().path("permit_id").asText());
+                if(!ToolCatalog.validOutput(v.toolCode(),data))return envelope("unknown","SURFACE_RESULT_INVALID",null,false);
+                String status=data.path("status").asText();
+                boolean read="surface_snapshot".equals(v.toolCode());
+                if(read ? !"OK".equals(status) : !"DISPATCHED_UNVERIFIED".equals(status)||!data.path("released").asBoolean()) {
+                    var failed=envelope("INPUT_UNKNOWN".equals(status)?"unknown":"failed",status,null,false);failed.set("data",data);return failed;
+                }
+                // This verifies a read/dispatch receipt only, never the user goal. Final success requires a later observation.
+                var out=envelope("verified",read?"SURFACE_OBSERVATION":"SURFACE_DISPATCH_ONLY",false,false);out.put("goalVerified",false);out.set("data",data);return out;
+            }
+            if(ToolCatalog.WINDOW_INPUT_ACTION.equals(v.toolCode())) {
+                if(permits!=null)permits.consume(v.arguments().path("permit_id").asText(""));
+                if(!ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                String status = data.path("status").asText();
+                boolean ownerInterrupted = "USER_INTERVENED".equals(status)
+                        || ("UNKNOWN".equals(status) && Set.of("OWNER_INPUT_DURING_DISPATCH",
+                            "OWNER_INPUT_DURING_VERIFICATION").contains(data.path("reason").asText()));
+                if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)||ownerInterrupted||"BACKGROUND_UNSUPPORTED".equals(status)) {
+                    String handoffCode = (ownerInterrupted || "BACKGROUND_UNSUPPORTED".equals(status)) ? "WAITING_USER" : status;
+                    var handoff = envelope("waiting_user", handoffCode,
+                            ownerInterrupted ? null : false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
+                    var safe = json.createObjectNode().put("status", ownerInterrupted ? "USER_INTERVENED" : status);
+                    if (ownerInterrupted) safe.put("effectOccurred", "unknown");
+                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
+                    else if("USER_INTERVENED".equals(status)) safe.put("reason", "USER_INTERVENED");
+                    else if("BACKGROUND_UNSUPPORTED".equals(status)) safe.put("reason", "REQUIRES_DRIVE_MODE");
+                    handoff.set("data", safe);
+                    return handoff;
+                }
+                if("GUIDE_SHOWN".equals(status)) {
+                    var guided = envelope("verified", "GUIDE_SHOWN", false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->guided.put("executionId",execution.toString()));
+                    guided.set("data", data);
+                    return guided;
+                }
+                if("SENT_UNVERIFIED".equals(status)||"UNKNOWN".equals(status)) {
+                    var unk = envelope("unknown", status, null, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->unk.put("executionId",execution.toString()));
+                    unk.set("data", data);
+                    return unk;
+                }
+                if(!"VERIFIED".equals(status)) {
+                    String reason = data.path("reason").asText("");
+                    boolean recoverable = RECOVERABLE_INPUT_STATUSES.contains(status)
+                            && !NON_RECOVERABLE_INPUT_REASONS.contains(reason)
+                            && "false".equals(data.path("effectOccurred").asText(""));
+                    String code = "TARGET_OBSCURED".equals(reason) ? "TARGET_OBSCURED" : status;
+                    var failed = envelope("failed", code, false, recoverable);
+                    if (recoverable) {
+                        failed.put("nextObservation", v.arguments().hasNonNull("x") ? "window_vision_read" : "uia_snapshot");
+                    }
+                    history.executionId(owner,v.id()).ifPresent(execution->failed.put("executionId",execution.toString()));
+                    failed.set("data", data);
+                    return failed;
+                }
+                var out=envelope("verified",data.path("verification").asText(),true,false);
+                if("APP_BOUND".equals(data.path("cursorSurface").asText()) && "APP_STATE_CHANGED".equals(data.path("verification").asText()))
+                    out.put("verifiedEffect","NO_LITERAL_MATCH".equals(data.path("reason").asText())?"NO_LITERAL_MATCH_IN_DOCUMENT"
+                            : "FIND_CLOSED".equals(data.path("reason").asText())?"FIND_FIELD_CLOSED"
+                            : "LITERAL_MATCH".equals(data.path("reason").asText())?"LITERAL_MATCH_IN_DOCUMENT"
+                            :isSelectAll(v.arguments()) ? "ALL_DRAFT_TEXT_SELECTED"
+                            : "hotkey".equals(v.arguments().path("action").asText())?"FIND_FIELD_FOCUSED"
+                            : "type".equals(v.arguments().path("action").asText())?"EXACT_TEXT_INSERTED":"TAB_SELECTED");
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                out.set("data", data);
+                return out;
+            }
+            if(ToolCatalog.BROWSER_PRIMITIVES.contains(v.toolCode())) {
+                if("browser_media".equals(v.toolCode()) && (snapshot==null||!mediaTarget(snapshot.observation(),v.arguments())
+                        ||!v.arguments().path("browser").asText().equals(data.path("browser").asText())
+                        ||!v.arguments().path("snapshot_id").asText().equals(data.path("snapshotId").asText())
+                        ||!v.arguments().path("ref").asText().equals(data.path("ref").asText())
+                        ||!v.arguments().path("action").asText().equals(data.path("action").asText())
+                        ||!snapshot.documentId().equals(data.path("documentId").asText())))
+                    return envelope("unknown","MEDIA_RESULT_MISMATCH",null,false);
+                if(!ToolCatalog.validOutput(v.toolCode(), data))return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                String status = data.path("status").asText();
+                if("PRIVATE".equals(status)||"WAITING_USER".equals(status)) {
+                    var handoff = envelope("waiting_user", status, false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
+                    var safe = json.createObjectNode().put("browser", data.path("browser").asText()).put("status", status);
+                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
+                    handoff.set("data", safe);
+                    return handoff;
+                }
+                var out=envelope("verified","AGENT_READBACK","browser_media".equals(v.toolCode())?data.path("changed").asBoolean():!"browser_snapshot".equals(v.toolCode()),false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                out.set("data", data);
+                return out;
+            }
+            if(ToolCatalog.UIA_TOOLS.contains(v.toolCode())) {
+                if(!ToolCatalog.validOutput(v.toolCode(), data))return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                String status = data.path("status").asText();
+                if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)) {
+                    var handoff = envelope("waiting_user", status, false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
+                    var safe = json.createObjectNode().put("status", status);
+                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
+                    handoff.set("data", safe);
+                    return handoff;
+                }
+                if("uia_invoke".equals(v.toolCode()) && !"VERIFIED".equals(status)) {
+                    boolean recoverable = "STALE_TARGET".equals(status);
+                    var failed = envelope("failed", status, "UNVERIFIED".equals(status) ? null : false, recoverable);
+                    if (recoverable) failed.put("nextObservation", "uia_snapshot");
+                    history.executionId(owner,v.id()).ifPresent(execution->failed.put("executionId",execution.toString()));
+                    failed.set("data", data);
+                    return failed;
+                }
+                var out=envelope("verified","AGENT_READBACK","uia_invoke".equals(v.toolCode()),false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                out.set("data", data);
+                return out;
+            }
+            if("window_vision_read".equals(v.toolCode())) {
+                if(!ToolCatalog.validOutput("window_vision_read", data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                String status = data.path("status").asText();
+                if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)) {
+                    var handoff = envelope("waiting_user", status, false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
+                    var safe = json.createObjectNode().put("status", status);
+                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
+                    handoff.set("data", safe);
+                    return handoff;
+                }
+                if("CAPTURED".equals(status)) {
+                    return envelope("unknown","VISION_UNRESOLVED",false,false);
+                }
+                if (payloads != null) {
+                    payloads.revoke(v.arguments().path("payload_ref").asText(""));
+                }
+                var out=envelope("verified","AGENT_READBACK",false,false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                out.set("data", data);
+                return out;
+            }
+            if(ToolCatalog.WINDOW_INPUT_ACTION.equals(v.toolCode())) {
+                if(permits!=null)permits.consume(v.arguments().path("permit_id").asText(""));
+                if(!ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                String status = data.path("status").asText();
+                boolean ownerInterrupted = "USER_INTERVENED".equals(status)
+                        || ("UNKNOWN".equals(status) && Set.of("OWNER_INPUT_DURING_DISPATCH",
+                            "OWNER_INPUT_DURING_VERIFICATION").contains(data.path("reason").asText()));
+                if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)||ownerInterrupted||"BACKGROUND_UNSUPPORTED".equals(status)) {
+                    String handoffCode = (ownerInterrupted || "BACKGROUND_UNSUPPORTED".equals(status)) ? "WAITING_USER" : status;
+                    var handoff = envelope("waiting_user", handoffCode,
+                            ownerInterrupted ? null : false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
+                    var safe = json.createObjectNode().put("status", ownerInterrupted ? "USER_INTERVENED" : status);
+                    if (ownerInterrupted) safe.put("effectOccurred", "unknown");
+                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
+                    else if("USER_INTERVENED".equals(status)) safe.put("reason", "USER_INTERVENED");
+                    else if("BACKGROUND_UNSUPPORTED".equals(status)) safe.put("reason", "REQUIRES_DRIVE_MODE");
+                    handoff.set("data", safe);
+                    return handoff;
+                }
+                if("GUIDE_SHOWN".equals(status)) {
+                    var guided = envelope("verified", "GUIDE_SHOWN", false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->guided.put("executionId",execution.toString()));
+                    guided.set("data", data);
+                    return guided;
+                }
+                if("SENT_UNVERIFIED".equals(status)||"UNKNOWN".equals(status)) {
+                    var unk = envelope("unknown", status, null, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->unk.put("executionId",execution.toString()));
+                    unk.set("data", data);
+                    return unk;
+                }
+                if(!"VERIFIED".equals(status)) {
+                    String reason = data.path("reason").asText("");
+                    boolean recoverable = RECOVERABLE_INPUT_STATUSES.contains(status)
+                            && !NON_RECOVERABLE_INPUT_REASONS.contains(reason)
+                            && "false".equals(data.path("effectOccurred").asText(""));
+                    String code = "TARGET_OBSCURED".equals(reason) ? "TARGET_OBSCURED" : status;
+                    var failed = envelope("failed", code, false, recoverable);
+                    if (recoverable) {
+                        failed.put("nextObservation", v.arguments().hasNonNull("x") ? "window_vision_read" : "uia_snapshot");
+                    }
+                    history.executionId(owner,v.id()).ifPresent(execution->failed.put("executionId",execution.toString()));
+                    failed.set("data", data);
+                    return failed;
+                }
+                var out=envelope("verified",data.path("verification").asText(),true,false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                out.set("data", data);
+                return out;
+            }
+            if(ToolCatalog.SCREEN_ANNOTATE.equals(v.toolCode())) {
+                if(!ToolCatalog.validOutput(ToolCatalog.SCREEN_ANNOTATE, data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                String status = data.path("status").asText();
+                if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)) {
+                    var handoff = envelope("waiting_user", status, false, false);
+                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
+                    var safe = json.createObjectNode().put("status", status);
+                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
+                    handoff.set("data", safe);
+                    return handoff;
+                }
+                if("SHOWN".equals(status)||"CLEARED".equals(status)) {
+                    var out=envelope("verified","SHOWN".equals(status)?"OVERLAY_SHOWN":"OVERLAY_CLEARED",false,false);
+                    history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                    out.set("data", data);
+                    return out;
+                }
+                var failed = envelope("failed", status, false, false);
+                history.executionId(owner,v.id()).ifPresent(execution->failed.put("executionId",execution.toString()));
+                failed.set("data", data);
+                return failed;
+            }
+            if(DAILY_READ_ONLY.contains(v.toolCode())||DAILY_MUTATING.contains(v.toolCode())) {
+                if(!ToolCatalog.validOutput(v.toolCode(), data)
+                        || (ToolCatalog.MACHINE_COMMANDS.contains(v.toolCode()) && !ToolCatalog.validMachineResult(v.toolCode(), data, v.arguments()))) {
+                    return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                }
+                if (("browser_read_page".equals(v.toolCode()) || "youtube_find".equals(v.toolCode()) || "youtube_media".equals(v.toolCode()))
+                        && !v.arguments().path("tabId").asText().equals(data.path("tabId").asText())) return envelope("unknown","TARGET_MISMATCH",null,false);
+                if ("youtube_media".equals(v.toolCode()) && !ToolCatalog.validManagedMediaResult(data,v.arguments())) return envelope("unknown","MEDIA_STATE_UNVERIFIED",null,false);
+                boolean changed=DAILY_MUTATING.contains(v.toolCode());
+                if("youtube_media".equals(v.toolCode())) changed=data.path("changed").asBoolean(false);
+                var out=envelope("verified","file_preview".equals(v.toolCode())?"PREVIEW_ONLY":"AGENT_READBACK",changed,false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                if("open_application".equals(v.toolCode()) && v.arguments().has("applicationId")) {
+                    if(!v.arguments().path("applicationId").equals(data.path("applicationId")) || !data.path("windowVerified").asBoolean())
+                        return envelope("unknown","WINDOW_UNVERIFIED",null,false);
+                    out.set("data",json.createObjectNode().put("name",data.path("name").asText()).put("windowVerified",true));
+                } else out.set("data", data);
+                return out;
+            }
+            if(!v.toolCode().equals("system_info")||!ToolCatalog.validOutput(v.toolCode(),data)||!ToolCatalog.validMachineResult(v.toolCode(),data,v.arguments()))return envelope("unknown","RESULT_UNVERIFIED",null,false);
+            var out=envelope("verified","AGENT_READBACK",false,false);
+            history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+            out.set("data",safeSystemData(data));
+            return out;
+        }
+        if(v.status()==ToolState.FAILED && "open_application".equals(v.toolCode())
+                && "vscode".equals(v.arguments().path("appKey").asText())
+                && "isolated_draft".equals(v.arguments().path("mode").asText())
+                && "CONTENT_NOT_READY".equals(v.errorCode()))
+            return envelope("waiting_user","WAITING_USER",false,false).put("destination","code_update");
+        if(v.status()==ToolState.FAILED && "browser_open_in".equals(v.toolCode()) && "CONTENT_NOT_READY".equals(v.errorCode()))
+            return envelope("waiting_user","WAITING_USER",null,false).put("destination","browser_tab");
+        if(v.status()==ToolState.FAILED && ("UAC_SECURE_DESKTOP".equals(v.errorCode()) || "DESKTOP_LOCKED".equals(v.errorCode()))) {
+            return envelope("waiting_user", "UAC_SECURE_DESKTOP", false, false);
+        }
+        if (v.status() == ToolState.FAILED && v.errorCode() != null
+                && Set.of("UPLOAD_UNCONFIGURED", "UPLOAD_UNAUTHORIZED", "UPLOAD_FORBIDDEN", "UPLOAD_FAILED").contains(v.errorCode())) {
+            if ("window_vision_read".equals(v.toolCode()) && payloads != null) {
+                payloads.revoke(v.arguments().path("payload_ref").asText(""));
+            }
+            return envelope("failed", v.errorCode(), false, false);
+        }
+        return switch(v.status()) {
+            case DENIED -> envelope("denied","APPROVAL_DENIED",false,false);
+            case CANCELLED -> envelope("cancelled","EXECUTION_CANCELLED",v.execution()!=null&&v.execution().dispatchedAt()!=null?null:false,false);
+            case EXPIRED -> envelope("cancelled","APPROVAL_EXPIRED",false,false);
+            case UNCERTAIN -> envelope("unknown","EXECUTION_UNKNOWN",null,false);
+            default -> envelope("failed","EXECUTION_FAILED",v.execution()!=null&&v.execution().dispatchedAt()!=null?null:false,false);
+        };
+    }
+    private ObjectNode safeSystemData(JsonNode raw) {
+        var safe=json.createObjectNode();
+        for(String key:List.of("uptimeSeconds","logicalProcessors","totalBytes","cpuPercent","usedPercent","diskFreeBytes","diskUsedPercent"))if(raw.has(key)&&raw.get(key).isNumber())safe.set(key,raw.get(key));
+        return safe;
+    }
+    ObjectNode envelope(String status,String code,Boolean effect,boolean retry) {
+        var n=json.createObjectNode().put("status",status).put("code",code).put("retryable",retry);
+        if(effect==null)n.put("effectOccurred","unknown");
+        else n.put("effectOccurred",effect);
+        return n;
+    }
+    private boolean sensitive(String text) {
+        return ChatText.containsCredential(text)||provider.containsConfiguredKey(text)||ToolCatalog.sensitive(text);
+    }
+    static String fingerprint(String code,JsonNode args,UUID device) {
+        return FailureDetails.fingerprint(code+":"+canonicalJson(args)+":"+device);
+    }
+    private static JsonNode canonicalJson(JsonNode node) {
+        if (node == null || node.isValueNode()) return node;
+        if (node.isObject()) {
+            var sorted = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            var names = new TreeSet<String>();
+            node.fieldNames().forEachRemaining(names::add);
+            for (String k : names) sorted.set(k, canonicalJson(node.get(k)));
+            return sorted;
+        }
+        if (node.isArray()) {
+            var arr = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+            for (JsonNode item : node) arr.add(canonicalJson(item));
+            return arr;
+        }
+        return node;
+    }
+    static boolean surfaceNeedsObservation(List<LoopStore.Call> calls) {
+        String pending=null;
+        for(var c:calls){if(c.result()==null)continue;
+            if("surface_pointer".equals(c.code())&&"DISPATCHED_UNVERIFIED".equals(c.result().path("data").path("status").asText()))pending=c.arguments().path("surface_id").asText();
+            if("surface_snapshot".equals(c.code())&&"OK".equals(c.result().path("data").path("status").asText())&&"verified".equals(c.result().path("status").asText())&&Objects.equals(pending,c.result().path("data").path("surfaceId").asText()))pending=null;
+        }return pending!=null;
+    }
+    static boolean surfaceMatches(List<LoopStore.Call> calls,JsonNode args) {
+        JsonNode latest=null;
+        for(var c:calls) {
+            if("surface_pointer".equals(c.code()) && c.result()!=null)latest=null;
+            if("surface_snapshot".equals(c.code())&&c.result()!=null&&"verified".equals(c.result().path("status").asText())&&"OK".equals(c.result().path("data").path("status").asText()))latest=c.result().path("data");
+        }
+        if(latest==null||!latest.path("surfaceId").asText().equals(args.path("surface_id").asText())||!latest.path("snapshotId").asText().equals(args.path("snapshot_id").asText()))return false;
+        boolean from=false,to=false;for(var ref:latest.path("refs")){from|=ref.path("ref").asText().equals(args.path("ref").asText());to|=ref.path("ref").asText().equals(args.path("target_ref").asText());}
+        return from&&to&&(!"click".equals(args.path("action").asText())||args.path("ref").equals(args.path("target_ref")));
+    }
+    static String target(UUID device,String code) {
+        if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(code))return device+":owned-surface";
+        if(ToolCatalog.BROWSER_PRIMITIVES.contains(code)||"browser_open_in".equals(code)||"browser_open_url".equals(code)||"browser_search_web".equals(code)||"browser_read_page".equals(code)||"youtube_find".equals(code)||"youtube_media".equals(code)) return device+":browser";
+        if("web_search".equals(code)) return device+":web-search";
+        if(ToolCatalog.UIA_TOOLS.contains(code)||ToolCatalog.WINDOW_INPUT_ACTION.equals(code)||ToolCatalog.SCREEN_ANNOTATE.equals(code)) return device+":uia";
+        if("window_vision_read".equals(code)) return device+":vision";
+        if(Set.of("get_system_volume","set_system_volume","adjust_system_volume","set_system_mute").contains(code)) return device+":audio";
+        if("display_control".equals(code)) return device+":display";
+        if(Set.of("list_allowed_roots","find_files","read_text_file","file_preview","open_file").contains(code)) return device+":files";
+        if(Set.of("list_open_windows","focus_window","open_application","lock_screen").contains(code)) return device+":windows";
+        if(Set.of("system_info","get_system_metrics","get_disk_information","get_battery_information","network_info").contains(code)) return device+":system";
+        return device+":global-media";
+    }
+    private static JsonNode stripServerArgs(String code, JsonNode args) {
+        if("surface_pointer".equals(code)&&args!=null&&args.isObject()){var copy=(ObjectNode)args.deepCopy();copy.remove("permit_id");copy.remove("execution_mode");return copy;}
+        if ("window_vision_read".equals(code) && args != null && args.isObject()
+                && (args.has("payload_ref") || args.has("execution_mode"))) {
+            var copy = (ObjectNode) args.deepCopy();
+            copy.remove("payload_ref");
+            copy.remove("execution_mode");
+            return copy;
+        }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && args != null && args.isObject()
+                && (args.has("permit_id") || args.has("execution_mode") || args.has("input_policy"))) {
+            var copy = (ObjectNode) args.deepCopy();
+            copy.remove("permit_id");
+            copy.remove("execution_mode");
+            copy.remove("input_policy");
+            return copy;
+        }
+        return args;
+    }
+    private static boolean sameCallArguments(String code, JsonNode callArgs, JsonNode dispatchedArgs) {
+        var stripped = stripServerArgs(code, dispatchedArgs);
+        if (Objects.equals(callArgs, stripped)) return true;
+        // Allow server-side consequence escalation ONLY when the dispatched consequence is strictly higher-risk
+        // than the model's proposal; exact tampered payload is still fenced by InputPermitRegistry.matchesBoundPayload.
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && callArgs != null && callArgs.isObject()
+                && stripped != null && stripped.isObject() && stripped.has("consequence")) {
+            var dispatchedC = dev.jarvis.shared.protocol.WindowInputSafety.parseConsequence(stripped.path("consequence").asText(""));
+            var callC = dev.jarvis.shared.protocol.WindowInputSafety.parseConsequence(callArgs.path("consequence").asText(""));
+            if (dispatchedC != dev.jarvis.shared.protocol.WindowInputSafety.Consequence.NONE
+                    && callC == dev.jarvis.shared.protocol.WindowInputSafety.Consequence.NONE) {
+                var normalized = (ObjectNode) stripped.deepCopy();
+                if (callArgs.has("consequence")) normalized.set("consequence", callArgs.get("consequence"));
+                else normalized.remove("consequence");
+                return Objects.equals(callArgs, normalized);
+            }
+        }
+        return false;
+    }
+    // Opaque snapshot and binding ids rotate after every read. Compare the same
+    // owned editor across those reads, stopping at any intervening mutation.
+    static boolean repeatedDraftSelection(List<LoopStore.Call> calls,JsonNode next) {
+        if(!isSelectAll(next))return false;
+        String editor=ownedEditor(calls,next);
+        if(editor==null)return false;
+        for(int i=calls.size()-1;i>=0;i--){
+            var call=calls.get(i);
+            if(call.result()==null || !"verified".equals(call.result().path("status").asText())) return false;
+            if("uia_snapshot".equals(call.code()))continue;
+            return ToolCatalog.WINDOW_INPUT_ACTION.equals(call.code()) && isSelectAll(call.arguments())
+                    && "APP_BOUND".equals(call.result().path("data").path("cursorSurface").asText())
+                    && "APP_STATE_CHANGED".equals(call.result().path("code").asText())
+                    && editor.equals(ownedEditor(calls.subList(0,i),call.arguments()));
+        }
+        return false;
+    }
+    private static boolean isSelectAll(JsonNode args){
+        return "hotkey".equals(args.path("action").asText()) && "ctrl+a".equalsIgnoreCase(args.path("text").asText());
+    }
+    private static String ownedEditor(List<LoopStore.Call> calls,JsonNode args){
+        for(int i=calls.size()-1;i>=0;i--){
+            var c=calls.get(i);
+            if(!"uia_snapshot".equals(c.code()) || c.result()==null) continue;
+            var data=c.result().path("data");
+            if(!"verified".equals(c.result().path("status").asText())
+                    || !"OK".equals(data.path("status").asText())
+                    || !data.path("bindingId").asText().equals(args.path("binding_id").asText())
+                    || !data.path("snapshotId").asText().equals(args.path("snapshot_id").asText()))return null;
+            for(var ref:data.path("refs"))if("edit".equals(ref.path("k").asText())
+                    && ref.path("r").asText().equals(args.path("ref").asText())
+                    && ref.path("n").asText().matches("NEXA_DRAFT_[a-f0-9]{12}_[AB][.]txt"))
+                return ref.path("n").asText();
+            return null;
+        }
+        return null;
+    }
+    // Evidence identity is the owned document, not rotating capability IDs.
+    static boolean repeatedOwnedFind(List<LoopStore.Call> calls,JsonNode next) {
+        if(!"type".equals(next.path("action").asText()))return false;
+        String document=ownedFindDocument(calls,next);if(document==null)return false;
+        for(int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);
+            if(c.result()!=null && c.request()==null && "INVALID_ARGUMENTS".equals(c.result().path("code").asText())
+                && c.result().path("effectOccurred").isBoolean() && !c.result().path("effectOccurred").asBoolean())continue;
+            if(c.result()==null || !"verified".equals(c.result().path("status").asText()))return false;
+            if("uia_snapshot".equals(c.code()))continue;
+            return ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && "type".equals(c.arguments().path("action").asText())
+                && next.path("text").asText().equals(c.arguments().path("text").asText())
+                && Set.of("LITERAL_MATCH_IN_DOCUMENT","NO_LITERAL_MATCH_IN_DOCUMENT").contains(c.result().path("verifiedEffect").asText())
+                && "APP_BOUND".equals(c.result().path("data").path("cursorSurface").asText())
+                && document.equals(ownedFindDocument(calls.subList(0,i),c.arguments()));
+        }
+        return false;
+    }
+    private static String ownedFindDocument(List<LoopStore.Call> calls,JsonNode args) {
+        for(int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);if(!"uia_snapshot".equals(c.code())||c.result()==null)continue;
+            var data=c.result().path("data");
+            if(!"verified".equals(c.result().path("status").asText())||!"OK".equals(data.path("status").asText())
+                ||!data.path("bindingId").asText().equals(args.path("binding_id").asText())
+                ||!data.path("snapshotId").asText().equals(args.path("snapshot_id").asText()))return null;
+            boolean find=false;String document=null;
+            for(var ref:data.path("refs")) {
+                if("edit".equals(ref.path("k").asText())&&"Find".equals(ref.path("n").asText())&&ref.path("r").asText().equals(args.path("ref").asText()))find=true;
+                if("edit".equals(ref.path("k").asText())&&ref.path("n").asText().matches("NEXA_DRAFT_[a-f0-9]{12}_[AB][.]txt")) {
+                    if(document!=null)return null;document=ref.path("n").asText();
+                }
+            }
+            return find?document:null;
+        }
+        return null;
+    }
+    // A snapshot identifies a control; it does not itself activate or focus it.
+    static boolean observedFocusMissing(List<LoopStore.Call> calls, JsonNode args) {
+        if(args.hasNonNull("x")||!Set.of("type","type_and_submit").contains(args.path("action").asText()))return false;
+        var active=latestVerifiedUiaSnapshot(calls);
+        if(active==null||!active.matches(args.path("binding_id").asText(),args.path("snapshot_id").asText()))return true;
+        for(int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);
+            if(!"uia_snapshot".equals(c.code())||c.result()==null)continue;
+            var data=c.result().path("data");
+            if(!active.matches(data.path("bindingId").asText(),data.path("snapshotId").asText()))return true;
+            for(var ref:data.path("refs"))if(args.path("ref").asText().equals(ref.path("r").asText()))return !ref.path("f").asBoolean(false);
+            return true;
+        }
+        return true;
+    }
+    record ActiveUiaSnapshot(String bindingId, String snapshotId) {
+        boolean matches(String bindingId, String snapshotId) {
+            return this.bindingId.equals(bindingId) && this.snapshotId.equals(snapshotId);
+        }
+    }
+    static ActiveUiaSnapshot latestVerifiedUiaSnapshot(List<LoopStore.Call> calls) {
+        ActiveUiaSnapshot current = null;
+        for (var c : calls) {
+            if (c.result() == null) continue;
+            boolean verified = "verified".equals(c.result().path("status").asText());
+            var data = c.result().path("data");
+            if (Set.of("uia_snapshot","window_vision_read").contains(c.code())) {
+                current = null;
+                if (verified && Set.of("OK","VERIFIED").contains(data.path("status").asText())) {
+                    String bid = data.path("bindingId").asText();
+                    String sid = data.path("snapshotId").asText();
+                    if (!bid.isEmpty() && !sid.isEmpty()) current = new ActiveUiaSnapshot(bid, sid);
+                }
+            } else if (Set.of("open_application", "focus_window", "uia_invoke").contains(c.code())) {
+                current = null;
+            } else if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
+                // Every dispatched input consumes its observation, including typing and selection.
+                boolean rejectedBeforeDispatch = c.request() == null
+                        && "INVALID_ARGUMENTS".equals(c.result().path("code").asText())
+                        && c.result().path("effectOccurred").isBoolean()
+                        && !c.result().path("effectOccurred").asBoolean();
+                if (!rejectedBeforeDispatch) current = null;
+            }
+        }
+        return current;
+    }
+    private record ActiveSnapshot(String browser, String snapshotId, String documentId, JsonNode observation) {
+        boolean matches(String browser, String snapshotId) {
+            return this.browser.equals(browser) && this.snapshotId.equals(snapshotId);
+        }
+    }
+    static boolean mediaTarget(JsonNode snapshot,JsonNode args) {
+        if(snapshot==null||!Set.of("www.youtube.com","youtube.com","m.youtube.com","music.youtube.com").contains(snapshot.path("urlHost").asText())
+                ||!snapshot.path("browser").asText().equals(args.path("browser").asText())
+                ||!snapshot.path("snapshotId").asText().equals(args.path("snapshot_id").asText()))return false;
+        int count=0;boolean match=false;
+        for(var ref:snapshot.path("refs")) if("media".equals(ref.path("k").asText())) { count++;match|=ref.path("r").asText().equals(args.path("ref").asText()); }
+        return count==1&&match;
+    }
+    private static ActiveSnapshot latestVerifiedSnapshot(List<LoopStore.Call> calls) {
+        ActiveSnapshot current = null;
+        for (var c : calls) {
+            if (c.result() == null || !"verified".equals(c.result().path("status").asText())) continue;
+            var data = c.result().path("data");
+            if ("browser_snapshot".equals(c.code())) {
+                String snapId = data.path("snapshotId").asText();
+                String docId = data.path("documentId").asText();
+                String browser = data.path("browser").asText();
+                if (!snapId.isEmpty() && !docId.isEmpty() && !browser.isEmpty()) {
+                    current = new ActiveSnapshot(browser, snapId, docId, data);
+                }
+            } else if ("browser_click".equals(c.code()) && data.path("navigated").asBoolean()) {
+                current = null;
+            }
+        }
+        return current;
+    }
+    static boolean isNoProgressDuplicate(List<LoopStore.Call> old, String code, String fp) {
+        int lastIdx = -1;
+        for (int i = 0; i < old.size(); i++) {
+            var prior = old.get(i);
+            if (prior.fingerprint().equals(fp) && prior.result() != null
+                    && !prior.result().path("code").asText().equals("NOT_EXECUTED")) {
+                lastIdx = i;
+            }
+        }
+        if (lastIdx < 0) return false;
+        if(!Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(code)&&Set.of("unknown","SENT_UNVERIFIED","UNKNOWN").contains(old.get(lastIdx).result().path("status").asText()))return true;
+        for(int i=lastIdx+1;i<old.size();i++){
+            var after=old.get(i);if(after.result()==null)continue;
+            // New observations may reveal progress even when the read query is identical.
+            if(Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(code))return false;
+            if(Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(after.code())&&"verified".equals(after.result().path("status").asText()))return false;
+        }
+
+        if("surface_snapshot".equals(code)) {
+            String surface=old.get(lastIdx).arguments().path("surface_id").asText();
+            for(int i=lastIdx+1;i<old.size();i++){var after=old.get(i);
+                if("surface_pointer".equals(after.code())&&after.result()!=null&&"verified".equals(after.result().path("status").asText())&&"DISPATCHED_UNVERIFIED".equals(after.result().path("data").path("status").asText())&&surface.equals(after.arguments().path("surface_id").asText()))return false;
+            }
+        }
+        if ("browser_snapshot".equals(code)) {
+            for (int i = lastIdx + 1; i < old.size(); i++) {
+                var after = old.get(i);
+                if (Set.of("browser_click", "browser_type", "browser_scroll", "browser_media").contains(after.code())
+                        && after.result() != null && "verified".equals(after.result().path("status").asText())) {
+                    return false;
+                }
+            }
+        }
+        if ("uia_snapshot".equals(code)) {
+            for (int i = lastIdx + 1; i < old.size(); i++) {
+                var after = old.get(i);
+                if (("uia_invoke".equals(after.code()) || ToolCatalog.WINDOW_INPUT_ACTION.equals(after.code()))
+                        && after.result() != null && "verified".equals(after.result().path("status").asText())) {
+                    return false;
+                }
+            }
+        }
+        if ("browser_scroll".equals(code)) {
+            for (int i = lastIdx + 1; i < old.size(); i++) {
+                var after = old.get(i);
+                if ("browser_snapshot".equals(after.code())
+                        && after.result() != null && "verified".equals(after.result().path("status").asText())) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    @Override public Optional<dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask> executionTask(UUID request) {
+        return loops.runForTool(request).map(id->{
+            var row=chats.find(id).orElseThrow();
+            return new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(id,row.createdAt().toInstant().toString());
+        });
+    }
+    @Override public boolean allows(UUID request,UUID owner,UUID device,String code,JsonNode args) {
+        var id=loops.runForTool(request);
+        if(id.isEmpty())return !"surface_pointer".equals(code);
+        var r=loops.find(id.get()).orElseThrow();
+        if((ToolCatalog.WINDOW_INPUT_ACTION.equals(code)||"surface_pointer".equals(code)
+                ||("window_vision_read".equals(code)&&args!=null&&args.has("execution_mode")))&&executionModes!=null
+                &&!executionModes.get(owner).equals(args.path("execution_mode").asText()))return false;
+        if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
+        return loops.calls(r.id()).stream().filter(c->request.equals(c.request())).anyMatch(c->{
+            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(code,c.arguments(),args)||!c.target().equals(target(device,code)))return false;
+            var stripped = stripServerArgs(code, args);
+            if (!c.fingerprint().equals(fingerprint(code, stripped, device))) {
+                boolean serverEscalated = ToolCatalog.WINDOW_INPUT_ACTION.equals(code)
+                        && sameCallArguments(code, c.arguments(), args)
+                        && permits != null && permits.matchesBoundPayload(args.path("permit_id").asText(""), args);
+                if (!serverEscalated) return false;
+            }
+            if("window_vision_read".equals(code)) {
+                String ref = args.path("payload_ref").asText("");
+                return payloads != null
+                        && payloads.isAllocatedFor(ref, owner, device, r.id(), c.id(), c.target())
+                        && payloads.matchesBoundVisionPayload(ref, args);
+            }
+            if(ToolCatalog.WINDOW_INPUT_ACTION.equals(code)||"surface_pointer".equals(code)) {
+                return permits != null && permits.isActiveFor(args.path("permit_id").asText(""), owner, device, r.id(), c.id(), c.target(), r.epoch())
+                        && permits.matchesBoundPayload(args.path("permit_id").asText(""), args);
+            }
+            return true;
+        });
+    }
+}

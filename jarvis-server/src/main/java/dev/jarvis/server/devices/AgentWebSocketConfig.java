@@ -76,7 +76,7 @@ class AgentWebSocketConfig implements WebSocketConfigurer {
     ServletServerContainerFactoryBean agentSocketLimits() {
         var container = new ServletServerContainerFactoryBean();
         container.setMaxTextMessageBufferSize(AgentProtocol.MAX_MESSAGE_BYTES);
-        container.setMaxBinaryMessageBufferSize(AgentProtocol.MAX_MESSAGE_BYTES);
+        container.setMaxBinaryMessageBufferSize(dev.jarvis.shared.protocol.VoiceAudio.MAX_FRAME);
         container.setMaxSessionIdleTimeout(20_000L);
         container.setAsyncSendTimeout(3_000L);
         return container;

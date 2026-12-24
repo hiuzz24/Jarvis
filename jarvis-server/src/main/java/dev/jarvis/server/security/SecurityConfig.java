@@ -39,7 +39,7 @@ public class SecurityConfig {
                 .logout(logout -> logout.disable())
                 .securityContext(context -> context.securityContextRepository(contexts))
                 .csrf(csrf -> csrf.csrfTokenRepository(tokens)
-                        .ignoringRequestMatchers("/api/v1/agent/pair"))
+                        .ignoringRequestMatchers("/api/v1/agent/pair", "/api/v1/agent/payloads/*"))
                 .addFilterBefore(new LocalOriginFilter(origins), CsrfFilter.class)
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, failure) -> response.setStatus(401))
@@ -50,12 +50,13 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/actuator/health",
                                 "/api/v1/actuator/health/db", "/api/v1/setup/status", "/api/v1/auth/csrf",
                                 "/ws/agent").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/setup/owner", "/api/v1/auth/login",
+                        .requestMatchers(HttpMethod.POST, "/api/v1/setup/owner", "/api/v1/auth/login", "/api/v1/auth/desktop",
                                 "/api/v1/agent/pair").permitAll()
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/agent/payloads/*").permitAll()
                         .requestMatchers("/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/devices/**",
                                 "/api/v1/tools", "/api/v1/tools/**", "/api/v1/tool-requests",
                                 "/api/v1/tool-requests/**", "/api/v1/approvals/**", "/api/v1/conversations",
-                                "/api/v1/conversations/**", "/api/v1/ai/**", "/api/v1/speech/catalog", "/api/v1/cloud-consents/**", "/api/v1/cloud-consents", "/api/v1/voice/**").hasRole("OWNER")
+                                "/api/v1/memories", "/api/v1/memories/**", "/api/v1/conversations/**", "/api/v1/ai/**", "/api/v1/speech/catalog", "/api/v1/cloud-consents/**", "/api/v1/cloud-consents", "/api/v1/voice/**").hasRole("OWNER")
                         .anyRequest().denyAll())
                 .build();
     }
@@ -98,7 +99,8 @@ public class SecurityConfig {
                 throws IOException, ServletException {
             String origin = request.getHeader("Origin");
             boolean agent = request.getServletPath().equals("/api/v1/agent/pair")
-                    || request.getServletPath().equals("/ws/agent");
+                    || request.getServletPath().equals("/ws/agent")
+                    || request.getServletPath().startsWith("/api/v1/agent/payloads/");
             if (!LocalRequests.isLoopback(request)
                     || (origin != null && (agent || !allowedOrigins.contains(origin)))) {
                 response.setStatus(HttpServletResponse.SC_FORBIDDEN);

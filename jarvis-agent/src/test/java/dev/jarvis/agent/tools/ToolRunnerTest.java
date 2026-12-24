@@ -27,12 +27,12 @@ class ToolRunnerTest {
     @Test
     void rejectsUnsupportedToolsArgumentsAndExpiredJobsBeforeLaunch() throws Exception {
         try (var runner = new ToolRunner(id -> { throw new AssertionError("Launcher must not run"); })) {
-            reject(runner, "powershell", ToolProtocol.NOTEPAD_ARGUMENTS, Instant.now().plusSeconds(30), Error.UNSUPPORTED_TOOL);
-            reject(runner, ToolProtocol.OPEN_APPLICATION, Map.of("appKey", "calc"), Instant.now().plusSeconds(30),
+            reject(runner, "powershell", Map.of(), Instant.now().plusSeconds(30), Error.UNSUPPORTED_TOOL);
+            reject(runner, "list_open_windows", Map.of("appKey", "calc"), Instant.now().plusSeconds(30),
                     Error.INVALID_ARGUMENTS);
-            reject(runner, ToolProtocol.OPEN_APPLICATION, Map.of("appKey", "notepad", "path", "other"),
+            reject(runner, "list_open_windows", Map.of("appKey", "notepad", "path", "other"),
                     Instant.now().plusSeconds(30), Error.INVALID_ARGUMENTS);
-            reject(runner, ToolProtocol.OPEN_APPLICATION, ToolProtocol.NOTEPAD_ARGUMENTS,
+            reject(runner, "list_open_windows", Map.of(),
                     Instant.now().minusSeconds(1), Error.DEADLINE_EXCEEDED);
         }
     }
@@ -81,6 +81,65 @@ class ToolRunnerTest {
         }
     }
 
+    @Test
+    void cancellationDuringOperationIsCooperativeAndSocketScoped() throws Exception {
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var followupEffects = new AtomicInteger();
+        var request = valid(UUID.randomUUID());
+        try (var runner = new ToolRunner((execution, permitted) -> {
+            started.countDown();
+            try { assertTrue(resume.await(2, TimeUnit.SECONDS)); }
+            catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            if (!permitted.getAsBoolean()) return new Result(execution.requestId(), null, Error.CANCELLED);
+            followupEffects.incrementAndGet();
+            return new Result(execution.requestId(), new ToolProtocol.Output("notepad", true, 123), null);
+        })) {
+            assertTrue(runner.submit(request, route, () -> true, replies::add));
+            assertInstanceOf(Accepted.class, replies.poll(2, TimeUnit.SECONDS));
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            runner.cancel(request.requestId(), new Object());
+            runner.cancel(request.requestId(), route);
+            resume.countDown();
+            assertEquals(Error.CANCELLED, assertInstanceOf(Result.class, replies.poll(2, TimeUnit.SECONDS)).errorCode());
+            assertEquals(0, followupEffects.get());
+            assertTrue(runner.submit(request, new Object(), () -> true, replies::add));
+            assertNull(replies.poll(100, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @Test
+    void cancellationOnAnotherConnectionCannotRevokeCurrentExecution() throws Exception {
+        var request = valid(UUID.randomUUID());
+        try (var runner = new ToolRunner((execution, permitted) -> {
+            assertTrue(permitted.getAsBoolean());
+            return new Result(execution.requestId(), new ToolProtocol.Output("notepad", true, 123), null);
+        })) {
+            assertTrue(runner.submit(request, route, () -> true, reply -> {
+                if (reply instanceof Accepted) runner.cancel(request.requestId(), new Object());
+                replies.add(reply);
+            }));
+            assertInstanceOf(Accepted.class, replies.poll(2, TimeUnit.SECONDS));
+            assertNull(assertInstanceOf(Result.class, replies.poll(2, TimeUnit.SECONDS)).errorCode());
+        }
+    }
+
+    @Test
+    void overlayRevokeSentinelAndDisconnectHooksAreIdempotent() {
+        try (var runner = new ToolRunner(id -> new Result(id, new ToolProtocol.Output("notepad", true, 123), null))) {
+            assertDoesNotThrow(() -> runner.cancel(dev.jarvis.shared.protocol.ToolCatalog.OVERLAY_REVOKE_REQUEST_ID, route));
+            assertDoesNotThrow(runner::onDisconnected);
+            assertDoesNotThrow(runner::onDisconnected);
+        }
+    }
+
+    @Test void appSpecificLaunchesNeverReachTheBackendEvenWithValidArguments() throws Exception {
+        try(var runner=new ToolRunner(id -> { throw new AssertionError("Legacy backend reached"); })) {
+            reject(runner,"open_application",Map.of("appKey","notepad"),Instant.now().plusSeconds(30),Error.UNSUPPORTED_TOOL);
+            reject(runner,"system_info",Map.of("action","uptime"),Instant.now().plusSeconds(30),Error.UNSUPPORTED_TOOL);
+        }
+    }
+
     private void reject(ToolRunner runner, String code, Map<String, String> args, Instant expiry, Error error)
             throws InterruptedException {
         var request = new Execute(UUID.randomUUID(), code, args, expiry.toString());
@@ -89,6 +148,21 @@ class ToolRunnerTest {
     }
 
     private static Execute valid(UUID id) {
-        return new Execute(id, ToolProtocol.OPEN_APPLICATION, ToolProtocol.NOTEPAD_ARGUMENTS, Instant.now().plusSeconds(30).toString());
+        return new Execute(id, "list_open_windows", Map.of(), Instant.now().plusSeconds(30).toString());
     }
+    @Test void cancellingEarlierRequestFencesCurrentSiblingOfSameTask()throws Exception{
+        var task=new ToolProtocol.ExecutionTask(UUID.randomUUID(),Instant.now().toString());
+        var first=new Execute(UUID.randomUUID(),"list_open_windows",Map.of(),Instant.now().plusSeconds(30).toString(),task);
+        var second=new Execute(UUID.randomUUID(),"list_open_windows",Map.of(),Instant.now().plusSeconds(30).toString(),task);
+        var started=new CountDownLatch(1);var release=new CountDownLatch(1);
+        try(var runner=new ToolRunner((execution,permitted)->{
+            if(execution.requestId().equals(second.requestId())){started.countDown();try{assertTrue(release.await(2,TimeUnit.SECONDS));}catch(InterruptedException e){throw new AssertionError(e);}return permitted.getAsBoolean()?new Result(execution.requestId(),new ToolProtocol.Output("notepad",true,123),null):new Result(execution.requestId(),null,Error.CANCELLED);}
+            return new Result(execution.requestId(),new ToolProtocol.Output("notepad",true,123),null);
+        })){
+            assertTrue(runner.submit(first,route,()->true,replies::add));assertInstanceOf(Accepted.class,replies.poll(2,TimeUnit.SECONDS));assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS));
+            assertTrue(runner.submit(second,route,()->true,replies::add));assertInstanceOf(Accepted.class,replies.poll(2,TimeUnit.SECONDS));assertTrue(started.await(2,TimeUnit.SECONDS));
+            runner.cancel(first.requestId(),route);release.countDown();assertEquals(Error.CANCELLED,assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS)).errorCode());
+        }
+    }
+
 }

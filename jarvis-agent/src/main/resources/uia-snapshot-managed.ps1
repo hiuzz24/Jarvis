@@ -1,0 +1,49 @@
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
+if($env:NEXA_UIA_ACTION -ne 'snapshot'){exit 2}
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;using System.Text;using System.Runtime.InteropServices;
+public static class NexaLegacyPasswordGuard {
+ delegate bool Visit(IntPtr window,IntPtr data);
+ [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr root,Visit visit,IntPtr data);
+ [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+ [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr window);
+ [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr window);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr window,StringBuilder value,int size);
+ [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")]static extern IntPtr Style64(IntPtr window,int index);
+ [DllImport("user32.dll",EntryPoint="GetWindowLongW")]static extern int Style32(IntPtr window,int index);
+ public static int Check(long root,int expected){uint actual;GetWindowThreadProcessId(new IntPtr(root),out actual);if(actual!=(uint)expected)return 3;int count=0,result=0;EnumChildWindows(new IntPtr(root),(window,data)=>{if(++count>800){result=2;return false;}uint pid;GetWindowThreadProcessId(window,out pid);if(pid!=(uint)expected||!IsWindowVisible(window)||!IsWindowEnabled(window))return true;var name=new StringBuilder(128);GetClassName(window,name,128);string type=name.ToString();if(type.Equals("Edit",StringComparison.OrdinalIgnoreCase)||type.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase)||type.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)){long style=IntPtr.Size==8?Style64(window,-16).ToInt64():Style32(window,-16);if((style&0x20)!=0){result=1;return false;}}return true;},IntPtr.Zero);GetWindowThreadProcessId(new IntPtr(root),out actual);return actual==(uint)expected?result:3;}
+}
+'@
+try {
+ $expected=[int]$env:NEXA_WINDOW_PID;$handle=[long]$env:NEXA_WINDOW
+ $root=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
+ function ValidRoot {param($e) return $null-ne$e-and$e.Current.ProcessId-eq$expected-and$e.Current.NativeWindowHandle-eq$handle-and$e.Current.IsEnabled-and-not$e.Current.IsOffscreen}
+ if(-not(ValidRoot $root)){exit 3}
+ $legacy=[NexaLegacyPasswordGuard]::Check($handle,$expected)
+ if($legacy -eq 1){'{"private":true,"truncated":false,"refs":[]}';exit 0}
+ if($legacy -ne 0){exit 3}
+ $all=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+ foreach($e in $all){$c=$e.Current;if($c.ProcessId-eq$expected-and$c.IsEnabled-and-not$c.IsOffscreen-and$c.IsPassword){'{"private":true,"truncated":false,"refs":[]}';exit 0}}
+ $kinds=@{50000='button';50002='checkbox';50003='combo';50004='edit';50005='link';50007='listitem';50011='menuitem';50013='radio';50019='tab';50024='treeitem';50030='document'}
+ $patterns=@{10000='invoke';10010='select';10015='toggle';10002='value';10004='scroll'}
+ $refs=New-Object 'Collections.Generic.List[object]';$truncated=$false;$seen=0;$pageOffset=0;$pageLimit=256
+ if($env:NEXA_UIA_VALUE){$page=$env:NEXA_UIA_VALUE.Split(',');$pageOffset=[int]$page[0];$pageLimit=[int]$page[1]}
+ foreach($e in $all){
+  $c=$e.Current;if($c.ProcessId-ne$expected-or-not$c.IsEnabled-or$c.IsOffscreen-or$c.IsPassword){continue}
+  $kind=$kinds[$c.ControlType.Id];if(-not$kind){continue}
+  if($kind-eq'button'-and$c.AutomationId-in@('Minimize','Maximize','Close')){continue}
+  if($kind-eq'menuitem'-and$c.Name-eq'System'){continue}
+  $pats=@($e.GetSupportedPatterns()|ForEach-Object {if($patterns.ContainsKey($_.Id)){$patterns[$_.Id]}})
+  if(-not$pats.Count){continue};$rid=(($e.GetRuntimeId()|ForEach-Object {$_.ToString([Globalization.CultureInfo]::InvariantCulture)}) -join ',');if(-not$rid){continue}
+  if($seen++-lt$pageOffset){continue};if($refs.Count-ge$pageLimit){$truncated=$true;break}
+  $refs.Add(@{runtimeId=$rid;kind=$kind;name=$c.Name;patterns=$pats;focused=$c.HasKeyboardFocus})
+ }
+ if(-not(ValidRoot $root)){exit 3}
+ @{private=$false;truncated=$truncated;refs=@($refs.ToArray())}|ConvertTo-Json -Depth 6 -Compress
+ exit 0
+}catch{exit 3}

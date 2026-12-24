@@ -1,0 +1,139 @@
+import type { OrbVisualMode } from './skydive-model';
+
+export type ProjectionState =
+  | 'IDLE'
+  | 'OBSERVING'
+  | 'DECIDING'
+  | 'WAIT_APPROVAL'
+  | 'EXECUTING'
+  | 'VERIFYING'
+  | 'WAIT_USER'
+  | 'PAUSED_OWNER'
+  | 'STOPPING'
+  | 'STOPPED'
+  | 'FAILED'
+  | 'BLOCKED'
+  | 'UNKNOWN'
+  | 'PARTIAL'
+  | 'COMPLETED';
+
+export interface CoordinatorProjection {
+  readonly schemaVersion: string;
+  readonly runId: string | null;
+  readonly conversationId: string | null;
+  readonly epoch: number;
+  readonly revision: number;
+  readonly state: ProjectionState;
+  readonly mode: 'GUIDE' | 'BACKGROUND' | 'DRIVE';
+  readonly actionId: string | null;
+  readonly observationId: string | null;
+  readonly effectStatus: string | null;
+  readonly evidenceRef: string | null;
+  readonly canStop: boolean;
+  readonly canResume: boolean;
+  readonly approvalPending: boolean;
+  readonly reasonCode: string | null;
+  readonly summary: string;
+}
+
+export interface ProjectionReduceResult {
+  readonly projection: CoordinatorProjection | null;
+  readonly accepted: boolean;
+  readonly needsSnapshotResync: boolean;
+}
+
+/**
+ * Applies a versioned Coordinator projection while rejecting stale epochs/revisions
+ * and signalling snapshot resync when a revision gap occurs.
+ */
+export function applyProjection(
+  current: CoordinatorProjection | null,
+  incoming: CoordinatorProjection | null,
+): ProjectionReduceResult {
+  if (!incoming || incoming.schemaVersion !== 'projection-v1') {
+    return { projection: current, accepted: false, needsSnapshotResync: false };
+  }
+  if (!current || !current.runId || !incoming.runId || current.runId !== incoming.runId) {
+    return { projection: incoming, accepted: true, needsSnapshotResync: false };
+  }
+  if (incoming.epoch < current.epoch) {
+    return { projection: current, accepted: false, needsSnapshotResync: false };
+  }
+  if (incoming.epoch > current.epoch) {
+    return { projection: incoming, accepted: true, needsSnapshotResync: false };
+  }
+  if (incoming.revision < current.revision) {
+    return { projection: current, accepted: false, needsSnapshotResync: false };
+  }
+  const gap = incoming.revision > current.revision + 1;
+  return { projection: incoming, accepted: true, needsSnapshotResync: gap };
+}
+
+export function orbModeFromProjection(
+  projection: CoordinatorProjection | null,
+  hasApprovalCard: boolean,
+  textMode: boolean,
+): OrbVisualMode {
+  if (hasApprovalCard || projection?.state === 'WAIT_APPROVAL') return 'approval';
+  if (
+    projection &&
+    (projection.state === 'OBSERVING' ||
+      projection.state === 'DECIDING' ||
+      projection.state === 'EXECUTING' ||
+      projection.state === 'VERIFYING' ||
+      projection.state === 'STOPPING')
+  ) {
+    return 'executing';
+  }
+  if (textMode) return 'idle';
+  return 'listening';
+}
+
+export function whisperCaptionFromState(
+  projection: CoordinatorProjection | null,
+  connected: boolean,
+  stopMessage: string,
+): string {
+  if (stopMessage) return stopMessage;
+  if (!connected) return 'Mất kết nối máy chủ.';
+  if (!projection) return '';
+  switch (projection.state) {
+    case 'OBSERVING':
+      return 'Đang quan sát…';
+    case 'DECIDING':
+      return 'Đang suy nghĩ…';
+    case 'EXECUTING':
+      return 'Đang thao tác…';
+    case 'VERIFYING':
+      return 'Đang kiểm tra kết quả…';
+    case 'WAIT_APPROVAL':
+      return 'Đang chờ bạn duyệt.';
+    case 'WAIT_USER':
+      return 'Cần bạn hướng dẫn thêm.';
+    case 'PAUSED_OWNER':
+      return 'Bạn vừa tiếp quản; tôi đã dừng.';
+    case 'STOPPING':
+      return 'Đang dừng thao tác…';
+    case 'STOPPED':
+      return 'Đã dừng an toàn.';
+    case 'FAILED':
+      return 'Dừng chưa hoàn tất — kiểm tra thao tác đang chạy.';
+    case 'BLOCKED':
+      return 'Đã chặn để bảo vệ quyền riêng tư/phạm vi.';
+    case 'UNKNOWN':
+      return 'Kết quả chưa được xác minh.';
+    case 'PARTIAL':
+      return 'Đã hoàn tất một phần.';
+    default:
+      return '';
+  }
+}
+
+export function shouldDisplayTurnNote(
+  turnId: string | null | undefined,
+  initialHydratedTurnId: string | null,
+  hasHydrated: boolean,
+): boolean {
+  if (!turnId || !hasHydrated) return false;
+  return turnId !== initialHydratedTurnId;
+}

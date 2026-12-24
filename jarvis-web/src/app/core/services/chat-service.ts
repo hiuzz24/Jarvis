@@ -5,41 +5,9 @@ import { timeout } from 'rxjs';
 import { ToolRequest } from '../models/tool';
 import { AuthService } from './auth-service';
 
-export type Provider = 'mock' | 'qwen' | 'gemini';
-export const GEMINI_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-] as const;
-
-export type ChatModel =
-  | 'mock-fixed'
-  | 'qwen-plus-character'
-  | 'qwen-flash-character'
-  | 'qwen-plus'
-  | (typeof GEMINI_MODELS)[number];
-
-export function providerForModel(model: string): Provider {
-  return model === 'mock-fixed' ? 'mock' : model.startsWith('gemini-') ? 'gemini' : 'qwen';
-}
-
-export function modelDisplayName(model: string | null | undefined): string {
-  if (!model) return 'Mặc định';
-  const labels: Record<string, string> = {
-    'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
-    'gemini-3.8-flash': 'Gemini 3.8 Flash',
-    'gemini-3.6-flash': 'Gemini 3.6 Flash',
-    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
-    'gemini-3.1-flash-lite': 'Gemini 3.1 Flash-Lite',
-    'qwen-plus-character': 'Qwen Plus',
-    'qwen-flash-character': 'Qwen Flash',
-    'qwen-plus': 'Qwen Plus Semantic',
-    'mock-fixed': 'Mock (Phát triển)',
-  };
-  return labels[model] ?? model;
-}
+import { ChatModel, Provider } from '../models/ai-models';
+export { modelDisplayName, providerForModel, providerDisplayName } from '../models/ai-models';
+export type { ChatModel, Provider } from '../models/ai-models';
 
 export interface ProviderStatus {
   id: Provider;
@@ -90,15 +58,19 @@ export interface Turn {
   provider: Provider;
   model: string;
   actualModel?: string | null;
+  nexaAction?: string | null;
   status: 'QUEUED' | 'RUNNING' | 'WAITING_TOOL' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
   errorCode: string | null;
   input: string;
   reply: string | null;
+  briefReply?: string | null;
   toolResult: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
   tool: ToolRequest | null;
 }
+
+export type DesktopExecutionMode = 'GUIDE' | 'BACKGROUND' | 'DRIVE';
 
 export interface SendMessage {
   content: string;
@@ -106,6 +78,7 @@ export interface SendMessage {
   model: ChatModel;
   deviceId: string | null;
   cloudConsent: boolean;
+  executionMode?: DesktopExecutionMode;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -141,10 +114,30 @@ export class ChatService {
     return this.http.get<TaskView>('/api/v1/ai/tasks/' + encodeURIComponent(id)).pipe(timeout(5000));
   }
 
+  takeNexaAction(conversationId: string, id: string, deviceId: string | null, allow: boolean) {
+    return this.auth.mutate<{ action: string; text?: string } | null>('POST',
+      this.path(conversationId) + '/messages/' + encodeURIComponent(id) + '/nexa-action', { deviceId, allow });
+  }
+
   send(id: string, message: SendMessage, key: string) {
     return this.auth.mutate<Turn>('POST', this.path(id) + '/messages', message, {
       'Idempotency-Key': key,
     });
+  }
+
+  getExecutionMode() {
+    return this.http.get<{ mode: DesktopExecutionMode }>('/api/v1/ai/execution-mode').pipe(timeout(5000));
+  }
+
+  projection(conversationId?: string | null) {
+    const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+    return this.http.get<import('../skydive/skydive-projection').CoordinatorProjection>(
+      '/api/v1/ai/projection' + query,
+    ).pipe(timeout(5000));
+  }
+
+  setExecutionMode(mode: DesktopExecutionMode) {
+    return this.auth.mutate<{ mode: DesktopExecutionMode }>('PUT', '/api/v1/ai/execution-mode', { mode });
   }
 
   cancel(id: string) {

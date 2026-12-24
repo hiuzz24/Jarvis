@@ -1,25 +1,34 @@
 import { Routes } from '@angular/router';
 
 import { ownerGuard, publicGuard } from './core/guards/auth-guards';
-import { OwnerForm } from './features/auth/owner-form';
-import { OwnerLayout } from './layout/owner-layout';
+const loadOwnerForm = () => import('./features/auth/owner-form').then((m) => m.OwnerForm);
 
 export const routes: Routes = [
-  { path: 'setup', component: OwnerForm, canActivate: [publicGuard], data: { setup: true } },
-  { path: 'login', component: OwnerForm, canActivate: [publicGuard] },
+  { path: 'setup', loadComponent: loadOwnerForm, canActivate: [publicGuard], data: { setup: true } },
+  { path: 'login', loadComponent: loadOwnerForm, canActivate: [publicGuard] },
+  {
+    path: 'overlay',
+    loadComponent: () =>
+      import('./features/skydive/universal-overlay').then((m) => m.UniversalOverlayComponent),
+  },
+  {
+    path: 'tray-popover',
+    loadComponent: () =>
+      import('./features/skydive/tray-popover').then((m) => m.TrayPopoverComponent),
+  },
   {
     path: '',
-    component: OwnerLayout,
     canActivate: [ownerGuard],
-    children: [
-      { path: '', pathMatch: 'full', loadComponent: () => import('./features/dashboard/dashboard').then((m) => m.Dashboard) },
-      { path: 'chat', loadComponent: () => import('./features/chat/chat').then((m) => m.Chat) },
-      { path: 'ambient', loadComponent: () => import('./features/ambient/ambient').then((m) => m.SentientAmbientComponent) },
-      { path: 'settings', loadComponent: () => import('./features/settings/settings').then((m) => m.Settings) },
-      { path: 'devices', loadComponent: () => import('./features/devices/devices').then((m) => m.Devices) },
-      { path: 'tools', redirectTo: 'settings' },
-      { path: 'history', redirectTo: '' },
-    ],
+    loadComponent: () =>
+      import('./features/skydive/skydive-dock').then((m) => m.SkydiveDockComponent),
   },
+  // Legacy settings/history/chat routes collapse to the Pure Orb dock.
+  { path: 'chat', pathMatch: 'full', redirectTo: '' },
+  { path: 'ambient', pathMatch: 'full', redirectTo: '' },
+  { path: 'settings', pathMatch: 'full', redirectTo: '' },
+  { path: 'settings/:section', redirectTo: '' },
+  { path: 'devices', pathMatch: 'full', redirectTo: '' },
+  { path: 'tools', pathMatch: 'full', redirectTo: '' },
+  { path: 'history', pathMatch: 'full', redirectTo: '' },
   { path: '**', redirectTo: '' },
 ];

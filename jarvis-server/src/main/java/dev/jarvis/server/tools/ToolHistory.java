@@ -11,6 +11,39 @@ import java.util.UUID;
 public class ToolHistory {
 
     private final ToolRequestStore store;
+    private final java.util.LinkedHashMap<UUID, TemporaryResult> transientResults = new java.util.LinkedHashMap<>();
+
+    synchronized void rememberTemporaryResult(UUID id, JsonNode output) {
+        expireTemporaryResults();
+        if (transientResults.size() >= 32) transientResults.pollFirstEntry();
+        transientResults.put(id, new TemporaryResult(output.deepCopy(), System.nanoTime()));
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 30_000)
+    synchronized void expireTemporaryResults() {
+        long now = System.nanoTime();
+        transientResults.values().removeIf(value -> now - value.created() >= java.time.Duration.ofMinutes(2).toNanos());
+    }
+
+    public View detail(UUID owner, UUID id) {
+        View view = get(owner, id);
+        if (!dev.jarvis.shared.protocol.ToolCatalog.temporaryResult(view.toolCode(), view.arguments())
+                || view.status() != ToolState.SUCCEEDED) return view;
+        return withTemporaryResult(view);
+    }
+
+    private synchronized View withTemporaryResult(View view) {
+        expireTemporaryResults();
+        var value = transientResults.get(view.id());
+        if (value == null || view.execution() == null) return view;
+        var ex = view.execution();
+        return new View(view.id(), view.deviceId(), view.deviceName(), view.toolCode(), view.arguments(),
+                view.riskLevel(), view.status(), view.errorCode(), view.createdAt(), view.updatedAt(), view.approval(),
+                new Execution(ex.dispatchedAt(), ex.acceptedAt(), ex.finishedAt(), value.output().deepCopy()),
+                view.trusted(), view.application());
+    }
+
+    private record TemporaryResult(JsonNode output, long created) {}
 
     ToolHistory(ToolRequestStore store) {
         this.store = store;
@@ -18,6 +51,11 @@ public class ToolHistory {
 
     public View get(UUID owner, UUID id) {
         return store.view(owner, id);
+    }
+
+    /** Owner-scoped ledger correlation; request IDs are not execution IDs. */
+    public java.util.Optional<UUID> executionId(UUID owner, UUID request) {
+        return store.executionId(owner, request);
     }
 
     public List<View> list(UUID owner) {

@@ -29,6 +29,10 @@ public class ToolRegistry {
     }
 
     Optional<Tool> find(String code) {
+        return "nexa_control".equals(code) ? Optional.empty() : permissionTool(code);
+    }
+
+    Optional<Tool> permissionTool(String code) {
         return jdbc.sql("SELECT * FROM tools WHERE code = ?").param(code).query(this::read).optional();
     }
 

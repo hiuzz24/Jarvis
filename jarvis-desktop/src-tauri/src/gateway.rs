@@ -3,7 +3,7 @@ use axum::{
     extract::State,
     http::{header, HeaderMap, Method, Request, StatusCode, Uri},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{any, get, post},
+    routing::{any, get, get_service, post},
     Router,
 };
 use std::{
@@ -15,7 +15,7 @@ use std::{
     process,
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -24,19 +24,54 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub const ORIGIN: &str = "http://127.0.0.1:8080";
 const HOST: &str = "127.0.0.1:8080";
+
+pub fn port() -> u16 {
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        if let Some(p) = std::env::var("NEXA_DESKTOP_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|p| *p >= 1024)
+        {
+            p
+        } else if crate::preview() {
+            14842
+        } else {
+            8080
+        }
+    })
+}
+
+pub fn origin() -> &'static str {
+    static ORIG: OnceLock<String> = OnceLock::new();
+    ORIG.get_or_init(|| format!("http://127.0.0.1:{}", port())).as_str()
+}
+
+pub fn host() -> &'static str {
+    static H: OnceLock<String> = OnceLock::new();
+    H.get_or_init(|| format!("127.0.0.1:{}", port())).as_str()
+}
 const API_DEFAULT_PORT: u16 = 8081;
 
 pub const STARTING: u8 = 0;
 pub const READY: u8 = 1;
 pub const FAILED: u8 = 2;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UiPreferences {
     pub theme: String,
     pub motion: String,
     pub ambient_position: String,
+    pub dock_position: String,
+    pub dock_x: Option<f64>,
+    pub dock_y: Option<f64>,
+    pub cursor_speed: String,
+    pub local_vad_enabled: bool,
+    pub background_no_focus: bool,
     pub always_listening_opt_in: bool,
     pub background_operation: bool,
+    pub ambient_x: Option<f64>,
+    pub ambient_y: Option<f64>,
 }
 
 impl Default for UiPreferences {
@@ -44,14 +79,22 @@ impl Default for UiPreferences {
         Self {
             theme: "ethereal".to_string(),
             motion: "auto".to_string(),
-            ambient_position: "bottom-center".to_string(),
+            ambient_position: "free-float".to_string(),
+            dock_position: "center".to_string(),
+            dock_x: None,
+            dock_y: None,
+            cursor_speed: "fastest".to_string(),
+            local_vad_enabled: false,
+            background_no_focus: true,
             always_listening_opt_in: false,
-            background_operation: false,
+            background_operation: true,
+            ambient_x: None,
+            ambient_y: None,
         }
     }
 }
 
-fn prefs_path() -> PathBuf {
+pub fn prefs_path() -> PathBuf {
     let base = std::env::var_os("JARVIS_DESKTOP_PREFS_DIR")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
@@ -105,7 +148,25 @@ fn extract_json_bool(body: &str, key: &str) -> Option<bool> {
     }
 }
 
-fn parse_preferences(body: &str) -> Option<UiPreferences> {
+fn extract_json_f64(body: &str, key: &str) -> Option<f64> {
+    let needle = format!(r#""{key}""#);
+    let idx = body.find(&needle)?;
+    let rest = &body[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if after.is_empty() || after.starts_with('"') || after.starts_with("null") {
+        return None;
+    }
+    let end = after
+        .find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'))
+        .unwrap_or(after.len());
+    if end == 0 {
+        return None;
+    }
+    after[..end].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+pub fn parse_preferences(body: &str) -> Option<UiPreferences> {
     let mut prefs = UiPreferences::default();
     if let Some(t) = extract_json_str(body, "theme") {
         if matches!(t.as_str(), "ethereal" | "humanized" | "monochrome") {
@@ -122,17 +183,78 @@ fn parse_preferences(body: &str) -> Option<UiPreferences> {
             prefs.ambient_position = p;
         }
     }
+    if let Some(dp) = extract_json_str(body, "dockPosition") {
+        if matches!(dp.as_str(), "left" | "center" | "right") {
+            prefs.dock_position = dp;
+        }
+    }
+    if let (Some(x),Some(y))=(extract_json_f64(body,"dockX"),extract_json_f64(body,"dockY")) {
+        if x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+            prefs.dock_x=Some(x);prefs.dock_y=Some(y);
+        }
+    }
+    if let Some(cs) = extract_json_str(body, "cursorSpeed") {
+        if matches!(cs.as_str(), "standard" | "fastest") {
+            prefs.cursor_speed = cs;
+        }
+    }
+    if let Some(v) = extract_json_bool(body, "localVadEnabled") {
+        prefs.local_vad_enabled = v;
+    }
+    if let Some(v) = extract_json_bool(body, "backgroundNoFocus") {
+        prefs.background_no_focus = v;
+        prefs.background_operation = v;
+    }
     if let Some(v) = extract_json_bool(body, "alwaysListeningOptIn") {
         prefs.always_listening_opt_in = v;
     }
-    if let Some(v)=extract_json_bool(body,"backgroundOperation"){prefs.background_operation=v;}
+    if let Some(v) = extract_json_bool(body, "keepRunning")
+        .or_else(|| extract_json_bool(body, "backgroundOperation"))
+    {
+        prefs.background_operation = v;
+        if extract_json_bool(body, "backgroundNoFocus").is_none() {
+            prefs.background_no_focus = v;
+        }
+    }
+    if let (Some(x), Some(y)) = (
+        extract_json_f64(body, "ambientX"),
+        extract_json_f64(body, "ambientY"),
+    ) {
+        prefs.ambient_x = Some(if x == 0.0 { 0.0 } else { x });
+        prefs.ambient_y = Some(if y == 0.0 { 0.0 } else { y });
+    }
     Some(prefs)
 }
 
-fn preferences_json(prefs: &UiPreferences) -> String {
+pub fn preferences_json(prefs: &UiPreferences) -> String {
+    let coords = match (
+        prefs.ambient_x.filter(|v| v.is_finite()),
+        prefs.ambient_y.filter(|v| v.is_finite()),
+    ) {
+        (Some(x), Some(y)) => {
+            let nx = if x == 0.0 { 0.0 } else { x };
+            let ny = if y == 0.0 { 0.0 } else { y };
+            format!(r#","ambientX":{nx},"ambientY":{ny}"#)
+        }
+        _ => String::new(),
+    };
+    let coords = match (prefs.dock_x,prefs.dock_y) {
+        (Some(x),Some(y)) if x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => format!(r#"{coords},"dockX":{x},"dockY":{y}"#),
+        _ => coords,
+    };
     format!(
-        r#"{{"theme":"{}","motion":"{}","ambientPosition":"{}","alwaysListeningOptIn":{},"backgroundOperation":{}}}"#,
-        prefs.theme, prefs.motion, prefs.ambient_position, prefs.always_listening_opt_in,prefs.background_operation
+        r#"{{"theme":"{}","motion":"{}","ambientPosition":"{}","dockPosition":"{}","cursorSpeed":"{}","localVadEnabled":{},"backgroundNoFocus":{},"alwaysListeningOptIn":{},"backgroundOperation":{},"keepRunning":{}{}}}"#,
+        prefs.theme,
+        prefs.motion,
+        prefs.ambient_position,
+        prefs.dock_position,
+        prefs.cursor_speed,
+        prefs.local_vad_enabled,
+        prefs.background_no_focus,
+        prefs.always_listening_opt_in,
+        prefs.background_operation,
+        prefs.background_operation,
+        coords
     )
 }
 
@@ -209,7 +331,6 @@ async fn run(
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()?;
-    let fallback = ServeFile::new(assets.join("index.html"));
     let state = DesktopState {
         client,
         ready,
@@ -226,19 +347,42 @@ async fn run(
         .route("/_desktop/retry", post(retry_startup))
         .route("/_desktop/version", get(version_meta))
         .route("/_desktop/window", post(window_mode))
+        .route("/_desktop/overlay/state", post(overlay_state))
+        .route("/_desktop/overlay/clear", post(overlay_clear))
+        .route("/_desktop/overlay/regions", post(overlay_regions))
         .route("/_desktop/preferences", get(get_preferences).post(post_preferences))
         .route("/api/v1/{*path}", any(proxy))
-        .fallback_service(ServeDir::new(&assets).fallback(fallback))
+        .merge(web_assets(&assets))
         .layer(axum::middleware::from_fn(local_only))
         .with_state(state);
     axum::serve(listener, app).await?;
     Ok(())
 }
 
+fn web_assets<S: Clone + Send + Sync + 'static>(assets: &std::path::Path) -> Router<S> {
+    let index = ServeFile::new(assets.join("index.html"));
+    let mut router = Router::new();
+    // Sample the current entry document only on client routes. Missing chunks get a real 404.
+    for path in ["/", "/index.html", "/ambient", "/overlay", "/tray-popover", "/login", "/setup", "/chat",
+        "/settings", "/settings/{section}", "/devices", "/tools", "/history"] {
+        router = router.route(path, get_service(index.clone()));
+    }
+    router.fallback_service(ServeDir::new(assets).append_index_html_on_directories(false))
+}
+
+pub fn fresh_document_path(path: &str) -> String {
+    static BOOT: OnceLock<u128> = OnceLock::new();
+    let stamp = BOOT.get_or_init(|| {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+    });
+    // A fresh cache key on next launch also bypasses HTML cached by older executables.
+    format!("{path}?nexaBoot={stamp}-{}", process::id())
+}
+
 async fn startup(State(state): State<DesktopState>) -> Response {
     let status = state.ready.load(Ordering::Acquire);
     if status == READY {
-        return Redirect::to("/").into_response();
+        return Redirect::to(&fresh_document_path("/")).into_response();
     }
     let failed = status == FAILED;
     let refresh = if failed {
@@ -282,14 +426,14 @@ async fn startup(State(state): State<DesktopState>) -> Response {
   <style>
     :root {{ color-scheme: dark; }}
     * {{ box-sizing: border-box; }}
-    html, body {{ margin: 0; min-height: 100%; background: #090a0e; color: #e2e2ec; font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }}
-    body {{ display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 50% 35%, rgba(169, 154, 245, 0.06), transparent 60%), #090a0e; }}
+    html, body {{ margin: 0; min-height: 100%; background: transparent; color: #e2e2ec; font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }}
+    body {{ display: grid; place-items: center; padding: 12px; min-height: 100dvh; }}
     .card {{
       width: min(440px, 100%);
-      padding: 36px 28px 32px;
+      padding: 22px 18px;
       border-radius: 24px;
       border: 1px solid rgba(255, 255, 255, 0.1);
-      background: rgba(15, 17, 24, 0.8);
+      background: rgba(16, 19, 30, 0.82); backdrop-filter: blur(32px) saturate(185%);
       box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.78);
       display: grid;
       justify-items: center;
@@ -379,6 +523,7 @@ async fn retry_startup(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    if crate::preview() { return StatusCode::FORBIDDEN.into_response(); }
     if !valid_desktop_token(&state, &headers, Some(&uri)) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -406,7 +551,7 @@ async fn version_meta(State(state): State<DesktopState>, req_headers: HeaderMap)
     let meta_path = state.assets.join("build-meta.json");
     let body = fs::read_to_string(&meta_path).unwrap_or_else(|_| {
         format!(
-            r#"{{"application":"NEXA","brand":"NEXA","version":"2.0.0-sentient","buildId":"dev-fallback","multiWindow":true,"status":"{status_label}"}}"#
+            r#"{{"application":"NEXA","brand":"NEXA","version":"2.0.0-sentient","buildId":"dev-fallback","multiWindow":false,"status":"{status_label}"}}"#
         )
     });
     let mut response = (
@@ -431,6 +576,10 @@ async fn version_meta(State(state): State<DesktopState>, req_headers: HeaderMap)
         headers.insert(
             "x-jarvis-ambient-visible",
             header::HeaderValue::from_static(if ambient_vis { "1" } else { "0" }),
+        );
+        headers.insert(
+            "x-jarvis-ambient-drag",
+            header::HeaderValue::from_static("1"),
         );
         if let Ok(tok) = header::HeaderValue::from_str(state.token.as_str()) {
             headers.insert("x-jarvis-desktop-token", tok);
@@ -459,48 +608,124 @@ async fn window_mode(
         return StatusCode::FORBIDDEN.into_response();
     }
     let mode = query_param(&uri, "mode").unwrap_or("workspace");
+    if mode == "ambient-drag" {
+        let open = crate::can_start_ambient_drag(&state.app);
+        if !open {
+            let mut response = (
+                StatusCode::CONFLICT,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                r#"{"mode":"ambient-drag","error":"ambient_hidden"}"#,
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            return response;
+        }
+        crate::start_ambient_drag(&state.app);
+        let mut response = (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            r#"{"mode":"ambient-drag"}"#,
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+        return response;
+    }
     let pos_default = state
         .prefs
         .lock()
         .map(|p| p.ambient_position.clone())
-        .unwrap_or_else(|_| "bottom-center".to_string());
+        .unwrap_or_else(|_| "free-float".to_string());
     let pos = query_param(&uri, "pos").unwrap_or(pos_default.as_str());
     let w = query_param(&uri, "w")
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(384.);
+        .unwrap_or(104.);
     let h = query_param(&uri, "h")
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(154.);
+        .unwrap_or(104.);
+    if !w.is_finite() || !h.is_finite() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
 
     let label = match mode {
-        "exit" => {state.app.exit(0);"exit"}
+        // Only a real click on the tray's Quit item may start shutdown.
+        // The renderer only acknowledges completion of voice/speech cleanup.
+        "exit" if crate::tray_host::QUITTING.load(Ordering::Acquire) => {
+            state.app.exit(0);
+            "exit"
+        }
+        "exit" => return StatusCode::FORBIDDEN.into_response(),
+        "tray-sync" => {
+            crate::dispatch(&state.app, crate::Action::Sync, None);
+            "tray-sync"
+        }
+        "tray-attention" => {
+            crate::dispatch(&state.app, crate::Action::Attention, None);
+            "tray-attention"
+        }
+        "tray-dismiss" => {
+            let Some(rev) = query_param(&uri, "rev").and_then(|v| v.parse::<u64>().ok()) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            crate::dispatch(&state.app, crate::Action::Dismiss, Some(rev));
+            "tray-dismiss"
+        }
         "voice" => {
-            crate::open_ambient(&state.app,384.,154.,pos,false);
+            crate::dispatch(&state.app, crate::Action::Summon, None);
             "voice"
         }
-        "ambient" => {
-            crate::open_ambient(&state.app, w, h, pos, true);
-            "ambient"
+        "ambient" | "compact" => {
+            crate::dispatch(&state.app, crate::Action::Attention, None);
+            mode
+        }
+        "auth" => {
+            crate::orb_window::login(&state.app);
+            "auth"
+        }
+        "dock-snap" => {
+            crate::orb_window::snap(&state.app, pos, true);
+            "dock-snap"
+        }
+        "emergency-stop" => {
+            let elapsed_us = crate::tray_host::trigger_emergency_stop(&state.app, false);
+            let elapsed_ms = (elapsed_us as f64) / 1000.0;
+            let body = format!(r#"{{"mode":"emergency-stop","cleared":true,"elapsedMs":{elapsed_ms:.3}}}"#);
+            let mut response = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                body,
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            return response;
+        }
+        "tray-popover-hide" => {
+            crate::hide_tray_popover(&state.app);
+            "tray-popover-hide"
+        }
+        "toggle-text" => {
+            crate::dispatch(&state.app, crate::Action::ToggleText, None);
+            "toggle-text"
         }
         "ambient-hide" => {
-            crate::hide_window(&state.app, crate::AMBIENT);
+            crate::dispatch(&state.app, crate::Action::Dismiss, None);
             "ambient-hide"
         }
         "ambient-resize" => {
-            crate::resize_ambient(&state.app, w, h, pos);
+            crate::orb_window::resize(&state.app, w, h, pos);
             "ambient-resize"
-        }
-        "compact" => {
-            crate::open_ambient(&state.app, 384., 154., pos, true);
-            "compact"
         }
         "settings" => {
             crate::open_workspace(&state.app, Some("/settings"));
             "settings"
         }
         "hide" => {
-            crate::hide_window(&state.app, crate::AMBIENT);
-            crate::hide_window(&state.app, crate::MAIN);
+            crate::dispatch(&state.app, crate::Action::Dismiss, None);
             "hide"
         }
         _ => {
@@ -554,15 +779,30 @@ async fn post_preferences(
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let next = parse_preferences(text).unwrap_or_default();
-    save_preferences(&next);
-    let _ = state
-        .tray
-        .always_listening
-        .set_checked(next.always_listening_opt_in);
-    let body = preferences_json(&next);
+    let prev_snapshot = state.prefs.lock().ok().map(|p| p.clone());
+    let mut next = parse_preferences(text).unwrap_or_default();
+    if next.ambient_x.is_none() || next.ambient_y.is_none() {
+        if let Some(ref prev) = prev_snapshot {
+            if prev.ambient_position == next.ambient_position {
+                next.ambient_x = prev.ambient_x;
+                next.ambient_y = prev.ambient_y;
+            }
+        }
+    }
     if let Ok(mut guard) = state.prefs.lock() {
-        *guard = next;
+        // Geometry has one writer: native drag or explicit dock-snap, never a stale settings snapshot.
+        next.dock_position=guard.dock_position.clone();next.dock_x=guard.dock_x;next.dock_y=guard.dock_y;
+        save_preferences(&next);
+        *guard=next.clone();
+    }
+    let body = preferences_json(&next);
+    let broadcast = format!(
+        "window.dispatchEvent(new CustomEvent('nexa-prefs-updated',{{detail:{{...{body},geometrySnapshot:false}}}}));"
+    );
+    for label in [crate::MAIN, crate::TRAY_POPOVER] {
+        if let Some(win) = tauri::Manager::get_webview_window(&state.app, label) {
+            let _ = win.eval(&broadcast);
+        }
     }
     let mut response = (
         StatusCode::OK,
@@ -576,17 +816,94 @@ async fn post_preferences(
     response
 }
 
+async fn overlay_state(
+    State(state): State<DesktopState>,
+    headers: HeaderMap,
+    request: Request<Body>,
+) -> Response {
+    if !valid_desktop_token(&state, &headers, None) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), 65_536).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    crate::overlay_window::push_state(&state.app, trimmed.to_owned());
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        r#"{"ok":true}"#,
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn overlay_clear(State(state): State<DesktopState>, headers: HeaderMap) -> Response {
+    if !valid_desktop_token(&state, &headers, None) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let elapsed_us = crate::overlay_window::clear_now(&state.app);
+    let elapsed_ms = (elapsed_us as f64) / 1000.0;
+    let body = format!(r#"{{"cleared":true,"elapsedMs":{elapsed_ms:.3}}}"#);
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn overlay_regions(
+    State(state): State<DesktopState>,
+    headers: HeaderMap,
+    request: Request<Body>,
+) -> Response {
+    if !valid_desktop_token(&state, &headers, None) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), 16_384).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    crate::overlay_window::set_regions(&state.app, text);
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        r#"{"ok":true}"#,
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
 async fn local_only(request: Request<Body>, next: axum::middleware::Next) -> Response {
     let headers = request.headers();
-    let host_ok = headers.get(header::HOST).and_then(|v| v.to_str().ok()) == Some(HOST);
-    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let host_ok = headers.get(header::HOST).and_then(|v| v.to_str().ok()) == Some(host());
+    let sender_origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let sec_fetch = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
     let is_safe = matches!(*request.method(), Method::GET | Method::HEAD);
 
     let origin_ok = if is_safe {
-        origin.is_none_or(|o| o == ORIGIN)
+        sender_origin.is_none_or(|o| o == origin())
     } else {
-        origin == Some(ORIGIN)
+        sender_origin == Some(origin())
     };
     let fetch_site_ok = if is_safe {
         sec_fetch.is_none_or(|s| s == "same-origin" || s == "none")
@@ -598,6 +915,14 @@ async fn local_only(request: Request<Body>, next: axum::middleware::Next) -> Res
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = next.run(request).await;
+    if response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+        .is_some_and(|mime| mime.split(';').next() == Some("text/html"))
+    {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+    }
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         header::HeaderValue::from_static(
@@ -608,7 +933,7 @@ async fn local_only(request: Request<Body>, next: axum::middleware::Next) -> Res
 }
 
 async fn proxy(State(state): State<DesktopState>, request: Request<Body>) -> Response {
-    if state.ready.load(Ordering::Acquire) != READY {
+    if crate::preview() || state.ready.load(Ordering::Acquire) != READY {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let (parts, body) = request.into_parts();
@@ -656,4 +981,121 @@ fn filtered(headers: &HeaderMap, allowed: &[&'static str]) -> HeaderMap {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn free_dock_coordinates_roundtrip_without_changing_input_mode() {
+        let prefs=super::parse_preferences(r#"{"dockPosition":"center","dockX":0.123,"dockY":0.234,"backgroundNoFocus":true}"#).unwrap();
+        assert_eq!((prefs.dock_x,prefs.dock_y),(Some(0.123),Some(0.234)));
+        assert!(prefs.background_no_focus);
+        let restored=super::parse_preferences(&super::preferences_json(&prefs)).unwrap();
+        assert_eq!((restored.dock_x,restored.dock_y),(prefs.dock_x,prefs.dock_y));
+        let invalid=super::parse_preferences(r#"{"dockX":1.1,"dockY":0.5}"#).unwrap();
+        assert_eq!((invalid.dock_x,invalid.dock_y),(None,None));
+    }
+
+    use super::*;
+
+    #[test]
+    fn serves_current_entry_without_cache_and_missing_chunks_as_404() {
+        tauri::async_runtime::block_on(async {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+                .join(format!("web-cache-test-{}", process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("index.html"), "<html>first build</html>").unwrap();
+            fs::write(dir.join("chunk-current.js"), "export {};").unwrap();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let router: Router = web_assets(&dir).layer(axum::middleware::from_fn(local_only));
+            let server = tauri::async_runtime::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let get = |path: &str| client.get(format!("{base}{path}")).header(header::HOST, HOST);
+
+            let ambient = fresh_document_path("/ambient");
+            assert_eq!(ambient, fresh_document_path("/ambient"));
+            for (path, expected) in [(&ambient[..], "first build"), ("/settings/chung", "second build")] {
+                let document = get(path).send().await.unwrap();
+                assert_eq!(document.status(), StatusCode::OK);
+                assert_eq!(document.headers()[header::CACHE_CONTROL], "no-store");
+                assert!(document.text().await.unwrap().contains(expected));
+                fs::write(dir.join("index.html"), "<html>second build</html>").unwrap();
+            }
+            let current = get(&ambient).send().await.unwrap();
+            assert!(current.text().await.unwrap().contains("second build"));
+            let missing = get("/chunk-old.js").send().await.unwrap();
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+            assert!(!missing.headers().get(header::CONTENT_TYPE)
+                .is_some_and(|value| value.as_bytes().starts_with(b"text/html")));
+            let current_chunk = get("/chunk-current.js").send().await.unwrap();
+            assert_eq!(current_chunk.status(), StatusCode::OK);
+            assert_eq!(current_chunk.text().await.unwrap(), "export {};");
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn defaults_keep_running_true_and_free_float() {
+        let def = UiPreferences::default();
+        assert_eq!(def.background_operation, true);
+        assert_eq!(def.local_vad_enabled, false);
+        assert_eq!(def.ambient_position, "free-float");
+        assert_eq!(def.ambient_x, None);
+        assert_eq!(def.ambient_y, None);
+    }
+
+    #[test]
+    fn parses_legacy_background_operation_and_new_keep_running() {
+        let legacy = parse_preferences(
+            r#"{"theme":"humanized","ambientPosition":"bottom-right","backgroundOperation":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.theme, "humanized");
+        assert_eq!(legacy.ambient_position, "bottom-right");
+        assert_eq!(legacy.background_operation, false);
+
+        let modern = parse_preferences(
+            r#"{"backgroundOperation":false,"keepRunning":true,"ambientX":320.5,"ambientY":-120}"#,
+        )
+        .unwrap();
+        assert_eq!(modern.background_operation, true);
+        assert_eq!(modern.ambient_x, Some(320.5));
+        assert_eq!(modern.ambient_y, Some(-120.0));
+    }
+
+    #[test]
+    fn rejects_partial_or_invalid_coordinates_and_roundtrips_json() {
+        let partial = parse_preferences(r#"{"ambientX":100,"ambientY":"bad"}"#).unwrap();
+        assert_eq!(partial.ambient_x, None);
+        assert_eq!(partial.ambient_y, None);
+
+        let prefs = UiPreferences {
+            theme: "ethereal".to_string(),
+            motion: "reduced".to_string(),
+            ambient_position: "free-float".to_string(),
+            dock_x:None,
+            dock_y:None,
+            dock_position: "right".to_string(),
+            cursor_speed: "standard".to_string(),
+            local_vad_enabled: false,
+            background_no_focus: true,
+            always_listening_opt_in: true,
+            background_operation: true,
+            ambient_x: Some(410.5),
+            ambient_y: Some(620.0),
+        };
+        let encoded = preferences_json(&prefs);
+        assert!(encoded.contains(r#""keepRunning":true"#));
+        assert!(encoded.contains(r#""backgroundOperation":true"#));
+        assert!(encoded.contains(r#""dockPosition":"right""#));
+        assert!(encoded.contains(r#""cursorSpeed":"standard""#));
+        assert!(encoded.contains(r#""localVadEnabled":false"#));
+        assert!(encoded.contains(r#""backgroundNoFocus":true"#));
+        let decoded = parse_preferences(&encoded).unwrap();
+        assert_eq!(decoded, prefs);
+    }
 }

@@ -1,0 +1,38 @@
+:host { display:block; }
+[hidden] { display:none !important; }
+.ambient-stage { position:fixed; inset:0; overflow:hidden; color:var(--nx-text); }
+.browser-stage { background:var(--nx-float-backdrop); }
+.orb-surface { position:absolute; z-index:3; width:52px; height:52px; transform:translate(-50%,-50%); }
+nexa-orb { display:block; width:52px; height:52px; }
+.status-surface { position:absolute; z-index:3; width:max-content; transform:translateX(-50%); max-height:112px; overflow:auto; border-radius:24px; }
+.status-surface:empty { display:none; }
+.dock { position:absolute; z-index:2; transform:translateX(-50%); width:min(380px,calc(100vw - 24px)); }
+.morph-shell { width:100%; min-height:56px; border:1px solid var(--nx-float-border); border-radius:24px; box-sizing:border-box; padding:8px 12px; background:var(--nx-float-paper); box-shadow:0 4px 18px var(--nx-float-shadow); }
+.morph-shell, .glass-panel, .status-surface { --nx-ambient-ink:var(--nx-float-ink); --nx-danger:var(--nx-float-danger); --nx-text:var(--nx-float-ink); --nx-text-strong:var(--nx-float-strong); --nx-muted:var(--nx-float-muted); --nx-border:var(--nx-float-shadow); --nx-border-subtle:var(--nx-float-subtle); --nx-control-bg:var(--nx-float-subtle); --nx-control-hover:var(--nx-float-border); --nx-glass-subtle:var(--nx-float-glass); --orb-divider:var(--nx-float-border); --orb-hover:var(--nx-float-subtle); color:var(--nx-text); }
+.pill-controls { min-width:0; width:100%; }
+.glass-panel { position:absolute; z-index:2; display:flex; flex-direction:column; width:min(420px,calc(100vw - 24px)); height:420px; min-width:0; border:1px solid var(--nx-float-border); border-radius:22px; background:var(--nx-float-paper); box-shadow:0 8px 28px var(--nx-float-shadow); }
+.surface-content { display:flex; flex-direction:column; min-width:0; min-height:0; border-radius:inherit; overflow:hidden; height:100%; }
+.glass-panel.card { width:min(352px,calc(100vw - 24px)); height:auto; overflow:auto; }
+.card .surface-content { flex:none; height:auto; }
+.web-tray { position:absolute; bottom:0; right:0; left:0; height:44px; display:flex; align-items:center; justify-content:flex-end; gap:6px; padding:0 14px; }
+.web-tray button { cursor:pointer; background:var(--nx-float-paper); color:var(--nx-float-tray-ink); border:1px solid var(--nx-float-shadow); border-radius:8px; padding:5px 10px; font:500 12px/1.45 var(--nx-font-sans); }
+.web-tray kbd { margin-left:8px; }
+@media (prefers-reduced-motion:no-preference) { .dock,.glass-panel { animation:surface-in 160ms ease-out; } }
+@keyframes surface-in { from { opacity:0; } }
+@media (forced-colors:active) {
+  .morph-shell,.glass-panel,.web-tray button { background:Canvas; color:CanvasText; border-color:CanvasText; box-shadow:none; }
+  .morph-shell,.glass-panel,.status-surface { --nx-ambient-ink:CanvasText; --nx-danger:CanvasText; --nx-text:CanvasText; --nx-text-strong:CanvasText; --nx-muted:CanvasText; --orb-hover:ButtonFace; }
+}
+
+.status-surface:has(nexa-ambient-status) { background:var(--nx-float-paper); box-shadow:0 4px 18px var(--nx-float-shadow); }
+.status-surface:has(section.badge) { background:transparent; box-shadow:none; overflow:visible; }
+@media (forced-colors:active) { .status-surface:has(nexa-ambient-status) { background:Canvas; border:1px solid CanvasText; box-shadow:none; } }
+
+
+.status-surface:has(section.session) { background:transparent; box-shadow:none; overflow:visible; }
+
+.dismiss-session { position:absolute; left:55px; top:5px; width:22px; height:22px; display:grid; place-items:center; border:0; border-radius:50%; background:var(--nx-float-badge); color:var(--nx-float-ink); opacity:0; cursor:pointer; font:400 17px/1 var(--nx-font-sans); transition:opacity 120ms; }
+.orb-surface:hover .dismiss-session,.orb-surface:focus-within .dismiss-session,.dismiss-session:focus-visible { opacity:1; }
+.dismiss-session:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.glass-panel { border:0; border-radius:18px; box-shadow:0 10px 36px var(--nx-float-shadow); height:360px; }
+.glass-panel:has(jarvis-settings:not([hidden])) { height:480px; }

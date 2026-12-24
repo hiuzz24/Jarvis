@@ -4,13 +4,12 @@ import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { finalize } from 'rxjs';
 
-import { AuthService, requestError } from '../../core/services/auth-service';
 import { WorkspaceState } from '../../core/services/workspace-state';
-import { NexaSilkEntityComponent } from '../../shared/silk-entity';
+import { AuthService, requestError } from '../../core/services/auth-service';
 
 @Component({
   selector: 'jarvis-owner-form',
-  imports: [ReactiveFormsModule, NexaSilkEntityComponent],
+  imports: [ReactiveFormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './owner-form.html',
   styleUrl: './owner-form.scss',
@@ -19,7 +18,6 @@ export class OwnerForm {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly destroy = inject(DestroyRef);
-  readonly state = inject(WorkspaceState);
 
   readonly setup = inject(ActivatedRoute).snapshot.data['setup'] === true;
   readonly busy = signal(false);
@@ -29,9 +27,23 @@ export class OwnerForm {
     password: ['', [Validators.required, Validators.maxLength(72)]],
   });
 
-  submit(): void {
-    if (this.form.invalid || this.busy()) return;
+  constructor() {
+    inject(WorkspaceState).showAuthWindow();
+  }
+
+  submit(username: string, password: string): void {
+    if (this.busy()) return;
+    // Password managers may fill inputs without dispatching an input event.
+    this.form.setValue({ username, password });
     const credentials = this.form.getRawValue();
+    if (!credentials.username.trim() || !credentials.password) {
+      this.error.set('Vui lòng nhập đầy đủ tên người dùng và mật khẩu.');
+      return;
+    }
+    if (this.form.invalid) {
+      this.error.set('Thông tin nhập vượt quá độ dài cho phép.');
+      return;
+    }
     if (
       this.setup &&
       (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(credentials.username.trim()) ||
@@ -39,7 +51,7 @@ export class OwnerForm {
         new TextEncoder().encode(credentials.password).length > 72)
     ) {
       this.error.set(
-        'Dùng tên người dùng 3–64 ký tự và mật khẩu từ 12 ký tự đến tối đa 72 byte UTF-8.',
+        'Dùng tên người dùng 3–64 ký tự (chữ, số, dấu chấm, gạch dưới, gạch ngang) và mật khẩu từ 12 ký tự đến tối đa 72 byte UTF-8.',
       );
       return;
     }

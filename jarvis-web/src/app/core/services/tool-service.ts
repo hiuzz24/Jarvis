@@ -7,6 +7,11 @@ import { AuthService } from './auth-service';
 
 export const openApplication = 'open_application';
 
+export interface AiAutoApproveState {
+  deviceId: string;
+  enabled: boolean;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ToolService {
   private readonly http = inject(HttpClient);
@@ -19,6 +24,20 @@ export class ToolService {
   permissions(device: string) {
     return this.http.get<ToolPermission[]>('/api/v1/devices/' + encodeURIComponent(device) + '/permissions')
       .pipe(timeout(5000));
+  }
+
+  aiAutoApprove(device: string) {
+    return this.http.get<AiAutoApproveState>(
+      '/api/v1/devices/' + encodeURIComponent(device) + '/ai-auto-approve',
+    ).pipe(timeout(5000));
+  }
+
+  setAiAutoApprove(device: string, enabled: boolean) {
+    return this.auth.mutate<AiAutoApproveState>(
+      'PUT',
+      '/api/v1/devices/' + encodeURIComponent(device) + '/ai-auto-approve',
+      { enabled },
+    );
   }
 
   setPermission(device: string, allowed: boolean, code = openApplication) {

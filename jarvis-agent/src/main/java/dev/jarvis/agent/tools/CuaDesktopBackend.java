@@ -1,0 +1,996 @@
+package dev.jarvis.agent.tools;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.jarvis.agent.connection.LargePayloadClient;
+import dev.jarvis.agent.tools.BrowserWindowActivator.WindowInfo;
+import dev.jarvis.agent.tools.WindowLayout.Bounds;
+import dev.jarvis.agent.voice.WindowsDesktop;
+import dev.jarvis.shared.protocol.LargePayloadProtocol;
+import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.ToolProtocol;
+import dev.jarvis.shared.protocol.WindowInputSafety;
+
+import javax.imageio.ImageIO;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.net.http.HttpClient;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * Cua Driver v0.84.1 desktop backend sitting behind DesktopControlBackend.
+ * All NEXA safety invariants (owner/device scope, permit single-use, execution_mode,
+ * unlocked desktop, private surface, consequence guard, authenticated payload upload,
+ * no-replay, and Stop/quiescence) remain enforced here before invoking Cua SDK.
+ * Never falls back silently to nexa_native after a potentially mutating action.
+ */
+final class CuaDesktopBackend implements DesktopControlBackend {
+    static final String ID = "cua_sdk";
+    private static final com.fasterxml.jackson.databind.ObjectMapper UIA_JSON = dev.jarvis.shared.protocol.AgentProtocol.mapper();
+    private static final int MAX_SEEN_PERMITS = 256;
+    private static final int MAX_IMAGE_DIM = WindowsVisionCapture.MAX_DIMENSION;
+    private static final int MAX_JPEG_BYTES = WindowsVisionCapture.MAX_JPEG_BYTES;
+
+    record WindowRecord(
+            long hwnd,
+            long pid,
+            long processStartEpochMs,
+            String app,
+            String title,
+            Bounds windowBounds,
+            double scaleFactor,
+            int imageWidth,
+            int imageHeight,
+            String bindingId,
+            String snapshotId,
+            String coordinateSpace,
+            String cuaSnapshotId,
+            Instant capturedAt,
+            List<String> validRefs) {}
+
+    private static final class PrivateSurfacePolicy {
+        private static final Set<String> BLOCKED_HINTS = Set.of(
+                "bitwarden", "1password", "keepass", "lastpass", "dashlane", "credential manager");
+
+        static boolean isPrivate(String app, String title) {
+            String hay = ((app == null ? "" : app) + " " + (title == null ? "" : title)).toLowerCase(Locale.ROOT);
+            for (String h : BLOCKED_HINTS) {
+                if (hay.contains(h)) return true;
+            }
+            return false;
+        }
+    }
+
+    private final CuaSdkTransport transport;
+    private WindowsUiaInspector.WindowSource liveWindows;
+    private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
+    private final Map<WindowRecord, Map<String, String>> controlTargets = new ConcurrentHashMap<>();
+    private final Map<WindowRecord, Map<String, String>> editableTargets = new ConcurrentHashMap<>();
+    private final ScreenAnnotator annotator;
+    private final BooleanSupplier unlockedProbe;
+    private final Supplier<String> defaultSessionPrefix;
+    private final AtomicInteger sessionSeq = new AtomicInteger(1);
+    private final AtomicLong seq = new AtomicLong(1);
+    private volatile String sessionLabel;
+    private volatile WindowsVisionCapture.PayloadUploader uploader = (ref, jpeg, permit) -> {
+        throw new LargePayloadClient.UploadException(0, "UPLOAD_UNCONFIGURED", "Vision payload uploader is not configured");
+    };
+    private volatile Predicate<WindowsUiaInspector.WindowCandidate> processAllow = w -> true;
+    private volatile java.util.function.Consumer<NativePointerOverlay.Event> pointerObserver;
+
+    private final Map<String, WindowRecord> observations = new ConcurrentHashMap<>();
+    private final Set<String> seenPermits = Collections.newSetFromMap(new LinkedHashMap<>(64, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > MAX_SEEN_PERMITS;
+        }
+    });
+
+    CuaDesktopBackend(Path dllPath, Path profileDir, ScreenAnnotator annotator) {
+        this(new CuaSdkTransport(new CuaSdkTransport.JnaNativeBinding(dllPath, profileDir)),
+                annotator, WindowsDesktop::unlocked, () -> "nexa-cua-" + UUID.randomUUID().toString().substring(0, 8));
+        this.liveWindows = new WindowsUiaInspector.Win32WindowSource(new BrowserWindowActivator.Win32NativeWindows());
+    }
+
+    CuaDesktopBackend(
+            CuaSdkTransport transport,
+            ScreenAnnotator annotator,
+            BooleanSupplier unlockedProbe,
+            Supplier<String> sessionPrefix) {
+        this.transport = Objects.requireNonNull(transport);
+        this.annotator = annotator;
+        this.unlockedProbe = unlockedProbe == null ? WindowsDesktop::unlocked : unlockedProbe;
+        this.defaultSessionPrefix = sessionPrefix == null ? () -> "nexa-cua" : sessionPrefix;
+        this.sessionLabel = this.defaultSessionPrefix.get() + "-s1";
+    }
+
+    void configureUploaderForTest(WindowsVisionCapture.PayloadUploader customUploader) {
+        if (customUploader != null) {
+            this.uploader = customUploader;
+        }
+    }
+
+    @Override
+    public String backendId() {
+        return ID;
+    }
+
+    @Override
+    public String transportName() {
+        return CuaSdkTransport.TRANSPORT_NAME;
+    }
+
+    private Map<String, Object> withSession(Map<String, Object> args) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("session", sessionLabel);
+        if (args != null) m.putAll(args);
+        return m;
+    }
+
+    private static JsonNode structuredContent(JsonNode resultJson) {
+        if (resultJson == null || !resultJson.isObject()) return null;
+        if (resultJson.has("structuredContent") && resultJson.get("structuredContent").isObject()) {
+            return resultJson.get("structuredContent");
+        }
+        JsonNode content = resultJson.path("content");
+        if (content.isArray()) {
+            for (JsonNode item : content) {
+                if ("text".equals(item.path("type").asText())) {
+                    String txt = item.path("text").asText("");
+                    if (!txt.isBlank()) {
+                        try {
+                            return dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(txt);
+                        } catch (Exception ignored) {
+                            // Keep searching other blocks
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String extractImageBase64(JsonNode resultJson) {
+        if (resultJson == null) return null;
+        JsonNode content = resultJson.path("content");
+        if (content.isArray()) {
+            for (JsonNode item : content) {
+                if ("image".equals(item.path("type").asText()) && item.hasNonNull("data")) {
+                    return item.path("data").asText();
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public JsonNode listOpenWindows(BooleanSupplier permitted, Predicate<WindowInfo> allow) throws Exception {
+        WindowsTools.check(permitted);
+        CuaSdkTransport.InvokeResult res = transport.invoke("list_windows", withSession(Map.of("on_screen_only", false)), 15_000L, false);
+        if (!res.ok()) {
+            throw new ToolFailure(res.cancelled() ? ToolProtocol.Error.CANCELLED : ToolProtocol.Error.NATIVE_ERROR);
+        }
+        JsonNode sc = structuredContent(res.resultJson());
+        JsonNode arr = sc == null ? null : (sc.has("windows") ? sc.get("windows") : sc.get("items"));
+        ArrayNode windows = WindowsTools.JSON.arrayNode();
+        if (arr != null && arr.isArray()) {
+            for (JsonNode w : arr) {
+                long hwnd = w.path("window_id").asLong(0);
+                int pid = w.path("pid").asInt(0);
+                String title = w.path("title").asText("");
+                String app = w.path("app_name").asText("");
+                if (hwnd <= 0 || pid <= 0) continue;
+                WindowInfo info = new WindowInfo(hwnd, pid, true, false, false, false, app, title);
+                if (allow != null && !allow.test(info)) continue;
+                ObjectNode row = WindowsTools.JSON.objectNode();
+                row.put("app", sanitizeLabel(app, 60));
+                row.put("title", sanitizeLabel(title, 80));
+                windows.add(row);
+                if (windows.size() >= 20) break;
+            }
+        }
+        ObjectNode out = WindowsTools.JSON.objectNode();
+        out.put("count", windows.size());
+        out.set("windows", windows);
+        return out;
+    }
+
+    @Override
+    public JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception {
+        WindowsTools.check(permitted);
+        if (!unlockedProbe.getAsBoolean()) {
+            return emptyUiaResult("UAC_SECURE_DESKTOP", "DESKTOP_LOCKED_OR_UAC");
+        }
+        if (liveWindows != null) {
+            return nativeUiaSnapshot(app, offset, limit, permitted);
+        }
+        List<JsonNode> matches = findMatchingWindows(app);
+        if (matches.isEmpty()) return emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND");
+        if (matches.size() > 1) return emptyUiaResult("AMBIGUOUS", "MULTIPLE_WINDOWS_MATCH");
+
+        JsonNode w = matches.get(0);
+        long hwnd = w.path("window_id").asLong(0);
+        int pid = w.path("pid").asInt(0);
+        String appName = w.path("app_name").asText("");
+        String title = w.path("title").asText("");
+        if (PrivateSurfacePolicy.isPrivate(appName, title)) {
+            return emptyUiaResult("PRIVATE", "PRIVATE_SURFACE");
+        }
+        CuaSdkTransport.InvokeResult res = transport.invoke("get_window_state", withSession(Map.of(
+                "pid", pid,
+                "window_id", hwnd,
+                "include_screenshot", false,
+                "include_accessibility_tree", true
+        )), 25_000L, false);
+        if (!res.ok()) {
+            return emptyUiaResult(res.cancelled() ? "UNAVAILABLE" : "NOT_FOUND",
+                    res.errorCode() == null ? "CUA_OBSERVE_FAILED" : res.errorCode());
+        }
+        JsonNode sc = structuredContent(res.resultJson());
+        if (sc == null || res.resultJson().path("isError").asBoolean(false)) {
+            return emptyUiaResult("UNAVAILABLE", "CUA_EMPTY_STATE");
+        }
+        String bid = newBindingId();
+        String sid = newSnapshotId();
+        ArrayNode refs = WindowsTools.JSON.arrayNode();
+        List<String> validRefs = new ArrayList<>();
+        JsonNode rawRows = sc.has("elements") ? sc.get("elements") : sc.path("accessibility_tree");
+        int idx = 0;
+        if (rawRows != null && rawRows.isArray()) {
+            for (JsonNode el : rawRows) {
+                idx++;
+                if (idx <= offset) continue;
+                if (refs.size() >= Math.max(1, Math.min(256, limit))) break;
+                String r = "u" + (refs.size() + 1);
+                String kind = normalizeControlKind(el.path("role").asText(el.path("control_type").asText("other")));
+                ObjectNode rn = WindowsTools.JSON.objectNode();
+                rn.put("r", r);
+                rn.put("k", kind);
+                rn.put("n", sanitizeLabel(el.path("name").asText(el.path("title").asText("")), 60));
+                ArrayNode patterns = rn.putArray("p");
+                if ("edit".equals(kind) || "document".equals(kind) || "combo".equals(kind)) {
+                    patterns.add("value");
+                } else if ("checkbox".equals(kind) || "radio".equals(kind)) {
+                    patterns.add("toggle");
+                } else {
+                    patterns.add("invoke");
+                }
+                rn.put("f", el.path("focused").asBoolean(el.path("is_focused").asBoolean(false)));
+                refs.add(rn);
+                validRefs.add(r);
+            }
+        }
+        Bounds bounds = readBounds(sc, w);
+        long startMs = processStartMs(pid);
+        observations.put(obsKey(bid, sid), new WindowRecord(
+                hwnd, pid, startMs, appName, title, bounds,
+                sc.path("frame_scale").asDouble(1.0),
+                sc.path("screenshot_width").asInt(bounds.width()),
+                sc.path("screenshot_height").asInt(bounds.height()),
+                bid, sid, "UIA_REF", sc.path("snapshot_id").asText(""), Instant.now(), validRefs));
+
+        ObjectNode out = WindowsTools.JSON.objectNode();
+        out.put("status", "OK");
+        out.put("bindingId", bid);
+        out.put("snapshotId", sid);
+        out.put("app", sanitizeLabel(appName, 60));
+        out.put("title", sanitizeLabel(title, 80));
+        out.set("refs", refs);
+        out.set("candidates", WindowsTools.JSON.arrayNode());
+        out.put("truncated", false);
+        return out;
+    }
+
+    private JsonNode nativeUiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception {
+        WindowsUiaInspector.WindowCandidate target;
+        if ("DESKTOP_SHELL".equalsIgnoreCase(app.strip())) {
+            var views = liveWindows.listTopLevelWindows().stream()
+                    .filter(w -> w.visible() && !w.iconic() && !w.elevated() && processAllow.test(w))
+                    .toList();
+            target = views.stream().filter(w -> liveWindows.desktopShellRole(w)
+                            == WindowsUiaInspector.ShellRole.START_OR_SEARCH).findFirst()
+                    .orElseGet(() -> views.stream().filter(w -> liveWindows.desktopShellIdentity(w)
+                                    == WindowsUiaInspector.ShellRole.TASKBAR).findFirst().orElse(null));
+        } else {
+            var matches = findMatchingWindows(app);
+            if (matches.size() > 1) return emptyUiaResult("AMBIGUOUS", "MULTIPLE_WINDOWS_MATCH");
+            target = matches.isEmpty() ? null : liveWindows
+                    .findWindow(matches.get(0).path("window_id").asLong()).orElse(null);
+            if (target != null && target.pid() != matches.get(0).path("pid").asInt()) {
+                return emptyUiaResult("NOT_FOUND", "WINDOW_IDENTITY_CHANGED");
+            }
+        }
+        if (target == null || !target.visible() || target.iconic() || !processAllow.test(target)) {
+            return emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND");
+        }
+        if (target.elevated() || PrivateSurfacePolicy.isPrivate(target.exePath(), target.title())) {
+            return emptyUiaResult("PRIVATE", "PRIVATE_SURFACE");
+        }
+        var snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+        if (snapshot.state() != WindowsUiaInspector.SnapshotState.OK) {
+            return emptyUiaResult(snapshot.state() == WindowsUiaInspector.SnapshotState.PRIVATE ? "PRIVATE" :
+                    "UNAVAILABLE", snapshot.state().name());
+        }
+        var bounds = liveWindows.windowBounds(target).orElse(null);
+        if (bounds == null) return emptyUiaResult("NOT_FOUND", "WINDOW_BOUNDS_UNAVAILABLE");
+        var refs = WindowsTools.JSON.arrayNode();
+        var allRefs = new ArrayList<String>();
+        var runtimeIds = new LinkedHashMap<String, String>();
+        var focusedEdits = new LinkedHashMap<String, String>();
+        for (var item : snapshot.refs()) {
+            var ref = "u" + (refs.size() + 1);
+            var row = refs.addObject().put("r", ref).put("k", item.kind())
+                    .put("n", sanitizeLabel(item.name(), 60)).put("f", item.focused());
+            var patterns = row.putArray("p");
+            item.patterns().forEach(patterns::add);
+            allRefs.add(ref);
+            if (!item.runtimeId().isBlank()) runtimeIds.put(ref, item.runtimeId());
+            if (item.focused() && editableKind(item.kind()) && !item.runtimeId().isBlank()) {
+                focusedEdits.put(ref, item.runtimeId());
+            }
+        }
+        var bid = newBindingId();
+        var sid = newSnapshotId();
+        var record = new WindowRecord(target.hwnd(), target.pid(), target.processStartEpochMs(),
+                target.exePath(), target.title(), bounds, 1.0, bounds.width(), bounds.height(), bid, sid,
+                "UIA_REF", "", Instant.now(), List.copyOf(allRefs));
+        observations.put(obsKey(bid, sid), record);
+        editableTargets.put(record, Map.copyOf(focusedEdits));
+        controlTargets.put(record, Map.copyOf(runtimeIds));
+        var result = WindowsTools.JSON.objectNode().put("status", "OK").put("bindingId", bid).put("snapshotId", sid)
+                .put("app", sanitizeLabel(target.exePath(), 60)).put("title", sanitizeLabel(target.title(), 80))
+                .put("truncated", snapshot.truncated());
+        result.set("refs", refs);
+        result.putArray("candidates");
+        return result;
+    }
+
+    private WindowsUiaInspector.SnapshotResult readScopedUia(WindowsUiaInspector.WindowCandidate target,
+            int offset, int limit, BooleanSupplier permitted) throws Exception {
+        var snapshot = liveUia.readSnapshotPage(target, offset, limit, permitted);
+        if (snapshot.state() == WindowsUiaInspector.SnapshotState.STALE) {
+            var live = liveWindows.findWindow(target.hwnd()).orElse(null);
+            if (live != null && live.pid() == target.pid() && live.processStartEpochMs() == target.processStartEpochMs()
+                    && live.visible() && !live.iconic() && !live.elevated() && processAllow.test(live)) {
+                return liveUia.readManagedSnapshot(live, offset, limit, permitted);
+            }
+        }
+        return snapshot;
+    }
+
+    private int[] resolveObservedClick(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
+        if (liveWindows == null) return null;
+        var target = liveWindows.findWindow(rec.hwnd()).orElse(null);
+        var id = controlTargets.getOrDefault(rec, Map.of()).get(ref);
+        if (id == null || target == null || target.pid() != rec.pid()
+                || target.processStartEpochMs() != rec.processStartEpochMs() || !target.visible()
+                || target.iconic() || target.elevated() || !processAllow.test(target)) return null;
+        var probe = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
+                target, "probe_control", id, null, null, null, permitted, 8);
+        if (probe.exitCode() != 0 || !probe.stdout().startsWith("{")) return null;
+        var data = UIA_JSON.readTree(probe.stdout());
+        if (!data.path("enabled").asBoolean() || data.path("pw").asBoolean()
+                || data.path("w").asInt() <= 0 || data.path("h").asInt() <= 0) return null;
+        int x = data.path("l").asInt() + data.path("w").asInt() / 2;
+        int y = data.path("t").asInt() + data.path("h").asInt() / 2;
+        return liveWindows.windowAtPoint(x, y) == target.hwnd() ? new int[]{x, y} : null;
+    }
+
+    private static boolean editableKind(String kind) {
+        return Set.of("edit", "combo", "document").contains(kind);
+    }
+
+    private boolean focusedEditMatches(WindowRecord bound, String runtimeId, BooleanSupplier permitted) throws Exception {
+        if (runtimeId == null || liveWindows.foregroundHwnd() != bound.hwnd()) return false;
+        var window = liveWindows.findWindow(bound.hwnd()).orElse(null);
+        if (window == null || window.pid() != bound.pid() || window.processStartEpochMs() != bound.processStartEpochMs()
+                || !window.visible() || window.iconic() || window.elevated() || !processAllow.test(window)) return false;
+        var state = readScopedUia(window, 0, 4096, permitted);
+        return state.state() == WindowsUiaInspector.SnapshotState.OK && liveWindows.foregroundHwnd() == bound.hwnd()
+                && state.refs().stream().anyMatch(r -> r.focused() && editableKind(r.kind()) && runtimeId.equals(r.runtimeId()));
+    }
+
+    @Override
+    public JsonNode windowVisionRead(String app, String payloadRef, int observeMs, boolean allowForegroundRecovery, BooleanSupplier permitted) throws Exception {
+        WindowsTools.check(permitted);
+        if (!unlockedProbe.getAsBoolean()) {
+            return visionFailure("UAC_SECURE_DESKTOP", app, "", "DESKTOP_LOCKED_OR_UAC", List.of());
+        }
+        List<JsonNode> matches = findMatchingWindows(app);
+        if (matches.isEmpty()) return visionFailure("NOT_FOUND", app, "", "WINDOW_NOT_FOUND", List.of());
+        if (matches.size() > 1) return visionFailure("AMBIGUOUS", app, "", "MULTIPLE_WINDOWS_MATCH", matches);
+
+        JsonNode w = matches.get(0);
+        long hwnd = w.path("window_id").asLong(0);
+        int pid = w.path("pid").asInt(0);
+        String appName = w.path("app_name").asText("");
+        String title = w.path("title").asText("");
+        if (PrivateSurfacePolicy.isPrivate(appName, title)) {
+            return visionFailure("PRIVATE", appName, title, "PRIVATE_SURFACE", List.of());
+        }
+
+        CuaSdkTransport.InvokeResult res = transport.invoke("get_window_state", withSession(Map.of(
+                "pid", pid,
+                "window_id", hwnd,
+                "include_screenshot", true,
+                "include_accessibility_tree", false
+        )), 25_000L, false);
+        if (!res.ok()) {
+            throw new ToolFailure(res.cancelled() ? ToolProtocol.Error.CANCELLED : ToolProtocol.Error.NATIVE_ERROR);
+        }
+        JsonNode sc = structuredContent(res.resultJson());
+        String imgB64 = extractImageBase64(res.resultJson());
+        if (imgB64 == null || imgB64.isBlank()) {
+            throw new ToolFailure(ToolProtocol.Error.NATIVE_ERROR);
+        }
+        byte[] rawBytes = Base64.getDecoder().decode(imgB64);
+        byte[] jpeg;
+        int imgW;
+        int imgH;
+        try {
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(rawBytes));
+            if (img == null) {
+                throw new ToolFailure(ToolProtocol.Error.NATIVE_ERROR);
+            }
+            BufferedImage scaled = scaleDownIfNeeded(img);
+            imgW = scaled.getWidth();
+            imgH = scaled.getHeight();
+            jpeg = encodeJpeg(scaled);
+            WindowsVisionCapture.clearImage(img);
+            if (scaled != img) WindowsVisionCapture.clearImage(scaled);
+        } finally {
+            Arrays.fill(rawBytes, (byte) 0);
+        }
+        if (jpeg.length > MAX_JPEG_BYTES) {
+            Arrays.fill(jpeg, (byte) 0);
+            throw new ToolFailure(ToolProtocol.Error.RESPONSE_TOO_LARGE);
+        }
+
+        LargePayloadProtocol.Descriptor desc;
+        try {
+            desc = uploader.upload(payloadRef, jpeg, permitted);
+        } catch (LargePayloadClient.UploadException ue) {
+            throw new ToolFailure(mapUploadError(ue.code()));
+        } finally {
+            Arrays.fill(jpeg, (byte) 0);
+        }
+
+        String bid = newBindingId();
+        String sid = newSnapshotId();
+        Bounds bounds = readBounds(sc, w);
+        long startMs = processStartMs(pid);
+        observations.put(obsKey(bid, sid), new WindowRecord(
+                hwnd, pid, startMs, appName, title, bounds,
+                sc == null ? 1.0 : sc.path("frame_scale").asDouble(1.0),
+                imgW, imgH, bid, sid, "IMAGE_PIXELS",
+                sc == null ? "" : sc.path("snapshot_id").asText(""), Instant.now(), List.of("u1")));
+
+        ObjectNode out = WindowsTools.JSON.objectNode();
+        out.put("status", "CAPTURED");
+        out.put("app", sanitizeLabel(appName, 60));
+        out.put("title", sanitizeLabel(title, 80));
+        out.put("payloadRef", desc.ref());
+        out.put("sha256", desc.sha256());
+        out.put("sizeBytes", desc.sizeBytes());
+        out.put("width", imgW);
+        out.put("height", imgH);
+        out.set("candidates", WindowsTools.JSON.arrayNode());
+        out.put("bindingId", bid);
+        out.put("snapshotId", sid);
+        out.put("ref", "u1");
+        out.put("coordinateSpace", "IMAGE_PIXELS");
+        return out;
+    }
+
+    @Override
+    public JsonNode windowInputAction(Map<String, String> args, BooleanSupplier permitted, BooleanSupplier sessionActive) throws Exception {
+        String bindingId = args.getOrDefault("binding_id", "");
+        String snapshotId = args.getOrDefault("snapshot_id", "");
+        String ref = args.getOrDefault("ref", "");
+        String action = args.getOrDefault("action", "");
+        String effectClass = args.getOrDefault("effect_class", "");
+        String text = args.getOrDefault("text", "");
+        String permitId = args.getOrDefault("permit_id", "");
+        String mode = args.getOrDefault("execution_mode", "DRIVE").strip().toUpperCase(Locale.ROOT);
+
+        if ("GUIDE".equals(mode)) {
+            if (annotator == null) {
+                return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OVERLAY_UNAVAILABLE");
+            }
+            JsonNode guided = annotator.execute(Map.of(
+                    "action", "show", "binding_id", bindingId, "snapshot_id", snapshotId, "ref", ref,
+                    "style", "arrow", "color", "cyan", "label", "Hướng dẫn thao tác", "step", "1", "duration_seconds", "8"
+            ), permitted, null, sessionActive);
+            String st = "SHOWN".equals(guided.path("status").asText()) ? "GUIDE_SHOWN" : "STALE_TARGET";
+            return wireResult(st, bindingId, snapshotId, ref, action, effectClass, "false", "NONE",
+                    "GUIDE_SHOWN".equals(st) ? null : guided.path("reason").asText("OVERLAY_UNAVAILABLE"));
+        }
+        if ("BACKGROUND".equals(mode)) {
+            return wireResult("BACKGROUND_UNSUPPORTED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "REQUIRES_DRIVE_MODE");
+        }
+        if (permitId.isBlank() || !permitId.matches("^inp_[0-9a-f]{32}$")) {
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "PERMIT_REQUIRED");
+        }
+        synchronized (seenPermits) {
+            if (!seenPermits.add(permitId)) {
+                return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "PERMIT_REPLAYED");
+            }
+        }
+        if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+            return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
+        }
+        if (!unlockedProbe.getAsBoolean()) {
+            return wireResult("UAC_SECURE_DESKTOP", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "DESKTOP_LOCKED_OR_UAC");
+        }
+        if ("ROUTINE".equals(args.get("input_policy"))
+                && (WindowInputSafety.requiresReview(args.getOrDefault("consequence", ""))
+                || WindowInputSafety.mechanicalConsequence(action, text) != WindowInputSafety.Consequence.NONE)) {
+            return wireResult("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CONSEQUENCE_REQUIRES_REVIEW");
+        }
+
+        WindowRecord rec = observations.get(obsKey(bindingId, snapshotId));
+        if (rec == null) {
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BINDING_EXPIRED_OR_STALE");
+        }
+        if (PrivateSurfacePolicy.isPrivate(rec.app(), rec.title())) {
+            return wireResult("PRIVATE", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "PRIVATE_SURFACE");
+        }
+        long currentStart = processStartMs(rec.pid());
+        if (rec.processStartEpochMs() > 0 && currentStart > 0 && currentStart != rec.processStartEpochMs()) {
+            observations.remove(obsKey(bindingId, snapshotId));
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
+        }
+
+        boolean typing = "type".equals(action) || "type_and_submit".equals(action);
+        var runtimeId = editableTargets.getOrDefault(rec, Map.of()).get(ref);
+        if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
+            return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
+                    "false", "NONE", "EDITABLE_FOCUS_NOT_VERIFIED");
+        }
+
+        // Map action + coordinates strictly from IMAGE_PIXELS -> window/desktop coordinates.
+        String cuaTool;
+        Map<String, Object> cuaArgs = new LinkedHashMap<>();
+        cuaArgs.put("pid", rec.pid());
+        cuaArgs.put("window_id", rec.hwnd());
+        cuaArgs.put("delivery_mode", "foreground");
+
+        switch (action) {
+            case "click", "double_click", "right_click", "hover" -> {
+                int[] mapped;
+                if (args.containsKey("x") && args.containsKey("y")) {
+                    mapped = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
+                } else {
+                    mapped = resolveObservedClick(rec, ref, permitted);
+                }
+                if (mapped == null) {
+                    return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
+                }
+                cuaTool = "hover".equals(action) ? "move_mouse" : action;
+                cuaArgs.put("x", mapped[0]);
+                cuaArgs.put("y", mapped[1]);
+            }
+            case "drag" -> {
+                int[] p1 = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
+                int[] p2 = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x2")), Integer.parseInt(args.get("y2")));
+                if (p1 == null || p2 == null) {
+                    return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
+                }
+                cuaTool = "drag";
+                cuaArgs.put("from_x", p1[0]);
+                cuaArgs.put("from_y", p1[1]);
+                cuaArgs.put("to_x", p2[0]);
+                cuaArgs.put("to_y", p2[1]);
+                cuaArgs.put("duration_ms", Math.max(150, Math.min(4000, Integer.parseInt(args.getOrDefault("steps", "24")) * 25)));
+            }
+            case "scroll" -> {
+                int[] pt = mapImagePointToDesktop(rec,
+                        Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
+                        Integer.parseInt(args.getOrDefault("y", String.valueOf(rec.imageHeight() / 2))));
+                if (pt == null) {
+                    return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
+                }
+                cuaTool = "scroll";
+                cuaArgs.put("x", pt[0]);
+                cuaArgs.put("y", pt[1]);
+                cuaArgs.put("direction", Set.of("up", "down", "left", "right").contains(text) ? text : "down");
+                cuaArgs.put("amount", 3);
+            }
+            case "type", "type_and_submit" -> {
+                cuaTool = "type_text";
+                cuaArgs.put("text", text);
+            }
+            case "hotkey" -> {
+                String[] parts = text.split("\\+");
+                if (parts.length == 1) {
+                    cuaTool = "press_key";
+                    cuaArgs.put("key", parts[0].strip());
+                } else {
+                    cuaTool = "hotkey";
+                    cuaArgs.put("keys", Arrays.stream(parts).map(String::strip).filter(s -> !s.isEmpty()).toList());
+                }
+            }
+            default -> {
+                return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "UNSUPPORTED_ACTION");
+            }
+        }
+
+        if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+            return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
+        }
+        // Single-use observation invalidation before mutating input.
+        observations.remove(obsKey(bindingId, snapshotId));
+        editableTargets.remove(rec);
+        controlTargets.remove(rec);
+        CuaSdkTransport.InvokeResult res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+        if (res.refusedOverlap()) {
+            System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=REFUSED code=" + res.errorCode() + " goalVerification=NOT_CHECKED");
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", res.errorCode());
+        }
+        if (res.cancelled()) {
+            System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=CANCELLED goalVerification=NOT_CHECKED");
+            return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OPERATION_CANCELLED");
+        }
+        if (res.timedOut() || res.operationStillAlive()) {
+            System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=UNKNOWN code=" + res.errorCode() + " goalVerification=NOT_CHECKED");
+            return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", res.errorCode());
+        }
+        if (!res.ok() || res.resultJson().path("isError").asBoolean(false)) {
+            String err = res.errorCode() == null ? "CUA_ACTION_FAILED" : res.errorCode();
+            System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=REFUSED code=" + err + " goalVerification=NOT_CHECKED");
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", err);
+        }
+
+        // Handle optional submit Enter strictly after type completes and still permitted
+        if ("type_and_submit".equals(action)) {
+            if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CANCELLED_BEFORE_ENTER");
+            }
+            if (liveWindows != null && !focusedEditMatches(rec, runtimeId, permitted)) {
+                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
+                        "unknown", "UNVERIFIED", "FOCUS_CHANGED_BEFORE_ENTER");
+            }
+            if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
+                        "unknown", "UNVERIFIED", "CANCELLED_BEFORE_ENTER");
+            }
+            CuaSdkTransport.InvokeResult enterRes = transport.invoke("press_key", withSession(Map.of(
+                    "pid", rec.pid(), "window_id", rec.hwnd(), "delivery_mode", "foreground", "key", "enter"
+            )), 10_000L, true);
+            if (!enterRes.ok()) {
+                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "ENTER_UNVERIFIED");
+            }
+        }
+
+        // Honest receipt: SDK accepted input, NEVER claims goal VERIFIED without independent observation!
+        System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED");
+        return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
+    }
+
+    /**
+     * Maps IMAGE_PIXELS (0..imageWidth-1, 0..imageHeight-1) into desktop screen coordinates
+     * respecting windowBounds origin (supports negative multi-monitor coordinates) and DPI scale.
+     * Returns null when coordinates fall outside the captured image bounds.
+     */
+    static int[] mapImagePointToDesktop(WindowRecord rec, int ix, int iy) {
+        if (rec == null || rec.imageWidth() <= 0 || rec.imageHeight() <= 0 || rec.windowBounds() == null) {
+            return null;
+        }
+        if (ix < 0 || iy < 0 || ix >= rec.imageWidth() || iy >= rec.imageHeight()) {
+            return null;
+        }
+        Bounds b = rec.windowBounds();
+        if (b.width() <= 0 || b.height() <= 0) {
+            return null;
+        }
+        int dx = b.left() + (int) Math.round(ix * ((double) b.width() / rec.imageWidth()));
+        int dy = b.top() + (int) Math.round(iy * ((double) b.height() / rec.imageHeight()));
+        return new int[]{dx, dy};
+    }
+
+    @Override
+    public StopOutcome cancelActive(UUID requestId, String reason) {
+        CuaSdkTransport.CancelResult cr = transport.cancelActive(5_000L);
+        observations.clear();
+        editableTargets.clear();
+        controlTargets.clear();
+        if (cr.quiescent() && !cr.operationStillAlive()) {
+            rotateSessionIfClean();
+            return StopOutcome.clean(ID, transportName(), cr.ackValid(), cr.cancelAckNanos(), cr.quiescentNanos());
+        }
+        return StopOutcome.failed(ID, transportName(), cr.ackValid(), cr.operationStillAlive(),
+                cr.heldInputsAfter(), cr.cancelAckNanos(), cr.refusalCode());
+    }
+
+    @Override
+    public StopOutcome emergencyStop(String reason) {
+        return cancelActive(null, reason == null ? "EMERGENCY_STOP" : reason);
+    }
+
+    private void rotateSessionIfClean() {
+        if (transport.hasLiveOperations() || transport.isClosingOrUnclean()) {
+            return;
+        }
+        try {
+            String old = sessionLabel;
+            transport.invoke("end_session", Map.of("session", old), 2_000L, false);
+            sessionLabel = defaultSessionPrefix.get() + "-s" + sessionSeq.incrementAndGet();
+            transport.clearStoppedStateIfIdle();
+            transport.invoke("start_session", Map.of("session", sessionLabel), 3_000L, false);
+        } catch (Exception ignored) {
+            // Leave session state intact; next call reports error explicitly.
+        }
+    }
+
+    @Override
+    public void prepareForApprovedRequest(ToolProtocol.ExecutionTask task) {
+        transport.clearStoppedStateIfIdle();
+    }
+
+    @Override
+    public void configureVisionUpload(HttpClient http, int serverPort, Supplier<String> credentialSupplier) {
+        this.uploader = (ref, jpeg, permit) -> {
+            if (http == null || serverPort <= 0 || credentialSupplier == null) {
+                throw new LargePayloadClient.UploadException(0, "UPLOAD_UNCONFIGURED", "Vision payload uploader is not configured");
+            }
+            String cred = credentialSupplier.get();
+            if (cred == null || cred.isBlank()) {
+                throw new LargePayloadClient.UploadException(0, "UPLOAD_UNAUTHORIZED", "Agent credential unavailable");
+            }
+            WindowsTools.check(permit);
+            return new LargePayloadClient(http, serverPort).upload(cred, ref, LargePayloadProtocol.Kind.IMAGE, "image/jpeg", jpeg, permit);
+        };
+    }
+
+    @Override
+    public void clearVisionUpload() {
+        this.uploader = (ref, jpeg, permit) -> {
+            throw new LargePayloadClient.UploadException(0, "UPLOAD_UNCONFIGURED", "Vision payload uploader is not configured");
+        };
+    }
+
+    @Override
+    public void restrictNativeProcesses(Predicate<WindowsUiaInspector.WindowCandidate> allow) {
+        if (allow != null) this.processAllow = allow;
+    }
+
+    @Override
+    public void markActionOccurred() {}
+
+    @Override
+    public void resetObservationState() {
+        observations.clear();
+        editableTargets.clear();
+        controlTargets.clear();
+    }
+
+    @Override
+    public void pointerObserver(java.util.function.Consumer<NativePointerOverlay.Event> observer) {
+        this.pointerObserver = observer;
+    }
+
+    @Override
+    public void close() {
+        observations.clear();
+        editableTargets.clear();
+        controlTargets.clear();
+        clearVisionUpload();
+        transport.close();
+    }
+
+    private List<JsonNode> findMatchingWindows(String appSelector) throws Exception {
+        CuaSdkTransport.InvokeResult res = transport.invoke("list_windows", withSession(Map.of("on_screen_only", false)), 15_000L, false);
+        if (!res.ok()) return List.of();
+        JsonNode sc = structuredContent(res.resultJson());
+        JsonNode arr = sc == null ? null : (sc.has("windows") ? sc.get("windows") : sc.get("items"));
+        if (arr == null || !arr.isArray()) return List.of();
+        String needle = appSelector == null ? "" : appSelector.strip().toLowerCase(Locale.ROOT);
+        if (needle.isEmpty()) return List.of();
+        if ("desktop_shell".equals(needle)) {
+            JsonNode bestSearch = null;
+            JsonNode bestStart = null;
+            JsonNode bestExplorer = null;
+            for (JsonNode w : arr) {
+                String appName = w.path("app_name").asText("").toLowerCase(Locale.ROOT);
+                String title = w.path("title").asText("").toLowerCase(Locale.ROOT);
+                int bw = w.path("bounds").path("width").asInt(0);
+                int bh = w.path("bounds").path("height").asInt(0);
+                boolean hasArea = bw > 0 && bh > 0;
+                if (appName.contains("searchhost") || title.equals("search")) {
+                    if (bestSearch == null || (hasArea && bestSearch.path("bounds").path("width").asInt(0) <= 0)) {
+                        bestSearch = w;
+                    }
+                } else if (appName.contains("startmenuexperiencehost") || title.equals("start")) {
+                    if (bestStart == null || (hasArea && bestStart.path("bounds").path("width").asInt(0) <= 0)) {
+                        bestStart = w;
+                    }
+                } else if (appName.contains("explorer")) {
+                    if (bestExplorer == null || (hasArea && bestExplorer.path("bounds").path("width").asInt(0) <= 0)) {
+                        bestExplorer = w;
+                    }
+                }
+            }
+            if (bestSearch != null) return List.of(bestSearch);
+            if (bestStart != null) return List.of(bestStart);
+            if (bestExplorer != null) return List.of(bestExplorer);
+            return List.of();
+        }
+        List<JsonNode> exact = new ArrayList<>();
+        List<JsonNode> partial = new ArrayList<>();
+        for (JsonNode w : arr) {
+            String title = w.path("title").asText("");
+            String appName = w.path("app_name").asText("");
+            if (title.equalsIgnoreCase(appSelector) || appName.equalsIgnoreCase(appSelector)) {
+                exact.add(w);
+            } else if (title.toLowerCase(Locale.ROOT).contains(needle) || appName.toLowerCase(Locale.ROOT).contains(needle)) {
+                partial.add(w);
+            }
+        }
+        return !exact.isEmpty() ? exact : partial;
+    }
+
+    private static Bounds readBounds(JsonNode sc, JsonNode w) {
+        JsonNode b = (sc != null && sc.has("bounds")) ? sc.get("bounds") : (w != null && w.has("bounds") ? w.get("bounds") : null);
+        if (b != null && b.isObject()) {
+            int l = b.path("x").asInt(b.path("left").asInt(0));
+            int t = b.path("y").asInt(b.path("top").asInt(0));
+            int width = b.path("width").asInt(0);
+            int height = b.path("height").asInt(0);
+            return new Bounds(l, t, Math.max(0, width), Math.max(0, height));
+        }
+        int sw = sc == null ? 0 : sc.path("screenshot_width").asInt(0);
+        int sh = sc == null ? 0 : sc.path("screenshot_height").asInt(0);
+        return new Bounds(0, 0, Math.max(0, sw), Math.max(0, sh));
+    }
+
+    private static long processStartMs(long pid) {
+        try {
+            return ProcessHandle.of(pid).flatMap(p -> p.info().startInstant()).map(Instant::toEpochMilli).orElse(0L);
+        } catch (RuntimeException ignored) {
+            return 0L;
+        }
+    }
+
+    private static BufferedImage scaleDownIfNeeded(BufferedImage src) {
+        int w = src.getWidth(), h = src.getHeight();
+        if (w <= MAX_IMAGE_DIM && h <= MAX_IMAGE_DIM) return src;
+        double scale = Math.min((double) MAX_IMAGE_DIM / w, (double) MAX_IMAGE_DIM / h);
+        int nw = Math.max(1, (int) Math.round(w * scale));
+        int nh = Math.max(1, (int) Math.round(h * scale));
+        BufferedImage dst = new BufferedImage(nw, nh, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = dst.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.drawImage(src, 0, 0, nw, nh, null);
+        g.dispose();
+        return dst;
+    }
+
+    private static byte[] encodeJpeg(BufferedImage img) throws Exception {
+        BufferedImage rgb = img;
+        if (img.getType() != BufferedImage.TYPE_INT_RGB) {
+            rgb = new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = rgb.createGraphics();
+            g.drawImage(img, 0, 0, null);
+            g.dispose();
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(rgb, "jpg", out);
+        if (rgb != img) WindowsVisionCapture.clearImage(rgb);
+        return out.toByteArray();
+    }
+
+    private static String normalizeControlKind(String raw) {
+        String s = raw == null ? "" : raw.toLowerCase(Locale.ROOT);
+        if (s.contains("edit") || s.contains("text")) return "edit";
+        if (s.contains("button")) return "button";
+        if (s.contains("combo")) return "combo";
+        if (s.contains("document")) return "document";
+        if (s.contains("menu")) return "menuitem";
+        if (s.contains("tab")) return "tab";
+        if (s.contains("check")) return "checkbox";
+        if (s.contains("radio")) return "radio";
+        if (s.contains("list")) return "listitem";
+        return "other";
+    }
+
+    private static String sanitizeLabel(String raw, int max) {
+        if (raw == null) return "";
+        String cleaned = raw.replaceAll("[\\r\\n\\t]+", " ").strip();
+        return cleaned.length() > max ? cleaned.substring(0, max) : cleaned;
+    }
+
+    private String newBindingId() {
+        return String.format("win_%016x", (seq.incrementAndGet() ^ UUID.randomUUID().getMostSignificantBits()) & 0x7fffffffffffffffL);
+    }
+
+    private String newSnapshotId() {
+        return String.format("uia_%016x", (seq.incrementAndGet() ^ UUID.randomUUID().getLeastSignificantBits()) & 0x7fffffffffffffffL);
+    }
+
+    private static String obsKey(String bid, String sid) {
+        return bid + "|" + sid;
+    }
+
+    private static ObjectNode emptyUiaResult(String status, String reason) {
+        ObjectNode out = WindowsTools.JSON.objectNode();
+        out.put("status", status);
+        out.put("bindingId", "");
+        out.put("snapshotId", "");
+        out.put("app", "");
+        out.put("title", "");
+        out.set("refs", WindowsTools.JSON.arrayNode());
+        out.set("candidates", WindowsTools.JSON.arrayNode());
+        out.put("truncated", false);
+        if (reason != null && !reason.isBlank()) out.put("reason", reason);
+        return out;
+    }
+
+    private static ToolProtocol.Error mapUploadError(String code) {
+        if ("UPLOAD_UNCONFIGURED".equals(code)) return ToolProtocol.Error.UPLOAD_UNCONFIGURED;
+        if ("UPLOAD_UNAUTHORIZED".equals(code)) return ToolProtocol.Error.UPLOAD_UNAUTHORIZED;
+        if ("UPLOAD_FORBIDDEN".equals(code)) return ToolProtocol.Error.UPLOAD_FORBIDDEN;
+        return ToolProtocol.Error.UPLOAD_FAILED;
+    }
+
+    private static ObjectNode visionFailure(String status, String app, String title, String reason, List<JsonNode> matches) {
+        ObjectNode out = WindowsTools.JSON.objectNode();
+        out.put("status", status);
+        out.put("app", sanitizeLabel(app, 60));
+        out.put("title", sanitizeLabel(title, 80));
+        out.put("payloadRef", "");
+        out.put("sha256", "");
+        out.put("sizeBytes", 0);
+        out.put("width", 0);
+        out.put("height", 0);
+        ArrayNode cands = out.putArray("candidates");
+        if ("AMBIGUOUS".equals(status) && matches != null) {
+            for (JsonNode m : matches) {
+                if (cands.size() >= 6) break;
+                String ca = sanitizeLabel(m.path("app_name").asText("window"), 60);
+                String ct = sanitizeLabel(m.path("title").asText(""), 60);
+                if (ca.isBlank()) ca = "window";
+                cands.addObject().put("app", ca).put("title", ct);
+            }
+        }
+        if (reason != null && !reason.isBlank()) out.put("reason", reason);
+        return out;
+    }
+
+    private static ObjectNode wireResult(
+            String status, String bid, String sid, String ref, String action,
+            String effectClass, String effectOccurred, String verification, String reason) {
+        ObjectNode out = WindowsTools.JSON.objectNode();
+        out.put("status", status);
+        out.put("bindingId", bid);
+        out.put("snapshotId", sid);
+        out.put("ref", ref);
+        out.put("action", action);
+        out.put("effectClass", effectClass);
+        out.put("effectOccurred", effectOccurred);
+        out.put("verification", verification);
+        if (reason != null && !reason.isBlank()) out.put("reason", reason);
+        return out;
+    }
+}

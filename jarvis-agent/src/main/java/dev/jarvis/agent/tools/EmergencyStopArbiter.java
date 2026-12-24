@@ -1,0 +1,214 @@
+package dev.jarvis.agent.tools;
+
+import java.awt.Point;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Deterministic Emergency Stop (double-Esc) and Owner Intervention Yield arbiter.
+ * Clean-room Java design inspired by Freefall's InputTap + InjectedInput (commit 4ddb9ab5, MIT).
+ *
+ * Distinguishes Agent-injected Win32 SendInput events (tagged via dwExtraInfo == NEXA_INJECTED_TAG
+ * plus active injection grace window) from genuine Owner keyboard/mouse input.
+ */
+final class EmergencyStopArbiter {
+    /** ASCII "NEXA" marker written into Win32 MOUSEINPUT/KEYBDINPUT.dwExtraInfo. */
+    static final long NEXA_INJECTED_TAG = 0x4E455841L;
+    static final int VK_ESCAPE = 0x1B;
+    static final long DOUBLE_ESC_WINDOW_MS = 600L;
+    static final long INJECTED_GRACE_MS = 300L;
+    static final int OWNER_POINTER_TOLERANCE_PX = 8;
+
+    enum Decision { NONE, EMERGENCY_STOP, OWNER_YIELD }
+    enum MouseKind { MOVE, BUTTON_DOWN, BUTTON_UP, WHEEL }
+
+    @FunctionalInterface
+    interface StopListener {
+        void onTriggered(Decision decision, String reason);
+    }
+
+    private final long doubleEscWindowMs;
+    private final long injectedGraceMs;
+    private final int pointerTolerancePx;
+    private final Object lock = new Object();
+    private final java.util.concurrent.atomic.AtomicLong physicalEpoch = new java.util.concurrent.atomic.AtomicLong();
+    long physicalInputEpoch() { return physicalEpoch.get(); }
+
+    private ExecutionMode activeMode = null; // null = IDLE
+    private int activeInjections = 0;
+    private long lastInjectionEndMs = Long.MIN_VALUE;
+    private long lastEscDownMs = Long.MIN_VALUE;
+    private boolean escHeld = false;
+    private Point driveAnchorCursor = null;
+    private volatile boolean stopped = false;
+    private volatile Decision lastDecision = Decision.NONE;
+    private final AtomicReference<StopListener> listener = new AtomicReference<>();
+
+    EmergencyStopArbiter() {
+        this(DOUBLE_ESC_WINDOW_MS, INJECTED_GRACE_MS, OWNER_POINTER_TOLERANCE_PX);
+    }
+
+    EmergencyStopArbiter(long doubleEscWindowMs, long injectedGraceMs, int pointerTolerancePx) {
+        this.doubleEscWindowMs = Math.max(100L, doubleEscWindowMs);
+        this.injectedGraceMs = Math.max(0L, injectedGraceMs);
+        this.pointerTolerancePx = Math.max(1, pointerTolerancePx);
+    }
+
+    void setListener(StopListener listener) {
+        this.listener.set(listener);
+    }
+
+    void beginSession(ExecutionMode mode, Point initialCursor) {
+        synchronized (lock) {
+            this.activeMode = mode;
+            this.driveAnchorCursor = initialCursor == null ? null : new Point(initialCursor.x, initialCursor.y);
+            this.stopped = false;
+            this.lastDecision = Decision.NONE;
+        }
+    }
+
+    void endSession() {
+        synchronized (lock) {
+            this.activeMode = null;
+            this.driveAnchorCursor = null;
+        }
+    }
+
+    void beginInjection() {
+        synchronized (lock) {
+            activeInjections++;
+        }
+    }
+
+    void endInjection(long nowMs) {
+        synchronized (lock) {
+            activeInjections = Math.max(0, activeInjections - 1);
+            lastInjectionEndMs = nowMs;
+        }
+    }
+
+    boolean isStopped() {
+        return stopped;
+    }
+
+    Decision lastDecision() {
+        return lastDecision;
+    }
+
+    void reset() {
+        synchronized (lock) {
+            activeMode = null;
+            activeInjections = 0;
+            lastInjectionEndMs = Long.MIN_VALUE;
+            lastEscDownMs = Long.MIN_VALUE;
+            escHeld = false;
+            driveAnchorCursor = null;
+            stopped = false;
+            lastDecision = Decision.NONE;
+        }
+    }
+
+    /**
+     * Pure keyboard event classifier. Returns EMERGENCY_STOP on two distinct Owner Esc presses
+     * within doubleEscWindowMs, or OWNER_YIELD on real Owner typing during DRIVE mode.
+     */
+    Decision onKeyEvent(int vkCode, boolean keyDown, long extraInfo, boolean injectedFlag, long nowMs) {
+        if (!injectedFlag) physicalEpoch.incrementAndGet();
+        if (isOurs(extraInfo, injectedFlag, nowMs)) {
+            return Decision.NONE;
+        }
+        Decision decision = Decision.NONE;
+        String reason = null;
+        synchronized (lock) {
+            if (vkCode == VK_ESCAPE) {
+                if (!keyDown) {
+                    escHeld = false;
+                    return Decision.NONE;
+                }
+                if (escHeld) {
+                    // Ignore OS key auto-repeat while Esc is held down.
+                    return Decision.NONE;
+                }
+                escHeld = true;
+                if (lastEscDownMs != Long.MIN_VALUE && (nowMs - lastEscDownMs) <= doubleEscWindowMs && (nowMs - lastEscDownMs) >= 0) {
+                    lastEscDownMs = Long.MIN_VALUE;
+                    stopped = true;
+                    lastDecision = Decision.EMERGENCY_STOP;
+                    decision = Decision.EMERGENCY_STOP;
+                    reason = "DOUBLE_ESCAPE_EMERGENCY_STOP";
+                } else {
+                    lastEscDownMs = nowMs;
+                }
+            } else if (keyDown && activeMode == ExecutionMode.DRIVE && !stopped) {
+                stopped = true;
+                lastDecision = Decision.OWNER_YIELD;
+                decision = Decision.OWNER_YIELD;
+                reason = "OWNER_KEYBOARD_INTERVENTION";
+            }
+        }
+        notifyIfTriggered(decision, reason);
+        return decision;
+    }
+
+    /**
+     * Pure mouse event classifier. Yields immediately in DRIVE mode when genuine Owner mouse
+     * button, scroll, or pointer motion exceeding tolerance is detected.
+     */
+    private final java.util.concurrent.atomic.AtomicLong injectedPointerEvents=new java.util.concurrent.atomic.AtomicLong(),physicalPointerEvents=new java.util.concurrent.atomic.AtomicLong();
+    java.util.Map<String,Long> pointerDiagnostics(){return java.util.Map.of("injected",injectedPointerEvents.get(),"physical",physicalPointerEvents.get());}
+    Decision onMouseEvent(MouseKind kind, int x, int y, long extraInfo, boolean injectedFlag, long nowMs) {
+        if(injectedFlag)injectedPointerEvents.incrementAndGet();else physicalPointerEvents.incrementAndGet();
+        if (!injectedFlag) physicalEpoch.incrementAndGet();
+        if (isOurs(extraInfo, injectedFlag, nowMs)) {
+            return Decision.NONE;
+        }
+        Decision decision = Decision.NONE;
+        String reason = null;
+        synchronized (lock) {
+            if (activeMode != ExecutionMode.DRIVE || stopped) {
+                return Decision.NONE;
+            }
+            if (kind == MouseKind.BUTTON_DOWN || kind == MouseKind.WHEEL) {
+                stopped = true;
+                lastDecision = Decision.OWNER_YIELD;
+                decision = Decision.OWNER_YIELD;
+                reason = "OWNER_MOUSE_INTERVENTION";
+            } else if (kind == MouseKind.MOVE) {
+                if (driveAnchorCursor == null) {
+                    driveAnchorCursor = new Point(x, y);
+                } else {
+                    long dx = (long) x - driveAnchorCursor.x;
+                    long dy = (long) y - driveAnchorCursor.y;
+                    if (dx * dx + dy * dy > (long) pointerTolerancePx * pointerTolerancePx) {
+                        stopped = true;
+                        lastDecision = Decision.OWNER_YIELD;
+                        decision = Decision.OWNER_YIELD;
+                        reason = "OWNER_POINTER_MOVED";
+                    }
+                }
+            }
+        }
+        notifyIfTriggered(decision, reason);
+        return decision;
+    }
+
+    boolean isOurs(long extraInfo, boolean injectedFlag, long nowMs) {
+        if (extraInfo == NEXA_INJECTED_TAG) return true;
+        if (!injectedFlag) return false;
+        synchronized (lock) {
+            return activeInjections > 0
+                    || (lastInjectionEndMs != Long.MIN_VALUE && (nowMs - lastInjectionEndMs) <= injectedGraceMs);
+        }
+    }
+
+    private void notifyIfTriggered(Decision decision, String reason) {
+        if (decision == Decision.NONE) return;
+        StopListener cb = listener.get();
+        if (cb != null) {
+            try {
+                cb.onTriggered(decision, reason);
+            } catch (RuntimeException ignored) {
+                // Emergency stop callback must never throw into input hook thread.
+            }
+        }
+    }
+}

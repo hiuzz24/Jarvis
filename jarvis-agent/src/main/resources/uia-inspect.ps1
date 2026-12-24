@@ -1,0 +1,348 @@
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$ErrorActionPreference='Stop'
+
+Add-Type -ReferencedAssemblies 'System.Web.Extensions' -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+[ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")]
+public class NexaCUIAutomation {}
+
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaUIAutomation {
+    void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
+    void ElementFromHandle(IntPtr hwnd, out INexaUIAutomationElement element);
+    void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache();
+    void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
+    void CreateTreeWalker(); void get_ControlViewWalker(); void get_ContentViewWalker(); void get_RawViewWalker();
+    void get_RawViewCondition(); void get_ControlViewCondition(); void get_ContentViewCondition();
+    void CreateCacheRequest();
+    void CreateTrueCondition(out IntPtr newCondition);
+}
+
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaUIAutomationElement {
+    void SetFocus();
+    void GetRuntimeId([MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)] out int[] runtimeId);
+    void FindFirst();
+    void FindAll(int scope, IntPtr condition, out INexaUIAutomationElementArray found);
+    void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
+    void GetCurrentPropertyValue(int propertyId, out object retVal);
+    void GetCurrentPropertyValueEx(); void GetCachedPropertyValue(); void GetCachedPropertyValueEx();
+    void GetCurrentPatternAs(); void GetCachedPatternAs();
+    void GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObject);
+}
+
+[ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaUIAutomationElementArray {
+    void get_Length(out int length);
+    void GetElement(int index, out INexaUIAutomationElement element);
+}
+
+[ComImport, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaInvokePattern { void Invoke(); }
+
+[ComImport, Guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaValuePattern {
+    void SetValue([MarshalAs(UnmanagedType.BStr)] string val);
+    void get_CurrentValue([MarshalAs(UnmanagedType.BStr)] out string retVal);
+    void get_CurrentIsReadOnly(out int retVal);
+}
+
+[ComImport, Guid("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaTogglePattern {
+    void Toggle();
+    void get_CurrentToggleState(out int retVal);
+}
+
+[ComImport, Guid("a8efa66a-0fda-421a-9194-38021f3578ea"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaSelectionItemPattern {
+    void Select(); void AddToSelection(); void RemoveFromSelection();
+    void get_CurrentIsSelected(out int retVal);
+}
+
+[ComImport, Guid("88f4d42a-e881-459d-a77c-73bbbb7e02dc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaScrollPattern {
+    void Scroll(int horizontalAmount, int verticalAmount);
+    void SetScrollPercent(double horizontalPercent, double verticalPercent);
+    void get_CurrentHorizontalScrollPercent(out double retVal);
+    void get_CurrentVerticalScrollPercent(out double retVal);
+    void get_CurrentHorizontalViewSize(out double retVal);
+    void get_CurrentVerticalViewSize(out double retVal);
+    void get_CurrentHorizontallyScrollable(out int retVal);
+    void get_CurrentVerticallyScrollable(out int retVal);
+}
+
+[ComImport,Guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaTextPattern {void RangeFromPoint();void RangeFromChild();void GetSelection(out INexaTextRanges ranges);}
+[ComImport,Guid("ce4ae76a-e717-4c98-81ea-47371d028eb6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaTextRanges {void get_Length(out int length);void GetElement(int index,out INexaTextRange range);}
+[ComImport,Guid("a543cc6a-f4ae-494b-8239-c814481187a8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaTextRange {
+ void Clone(out INexaTextRange range);void Compare();void CompareEndpoints();void ExpandToEnclosingUnit();void FindAttribute();void FindText();void GetAttributeValue();void GetBoundingRectangles();void GetEnclosingElement();void GetText();void Move();
+ void MoveEndpointByUnit(int endpoint,int unit,int count,out int moved);
+}
+public static class NexaUia3 {
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    private static bool BoolProp(INexaUIAutomationElement el, int id) {
+        try { object v; el.GetCurrentPropertyValue(id, out v); return v is bool && (bool)v; } catch { return false; }
+    }
+    private static int IntProp(INexaUIAutomationElement el, int id) {
+        try { object v; el.GetCurrentPropertyValue(id, out v); return v == null ? 0 : Convert.ToInt32(v); } catch { return 0; }
+    }
+    private static long LongProp(INexaUIAutomationElement el, int id) {
+        try { object v; el.GetCurrentPropertyValue(id, out v); return v == null ? 0L : Convert.ToInt64(v); } catch { return 0L; }
+    }
+    private static string StrProp(INexaUIAutomationElement el, int id) {
+        try { object v; el.GetCurrentPropertyValue(id, out v); return v as string ?? ""; } catch { return ""; }
+    }
+    private static double[] RectProp(INexaUIAutomationElement el) {
+        try { object v; el.GetCurrentPropertyValue(30001, out v); return v as double[]; } catch { return null; }
+    }
+    private static string Rid(INexaUIAutomationElement el) {
+        try { int[] r; el.GetRuntimeId(out r); return (r == null || r.Length == 0) ? "" : string.Join(",", r); } catch { return ""; }
+    }
+    private static string KindOf(int ct) {
+        switch (ct) {
+            case 50000: return "button"; case 50002: return "checkbox"; case 50003: return "combo";
+            case 50004: return "edit"; case 50005: return "link"; case 50007: return "listitem";
+            case 50011: return "menuitem"; case 50013: return "radio"; case 50019: return "tab";
+            case 50024: return "treeitem"; case 50030: return "document"; default: return null;
+        }
+    }
+    private static bool IsChrome(INexaUIAutomationElement el, string kind, string name) {
+        string aid = StrProp(el, 30011);
+        if ("button".Equals(kind) && ("Minimize".Equals(aid) || "Maximize".Equals(aid) || "Close".Equals(aid))) return true;
+        if ("menuitem".Equals(kind) && "System".Equals(name)) return true;
+        return false;
+    }
+    private static string ValueText(INexaUIAutomationElement el) {
+        try { object o; el.GetCurrentPattern(10002, out o); var p = o as INexaValuePattern; if (p != null) { string s; p.get_CurrentValue(out s); return s ?? ""; } } catch {}
+        return "";
+    }
+    private static string ToggleText(INexaUIAutomationElement el) {
+        try { object o; el.GetCurrentPattern(10015, out o); var p = o as INexaTogglePattern; if (p != null) { int s; p.get_CurrentToggleState(out s); return s.ToString(); } } catch {}
+        return "";
+    }
+    private static string SelectedText(INexaUIAutomationElement el) {
+        try { object o; el.GetCurrentPattern(10010, out o); var p = o as INexaSelectionItemPattern; if (p != null) { int s; p.get_CurrentIsSelected(out s); return s != 0 ? "1" : "0"; } } catch {}
+        return "";
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int limit);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW")] private static extern IntPtr ReadEditSelection(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out UIntPtr result);
+    private static string EditSelection(INexaUIAutomationElement el,long rootHwnd,int ownerId) {
+        string legacy=LegacyEditSelection(el,rootHwnd,ownerId);if(legacy.Length>0)return legacy;
+        try {
+            if(BoolProp(el,30019)||IntProp(el,30002)!=ownerId)return "";
+            object raw;el.GetCurrentPattern(10014,out raw);var p=raw as INexaTextPattern;if(p==null)return "";
+            INexaTextRanges selections;p.GetSelection(out selections);int count;selections.get_Length(out count);if(count!=1)return "";
+            INexaTextRange selected,a,b;selections.GetElement(0,out selected);selected.Clone(out a);selected.Clone(out b);
+            int start,end;a.MoveEndpointByUnit(0,0,-65535,out start);b.MoveEndpointByUnit(1,0,-65535,out end);
+            if(start>0||end>0||start==-65535||end==-65535)return "";
+            return "text:"+(-start).ToString()+":"+(-end).ToString();
+        }catch{return "";}
+    }
+    private static string LegacyEditSelection(INexaUIAutomationElement el, long rootHwnd, int ownerId) {
+        try {
+            if (BoolProp(el,30019)) return "";
+            var handle=new IntPtr(LongProp(el,30020));
+            uint pid; GetWindowThreadProcessId(handle,out pid);
+            if (handle==IntPtr.Zero || pid!=(uint)ownerId || !IsChild(new IntPtr(rootHwnd),handle)) return "";
+            var name=new System.Text.StringBuilder(128); GetClassName(handle,name,128);
+            string type=name.ToString();
+            if (!(type.Equals("Edit",StringComparison.OrdinalIgnoreCase)||type.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase)
+                    ||type.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)||type.Equals("RICHEDIT50W",StringComparison.OrdinalIgnoreCase))) return "";
+            UIntPtr result;
+            // EM_GETSEL only: read selection/caret positions, never synthesize input or read more text.
+            if (ReadEditSelection(handle,0xB0,IntPtr.Zero,IntPtr.Zero,0x22,100,out result)==IntPtr.Zero) return "";
+            ulong packed=result.ToUInt64();
+            if ((uint)packed==0xFFFFFFFF) return ""; // Provider exceeded the documented 16-bit packed range.
+            return ((uint)packed&65535).ToString()+":"+(((uint)packed>>16)&65535).ToString();
+        } catch { return ""; }
+    }
+    private static bool ValidRoot(INexaUIAutomationElement root, long hwnd, int ownerId) {
+        return IntProp(root, 30002) == ownerId && !BoolProp(root, 30022) && BoolProp(root, 30010) && LongProp(root, 30020) == hwnd;
+    }
+
+    public static int Run(long hwnd, int ownerId, string action, string targetRid, string pattern, string val, string dir) {
+        if (action != "snapshot" && action != "invoke" && action != "probe_control" && action != "probe_box" && action != "restore_window_focus") return 2;
+        var json = new JavaScriptSerializer();
+        IntPtr previousDpi = IntPtr.Zero;
+        try {
+            // UIA provider coordinates must use the same physical pixel space as Win32 input.
+            previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            if (previousDpi == IntPtr.Zero) return 3;
+            var uia = (INexaUIAutomation)new NexaCUIAutomation();
+            INexaUIAutomationElement root;
+            uia.ElementFromHandle(new IntPtr(hwnd), out root);
+            if (root == null || !ValidRoot(root, hwnd, ownerId)) return 3;
+
+            IntPtr trueCond; uia.CreateTrueCondition(out trueCond);
+            INexaUIAutomationElementArray arr; root.FindAll(4, trueCond, out arr);
+            int total = 0; if (arr != null) arr.get_Length(out total);
+            int limit = total;
+            bool truncated = false;
+            var all = new List<INexaUIAutomationElement>(limit);
+            for (int i = 0; i < limit; i++) {
+                try { INexaUIAutomationElement e; arr.GetElement(i, out e); if (e != null) all.Add(e); } catch {}
+            }
+
+            foreach (var el in all) {
+                if (IntProp(el, 30002) == ownerId && !BoolProp(el, 30022) && BoolProp(el, 30010) && BoolProp(el, 30019)) {
+                    if (action == "probe_control" || action == "probe_box") Console.WriteLine("PRIVATE");
+                    else Console.WriteLine(json.Serialize(new Dictionary<string, object> {
+                        { "private", true }, { "truncated", false }, { "refs", new object[0] }
+                    }));
+                    return 0;
+                }
+            }
+
+            if (action == "restore_window_focus") {
+                if (truncated || BoolProp(root, 30019) || !ValidRoot(root, hwnd, ownerId)) return 3;
+                long source; uint sourcePid, expectedPid;
+                if (!long.TryParse(dir, out source) || !uint.TryParse(pattern, out expectedPid) ||
+                    GetForegroundWindow().ToInt64() != source) return 3;
+                GetWindowThreadProcessId(new IntPtr(source), out sourcePid);
+                if (sourcePid != expectedPid) return 3;
+                root.SetFocus();
+                if (!ValidRoot(root, hwnd, ownerId)) return 3;
+                Console.WriteLine("FOCUSED");
+                return 0;
+            }
+            if (action == "snapshot") {
+                var refs = new List<Dictionary<string, object>>();
+                int pageOffset=0,pageLimit=256,eligible=0;var page=(val??"0,256").Split(',');
+                if(page.Length!=2||!int.TryParse(page[0],out pageOffset)||!int.TryParse(page[1],out pageLimit)||pageOffset<0||pageLimit<1||pageLimit>4096)return 3;
+                foreach (var el in all) {
+                    if (IntProp(el, 30002) != ownerId || BoolProp(el, 30022) || !BoolProp(el, 30010) || BoolProp(el, 30019)) continue;
+                    string kind = KindOf(IntProp(el, 30003));
+                    if (kind == null) continue;
+                    string name = StrProp(el, 30005);
+                    if (IsChrome(el, kind, name)) continue;
+                    var pats = new List<string>();
+                    if (BoolProp(el, 30031)) pats.Add("invoke");
+                    if (BoolProp(el, 30036)) pats.Add("select");
+                    if (BoolProp(el, 30041)) pats.Add("toggle");
+                    if (BoolProp(el, 30043)) pats.Add("value");
+                    if (BoolProp(el, 30037)) pats.Add("scroll");
+                    if (pats.Count == 0) continue;
+                    string rid = Rid(el);
+                    if (string.IsNullOrEmpty(rid)) continue;
+                    if(eligible++<pageOffset)continue;
+                    if(refs.Count>=pageLimit){truncated=true;break;}
+                    refs.Add(new Dictionary<string, object> {
+                        { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", BoolProp(el,30008) }
+                    });
+                }
+                if (!ValidRoot(root, hwnd, ownerId)) return 3;
+                Console.WriteLine(json.Serialize(new Dictionary<string, object> {
+                    { "private", false }, { "truncated", truncated }, { "refs", refs }
+                }));
+                return 0;
+            }
+
+            if (action == "probe_box") {
+                if (string.IsNullOrEmpty(targetRid)) {
+                    var rb = RectProp(root);
+                    if (rb == null || rb.Length < 4 || rb[2] <= 0 || rb[3] <= 0) return 3;
+                    Console.WriteLine(json.Serialize(new Dictionary<string, int> {
+                        { "l", (int)Math.Round(rb[0]) }, { "t", (int)Math.Round(rb[1]) },
+                        { "w", (int)Math.Round(rb[2]) }, { "h", (int)Math.Round(rb[3]) }
+                    }));
+                    return 0;
+                }
+                foreach (var el in all) {
+                    if (Rid(el) == targetRid) {
+                        if (BoolProp(el, 30019)) { Console.WriteLine("PRIVATE"); return 0; }
+                        var b = RectProp(el);
+                        if (b == null || b.Length < 4 || b[2] <= 0 || b[3] <= 0) return 3;
+                        Console.WriteLine(json.Serialize(new Dictionary<string, int> {
+                            { "l", (int)Math.Round(b[0]) }, { "t", (int)Math.Round(b[1]) },
+                            { "w", (int)Math.Round(b[2]) }, { "h", (int)Math.Round(b[3]) }
+                        }));
+                        return 0;
+                    }
+                }
+                return 3;
+            }
+
+            if (string.IsNullOrEmpty(targetRid)) return 2;
+            INexaUIAutomationElement target = null;
+            foreach (var el in all) { if (Rid(el) == targetRid) { target = el; break; } }
+            if (target == null) return 3;
+
+            if (action == "probe_control") {
+                var b = RectProp(target); var rb = RectProp(root);
+                if (b == null || rb == null || b.Length < 4 || rb.Length < 4) return 3;
+                string name = StrProp(target, 30005);
+                string v = ValueText(target);
+                string tog = ToggleText(target);
+                string sel = SelectedText(target);
+                bool foc = BoolProp(target, 30008);
+                bool en = BoolProp(target, 30010);
+                bool pw = BoolProp(target, 30019);
+                string fp = name + "|" + v + "|" + tog + "|" + sel + "|" + foc + "|" + en + "|sel=" + EditSelection(target,hwnd,ownerId);
+                Console.WriteLine(json.Serialize(new Dictionary<string, object> {
+                    { "l", (int)Math.Round(b[0]) }, { "t", (int)Math.Round(b[1]) }, { "w", (int)Math.Round(b[2]) }, { "h", (int)Math.Round(b[3]) },
+                    { "cl", (int)Math.Round(rb[0]) }, { "ct", (int)Math.Round(rb[1]) }, { "cw", (int)Math.Round(rb[2]) }, { "ch", (int)Math.Round(rb[3]) },
+                    { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }
+                }));
+                return 0;
+            }
+
+            if (pattern != "invoke" && pattern != "select" && pattern != "toggle" && pattern != "value" && pattern != "scroll") return 2;
+            if (IntProp(target, 30002) != ownerId || BoolProp(target, 30022) || !BoolProp(target, 30010) || BoolProp(target, 30019)) return 3;
+            if (!ValidRoot(root, hwnd, ownerId)) return 3;
+
+            string status = "UNVERIFIED";
+            if (pattern == "invoke") {
+                object o; target.GetCurrentPattern(10000, out o);
+                ((INexaInvokePattern)o).Invoke();
+                status = "VERIFIED";
+            } else if (pattern == "select") {
+                object o; target.GetCurrentPattern(10010, out o);
+                var sp = (INexaSelectionItemPattern)o; sp.Select();
+                for (int w = 0; w < 8; w++) { int s; sp.get_CurrentIsSelected(out s); if (s != 0) { status = "VERIFIED"; break; } Thread.Sleep(40); }
+            } else if (pattern == "toggle") {
+                object o; target.GetCurrentPattern(10015, out o);
+                var tp = (INexaTogglePattern)o; int before; tp.get_CurrentToggleState(out before); tp.Toggle();
+                for (int w = 0; w < 8; w++) { int after; tp.get_CurrentToggleState(out after); if (after != before) { status = "VERIFIED"; break; } Thread.Sleep(40); }
+            } else if (pattern == "value") {
+                if (val == null) return 2;
+                object o; target.GetCurrentPattern(10002, out o);
+                var vp = (INexaValuePattern)o; int ro; vp.get_CurrentIsReadOnly(out ro);
+                if (ro == 0) {
+                    vp.SetValue(val);
+                    for (int w = 0; w < 8; w++) { string cur; vp.get_CurrentValue(out cur); if (string.Equals(cur, val, StringComparison.Ordinal)) { status = "VERIFIED"; break; } Thread.Sleep(40); }
+                }
+            } else if (pattern == "scroll") {
+                object o; target.GetCurrentPattern(10004, out o);
+                var scp = (INexaScrollPattern)o; int vs; scp.get_CurrentVerticallyScrollable(out vs);
+                if (vs != 0) {
+                    double before; scp.get_CurrentVerticalScrollPercent(out before);
+                    scp.Scroll(2, dir == "up" ? 0 : 3);
+                    for (int w = 0; w < 8; w++) { double after; scp.get_CurrentVerticalScrollPercent(out after); if (Math.Abs(after - before) > 0.01) { status = "VERIFIED"; break; } Thread.Sleep(40); }
+                }
+            }
+            Console.WriteLine("{\"status\":\"" + status + "\"}");
+            return 0;
+        } catch (UnauthorizedAccessException) {
+            return 5;
+        } catch {
+            return 3;
+        } finally {
+            if (previousDpi != IntPtr.Zero) SetThreadDpiAwarenessContext(previousDpi);
+        }
+    }
+}
+'@
+
+exit [NexaUia3]::Run([long]$env:NEXA_WINDOW, [int]$env:NEXA_WINDOW_PID, $env:NEXA_UIA_ACTION, $env:NEXA_UIA_RUNTIME_ID, $env:NEXA_UIA_PATTERN, $env:NEXA_UIA_VALUE, $env:NEXA_UIA_DIRECTION)

@@ -1,0 +1,187 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Versioned Phase B projection contract emitted from Coordinator state.
+ * UI/Orb/Overlay render this single source of truth without inferring completion.
+ */
+public record CoordinatorProjection(
+        String schemaVersion,
+        UUID runId,
+        UUID conversationId,
+        long epoch,
+        long revision,
+        String state,
+        String mode,
+        String actionId,
+        String observationId,
+        String effectStatus,
+        String evidenceRef,
+        boolean canStop,
+        boolean canResume,
+        boolean approvalPending,
+        String reasonCode,
+        String summary) {
+
+    public static final String SCHEMA_VERSION = "projection-v1";
+    private static final Set<String> OBSERVE_TOOLS = Set.of(
+            "list_open_windows", "uia_snapshot", "window_vision_read");
+    private static final Set<String> OWNER_PAUSE_REASONS = Set.of(
+            "USER_INTERVENED", "OWNER_YIELD", "OWNER_INPUT_DURING_DISPATCH", "OWNER_INPUT_DURING_VERIFICATION");
+    private static final Set<String> BLOCKED_REASONS = Set.of(
+            "PRIVATE", "UAC_SECURE_DESKTOP", "BACKGROUND_UNSUPPORTED", "PAIRED_BROWSER", "CLOUD_CONSENT_REVOKED");
+
+    public static CoordinatorProjection idle(UUID conversationId, String mode) {
+        return new CoordinatorProjection(
+                SCHEMA_VERSION, null, conversationId, 0L, 0L,
+                "IDLE", safeMode(mode), null, null, null, null,
+                false, false, false, null, "");
+    }
+
+    static CoordinatorProjection fromRun(
+            LoopStore.Run run,
+            ChatStore.Row chatRow,
+            List<LoopStore.Call> calls,
+            String mode) {
+        return fromRun(run, chatRow, calls, mode, false);
+    }
+
+    static CoordinatorProjection fromRun(
+            LoopStore.Run run,
+            ChatStore.Row chatRow,
+            List<LoopStore.Call> calls,
+            String mode,
+            boolean fencePending) {
+        if (run == null) {
+            return idle(chatRow == null ? null : chatRow.conversation(), mode);
+        }
+        var lastCall = (calls == null || calls.isEmpty()) ? null : calls.getLast();
+        String actionId = lastCall == null ? null : lastCall.id();
+        String observationId = extractField(lastCall == null ? null : lastCall.result(), "snapshotId");
+        if (observationId == null && lastCall != null && lastCall.arguments() != null && lastCall.arguments().has("snapshot_id")) {
+            String raw = lastCall.arguments().path("snapshot_id").asText("");
+            if (!raw.isBlank()) observationId = raw;
+        }
+        String effectStatus = extractField(lastCall == null ? null : lastCall.result(), "effectOccurred");
+        String evidenceRef = extractField(lastCall == null ? null : lastCall.result(), "verification");
+        String resultStatus = extractField(lastCall == null ? null : lastCall.result(), "status");
+        String callCode = extractField(lastCall == null ? null : lastCall.result(), "code");
+        boolean stopFailed = hasStopFailed(calls);
+        String reason = stopFailed
+                ? "STOP_FAILED"
+                : ("CANCELLED".equals(run.state()) && fencePending)
+                ? "AWAITING_AGENT_QUIESCENCE"
+                : "STEERING_HANDOFF_UNCERTAIN".equals(callCode)
+                ? callCode
+                : firstNonBlank(
+                        run.handoffReason(),
+                        chatRow == null ? null : chatRow.error(),
+                        extractField(lastCall == null ? null : lastCall.result(), "reason"));
+
+        String projected = mapState(run, lastCall, resultStatus, reason, fencePending, stopFailed);
+        boolean approvalPending = "WAIT_APPROVAL".equals(projected);
+        boolean canStop = !run.terminal();
+        boolean canResume = Set.of("WAIT_USER", "PAUSED_OWNER").contains(projected)
+                && !"STEERING_HANDOFF_UNCERTAIN".equals(reason)
+                && !fencePending
+                && !stopFailed;
+        String summary = chatRow != null && chatRow.reply() != null ? chatRow.reply() : "";
+        return new CoordinatorProjection(
+                SCHEMA_VERSION,
+                run.id(),
+                chatRow == null ? null : chatRow.conversation(),
+                run.epoch(),
+                run.revision(),
+                projected,
+                safeMode(mode),
+                actionId,
+                observationId,
+                effectStatus,
+                evidenceRef,
+                canStop,
+                canResume,
+                approvalPending,
+                reason,
+                summary);
+    }
+
+    private static boolean hasStopFailed(List<LoopStore.Call> calls) {
+        if (calls == null) return false;
+        for (var c : calls) {
+            if (c.result() == null) continue;
+            String st = extractField(c.result(), "status");
+            String code = extractField(c.result(), "code");
+            String reason = extractField(c.result(), "reason");
+            if ("STOP_FAILED".equals(st) || "STOP_FAILED".equals(code) || "STOP_FAILED".equals(reason)
+                    || "STOP_UNQUIESCED".equals(code) || "STOP_UNQUIESCED".equals(reason)
+                    || "OPERATION_STILL_ALIVE".equals(reason)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String mapState(LoopStore.Run run, LoopStore.Call lastCall, String resultStatus, String reason,
+                                   boolean fencePending, boolean stopFailed) {
+        return switch (run.state()) {
+            case "QUEUED", "THINKING", "VALIDATING" -> "DECIDING";
+            case "WAITING_APPROVAL" -> "WAIT_APPROVAL";
+            case "EXECUTING" -> {
+                if (lastCall != null && OBSERVE_TOOLS.contains(lastCall.code())) {
+                    yield "OBSERVING";
+                }
+                if (lastCall != null && "FINAL".equals(lastCall.state())) {
+                    yield "VERIFYING";
+                }
+                yield "EXECUTING";
+            }
+            case "WAITING_USER" -> {
+                if (reason != null && OWNER_PAUSE_REASONS.contains(reason)) yield "PAUSED_OWNER";
+                if (reason != null && BLOCKED_REASONS.contains(reason)) yield "BLOCKED";
+                yield "WAIT_USER";
+            }
+            case "CANCELLED" -> {
+                if (stopFailed) yield "FAILED";
+                if (fencePending) yield "STOPPING";
+                yield "STOPPED";
+            }
+            case "COMPLETED", "GUIDED_HELP" -> "COMPLETED";
+            case "EXPIRED", "FAILED" -> {
+                if (stopFailed) yield "FAILED";
+                if ("UNKNOWN".equals(resultStatus) || "SENT_UNVERIFIED".equals(resultStatus)) yield "UNKNOWN";
+                if ("PARTIAL".equals(resultStatus) || "NATIVE_BATCH_STOPPED".equals(reason)) yield "PARTIAL";
+                if (reason != null && BLOCKED_REASONS.contains(reason)) yield "BLOCKED";
+                yield "UNKNOWN";
+            }
+            default -> "UNKNOWN";
+        };
+    }
+
+    private static String safeMode(String mode) {
+        if ("GUIDE".equals(mode) || "DRIVE".equals(mode)) return mode;
+        return "BACKGROUND";
+    }
+
+    private static String extractField(JsonNode result, String key) {
+        if (result == null || !result.isObject()) return null;
+        if (result.has(key) && result.get(key).isTextual() && !result.get(key).asText().isBlank()) {
+            return result.get(key).asText();
+        }
+        var data = result.path("data");
+        if (data.isObject() && data.has(key) && data.get(key).isTextual() && !data.get(key).asText().isBlank()) {
+            return data.get(key).asText();
+        }
+        return null;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) return v;
+        }
+        return null;
+    }
+}

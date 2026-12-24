@@ -7,6 +7,10 @@ public final class ApplicationProtocol {
     public static final String BROWSER_CAPABILITY = "browser_catalog_v1";
     private ApplicationProtocol() {}
 
+    // Hello metadata only. Never passed to the executor as an application identity.
+    public static final String HTTPS_DEFAULT = "https_default.";
+    public static final java.util.Set<String> BROWSER_FAMILIES = java.util.Set.of("brave","edge","chrome","firefox");
+
     public record Entry(String id, String name, String publisher, String target, String mechanism,
                         String source, String fingerprint, boolean available, boolean autoEligible, String reason, String icon) {
         public Entry {

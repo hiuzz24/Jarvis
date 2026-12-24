@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><title>NEXA · Tab cá nhân</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui;background:#11141d;color:#f4f4fa}
+body{margin:24px;max-width:34rem}h1{font-size:21px;margin:0 0 14px}small,p{display:block;color:#bdc4d7}
+button{font:inherit;border-radius:10px;border:1px solid #434961;background:#202638;color:inherit;padding:9px 12px;margin:5px 0;cursor:pointer}
+button.primary{background:#c6beff;color:#11141d;font-weight:600}button:disabled{opacity:.5}
+#zones:not([hidden]){display:grid;grid-template-columns:repeat(3,1fr);gap:4px}#zones button{margin:0}#zones button[aria-pressed=true]{background:#c6beff;color:#11141d}
+pre,#question{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#status{color:#86e0cd}#code{font:bold 26px monospace;letter-spacing:3px}
+#targetPreview{padding:12px;margin:10px 0;background:#181f30;border-radius:12px}
+#targetMap{position:relative;margin:10px auto;max-width:100%;border:1px solid #687394;
+ background:linear-gradient(to right,#39415b 1px,transparent 1px),linear-gradient(#39415b 1px,transparent 1px),#0f1320;background-size:33.3333% 33.3333%}
+#targetRect{position:absolute;background:#86e0cd66;outline:2px solid #86e0cd}
+#targetCaption,#inspectionResult{overflow-wrap:anywhere}#inspectionResult{color:#86e0cd}
+</style>
+<h1>NEXA · Tab cá nhân</h1>
+<div id="status" role="status"></div>
+<section id="settings" hidden>
+<p id="target"></p>
+<strong id="code"></strong>
+<p id="notice" role="alert"></p>
+<button class="primary" id="pair">Ghép đôi với Windows</button>
+<button id="pause" hidden>Ngắt kết nối</button>
+<button id="forget" hidden>Quên ghép đôi</button>
+<p>Đóng cửa sổ này vẫn giữ kết nối nền. Để chọn trang HTTPS khác, bấm biểu tượng NEXA trên trang đó.</p>
+<details><summary>Tìm thành phần trên trang</summary>
+<small>Chỉ trên tab HTTPS đã chọn. Tối đa 40 mục. Chọn một mục để xem trước. NEXA chỉ đánh dấu sau khi bạn xác nhận, không kích hoạt nút.</small>
+<button id="scan">Quét trang tại máy</button>
+<button id="episodes">Danh sách tập phim</button>
+<button id="nextLink">Tìm liên kết tiếp theo</button>
+<small>Đối chiếu với Vision bằng ảnh toàn bộ vùng trang, không cắt. Lưới 3×3 đánh số từ trái sang phải, từ trên xuống. Chọn ô để lọc. Liên kết tiếp theo do trang khai báo có thể là trang kế, hãy kiểm tra trước khi mở.</small>
+<div id="zones" hidden></div>
+<div id="controls" aria-live="polite"></div>
+<section id="targetPreview" hidden>
+  <strong id="targetCaption"></strong>
+  <div id="targetMap" aria-hidden="true"><span id="targetRect"></span></div>
+  <small id="targetHint"></small>
+  <button id="markTarget" class="primary">Đánh dấu một lần</button>
+  <button id="cancelTarget">Hủy</button>
+</section>
+<div id="inspectionResult" role="status"></div>
+</details>
+<button id="youtube">Cho phép tự chọn tab YouTube</button>
+<button id="grantDom" hidden></button>
+<small id="domStatus"></small>
+<button id="site" hidden></button>
+<details><summary>Trang được tự chọn video</summary><div id="sites"></div></details>
+<details><summary>Trang quen thuộc và khôi phục tab</summary>
+<small>Tìm trong tab được phép và tên miền đã lưu tại máy. Không đọc lịch sử hoặc dấu trang.</small>
+<button id="remember">Ghi nhớ trang chủ của tab này</button>
+<button id="clearSites">Xóa các trang chủ đã ghi nhớ</button>
+</details>
+<button id="titles">Cho phép tìm tab theo tên</button>
+<small>Chỉ ghi nhớ tab đã chọn trong phiên, hết hiệu lực khi đổi địa chỉ. Khi nhận lệnh video, NEXA kiểm tra tab đang được chọn trong từng cửa sổ. Ưu tiên một video đang phát, dừng nếu có nhiều đích tương đương.</small>
+<small>Ngoài YouTube, hỗ trợ một video HTML5 có điều khiển chuẩn hoặc trình phát tương thích, ngoài iframe. Chỉ phát tiếp khi xác minh được video đã tạm dừng. Chuyển video tự động chỉ dành cho YouTube. Chuyển tới tab phát tiếng tìm cả tab nền và cần quyền tìm tab theo tên.</small>
+</section>
+<section id="confirm" hidden>
+<p id="question"></p>
+<div id="choices"></div>
+<button id="deny">Từ chối</button> <button class="primary" id="allow">Cho phép</button>
+</section>
+<pre id="output"></pre>
+<script type="module" src="panel.js"></script></html>

@@ -9,6 +9,7 @@ export interface Device {
   lastHeartbeatAt: string | null;
   capabilities?: readonly string[];
   permissionRevision?: string;
+  connectedBrowsers?: readonly string[];
 }
 
 export interface PairCode {

@@ -1,0 +1,333 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.*;
+import dev.jarvis.shared.protocol.AgentProtocol;
+import dev.jarvis.shared.protocol.ToolCatalog;
+import org.junit.jupiter.api.Test;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+class NativeProviderTest {
+    final ObjectMapper json = AgentProtocol.mapper();
+    final Set<String> allowed = NativeToolSchema.PILOT;
+    final HttpClient http = mock(HttpClient.class);
+    final DeepSeekCloudProvider provider = new DeepSeekCloudProvider(new DeepSeekSettings("fixture_native_key_not_real"),
+        new AiSettings(new AiSettings.Limits(20,8000,4096,5,8,0)),json,http);
+    ObjectNode response(String content) {
+        var root=json.createObjectNode().put("model","deepseek-flash");
+        root.putObject("usage").put("prompt_tokens",40).put("completion_tokens",12);
+        root.putArray("choices").addObject().put("finish_reason","stop").putObject("message").put("role","assistant").put("content",content);
+        return root;
+    }
+    ObjectNode call(String content,String name,String args) {
+        var root=response(content); ((ObjectNode)root.at("/choices/0")).put("finish_reason","tool_calls");
+        ((ObjectNode)root.at("/choices/0/message")).putArray("tool_calls").addObject().put("id","model_call_1").put("type","function")
+            .putObject("function").put("name",name).put("arguments",args);
+        return root;
+    }
+    NativeReply parse(JsonNode root) { return provider.parseNativeResponse(root.toString().getBytes(StandardCharsets.UTF_8),allowed); }
+    @Test void routineInputToolDescriptionMatchesServerAuthority() {
+        String schema=NativeToolSchema.tools(Set.of("window_input_action")).toString();
+        assertTrue(schema.contains("server permit"));
+        assertFalse(schema.contains("Always requires explicit Owner approval"));
+    }
+    @Test void contentOnlyUnicodeAndUsageArePreserved() {
+        var reply=parse(response("Xin chào, Nguyễn Ánh 🌟"));
+        assertEquals("Xin chào, Nguyễn Ánh 🌟",reply.content());assertEquals(reply.content(),reply.speechContent());
+        assertTrue(reply.toolCalls().isEmpty());assertEquals(40,reply.usage().inputTokens());assertNull(reply.usage().cacheHitTokens());
+    }
+    @Test void callsOnlyAndMixedNeverProvideSpeech() {
+        for(String content:Arrays.asList(null,"Đang thực hiện")){
+            var reply=parse(call(content,"media_control","{\"action\":\"pause\"}"));
+            assertNull(reply.speechContent());assertEquals(content,reply.content());assertNull(reply.toolCalls().getFirst().validationError());
+        }
+    }
+    @Test void syntacticallyValidBadArgumentsAreRepairableWithTrustedId() {
+        for(String args:List.of("{}","{\"action\":3}","{\"action\":\"pause\",\"extra\":true}","[]","null")) {
+            var reply=parse(call(null,"media_control",args));
+            assertEquals("model_call_1",reply.toolCalls().getFirst().id());assertNotNull(reply.toolCalls().getFirst().validationError());
+            assertEquals(args,reply.toolCalls().getFirst().argumentsRaw());
+        }
+    }
+    @Test void malformedJsonAndUntrustedEnvelopeFailWholeBatchWithoutReplayObject() {
+        for(String args:List.of("{", "{\"action\":\"pause\"} garbage", "{\"action\":\"pause\",\"action\":\"resume\"}")) {
+            var failure=assertThrows(AiProvider.Failure.class,()->parse(call(null,"media_control",args)));
+            assertEquals("NATIVE_ARGUMENTS_JSON",failure.diagnostic());assertFalse(failure.toString().contains(args));
+        }
+        for(String id:List.of("", "bad id", "<script>")) {
+            var root=call(null,"media_control","{\"action\":\"pause\"}"); ((ObjectNode)root.at("/choices/0/message/tool_calls/0")).put("id",id);
+            assertThrows(AiProvider.Failure.class,()->parse(root));
+        }
+        var duplicate=call(null,"media_control","{\"action\":\"pause\"}");
+        ((ArrayNode)duplicate.at("/choices/0/message/tool_calls")).add(duplicate.at("/choices/0/message/tool_calls/0").deepCopy());
+        assertEquals("NATIVE_CALL_ID",assertThrows(AiProvider.Failure.class,()->parse(duplicate)).diagnostic());
+        assertEquals("NATIVE_TOOL_NOT_ALLOWED",assertThrows(AiProvider.Failure.class,()->parse(call(null,"shell","{}"))).diagnostic());
+    }
+    @Test void forbiddenProviderFieldsIdentityAndTruncationFailClosed() {
+        for(String field:List.of("function_call","server_tool_calls","reasoning_content")){
+            var root=response("hello"); ((ObjectNode)root.at("/choices/0/message")).put(field,"forbidden");
+            assertThrows(AiProvider.Failure.class,()->parse(root));
+        }
+        var wrongModel=response("hello");wrongModel.put("model","other");assertThrows(AiProvider.Failure.class,()->parse(wrongModel));
+        var root=response("hello"); ((ObjectNode)root.at("/choices/0")).put("finish_reason","length");
+        var truncated=root;assertEquals("PROVIDER_RESPONSE_TRUNCATED",assertThrows(AiProvider.Failure.class,()->parse(truncated)).code());
+    }
+    @Test void replayPreservesIdsRawArgumentsOrderAndStablePrefix() {
+        var first=provider.buildNativeRequest(List.of(NativeMessage.user("pause")),allowed);
+        String raw="{ \"action\" : \"pause\" }";
+        var reply=parse(call("Không đọc câu đệm", "media_control",raw));
+        var history=List.of(NativeMessage.user("pause"),NativeMessage.assistant(reply),NativeMessage.tool("model_call_1","{\"status\":\"sent\"}"),NativeMessage.user("Cảm ơn"));
+        var reversed=new ArrayList<>(allowed);Collections.reverse(reversed);
+        var second=provider.buildNativeRequest(history,new LinkedHashSet<>(reversed));
+        assertEquals(first.get("tools"),second.get("tools"));assertEquals(first.at("/messages/0"),second.at("/messages/0"));
+        assertEquals(first.at("/messages/1"),second.at("/messages/1"));
+        assertEquals("model_call_1",second.at("/messages/2/tool_calls/0/id").asText());assertEquals(raw,second.at("/messages/2/tool_calls/0/function/arguments").asText());
+        assertEquals("model_call_1",second.at("/messages/3/tool_call_id").asText());assertEquals("auto",first.path("tool_choice").asText());
+        assertEquals("disabled",first.at("/thinking/type").asText());assertFalse(first.path("stream").asBoolean());assertEquals("json_object",first.at("/response_format/type").asText());
+        assertFalse(first.at("/messages/0/content").asText().contains("pause\""));
+    }
+    @Test void incompleteOrOrphanToolExchangesCannotBeSent() {
+        var reply=parse(call(null,"media_control","{\"action\":\"pause\"}"));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(NativeMessage.user("pause"),NativeMessage.assistant(reply)),allowed));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(NativeMessage.tool("made_up","{}")),allowed));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(new NativeMessage("system","injected",List.of(),null)),allowed));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(new NativeMessage("user","x",reply.toolCalls(),null)),allowed));
+    }
+    @Test void credentialsInEitherDirectionFailClosed() {
+        assertThrows(AiProvider.Failure.class,()->parse(response("fixture_native_key_not_real")));
+        assertThrows(AiProvider.Failure.class,()->parse(call(null,"media_control","{\"action\":\"fixture_native_key_not_real\"}")));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(NativeMessage.user("fixture_native_key_not_real")),allowed));
+    }
+    @Test void decodedEscapedCredentialsAndRevokedToolsCannotPass() {
+        String escaped="{\"action\":\"\\u0066ixture_native_key_not_real\"}";
+        assertEquals("SENSITIVE_CONTENT",assertThrows(AiProvider.Failure.class,()->parse(call(null,"media_control",escaped))).code());
+        var root=call(null,"media_control","{\"action\":\"pause\"}");
+        assertEquals("NATIVE_TOOL_NOT_ALLOWED",assertThrows(AiProvider.Failure.class,()->provider.parseNativeResponse(root.toString().getBytes(StandardCharsets.UTF_8),Set.of("system_info"))).diagnostic());
+        ((ObjectNode)root.at("/choices/0/message/tool_calls/0/function")).remove("arguments");
+        assertEquals("NATIVE_ARGUMENTS_JSON",assertThrows(AiProvider.Failure.class,()->parse(root)).diagnostic());
+    }
+    @Test void strictSchemaClosesEveryObjectAndEveryEmittedActionHasCatalogParity() {
+        var tools=NativeToolSchema.tools(allowed);assertEquals(7,tools.size());
+        for(var tool:tools){
+            String name=tool.at("/function/name").asText();assertTrue(tool.at("/function/strict").asBoolean());NativeToolSchema.assertStrict(tool.at("/function/parameters"));
+            if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(name)){
+                var args=json.createObjectNode().put("surface_id","srf_1111222233334444");
+                if("surface_pointer".equals(name))args.put("snapshot_id","snp_1111222233334444").put("ref","p1").put("target_ref","p1").put("action","click");
+                assertNull(NativeToolSchema.validationError(name,args));assertNotNull(ToolCatalog.arguments(name,args));
+            }else if(ToolCatalog.BROWSER_PRIMITIVES.contains(name)){
+                var args=switch(name){
+                    case "browser_snapshot" -> json.createObjectNode().put("browser","brave");
+                    case "browser_click" -> json.createObjectNode().put("browser","brave").put("snapshot_id","snap_12345678").put("ref","e1");
+                    case "browser_media" -> json.createObjectNode().put("browser","brave").put("snapshot_id","snap_12345678").put("ref","e1").put("action","mute");
+                    case "browser_type" -> json.createObjectNode().put("browser","brave").put("snapshot_id","snap_12345678").put("ref","e1").put("text","Hà Nội");
+                    case "browser_scroll" -> json.createObjectNode().put("browser","brave").put("direction","down");
+                    default -> throw new AssertionError(name);
+                };
+                assertNull(NativeToolSchema.validationError(name,args));assertNotNull(ToolCatalog.arguments(name,args));
+            }else if("browser_open_in".equals(name)){
+                var site=json.createObjectNode().put("url","https://www.youtube.com/");
+                assertNull(NativeToolSchema.validationError(name,site));
+                assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("url","https://www.facebook.com/login.php")));
+                assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("fingerprint","fake")));
+            }else if("web_search".equals(name)){
+                var okArgs = json.createObjectNode().put("query","thời tiết Hà Nội").put("limit",3);
+                assertNull(NativeToolSchema.validationError(name,okArgs));assertNotNull(ToolCatalog.arguments(name,okArgs));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("query","test").put("limit",0)));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("query","test").put("limit",6)));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("query","test").put("limit","3")));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("query","   ").put("limit",3)));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("query","api_key=sk-1234567890abcdef").put("limit",3)));
+            }else if("uia_snapshot".equals(name)){
+                var okArgs = json.createObjectNode().put("app","Calculator");
+                assertNull(NativeToolSchema.validationError(name,okArgs));assertNotNull(ToolCatalog.arguments(name,okArgs));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("app","   ")));
+            }else if("uia_invoke".equals(name)){
+                var okArgs = json.createObjectNode().put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef").put("ref","u1").put("pattern","invoke");
+                assertNull(NativeToolSchema.validationError(name,okArgs));assertNotNull(ToolCatalog.arguments(name,okArgs));
+                assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef").put("ref","u1").put("pattern","type")));
+            }else if(ToolCatalog.WINDOW_INPUT_ACTION.equals(name)){
+                var okArgs = json.createObjectNode().put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef").put("ref","u1").put("action","click").put("effect_class","LOCAL_UI").put("text","");
+                assertNull(NativeToolSchema.validationError(name,okArgs));assertNotNull(ToolCatalog.arguments(name,okArgs));
+            }else if(ToolCatalog.SCREEN_ANNOTATE.equals(name)){
+                var okCallout = json.createObjectNode().put("action","show").put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef").put("ref","u1").put("style","callout").put("color","cyan").put("label","Bấm nút này").put("step",1).put("duration_seconds",8);
+                assertNull(NativeToolSchema.validationError(name,okCallout));assertNotNull(ToolCatalog.arguments(name,okCallout));
+                var okBox = json.createObjectNode().put("action","show").put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef").put("ref","window").put("style","box").put("color","amber").put("label","").put("step",0).put("duration_seconds",5);
+                assertNull(NativeToolSchema.validationError(name,okBox));assertNotNull(ToolCatalog.arguments(name,okBox));
+                var okClear = json.createObjectNode().put("action","clear").put("binding_id","").put("snapshot_id","").put("ref","").put("style","box").put("color","cyan").put("label","").put("step",0).put("duration_seconds",8);
+                assertNull(NativeToolSchema.validationError(name,okClear));assertNotNull(ToolCatalog.arguments(name,okClear));
+                assertNotNull(NativeToolSchema.validationError(name,okCallout.deepCopy().put("label","")));
+                assertNotNull(NativeToolSchema.validationError(name,okCallout.deepCopy().put("label","password=mysecret123")));
+                assertNotNull(NativeToolSchema.validationError(name,okCallout.deepCopy().put("ref","bad")));
+                assertNotNull(NativeToolSchema.validationError(name,okCallout.deepCopy().put("duration_seconds",60)));
+            }else if(tool.at("/function/parameters/properties").isEmpty()){
+                var empty = json.createObjectNode();
+                assertNull(NativeToolSchema.validationError(name,empty));assertNotNull(ToolCatalog.arguments(name,empty));
+            }else if(name.equals("youtube_media")){
+                for(var action:tool.at("/function/parameters/properties/action/enum")){var args=json.createObjectNode().put("tabId","00000000-0000-0000-0000-000000000000").put("url","https://www.youtube.com/watch?v=aqz-KE-bpKQ").put("positionSeconds","seek_to".equals(action.asText())?83:0).set("action",action);assertNull(NativeToolSchema.validationError(name,args));assertNotNull(ToolCatalog.arguments(name,args));}
+            }else if(tool.at("/function/parameters/properties").has("action")){
+                for(var action:tool.at("/function/parameters/properties/action/enum")){
+                    var args=json.createObjectNode().set("action",action);if(name.equals("personal_tab"))((ObjectNode)args).put("browser","brave");
+                    assertNull(NativeToolSchema.validationError(name,args));assertNotNull(ToolCatalog.arguments(name,args));
+                }
+            }else{
+                var okArgs = switch(name){
+                    case "get_disk_information" -> json.createObjectNode().put("drive","D");
+                    case "set_system_volume" -> json.createObjectNode().put("percent",35);
+                    case "adjust_system_volume" -> json.createObjectNode().put("delta",-10);
+                    case "set_system_mute" -> json.createObjectNode().put("mode","toggle");
+                    case "focus_window" -> json.createObjectNode().put("query","Notepad");
+                    case "open_application" -> json.createObjectNode().put("appKey","notepad").put("mode","default");
+                    case "find_files" -> json.createObjectNode().put("root","DOCUMENTS").put("query","report").put("limit",5);
+                    case "file_preview" -> json.createObjectNode().put("root","DOCUMENTS").put("changes","[{\"operation\":\"delete\",\"path\":\"sample.txt\"}]");
+                    case "read_text_file" -> json.createObjectNode().put("root","DOCUMENTS").put("path","notes.txt").put("chunk",0).put("view","text").put("sheet",1);
+                    case "open_file" -> json.createObjectNode().put("root","DOCUMENTS").put("path","notes.txt");
+                    case "youtube_find" -> json.createObjectNode().put("query","video").put("tabId","00000000-0000-0000-0000-000000000000");
+                    case "browser_read_page" -> json.createObjectNode().put("tabId","00000000-0000-0000-0000-000000000000" );
+                    case "browser_open_url" -> json.createObjectNode().put("url","https://example.org");
+                    case "browser_search_web" -> json.createObjectNode().put("query","java 21").put("searchEngine","google");
+                    case "window_vision_read" -> json.createObjectNode().put("app","Blender").put("question","Thanh trạng thái ghi gì?").put("observe_ms",0);
+                    default -> throw new AssertionError("Missing test fixture for " + name);
+                };
+                assertNull(NativeToolSchema.validationError(name,okArgs), "Valid args rejected for " + name);
+                assertNotNull(ToolCatalog.arguments(name,okArgs), "Catalog rejected valid args for " + name);
+            }
+            assertFalse(tool.toString().contains("maxLength"));assertFalse(tool.toString().contains("oneOf"));if (!Set.of("browser_read_page","youtube_find","youtube_media").contains(name)) assertFalse(tool.toString().contains("tabId"));
+        }
+        var nested=json.createObjectNode().put("type","object").put("additionalProperties",false);nested.putArray("required").add("child");
+        nested.putObject("properties").putObject("child").put("type","object").putObject("properties");
+        assertThrows(AiProvider.Failure.class,()->NativeToolSchema.assertStrict(nested));
+        assertEquals(0,NativeToolSchema.tools(Set.of("shell","register_allowed_root","close_application")).size());
+        assertNotNull(NativeToolSchema.validationError("system_info",json.createObjectNode().put("action","top_cpu").put("limit",5)));
+        assertNotNull(NativeToolSchema.validationError("personal_tab",json.createObjectNode().put("browser","brave").put("action","read")));
+        assertNotNull(NativeToolSchema.validationError("set_system_volume",json.createObjectNode().put("percent",150)));
+        assertNotNull(NativeToolSchema.validationError("open_application",json.createObjectNode().put("appKey","powershell")));
+        assertNotNull(NativeToolSchema.validationError("browser_open_url",json.createObjectNode().put("url","http://localhost:8080")));
+        assertNotNull(NativeToolSchema.validationError("window_vision_read",json.createObjectNode().put("app","Blender").put("question","Status?").put("payload_ref","pl_0123456789abcdef0123456789abcdef")));
+    }
+    @Test void desktopDiscoveryExplainsGuardedShellAndAmbiguityWithoutAMacro() {
+        var fn=NativeToolSchema.function("uia_snapshot");
+        String description=fn.at("/function/parameters/properties/app/description").asText();
+        for(String fact:List.of("DESKTOP_SHELL","not a terminal","AMBIGUOUS","user question","NOT_FOUND"))
+            assertTrue(description.contains(fact));
+        assertNull(NativeToolSchema.validationError("uia_snapshot",json.createObjectNode().put("app","DESKTOP_SHELL")));
+        assertNull(NativeToolSchema.validationError("uia_snapshot",json.createObjectNode().put("app","Untitled - Example editor")));
+        assertTrue(fn.at("/function/description").asText().contains("observation only"));
+    }
+    @Test void nativeJsonFormatIsStableWithAndWithoutTools() {
+        var history=List.of(NativeMessage.user("Yêu cầu synthetic"));
+        for(var tools:List.of(Set.<String>of(),Set.of("uia_snapshot"))){
+            var request=provider.buildNativeRequest(history,tools);
+            assertEquals("json_object",request.at("/response_format/type").asText());
+            assertEquals("disabled",request.at("/thinking/type").asText());
+            assertEquals(request.toString(),provider.buildNativeRequest(history,tools).toString());
+        }
+        assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
+    }
+    @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
+        assertEquals("native-v1.36",NativePrompt.VERSION);
+        for(String rule:List.of(NativePrompt.VERSION,"currently observed user-interface controls","Owner takeover is not by itself proof","before/after values","one or two short Vietnamese sentences","exact fresh binding_id", "physical mouse/keyboard", "fresh read-only observation", "WAITING_USER", "UAC/secure desktop", "PAIRED_BROWSER", "server permit", "Approval Dock", "Do not relabel a high-risk effect", "EXTERNAL_DISCLOSURE", "Only claim a permission is missing or denied", "Never replay cancelled prior HIGH actions", "Hướng dẫn tổng quát:", "window_vision_read", "screen_annotate"))
+            assertTrue(NativePrompt.SYSTEM.contains(rule),"Missing generic/safety rule: "+rule);
+        assertTrue(NativeToolSchema.function("window_input_action").toString().contains("BACKGROUND cannot change UI"));
+        assertFalse(NativePrompt.SYSTEM.contains("browser_snapshot"));
+        assertFalse(NativePrompt.SYSTEM.contains("media_now_playing"));
+    }
+    @Test void systemInfoDescriptionCoversAllReadOnlyPilotActions() {
+        String description=NativeToolSchema.function("system_info").at("/function/description").asText();
+        for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
+            assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
+        assertEquals("native-tools-v1.34",NativeToolSchema.VERSION);
+        assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
+        assertEquals(List.of("uptime","configuration","slow_check"),
+            json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));
+    }
+    @Test void mediaNowPlayingDescriptionCoversPlaybackScopeAndLimitations() {
+        var fn = NativeToolSchema.function("media_now_playing");
+        assertTrue(fn.at("/function/strict").asBoolean());
+        assertTrue(fn.at("/function/parameters/properties").isEmpty());
+        assertTrue(fn.at("/function/parameters/required").isEmpty());
+        assertFalse(fn.at("/function/parameters/additionalProperties").asBoolean());
+        String desc = fn.at("/function/description").asText();
+        for (String token : List.of("Read-only", "video", "YouTube", "Windows media session",
+                "media metadata only", "does not verify a specific browser tab or URL",
+                "never reads webpage content or history", "paused", "missing metadata")) {
+            assertTrue(desc.contains(token), "Missing media_now_playing schema guidance: " + token);
+        }
+    }
+    @Test void syntheticDeviceFactAndHowToFixturesKeepIntentInUserMessage() {
+        // Synthetic replies exercise the wire contract, not model intent accuracy.
+        var fixtures=List.of(
+            Map.entry("Máy Windows của tôi đã chạy bao lâu rồi?",call(null,"system_info","{\"action\":\"uptime\"}")),
+            Map.entry("Đề xuất công cụ để xem thời gian Windows đã chạy. Đây là kiểm thử tổng hợp; chưa có thao tác nào được thực thi.",call(null,"system_info","{\"action\":\"uptime\"}")),
+            Map.entry("Chỉ hướng dẫn tôi cách tự xem uptime của Windows, đừng kiểm tra máy.",response("Bạn có thể mở Task Manager, chọn Performance rồi CPU để xem Up time.")));
+        ObjectNode prefix=null;
+        for(var fixture:fixtures){
+            var request=provider.buildNativeRequest(List.of(NativeMessage.user(fixture.getKey())),Set.of("system_info"));
+            assertEquals(fixture.getKey(),request.at("/messages/1/content").asText());
+            assertEquals(2,request.path("messages").size());
+            assertEquals(NativePrompt.SYSTEM,request.at("/messages/0/content").asText());
+            if(prefix==null)prefix=request;else {
+                assertEquals(prefix.get("tools"),request.get("tools"));
+                assertEquals(prefix.at("/messages/0"),request.at("/messages/0"));
+            }
+            assertFalse(NativePrompt.SYSTEM.contains(fixture.getKey()));
+            var reply=provider.parseNativeResponse(fixture.getValue().toString().getBytes(StandardCharsets.UTF_8),Set.of("system_info"));
+            if(fixture.getValue().at("/choices/0/message").has("tool_calls")){
+                assertEquals("uptime",reply.toolCalls().getFirst().arguments().path("action").asText());
+                assertNull(reply.toolCalls().getFirst().validationError());assertNull(reply.speechContent());
+            }else {assertTrue(reply.toolCalls().isEmpty());assertNotNull(reply.speechContent());}
+        }
+        var unavailable=provider.buildNativeRequest(List.of(NativeMessage.user(fixtures.getFirst().getKey())),Set.of());
+        assertTrue(unavailable.path("tools").isEmpty());
+    }
+    @Test void sameRunUptimeReplayPreservesVerifiedResultAndStableNativePrefix() {
+        String question="Cho tôi biết Windows đã chạy bao lâu.";
+        var first=provider.buildNativeRequest(List.of(NativeMessage.user(question)),Set.of("system_info"));
+        String raw="{ \"action\" : \"uptime\" }";
+        var reply=parse(call(null,"system_info",raw));
+        String result="{\"status\":\"verified\",\"code\":\"AGENT_READBACK\",\"retryable\":false,\"effectOccurred\":false,\"data\":{\"uptimeSeconds\":7200}}";
+        var replay=provider.buildNativeRequest(List.of(NativeMessage.user(question),NativeMessage.assistant(reply),
+            NativeMessage.tool("model_call_1",result)),Set.of("system_info"));
+        assertEquals(first.get("tools"),replay.get("tools"));assertEquals(first.at("/messages/0"),replay.at("/messages/0"));
+        assertEquals(first.at("/messages/1"),replay.at("/messages/1"));
+        assertEquals("model_call_1",replay.at("/messages/2/tool_calls/0/id").asText());
+        assertEquals("system_info",replay.at("/messages/2/tool_calls/0/function/name").asText());
+        assertEquals(raw,replay.at("/messages/2/tool_calls/0/function/arguments").asText());
+        assertEquals("model_call_1",replay.at("/messages/3/tool_call_id").asText());
+        assertEquals(result,replay.at("/messages/3/content").asText());assertEquals(4,replay.path("messages").size());
+    }
+    @Test void optionalOfflineProfileExportsComparablePilotPrefixes() throws Exception {
+        String output=System.getProperty("nexa.native.profile.path");
+        if(output==null)return;
+        var nativeBody=provider.buildNativeRequest(List.of(NativeMessage.user("synthetic")),allowed);
+        var profile=json.createObjectNode();
+        for(var entry:Map.of("native",nativeBody).entrySet()){
+            var parts=profile.putObject(entry.getKey());parts.put("system",entry.getValue().at("/messages/0/content").asText());
+            parts.put("tools",entry.getValue().path("tools").toString());
+        }
+        java.nio.file.Files.writeString(java.nio.file.Path.of(output),profile.toString(),StandardCharsets.UTF_8);
+    }
+    @Test void httpNativeUsesAutoStrictAndKeepsCacheUsageUnavailable() throws Exception {
+        var reply=mock(HttpResponse.class);when(reply.statusCode()).thenReturn(200);when(reply.body()).thenReturn(response("hello").toString().getBytes(StandardCharsets.UTF_8));
+        doReturn(CompletableFuture.completedFuture(reply)).when(http).sendAsync(any(),any(HttpResponse.BodyHandler.class));
+        assertEquals("hello",provider.requestNative(List.of(NativeMessage.user("hello")),allowed).content());
+        var captured=org.mockito.ArgumentCaptor.forClass(HttpRequest.class);verify(http).sendAsync(captured.capture(),any(HttpResponse.BodyHandler.class));
+        assertEquals(DeepSeekCloudProvider.ENDPOINT,captured.getValue().uri());assertEquals("POST",captured.getValue().method());
+    }
+    @Test void observationLeaseUsesSchemaBoundsWithoutWeakeningIntegerValidation() {
+        var args=json.createObjectNode().put("app","Synthetic fixture").put("question","Read controls").put("observe_ms",5000);
+        assertNull(NativeToolSchema.validationError("window_vision_read",args));
+        for(long invalid:new long[]{-1,5001,2147483648L,Long.MAX_VALUE}) {
+            args.put("observe_ms",invalid);
+            assertNotNull(NativeToolSchema.validationError("window_vision_read",args));
+        }
+        args.put("observe_ms",0);assertNull(NativeToolSchema.validationError("window_vision_read",args));
+        args.put("observe_ms","5000");assertNotNull(NativeToolSchema.validationError("window_vision_read",args));
+    }
+
+}

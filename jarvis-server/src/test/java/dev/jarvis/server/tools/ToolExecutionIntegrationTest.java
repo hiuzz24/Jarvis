@@ -57,6 +57,7 @@ class ToolExecutionIntegrationTest {
     @Autowired
     JdbcClient jdbc;
     @Autowired ToolRequests requests;
+    @Autowired ToolResults serverResults;
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean ApplicationCatalog applications;
     @Autowired ToolPermissions permissions;
     @Autowired PlatformTransactionManager transactions;
@@ -337,35 +338,86 @@ class ToolExecutionIntegrationTest {
     void timeoutDisconnectAndReconnectNeverReplayAnUncertainRequest() throws Exception {
         Device device = pair();
         UUID timedOut;
+        jdbc.sql("UPDATE tools SET timeout_seconds = 2 WHERE code = ?").param(CODE).update();
+        try {
+            try (var agent = connect(device)) {
+                allow(device);
+                var request = create(device, UUID.randomUUID());
+                timedOut = id(request);
+                assertEquals(200, decide(request, true).statusCode());
+                assertEquals(timedOut, assertInstanceOf(ToolProtocol.Execute.class,
+                        agent.frames.poll(5, TimeUnit.SECONDS)).requestId());
+                agent.send(new ToolProtocol.Accepted(timedOut));
+                assertEquals(timedOut, assertInstanceOf(ToolProtocol.Cancel.class,
+                        agent.frames.poll(6, TimeUnit.SECONDS)).requestId());
+                awaitStatus(timedOut, "UNCERTAIN", 3);
+                assertEquals("RESULT_TIMEOUT", detail(timedOut).get("errorCode").asText());
+                // Late result after timeout must never overwrite UNCERTAIN or replay execution.
+                agent.send(new ToolProtocol.Result(timedOut,
+                        new ToolProtocol.Output("notepad", true, 1234L), null));
+                assertNull(agent.frames.poll(400, TimeUnit.MILLISECONDS));
+                assertEquals("UNCERTAIN", status(timedOut));
+                assertEquals("RESULT_TIMEOUT", detail(timedOut).get("errorCode").asText());
+            }
+            try (var agent = connect(device)) {
+                assertNull(agent.frames.poll(700, TimeUnit.MILLISECONDS));
+                assertEquals("UNCERTAIN", status(timedOut));
+                var request = create(device, UUID.randomUUID());
+                assertEquals(200, decide(request, true).statusCode());
+                assertEquals(id(request), assertInstanceOf(ToolProtocol.Execute.class,
+                        agent.frames.poll(5, TimeUnit.SECONDS)).requestId());
+                agent.disconnect();
+                awaitStatus(id(request), "UNCERTAIN", 4);
+                assertEquals("CONNECTION_LOST", detail(id(request)).get("errorCode").asText());
+            }
+            try (var agent = connect(device)) {
+                assertNull(agent.frames.poll(700, TimeUnit.MILLISECONDS));
+                agent.send(new ToolProtocol.Execute(UUID.randomUUID(), CODE, ToolProtocol.NOTEPAD_ARGUMENTS,
+                        Instant.now().plusSeconds(10).toString()));
+                assertEquals(1008, agent.closed.get(4, TimeUnit.SECONDS));
+            }
+        } finally {
+            jdbc.sql("UPDATE tools SET timeout_seconds = 45 WHERE code = ?").param(CODE).update();
+        }
+    }
+
+    @Test
+    void productionDispatcherRetainsFenceAcrossRecoveryDisconnectAndConnectionReplacement() throws Exception {
+        Device device = pair();
+        UUID second;
         try (var agent = connect(device)) {
             allow(device);
-            var request = create(device, UUID.randomUUID());
-            timedOut = id(request);
-            assertEquals(200, decide(request, true).statusCode());
-            assertEquals(timedOut, assertInstanceOf(ToolProtocol.Execute.class,
-                    agent.frames.poll(5, TimeUnit.SECONDS)).requestId());
-            agent.send(new ToolProtocol.Accepted(timedOut));
-            assertEquals(timedOut, assertInstanceOf(ToolProtocol.Cancel.class,
-                    agent.frames.poll(13, TimeUnit.SECONDS)).requestId());
-            awaitStatus(timedOut, "UNCERTAIN", 3);
-            assertEquals("RESULT_TIMEOUT", detail(timedOut).get("errorCode").asText());
-        }
-        try (var agent = connect(device)) {
-            assertNull(agent.frames.poll(700, TimeUnit.MILLISECONDS));
-            assertEquals("UNCERTAIN", status(timedOut));
-            var request = create(device, UUID.randomUUID());
-            assertEquals(200, decide(request, true).statusCode());
-            assertEquals(id(request), assertInstanceOf(ToolProtocol.Execute.class,
-                    agent.frames.poll(5, TimeUnit.SECONDS)).requestId());
+            var first = create(device, UUID.randomUUID());
+            UUID firstId = id(first);
+            assertEquals(200, decide(first, true).statusCode());
+            assertEquals(firstId, assertInstanceOf(ToolProtocol.Execute.class, agent.frames.poll(5, TimeUnit.SECONDS)).requestId());
+            // Simulate loss of all in-memory fence state: a newly constructed component must still block.
+            var restartedFence = new DeviceExecutionFence(jdbc);
+            assertTrue(restartedFence.hasPendingUncertain(device.id()));
+            serverResults.recover();
+            awaitStatus(firstId, "UNCERTAIN", 3);
+            assertTrue(restartedFence.hasPendingUncertain(device.id()));
+            var next = create(device, UUID.randomUUID());
+            second = id(next);
+            assertEquals(200, decide(next, true).statusCode());
+            assertNull(agent.frames.poll(800, TimeUnit.MILLISECONDS), "Production dispatcher must not send a second Execute before halt");
+            assertEquals("QUEUED", status(second));
+            agent.send(new ToolProtocol.Result(firstId, null, ToolProtocol.Error.CANCELLED));
+            assertEquals(second, assertInstanceOf(ToolProtocol.Execute.class, agent.frames.poll(5, TimeUnit.SECONDS)).requestId());
+            assertEquals("UNCERTAIN", status(firstId), "Halt proof must not rewrite the uncertain effect receipt");
             agent.disconnect();
-            awaitStatus(id(request), "UNCERTAIN", 4);
-            assertEquals("CONNECTION_LOST", detail(id(request)).get("errorCode").asText());
+            awaitStatus(second, "UNCERTAIN", 4);
+            assertTrue(restartedFence.hasPendingUncertain(device.id()), "Disconnect is not halt proof");
         }
-        try (var agent = connect(device)) {
-            assertNull(agent.frames.poll(700, TimeUnit.MILLISECONDS));
-            agent.send(new ToolProtocol.Execute(UUID.randomUUID(), CODE, ToolProtocol.NOTEPAD_ARGUMENTS,
-                    Instant.now().plusSeconds(10).toString()));
-            assertEquals(1008, agent.closed.get(4, TimeUnit.SECONDS));
+        try (var replacement = connect(device)) {
+            assertNull(replacement.frames.poll(400, TimeUnit.MILLISECONDS));
+            var third = create(device, UUID.randomUUID());
+            assertEquals(200, decide(third, true).statusCode());
+            assertNull(replacement.frames.poll(800, TimeUnit.MILLISECONDS), "Reconnect must not unlock old physical execution");
+            assertEquals("QUEUED", status(id(third)));
+            replacement.send(new ToolProtocol.Result(second, null, ToolProtocol.Error.CANCELLED));
+            assertEquals(1008, replacement.closed.get(4, TimeUnit.SECONDS), "Replacement connection cannot acknowledge the old worker");
+            assertTrue(new DeviceExecutionFence(jdbc).hasPendingUncertain(device.id()));
         }
     }
 
@@ -373,6 +425,70 @@ class ToolExecutionIntegrationTest {
         return jdbc.sql("SELECT count(*) FROM audit_events WHERE tool_request_id = ? AND event_type = ?")
                 .params(id, event).query(Integer.class).single();
     }
+
+    // Local opt-in fixture. New test owner and browser profile, no production vault or model.
+    @Test
+    @EnabledIfEnvironmentVariable(named="NEXA_TRIAL_BROWSER",matches="edge|brave")
+    @org.junit.jupiter.api.Timeout(130)
+    void pairedBrowserReceiptsAcrossServer() throws Exception {
+        var browser = System.getenv("NEXA_TRIAL_BROWSER");
+        var device = pair();
+        String policy = "/devices/" + device.id() + "/permissions/personal_tab/policy";
+        assertEquals(200, owner.mutate("PUT", policy, Map.of("mode","ALWAYS_ASK"), null).statusCode());
+        try (var socket = connect(device, List.of("personal_tab"))) {
+            var denied = create(Map.of("deviceId",device.id(),"toolCode","personal_tab",
+                    "arguments",Map.of("browser",browser,"action","focus_playing")), UUID.randomUUID());
+            assertEquals(201, denied.statusCode());
+            assertEquals(200, decide(body(denied), false).statusCode());
+            assertNull(socket.frames.poll(300,TimeUnit.MILLISECONDS));
+            var builder = new ProcessBuilder("node","tests/e2e/playing-bridge.cjs",browser,
+                    System.getenv("NEXA_TRIAL_EXE"),"--server").directory(new java.io.File("..").getCanonicalFile())
+                    .redirectError(ProcessBuilder.Redirect.INHERIT);
+            var env = builder.environment();
+            env.keySet().removeIf(k -> !java.util.Set.of("JAVA_HOME","NODE_PATH","PATH","TEMP","TMP","SYSTEMROOT",
+                    "WINDIR","PROGRAMFILES","PROGRAMFILES(X86)","USERPROFILE","LOCALAPPDATA","APPDATA","COMSPEC",
+                    "PATHEXT","PROGRAMDATA").contains(k.toUpperCase(java.util.Locale.ROOT)));
+            env.put("CLASSPATH", java.util.Objects.requireNonNull(System.getenv("NEXA_TRIAL_AGENT_CP")));
+            socket.ignoreHeartbeatAcks = true;
+            var heartbeat = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+            var sequence = new java.util.concurrent.atomic.AtomicLong();
+            var child = builder.start();
+            heartbeat.scheduleAtFixedRate(() -> {
+                try {
+                    socket.send(new AgentProtocol.Heartbeat(sequence.incrementAndGet(), java.time.Instant.now().toString()));
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            }, 0, AgentProtocol.HEARTBEAT_SECONDS, TimeUnit.SECONDS);
+            try(var fromBrowser = child.inputReader(); var toBrowser = child.outputWriter()) {
+                for(String action : List.of("focus_playing","focus","pin","unpin","mute","unmute",
+                        "focus_playing","focus_playing_youtube","pause","resume","speed_up","speed_down","quieter","louder")) {
+                    assertEquals("ASK "+action,fromBrowser.readLine());
+                    var args = new java.util.HashMap<>(Map.of("browser", browser, "action", action));
+                    if(action.matches("focus|pin|unpin|mute|unmute")) args.put("query","Alpha");
+                    var created = create(Map.of("deviceId",device.id(),"toolCode","personal_tab","arguments",args), UUID.randomUUID());
+                    assertEquals(201,created.statusCode(),action);
+                    var request = body(created);
+                    assertNull(socket.frames.poll(80,TimeUnit.MILLISECONDS));
+                    assertEquals(200,decide(request,true).statusCode());
+                    var job=assertInstanceOf(ToolProtocol.Execute.class,socket.frames.poll(5,TimeUnit.SECONDS));
+                    assertEquals(id(request),job.requestId());
+                    assertEquals("personal_tab",job.toolCode());
+                    assertEquals(args,job.arguments());
+                    socket.send(new ToolProtocol.Accepted(job.requestId()));
+                    toBrowser.write(job.arguments().get("action")+"\n");
+                    toBrowser.flush();
+                    var output=JSON.readTree(fromBrowser.readLine());
+                    assertEquals("verified",output.path("state").asText());
+                    socket.send(new ToolProtocol.Result(job.requestId(),new ToolProtocol.Output(output),null));
+                    awaitStatus(job.requestId(),"SUCCEEDED",5);
+                }
+                assertTrue(child.waitFor(12,TimeUnit.SECONDS));
+                assertEquals(0,child.exitValue());
+            } finally { heartbeat.shutdownNow(); child.destroyForcibly(); }
+        }
+    }
+
 
     private Device pair() throws Exception {
         var code = body(owner.mutate("POST", "/devices/pair/start", null, null)).get("code").asText();
@@ -519,7 +635,8 @@ class ToolExecutionIntegrationTest {
         final StringBuilder fragments = new StringBuilder();
         WebSocket socket;
 
-        void send(Message message) throws Exception {
+        volatile boolean ignoreHeartbeatAcks;
+        synchronized void send(Message message) throws Exception {
             socket.sendText(JSON.writeValueAsString(message), true).get(3, TimeUnit.SECONDS);
         }
 
@@ -538,7 +655,8 @@ class ToolExecutionIntegrationTest {
             fragments.append(chunk);
             if (last) {
                 try {
-                    frames.add(JSON.readValue(fragments.toString(), Message.class));
+                    Message frame = JSON.readValue(fragments.toString(), Message.class);
+                    if (!ignoreHeartbeatAcks || !(frame instanceof AgentProtocol.HeartbeatAck)) frames.add(frame);
                     fragments.setLength(0);
                 } catch (Exception invalid) {
                     closed.completeExceptionally(invalid);

@@ -1,5 +1,6 @@
 $JarvisRoot = Split-Path -Parent $PSScriptRoot
 $JarvisServerPort = 8081
+$JarvisWebPort = 4210
 
 function Get-JarvisJava {
     $bundled = $env:JARVIS_DESKTOP_JAVA_HOME

@@ -1,0 +1,81 @@
+package dev.jarvis.agent.tools;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.net.http.HttpClient;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+/**
+ * Common desktop observation and control backend contract.
+ * Keeps NEXA in sole ownership of Orb/voice, Coordinator, permissions, Approval,
+ * Cloud Consent, permit issuance/binding, Stop/takeover, and Quota.
+ */
+interface DesktopControlBackend extends AutoCloseable {
+
+    enum StopState {
+        IDLE,
+        STOPPING,
+        STOPPED,
+        STOP_FAILED
+    }
+
+    record StopOutcome(
+            String backendId,
+            String transport,
+            StopState stopState,
+            boolean cancelAcked,
+            boolean quiescent,
+            boolean operationStillAlive,
+            List<String> heldInputsAfter,
+            Long cancelAckNanos,
+            Long quiescentNanos,
+            String errorCode) {
+        public StopOutcome {
+            heldInputsAfter = heldInputsAfter == null ? List.of() : List.copyOf(heldInputsAfter);
+        }
+
+        static StopOutcome clean(String backendId, String transport, boolean cancelAcked, Long ackNanos, Long quiescentNanos) {
+            return new StopOutcome(backendId, transport, StopState.STOPPED, cancelAcked, true, false, List.of(), ackNanos, quiescentNanos, null);
+        }
+
+        static StopOutcome failed(String backendId, String transport, boolean cancelAcked, boolean opAlive, List<String> held, Long ackNanos, String errorCode) {
+            return new StopOutcome(backendId, transport, StopState.STOP_FAILED, cancelAcked, false, opAlive, held, ackNanos, null, errorCode);
+        }
+    }
+
+    String backendId();
+
+    String transportName();
+
+    JsonNode listOpenWindows(BooleanSupplier permitted, java.util.function.Predicate<BrowserWindowActivator.WindowInfo> allow) throws Exception;
+
+    JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception;
+
+    JsonNode windowVisionRead(String app, String payloadRef, int observeMs, boolean allowForegroundRecovery, BooleanSupplier permitted) throws Exception;
+
+    JsonNode windowInputAction(Map<String, String> arguments, BooleanSupplier permitted, BooleanSupplier sessionActive) throws Exception;
+
+    StopOutcome cancelActive(UUID requestId, String reason);
+
+    StopOutcome emergencyStop(String reason);
+
+    void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task);
+
+    void configureVisionUpload(HttpClient http, int serverPort, Supplier<String> credentialSupplier);
+
+    void clearVisionUpload();
+
+    void restrictNativeProcesses(java.util.function.Predicate<WindowsUiaInspector.WindowCandidate> allow);
+
+    void markActionOccurred();
+
+    void resetObservationState();
+
+    void pointerObserver(java.util.function.Consumer<NativePointerOverlay.Event> observer);
+
+    @Override
+    void close();
+}

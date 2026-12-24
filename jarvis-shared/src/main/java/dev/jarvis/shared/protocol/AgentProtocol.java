@@ -11,7 +11,7 @@ import java.util.List;
 
 public final class AgentProtocol {
 
-    public static final int MAX_MESSAGE_BYTES = 4096;
+    public static final int MAX_MESSAGE_BYTES = 1048576;
     public static final int REPLACED = 4001;
     public static final int REVOKED = 4003;
     public static final int HEARTBEAT_SECONDS = 4;
@@ -53,11 +53,14 @@ public final class AgentProtocol {
             SpeechProtocol.Begin, SpeechProtocol.Chunk, SpeechProtocol.Stop, SpeechProtocol.Status {
     }
 
+    /** Every tool code plus a few version markers; 32 was exceeded once the tool list passed 25, 64 at 57. */
+    public static final int MAX_CAPABILITIES = 96;
+
     public record Hello(String version, String platform, List<String> capabilities) implements Message {
         public Hello {
             if (version == null || !version.matches("[A-Za-z0-9][A-Za-z0-9.+_-]{0,31}")
                     || platform == null || !platform.matches("[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
-                    || capabilities == null || capabilities.size() > 32
+                    || capabilities == null || capabilities.size() > MAX_CAPABILITIES
                     || capabilities.stream().anyMatch(value -> value == null || !value.matches("[a-z][a-z0-9._-]{0,31}"))) {
                 throw new IllegalArgumentException("Invalid agent hello");
             }
@@ -65,8 +68,15 @@ public final class AgentProtocol {
         }
     }
 
-    public record Heartbeat(long sequence, String sentAt) implements Message {
+    public record Heartbeat(long sequence, String sentAt,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+            List<String> connectedBrowsers) implements Message {
+        public Heartbeat(long sequence,String sentAt){this(sequence,sentAt,List.of());}
         public Heartbeat {
+            connectedBrowsers=connectedBrowsers==null?List.of():List.copyOf(connectedBrowsers);
+            if(connectedBrowsers.size()>3 || connectedBrowsers.stream().distinct().count()!=connectedBrowsers.size()
+                    || !List.of("brave","chrome","edge").containsAll(connectedBrowsers))
+                throw new IllegalArgumentException("Invalid browser status");
             validateHeartbeat(sequence, sentAt);
         }
     }

@@ -28,18 +28,19 @@ class ToolsController {
     private final ToolRegistry registry;
     private final ToolPermissions permissions;
     private final ToolRequests requests;
-    private final ToolRequestStore store;
     private final ToolHistory history;
     private final ApprovalService approvals;
+    private final AiAutoApprovalSettings aiAutoSettings;
 
     ToolsController(ToolRegistry registry, ToolPermissions permissions, ToolRequests requests,
-            ToolRequestStore store, ToolHistory history, ApprovalService approvals) {
+            ToolHistory history, ApprovalService approvals,
+            AiAutoApprovalSettings aiAutoSettings) {
         this.registry = registry;
         this.permissions = permissions;
         this.requests = requests;
-        this.store = store;
         this.history = history;
         this.approvals = approvals;
+        this.aiAutoSettings = aiAutoSettings;
     }
 
     @GetMapping("/tools")
@@ -55,8 +56,9 @@ class ToolsController {
     }
 
     @GetMapping("/tool-requests/{id}")
-    ToolHistory.View request(Authentication authentication, @PathVariable UUID id) {
-        return store.view(owner(authentication), id);
+    org.springframework.http.ResponseEntity<ToolHistory.View> request(Authentication authentication, @PathVariable UUID id) {
+        return org.springframework.http.ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(history.detail(owner(authentication), id));
     }
 
     @GetMapping("/tools/executions")
@@ -100,6 +102,17 @@ class ToolsController {
         return permissions.setPolicy(owner(authentication), id, toolCode, input.mode(), input.trustedUrl(), input.scope());
     }
 
+    @GetMapping("/devices/{id}/ai-auto-approve")
+    AiAutoApprovalSettings.State aiAutoApprove(Authentication authentication, @PathVariable UUID id) {
+        return aiAutoSettings.get(owner(authentication), id);
+    }
+
+    @PutMapping("/devices/{id}/ai-auto-approve")
+    AiAutoApprovalSettings.State setAiAutoApprove(Authentication authentication, @PathVariable UUID id,
+            @Valid @RequestBody AiAutoApproveInput input) {
+        return aiAutoSettings.set(owner(authentication), id, input.enabled());
+    }
+
     record Create(@NotNull UUID deviceId, @NotBlank @Size(max = 64) String toolCode, @NotNull JsonNode arguments) {
         @JsonAnySetter
         void rejectUnknownField(String field, JsonNode value) {
@@ -111,5 +124,12 @@ class ToolsController {
     }
 
     record PolicyInput(@NotNull ToolPermissions.Mode mode, @Size(max = 200) String trustedUrl, JsonNode scope) {
+    }
+
+    record AiAutoApproveInput(@NotNull Boolean enabled) {
+        @JsonAnySetter
+        void rejectUnknownField(String field, JsonNode value) {
+            throw new IllegalArgumentException("Unknown AI auto-approve field");
+        }
     }
 }

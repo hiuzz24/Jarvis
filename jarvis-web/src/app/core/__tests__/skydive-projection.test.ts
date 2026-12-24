@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  applyProjection,
+  type CoordinatorProjection,
+  orbModeFromProjection,
+  shouldDisplayTurnNote,
+  whisperCaptionFromState,
+} from '../skydive/skydive-projection.ts';
+
+function proj(overrides: Partial<CoordinatorProjection> = {}): CoordinatorProjection {
+  return {
+    schemaVersion: 'projection-v1',
+    runId: 'run-1',
+    conversationId: 'conv-1',
+    epoch: 1,
+    revision: 1,
+    state: 'DECIDING',
+    mode: 'BACKGROUND',
+    actionId: null,
+    observationId: null,
+    effectStatus: null,
+    evidenceRef: null,
+    canStop: true,
+    canResume: false,
+    approvalPending: false,
+    reasonCode: null,
+    summary: '',
+    ...overrides,
+  };
+}
+
+test('drops stale epochs/revisions and detects revision gap for snapshot resync', () => {
+  const base = proj({ epoch: 2, revision: 5, state: 'EXECUTING' });
+  assert.equal(applyProjection(base, proj({ epoch: 1, revision: 99 })).accepted, false);
+  assert.equal(applyProjection(base, proj({ epoch: 2, revision: 4 })).accepted, false);
+
+  const gapped = applyProjection(base, proj({ epoch: 2, revision: 8, state: 'VERIFYING' }));
+  assert.equal(gapped.accepted, true);
+  assert.equal(gapped.needsSnapshotResync, true);
+
+  const nextEpoch = applyProjection(base, proj({ epoch: 3, revision: 1, state: 'STOPPED' }));
+  assert.equal(nextEpoch.accepted, true);
+  assert.equal(nextEpoch.needsSnapshotResync, false);
+});
+
+test('never paints executing for WAIT_USER, PAUSED_OWNER, BLOCKED, or UNKNOWN', () => {
+  for (const state of ['WAIT_USER', 'PAUSED_OWNER', 'BLOCKED', 'UNKNOWN', 'STOPPED', 'PARTIAL'] as const) {
+    assert.notEqual(orbModeFromProjection(proj({ state }), false, false), 'executing');
+  }
+  assert.equal(orbModeFromProjection(proj({ state: 'WAIT_APPROVAL' }), false, false), 'approval');
+  assert.equal(orbModeFromProjection(proj({ state: 'OBSERVING' }), false, false), 'executing');
+});
+
+test('disconnect does not fake COMPLETED or STOPPED and startup suppresses historical reply notes', () => {
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING' }), false, ''), 'Mất kết nối máy chủ.');
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING' }), true, 'Đã chặn cục bộ; chưa xác nhận dừng trên máy chủ.'),
+    'Đã chặn cục bộ; chưa xác nhận dừng trên máy chủ.');
+  assert.equal(shouldDisplayTurnNote('old-turn', 'old-turn', true), false);
+  assert.equal(shouldDisplayTurnNote('new-turn', 'old-turn', true), true);
+  assert.equal(shouldDisplayTurnNote('any-turn', null, false), false);
+});
+
+test('distinguishes STOPPING, STOPPED, and FAILED stop projection states cleanly', () => {
+  assert.equal(orbModeFromProjection(proj({ state: 'STOPPING' }), false, false), 'executing');
+  assert.equal(whisperCaptionFromState(proj({ state: 'STOPPING' }), true, ''), 'Đang dừng thao tác…');
+  assert.notEqual(orbModeFromProjection(proj({ state: 'STOPPED' }), false, false), 'executing');
+  assert.equal(whisperCaptionFromState(proj({ state: 'STOPPED' }), true, ''), 'Đã dừng an toàn.');
+  assert.notEqual(orbModeFromProjection(proj({ state: 'FAILED' }), false, false), 'executing');
+  assert.equal(whisperCaptionFromState(proj({ state: 'FAILED' }), true, ''), 'Dừng chưa hoàn tất — kiểm tra thao tác đang chạy.');
+});

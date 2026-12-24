@@ -1804,12 +1804,15 @@ name = "jarvis-desktop"
 version = "0.9.1"
 dependencies = [
  "axum",
+ "getrandom 0.3.4",
  "reqwest 0.12.28",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
  "tokio",
  "tower-http",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

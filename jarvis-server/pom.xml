@@ -11,6 +11,20 @@
     <artifactId>jarvis-server</artifactId>
     <dependencies>
         <dependency>
+            <groupId>dev.jarvis</groupId><artifactId>jarvis-agent</artifactId><version>${project.version}</version><scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.k2fsa.sherpa.onnx</groupId>
+            <artifactId>sherpa-onnx-jvm</artifactId>
+            <version>1.12.40</version>
+        </dependency>
+        <dependency>
+            <groupId>com.k2fsa.sherpa.onnx</groupId>
+            <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+            <version>1.12.40</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>dev.jarvis</groupId>
             <artifactId>jarvis-shared</artifactId>
             <version>${project.version}</version>

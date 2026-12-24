@@ -16,6 +16,75 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 final class WindowsMetrics {
+    JsonNode info(java.util.Map<String, String> args, java.util.function.BooleanSupplier permit)
+            throws IOException, InterruptedException {
+        String action = args.get("action");
+        var out = WindowsTools.JSON.objectNode().put("action", action);
+        for (String key : java.util.List.of("uptimeSeconds", "os", "cpuModel", "logicalProcessors", "totalBytes",
+                "cpuPercent", "usedPercent", "diskFreeBytes", "diskUsedPercent")) out.putNull(key);
+        var processes = out.putArray("cpuProcesses");
+        WindowsTools.check(permit);
+        switch (action) {
+            case "top_cpu" -> {
+                var before = cpuSnapshot(permit);
+                long started = System.nanoTime();
+                Thread.sleep(350);
+                var after = cpuSnapshot(permit);
+                double capacity = (System.nanoTime() - started) * (double) Runtime.getRuntime().availableProcessors();
+                after.entrySet().stream().map(entry -> {
+                    var previous = before.get(entry.getKey());
+                    var current = entry.getValue();
+                    long delta = previous == null || !previous.started().equals(current.started())
+                            ? 0 : current.nanos() - previous.nanos();
+                    return new CpuUse(current.name(), percent(Math.min(delta, (long)capacity), (long)capacity));
+                }).filter(item -> item.percent() > 0)
+                        .sorted(java.util.Comparator.comparingDouble(CpuUse::percent).reversed().thenComparing(CpuUse::name))
+                        .limit(Integer.parseInt(args.get("limit")))
+                        .forEach(item -> processes.addObject().put("name", item.name()).put("percent", item.percent()));
+            }
+            case "uptime" -> out.put("uptimeSeconds", SystemApi.INSTANCE.GetTickCount64() / 1000);
+            case "configuration", "slow_check" -> {
+                var sampled = system();
+                String win = System.getenv("SystemRoot");
+                if (win == null || !win.matches("(?i)^[a-z]:.*")) throw new ToolFailure(Error.NATIVE_ERROR);
+                var storage = disk(win.substring(0, 1));
+                String os = sampled.path("os").asText();
+                try {
+                    String key = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+                    os += " build " + Advapi32Util.registryGetStringValue(WinReg.HKEY_LOCAL_MACHINE, key, "CurrentBuildNumber");
+                } catch (RuntimeException unavailable) {
+                    // JVM version remains available when Windows registry access is restricted.
+                }
+                out.put("os", dev.jarvis.shared.protocol.ToolCatalog.shortPrivateLabel(os));
+                out.put("cpuModel", dev.jarvis.shared.protocol.ToolCatalog.shortPrivateLabel(sampled.path("cpuModel").asText()));
+                for (String key : java.util.List.of("logicalProcessors", "totalBytes", "cpuPercent", "usedPercent")) out.set(key, sampled.get(key));
+                out.set("diskFreeBytes", storage.get("usableBytes"));
+                out.set("diskUsedPercent", storage.get("usedPercent"));
+            }
+            default -> throw new ToolFailure(Error.INVALID_ARGUMENTS);
+        }
+        WindowsTools.check(permit);
+        return out;
+    }
+
+    private static java.util.Map<Long, CpuSample> cpuSnapshot(java.util.function.BooleanSupplier permit) {
+        var result = new java.util.HashMap<Long, CpuSample>();
+        try (var handles = ProcessHandle.allProcesses()) {
+            for (var process : handles.limit(1024).toList()) {
+                WindowsTools.check(permit);
+                var info = process.info();
+                if (info.command().isEmpty() || info.totalCpuDuration().isEmpty() || info.startInstant().isEmpty()) continue;
+                String label = dev.jarvis.shared.protocol.ToolCatalog.processLabel(info.command().get());
+                if (!label.isBlank()) result.put(process.pid(),
+                        new CpuSample(label, info.startInstant().get(), info.totalCpuDuration().get().toNanos()));
+            }
+        }
+        return result;
+    }
+
+    private record CpuSample(String name, java.time.Instant started, long nanos) {}
+    private record CpuUse(String name, double percent) {}
+
     JsonNode system() throws InterruptedException {
         var first = ticks();
         Thread.sleep(250);
@@ -100,6 +169,7 @@ final class WindowsMetrics {
         SystemApi INSTANCE = Native.load("kernel32", SystemApi.class);
         boolean GetSystemTimes(FILETIME idle, FILETIME kernel, FILETIME user);
         boolean GetSystemPowerStatus(PowerStatus power);
+        long GetTickCount64();
     }
 
     @Structure.FieldOrder({"ac", "batteryFlags", "percent", "systemStatus", "secondsRemaining", "secondsFull"})

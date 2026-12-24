@@ -1,0 +1,23 @@
+package dev.jarvis.agent.tools;
+import com.sun.jna.*;import com.sun.jna.win32.*;import com.sun.jna.platform.win32.*;import com.sun.jna.platform.win32.WinDef.*;
+import org.junit.jupiter.api.Test;import org.junit.jupiter.api.condition.*;
+import java.nio.file.*;import java.util.concurrent.atomic.*;
+import static org.junit.jupiter.api.Assertions.*;
+@EnabledOnOs(OS.WINDOWS) @EnabledIfEnvironmentVariable(named="NEXA_NATIVE_OVERLAY_TEST",matches="1")
+class NativePointerOverlayWindowsTest {
+ interface Hit extends StdCallLibrary {Hit API=Native.load("user32",Hit.class,W32APIOptions.DEFAULT_OPTIONS);HWND WindowFromPoint(POINT.ByValue point);boolean IsWindowEnabled(HWND hwnd);}
+ static void waitFor(java.util.function.BooleanSupplier condition)throws Exception{long end=System.nanoTime()+5_000_000_000L;while(System.nanoTime()<end){if(condition.getAsBoolean())return;Thread.sleep(10);}fail("Native display feedback did not reach expected state");}
+ @Test void displayDoesNotActivateOrInterceptAndOldPermitCannotRedisplay()throws Exception{
+  long handle;
+  try(var overlay=new NativePointerOverlay()){
+   var permit=new AtomicBoolean(true);var old=overlay.begin(permit::get);old.accept(new NativePointerOverlay.Event(100,100,true));
+   try{waitFor(()->{old.accept(new NativePointerOverlay.Event(100,100,true));return overlay.hwnd()!=0&&User32.INSTANCE.IsWindowVisible(new HWND(Pointer.createConstant(overlay.hwnd())))&&overlay.diagnostics().get("painted")>0;});}catch(AssertionError failure){String evidence=System.getenv("NEXA_NATIVE_OVERLAY_EVIDENCE_DIR");if(evidence!=null)Files.writeString(Path.of(evidence,"native-pointer-diagnostic.json"),new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(overlay.diagnostics()));throw new AssertionError("Native display state: "+overlay.diagnostics(),failure);}handle=overlay.hwnd();HWND h=new HWND(Pointer.createConstant(handle));
+   assertTrue(User32.INSTANCE.IsWindowVisible(h));assertFalse(Hit.API.IsWindowEnabled(h));int style=User32.INSTANCE.GetWindowLong(h,-20);assertEquals(0x080800A0,style&0x080800A0);
+   var point=new POINT.ByValue();point.x=100;point.y=100;HWND hit=Hit.API.WindowFromPoint(point);assertTrue(hit==null||Pointer.nativeValue(hit.getPointer())!=handle,"Overlay must not be the input target");var foreground=User32.INSTANCE.GetForegroundWindow();assertTrue(foreground==null||Pointer.nativeValue(foreground.getPointer())!=handle);
+   assertTrue(overlay.hideAndAwait());old.accept(new NativePointerOverlay.Event(200,200,false));Thread.sleep(60);assertFalse(User32.INSTANCE.IsWindowVisible(h));
+   var next=overlay.begin(permit::get);next.accept(new NativePointerOverlay.Event(120,120,false));waitFor(()->User32.INSTANCE.IsWindowVisible(h));permit.set(false);waitFor(()->!User32.INSTANCE.IsWindowVisible(h));assertEquals(0L,overlay.diagnostics().get("failures"));
+   String evidence=System.getenv("NEXA_NATIVE_OVERLAY_EVIDENCE_DIR");if(evidence!=null)Files.writeString(Path.of(evidence,"native-pointer-display.json"),"{\"painted\":"+overlay.diagnostics().get("painted")+",\"clickThrough\":true,\"nonActivating\":true,\"oldScopeSuppressed\":true,\"revocationHides\":true}");
+  }
+  assertFalse(User32.INSTANCE.IsWindow(new HWND(Pointer.createConstant(handle))));
+ }
+}

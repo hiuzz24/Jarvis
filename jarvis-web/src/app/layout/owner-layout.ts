@@ -1,223 +1,151 @@
+import { DOCUMENT } from '@angular/common';
 import {
+  afterRenderEffect,
   ChangeDetectionStrategy,
   Component,
+  computed,
   DestroyRef,
   effect,
+  HostListener,
   inject,
   OnDestroy,
   OnInit,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
-import { filter } from 'rxjs';
+import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import { filter, finalize } from 'rxjs';
 
-import { VoiceSessionService } from '../core/services/voice-session-service';
+import {
+  buildCommandPaletteItems,
+  CommandPaletteItem,
+  normalizeSearchText,
+} from '../core/navigation/command-palette-model';
+import { deriveConnectionStatus } from '../core/navigation/connection-status';
+import { formatDocumentTitle, SETTINGS_SECTIONS } from '../core/navigation/nexa-routes';
+import { ChatService } from '../core/services/chat-service';
 import { DeviceFeed } from '../core/services/device-feed';
+import { VoiceSessionService } from '../core/services/voice-session-service';
 import { WorkspaceState } from '../core/services/workspace-state';
-import { JarvisIcon } from '../shared/icon';
-import { NexaSilkEntityComponent } from '../shared/silk-entity';
+import { OrbDeck } from '../features/ambient/ambient';
+import { AmbientShellComponent } from '../features/ambient/ambient-shell';
+import { NexaCommandPaletteComponent } from './command-palette';
+import { NexaOwnerHeaderComponent } from './owner-header';
+import { NexaHistorySheetComponent } from './history-sheet';
 
 @Component({
   selector: 'jarvis-owner-layout',
-  host:{'[attr.data-assistant-phase]':'state.assistantPhase()'},
-  imports: [RouterLink, RouterOutlet, JarvisIcon, NexaSilkEntityComponent],
+  host: { '[attr.data-assistant-phase]': 'state.assistantPhase()' },
+  providers: [OrbDeck],
+  imports: [
+    AmbientShellComponent,
+    NexaCommandPaletteComponent,
+    NexaOwnerHeaderComponent,
+    NexaHistorySheetComponent,
+    RouterOutlet,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (isAmbientRoute()) {
-      <div class="ambient-shell" [class.browser-stage]="!state.isDesktopShell()">
-        <router-outlet />
-      </div>
-    } @else {
-      <div class="sentient-shell">
-        <!-- Minimal 56px Header: strictly History, NEXA brandmark, New Chat, Voice/Ambient, Settings -->
-        <header class="sentient-header" aria-label="Điều hướng chính NEXA">
-          <div class="head-left">
-            @if (isWorkspaceRoute()) {
-              <button
-                id="history-drawer-btn"
-                type="button"
-                class="nx-icon-btn"
-                (click)="state.toggleHistoryDrawer()"
-                [attr.aria-expanded]="state.historyDrawerOpen()"
-                aria-label="Lịch sử hội thoại"
-                title="Lịch sử hội thoại">
-                <jarvis-icon name="menu" [size]="17" />
-              </button>
-            } @else {
-              <a
-                routerLink="/"
-                class="nx-icon-btn"
-                aria-label="Quay lại Workspace"
-                title="Quay lại Workspace">
-                <jarvis-icon name="chevron-left" [size]="17" />
-              </a>
-            }
+    <nexa-ambient-shell class="ambient-shell">
+      @if (deck.open()) {
+          <nexa-owner-header
+            [settingsSection]="url().split('/')[2] || ''"
+            [pending]="state.pendingApprovalsCount()"
+            (collapse)="deck.collapse()"
+            (openChat)="openChat()"
+            [historyOpen]="state.historyDrawerOpen()"
+            [title]="activeConversationTitle()"
+            [connectionStatus]="connectionStatus()"
+            (openHistory)="state.toggleHistoryDrawer(true)"
+            (retryFeed)="retryFeed()"
+            (closeHistory)="closeDrawer()" />
+      }
+      <router-outlet />
+      @if (state.historyDrawerOpen() && deck.open()) {
+        <nexa-history-sheet
+          [conversations]="filteredConversations()"
+          [pendingApprovalsCount]="state.pendingApprovalsCount()"
+          [hasAnyConversations]="state.conversations().length > 0"
+          [activeConversationId]="state.activeConversationId()"
+          [deletingId]="deletingId()"
+          [searchQuery]="searchQuery()"
+          [colorModeLabel]="colorModeButtonLabel()"
+          [connectionStatus]="connectionStatus()"
+          (closeDrawer)="openChat()"
+          (newConversation)="startNewConversation()"
+          (searchChange)="searchQuery.set($event)"
+          (selectConversation)="selectConversation($event)"
+          (deleteConversation)="deleteConversation($event)"
+          (toggleColorMode)="state.toggleColorMode()"
+          (retryFeed)="retryFeed()" />
+      }
 
-            <a routerLink="/" class="brand-mark" aria-label="NEXA SENTIENT">
-              <nexa-silk-entity
-                size="xs"
-                [state]="state.aiState()"
-                [reduced]="state.reducedMotion()" />
-              <span class="wordmark">NEXA</span>
-            </a>
-          </div>
-
-          <div class="head-right">
-            @if (state.pendingApprovalsCount() > 0 && !isWorkspaceRoute()) {
-              <a routerLink="/" class="approval-alert" title="Có yêu cầu đang chờ xác nhận">
-                <jarvis-icon name="shield" [size]="14" />
-                <span>Chờ xác nhận</span>
-              </a>
-            }
-
-            <button
-              id="new-chat-btn"
-              type="button"
-              class="nx-icon-btn"
-              (click)="startNewConversation()"
-              aria-label="Cuộc trò chuyện mới"
-              title="Cuộc trò chuyện mới">
-              <jarvis-icon name="plus" [size]="17" />
-            </button>
-
-            <button
-              id="switch-ambient-btn"
-              type="button"
-              class="nx-icon-btn"
-              (click)="activateAmbient()"
-              aria-label="Chế độ Giọng nói Ambient"
-              title="Chế độ Giọng nói (Ambient)">
-              <jarvis-icon name="mic" [size]="17" />
-            </button>
-
-            <a
-              id="open-settings-btn"
-              routerLink="/settings"
-              class="nx-icon-btn"
-              [class.active-route]="isSettingsRoute()"
-              aria-label="Cài đặt NEXA"
-              title="Cài đặt">
-              <jarvis-icon name="settings" [size]="17" />
-            </a>
-          </div>
-        </header>
-
-        <div class="sentient-stage">
-          <router-outlet />
-        </div>
-      </div>
-    }
-  `,
-  styles: `
-    .ambient-shell {
-      width: 100%;
-      height: 100dvh;
-      overflow: hidden;
-      background: transparent;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .ambient-shell.browser-stage {
-      background:
-        radial-gradient(circle at 50% 78%, rgba(169, 154, 245, 0.1), transparent 46%),
-        radial-gradient(circle at 50% 24%, rgba(144, 209, 223, 0.05), transparent 52%),
-        var(--nx-canvas);
-      align-items: flex-end;
-      padding-bottom: 3rem;
-    }
-
-    .sentient-shell {
-      min-height: 100dvh;
-      height: 100dvh;
-      width: 100%;
-      display: flex;
-      flex-direction: column;
-      background: radial-gradient(circle at 50% 0%, rgba(169, 154, 245, 0.045), transparent 55%), var(--nx-canvas);
-      overflow: hidden;
-    }
-
-    .sentient-header {
-      height: 56px;
-      flex-shrink: 0;
-      padding: 0 1.25rem;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid var(--nx-border-faint);
-      background: rgba(14, 16, 23, 0.72);
-      backdrop-filter: blur(20px);
-      z-index: 20;
-    }
-
-    .head-left,
-    .head-right {
-      display: flex;
-      align-items: center;
-      gap: 0.55rem;
-    }
-
-    .brand-mark {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-      text-decoration: none;
-      color: var(--nx-text);
-      padding: 0.2rem 0.35rem;
-      border-radius: 0.5rem;
-    }
-
-    .wordmark {
-      font-family: var(--nx-font-display);
-      font-size: 0.75rem;
-      font-weight: 600;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-    }
-
-    .active-route {
-      background: rgba(255, 255, 255, 0.09);
-      color: var(--nx-primary);
-    }
-
-    .approval-alert {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      padding: 0.3rem 0.65rem;
-      border-radius: 9999px;
-      background: var(--nx-warning-soft);
-      border: 1px solid rgba(251, 191, 36, 0.34);
-      color: #fde68a;
-      font-size: 0.74rem;
-      font-weight: 520;
-      text-decoration: none;
-    }
-
-    .sentient-stage {
-      flex: 1;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-    }
+      <nexa-command-palette
+        [open]="paletteOpen()"
+        [items]="paletteItems()"
+        (close)="paletteOpen.set(false)"
+        (selectItem)="executePaletteItem($event)" />
+    </nexa-ambient-shell>
   `,
 })
 export class OwnerLayout implements OnInit, OnDestroy {
   private readonly feed = inject(DeviceFeed);
+  private readonly chatApi = inject(ChatService);
+  readonly deck = inject(OrbDeck);
   private readonly router = inject(Router);
+  private readonly doc = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
   readonly voice = inject(VoiceSessionService);
   readonly state = inject(WorkspaceState);
+
   private readonly navListener = (event: Event) => {
     const detail = (event as CustomEvent<string>).detail;
     if (typeof detail === 'string' && detail.startsWith('/')) {
+      this.deck.open.set(true);
+      this.closeDrawer();
       void this.router.navigateByUrl(detail);
     }
   };
 
   readonly url = signal(this.router.url);
+  readonly searchQuery = signal('');
+  readonly deletingId = signal<string | null>(null);
+  readonly paletteOpen = signal(false);
+  readonly filteredConversations = computed(() => {
+    const q = normalizeSearchText(this.searchQuery());
+    const list = this.state.conversations();
+    if (!q) return list;
+    return list.filter((item) => normalizeSearchText(item.title).includes(q));
+  });
+
+  readonly activeConversationTitle = computed(() => {
+    const id = this.state.activeConversationId();
+    if (!id) return 'Cuộc trò chuyện mới';
+    return (
+      this.state.conversations().find((c) => c.id === id)?.title || 'Cuộc trò chuyện hiện tại'
+    );
+  });
+
+  readonly connectionStatus = computed(() =>
+    deriveConnectionStatus({
+      serverConnected: this.feed.connected(),
+      showManualRetry: this.feed.showManualRetry(),
+      hasPairedDevice: this.state.devices().length > 0,
+      agentOnline: this.state.deviceOnline(),
+    }),
+  );
+
+  readonly colorModeButtonLabel = computed(() =>
+    this.state.resolvedColorMode() === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối',
+  );
+
+  readonly paletteItems = computed(() =>
+    buildCommandPaletteItems({
+      conversations: this.state.conversations(),
+      sections: SETTINGS_SECTIONS,
+      colorMode: this.state.resolvedColorMode(),
+    }),
+  );
 
   constructor() {
     this.router.events
@@ -228,28 +156,55 @@ export class OwnerLayout implements OnInit, OnDestroy {
       .subscribe((e) => {
         this.url.set(e.urlAfterRedirects);
         this.state.historyDrawerOpen.set(false);
+        this.deck.settings.set(e.urlAfterRedirects.startsWith('/settings/'));
+        if (this.deck.settings()) this.deck.open.set(true);
       });
 
-    // Clear canvas background cleanly ONLY on frameless native Desktop Ambient window
-    effect(() => {
-      if (typeof document !== 'undefined') {
-        const useTransparent = this.isAmbientRoute() && this.state.isDesktopShell();
-        document.documentElement.dataset['surface'] = useTransparent ? 'ambient' : 'workspace';
+    // Native dialogs stay in the top layer even if a parent folds. Suspend them
+    // without accepting an action or destroying a partially edited form.
+    let suspended: HTMLDialogElement | null = null;
+    afterRenderEffect(() => {
+      if (!this.deck.open()) {
+        const dialog = this.doc.querySelector<HTMLDialogElement>('dialog[open]');
+        if (dialog) {
+          suspended = dialog;
+          dialog.close();
+        }
+      } else if (suspended) {
+        if (suspended.isConnected && !suspended.open && !suspended.closest('[hidden]')) {
+          suspended.showModal();
+        }
+        suspended = null;
       }
     });
+
+    // Update browser document title when approvals wait for owner
+    effect(() => {
+      if (this.doc) {
+        this.doc.title = formatDocumentTitle(this.state.pendingApprovalsCount());
+      }
+    });
+
   }
 
-  isAmbientRoute(): boolean {
-    return this.url().startsWith('/ambient');
+  openChat(): void {
+    this.closeDrawer();
+    if (!this.isWorkspaceRoute()) void this.router.navigateByUrl('/');
+  }
+
+  @HostListener('window:nexa-show-orb')
+  showOrb(): void { this.deck.showOrb(); }
+
+  @HostListener('window:blur')
+  blur(): void {
+    if (this.doc.querySelector('dialog[open]')) return;
+    this.paletteOpen.set(false);
+    this.deck.blur();
   }
 
   isWorkspaceRoute(): boolean {
     const u = this.url().split('?')[0];
     return u === '/' || u === '/chat';
-  }
-
-  isSettingsRoute(): boolean {
-    return this.url().startsWith('/settings') || this.url().startsWith('/devices');
   }
 
   ngOnInit(): void {
@@ -264,18 +219,134 @@ export class OwnerLayout implements OnInit, OnDestroy {
     if (typeof window !== 'undefined') {
       window.removeEventListener('nexa-navigate', this.navListener);
     }
+    if (this.doc) {
+      this.doc.title = 'NEXA';
+      this.deck.collapse();
+    }
     this.feed.disconnect();
   }
 
-  startNewConversation(): void {
-    this.state.setActiveConversation(null);
-    this.state.dismissAmbientOutcome(null);
+  @HostListener('document:keydown', ['$event'])
+  onGlobalKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+    if (this.doc.querySelector('dialog[open]')) return;
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        event.code === 'Space') {
+      event.preventDefault();
+      if (this.state.trayHost) return; // Native hotkey owns Desktop visibility.
+      this.deck.visible.set(true);
+      this.deck.open.set(true);
+      return;
+    }
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
+        (event.code === 'Space' || event.key === ' ')) {
+      event.preventDefault();
+      if (this.state.trayHost) return;
+      if (this.deck.visible()) { this.deck.fold(); this.deck.visible.set(false); }
+      else this.deck.showOrb();
+      return;
+    }
+    if (!this.deck.visible()) return;
+    if (event.key === 'Escape' && !event.ctrlKey && !event.shiftKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      if (this.paletteOpen()) this.paletteOpen.set(false);
+      else this.deck.escape();
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      this.deck.open.set(true);
+      this.paletteOpen.update((v) => !v);
+      return;
+    }
+  }
+
+  closeDrawer(): void {
+    this.state.toggleHistoryDrawer(false);
+  }
+
+  openPalette(): void {
+    this.paletteOpen.set(true);
+  }
+
+  retryFeed(): void {
+    this.feed.retryConnection();
+  }
+
+  selectConversation(id: string): void {
+    if (!id) return;
+    this.state.setActiveConversation(id);
+    this.closeDrawer();
     if (!this.isWorkspaceRoute()) {
       void this.router.navigate(['/']);
     }
   }
 
+  startNewConversation(): void {
+    this.state.setActiveConversation(null);
+    this.state.dismissAmbientOutcome(null);
+    this.closeDrawer();
+    if (!this.isWorkspaceRoute()) {
+      void this.router.navigate(['/']);
+    }
+  }
+
+  deleteConversation(id: string): void {
+    if (
+      !id ||
+      this.deletingId() ||
+      !window.confirm('Xóa cuộc trò chuyện này và toàn bộ lịch sử?')
+    ) {
+      return;
+    }
+    this.deletingId.set(id);
+    this.chatApi
+      .delete(id)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.deletingId.set(null)),
+      )
+      .subscribe({
+        next: () => {
+          this.state.conversations.update((prev) => prev.filter((c) => c.id !== id));
+          if (this.state.activeConversationId() === id) {
+            this.state.setActiveConversation(this.state.conversations()[0]?.id ?? null);
+          }
+        },
+        error: () => {},
+      });
+  }
+
   activateAmbient(): void {
-    this.voice.start();
+    this.deck.startVoice();
+  }
+
+  executePaletteItem(item: CommandPaletteItem): void {
+    switch (item.kind) {
+      case 'new-chat':
+        this.startNewConversation();
+        break;
+      case 'start-voice':
+        this.activateAmbient();
+        break;
+      case 'open-ambient':
+        this.state.switchMode('ambient');
+        break;
+      case 'toggle-color-mode':
+        this.state.toggleColorMode();
+        break;
+      case 'select-conversation':
+        if (item.conversationId) {
+          this.selectConversation(item.conversationId);
+        }
+        break;
+      case 'navigate':
+        if (item.route) {
+          this.closeDrawer();
+          void this.router.navigateByUrl(item.route);
+        }
+        break;
+    }
   }
 }

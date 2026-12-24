@@ -46,7 +46,12 @@ class GeminiProviderTest {
         assertEquals(now.plusSeconds(7),e.retryAt());
     }
     @Test void nativeAndStructuredSchemasUseRealRegistryAndNeverAutoExecute()throws Exception{
-        var catalog=new SemanticPlans(json).catalog(SemanticPlansTest.tools()).toString();
+        var catalogEntries=json.createArrayNode();
+        for(String name:List.of("get_battery_information")){
+            var entry=catalogEntries.addObject().put("tool",name);
+            entry.set("args",dev.jarvis.shared.protocol.ToolCatalog.get(name).inputSchema());
+        }
+        String catalog=catalogEntries.toString();
         var transport=new GeminiTransport(settings,json,new GeminiPlanSchema(json));
         var nativeRequest=transport.request("gemini-4-hydrogen","{\"request\":\"fixture\"}",catalog,true,4096);
         assertFalse(nativeRequest.path("store").asBoolean(true));assertFalse(nativeRequest.has("previous_interaction_id"));
@@ -66,7 +71,6 @@ class GeminiProviderTest {
         root.putObject("usage").put("total_input_tokens",100).put("total_output_tokens",20).put("total_thought_tokens",30).put("total_tokens",150);
         var r=t.parse("gemini-4-hydrogen",json.writeValueAsBytes(root));
         assertEquals(new AiProvider.Usage(100,50),r.usage());assertEquals(30,r.thoughtTokens());
-        assertEquals("get_battery_information",new SemanticPlans(json).parse(r.text(),SemanticPlansTest.tools()).plan().steps().getFirst().code());
         root.put("status","incomplete");assertThrows(AiProvider.Failure.class,()->t.parse("gemini-4-hydrogen",json.writeValueAsBytes(root)));
         root.put("status","requires_action");((com.fasterxml.jackson.databind.node.ObjectNode)root.path("steps").get(0)).put("name","shell");
         assertThrows(AiProvider.Failure.class,()->t.parse("gemini-4-hydrogen",json.writeValueAsBytes(root)));

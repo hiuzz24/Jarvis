@@ -1,1 +1,8 @@
 ▁NE X A @NEXA
+▁NE CK ▁S A @NEXA
+▁NE X ▁A @NEXA
+▁NE CK S A @NEXA
+▁HE Y ▁NE X A @NEXA
+▁HE Y ▁NE CK ▁S A @NEXA
+▁HE Y ▁NE X ▁A @NEXA
+▁HE Y ▁NE CK S A @NEXA

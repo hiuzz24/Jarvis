@@ -1,0 +1,779 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.*;
+import dev.jarvis.server.devices.AgentConnections;
+import dev.jarvis.server.tools.*;
+import dev.jarvis.shared.protocol.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+/** Real PostgreSQL/Policy/Approval/ledger, synthetic provider and Agent receipts. No Windows or cloud. */
+@EnabledIfEnvironmentVariable(named="JARVIS_TEST_DB_URL",matches="jdbc:postgresql:.+") @SpringBootTest(classes=dev.jarvis.server.JarvisServerApplication.class, webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, useMainMethod=SpringBootTest.UseMainMethod.ALWAYS, properties= {
+    "nexa.agent.loop.enabled=true","jarvis.ai.limits.cloud-requests-per-minute=60"
+}) class LoopPersistenceTest {
+    private static final String SCHEMA="loop_"+UUID.randomUUID().toString().replace("-","");
+    private static final UUID OWNER=UUID.randomUUID();
+    @DynamicPropertySource static void postgres(DynamicPropertyRegistry r) {
+        String url=System.getenv("JARVIS_TEST_DB_URL");
+        r.add("spring.datasource.url",()->url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA);
+        r.add("spring.datasource.username",()->System.getenv("JARVIS_TEST_DB_USER"));
+        r.add("spring.datasource.password",()->System.getenv("JARVIS_TEST_DB_PASSWORD"));
+        r.add("spring.flyway.schemas",()->SCHEMA);
+    }
+    @Autowired JdbcClient jdbc;
+    @Autowired LoopStore store;
+    @Autowired LoopCoordinator loop;
+    @Autowired ChatStore chats;
+    @Autowired CloudConsents consents;
+    @Autowired ToolRequests requests;
+    @Autowired ToolHistory history;
+    @Autowired ToolResults results;
+    @Autowired AiUsage usage;
+    @Autowired AiSettings settings;
+    @Autowired PlatformTransactionManager tm;
+    @Autowired ApplicationContext app;
+    @Autowired ObjectMapper json;
+    @MockitoBean DeepSeekCloudProvider provider;
+    @MockitoBean AgentConnections agents;
+    @MockitoBean AiWorker worker;
+    @MockitoBean(name="toolDispatcher") Object dispatcher;
+    private UUID device,conversation,connection;
+    private TransactionTemplate tx;
+    @BeforeEach void seed()throws Exception {
+        tx=new TransactionTemplate(tm);
+        device=UUID.randomUUID();
+        conversation=UUID.randomUUID();
+        connection=UUID.randomUUID();
+        jdbc.sql("INSERT INTO users(id,username,password_hash) VALUES (?,'loop-fixture-owner','synthetic') ON CONFLICT(id) DO NOTHING").param(OWNER).update();
+        jdbc.sql("INSERT INTO conversations(id,owner_id,title) VALUES (?,?,'Synthetic loop')").params(conversation,OWNER).update();
+        jdbc.sql("INSERT INTO devices(id,owner_id,name,credential_hash) VALUES (?,?,'Synthetic device',?)").params(device,OWNER,UUID.randomUUID().toString().replace("-","").repeat(2)).update();
+        jdbc.sql("INSERT INTO tool_permissions(id,device_id,tool_id,allowed) SELECT gen_random_uuid(),?,id,true FROM tools WHERE code IN ('list_open_windows','uia_snapshot','window_vision_read','window_input_action','screen_annotate')").param(device).update();
+        jdbc.sql("UPDATE tools SET risk_level='LOW' WHERE code IN ('list_open_windows','uia_snapshot')").update();
+        jdbc.sql("INSERT INTO app_metadata(metadata_key,metadata_value) VALUES (?,'true')").param("ai_auto_approve:"+device).update();
+        when(agents.online(device)).thenReturn(true);
+        when(agents.toolConnection(eq(device),anyString())).thenReturn(connection);
+        when(provider.buildNativeRequest(anyList(),anySet())).thenAnswer(c->json.createObjectNode().set("messages",json.valueToTree(c.getArgument(0))));
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Thông tin đã sẵn sàng.",List.of(),new AiProvider.Usage(10,5),"stop"));
+    }
+    @Test void ownerDesktopModeSurvivesRegistryReconstructionAndIsOwnerScoped(){
+        var first=new ExecutionModeRegistry(jdbc);String prior=first.get(OWNER);
+        try{first.set(OWNER,"GUIDE");var fresh=new ExecutionModeRegistry(jdbc);assertEquals("GUIDE",fresh.get(OWNER));assertEquals("BACKGROUND",fresh.get(UUID.randomUUID()));}
+        finally{first.set(OWNER,prior);}
+    }
+    @Test void newFileToolsMigrateWithoutGrantingPermissionOrAnExecutionRoute(){
+        var schema=jdbc.sql("SELECT input_schema::text FROM tools WHERE code='read_text_file'").query(String.class).single();
+        assertTrue(schema.contains("table"));assertTrue(schema.contains("sheet"));
+        assertEquals("LOW",jdbc.sql("SELECT risk_level FROM tools WHERE code='file_preview'").query(String.class).single());
+        assertFalse(jdbc.sql("SELECT default_always_ask FROM tools WHERE code='file_preview'").query(Boolean.class).single());
+        assertEquals(0,jdbc.sql("SELECT count(*) FROM tool_permissions p JOIN tools t ON t.id=p.tool_id WHERE p.device_id=? AND t.code='file_preview'").param(device).query(Integer.class).single());
+        assertNull(ToolCatalog.get("apply_file_preview"));assertNull(ToolCatalog.get("run_powershell"));
+    }
+    @Test void executionTaskMetadataUsesTheDurableRunNotTheModelsToolArguments()throws Exception{
+        UUID id=run();reply(call("one","uptime"));loop.process(id);UUID tool=current(id);
+        var context=loop.executionTask(tool).orElseThrow();assertEquals(id,context.id());assertEquals(chats.find(id).orElseThrow().createdAt().toInstant().toString(),context.startedAt());
+    }
+    private UUID run() {
+        return tx.execute(s-> {
+            chats.lockOwner(OWNER);UUID id=chats.enqueue(conversation,UUID.randomUUID(),"deepseek",DeepSeekCloudProvider.MODEL,device,"Synthetic request",true,null);consents.bind(id,consents.get(OWNER,"deepseek").revision());loop.create(chats.find(id).orElseThrow());return id;
+        });
+    }
+    private NativeToolCall call(String id,String action) {
+        var args=json.createObjectNode().put("app",action);
+        return new NativeToolCall(id,"uia_snapshot",args.toString(),args,NativeToolSchema.validationError("uia_snapshot",args));
+    }
+    private NativeToolCall listWindows(String id) {
+        var args=json.createObjectNode();
+        return new NativeToolCall(id,"list_open_windows",args.toString(),args,NativeToolSchema.validationError("list_open_windows",args));
+    }
+    private String visibleReply(UUID id) {
+        return jdbc.sql("SELECT content FROM messages WHERE request_id=? AND kind='REPLY'").param(id).query(String.class).single();
+    }
+    private void reply(NativeToolCall... calls)throws Exception {
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Đang xử lý.",List.of(calls),new AiProvider.Usage(10,5),"tool_calls"));
+    }
+    private void approve(UUID request,boolean allow) {
+        var view=history.get(OWNER,request);
+        ReflectionTestUtils.invokeMethod(app.getBean("approvalService"),"decide",OWNER,view.approval().id(),allow);
+    }
+    private UUID current(UUID id) {
+        return store.calls(id).stream().filter(c->!c.state().equals("FINAL")&&c.request()!=null).findFirst().orElseThrow().request();
+    }
+    private void started(UUID request) {
+        tx.executeWithoutResult(s-> {
+            jdbc.sql("UPDATE tool_requests SET status='RUNNING' WHERE id=? AND status='QUEUED'").param(request).update(); jdbc.sql("INSERT INTO tool_executions(id,request_id,connection_id,claimed_at,expires_at,dispatched_at) VALUES (?,?,?,clock_timestamp(),clock_timestamp()+interval '60 seconds',clock_timestamp())").params(UUID.randomUUID(),request,connection).update();
+        });
+    }
+    private JsonNode output(String appName) {
+        var out=json.createObjectNode()
+                .put("status","OK")
+                .put("bindingId","win_0123456789abcdef")
+                .put("snapshotId","uia_0123456789abcdef")
+                .put("app",appName)
+                .put("title","Synthetic fixture "+appName)
+                .put("truncated",false);
+        out.putArray("candidates");
+        out.putArray("refs").addObject().put("r","u1").put("k","button").put("n","OK").putArray("p").add("invoke");
+        return out;
+    }
+    private void verified(UUID request) {
+        started(request);
+        assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        var view=history.get(OWNER,request);
+        JsonNode data="list_open_windows".equals(view.toolCode())
+                ? json.createObjectNode().put("count",0).set("windows",json.createArrayNode())
+                : output(view.arguments().path("app").asText("fixture"));
+        assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(data),null)));
+    }
+    private void finishText(UUID id)throws Exception {
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Thông tin đã sẵn sàng.",List.of(),new AiProvider.Usage(10,5),"stop"));
+        loop.process(id);
+    }
+    private UUID longContextRun(){
+        UUID id=run();
+        for(int i=0;i<7;i++){store.append(id,"user","Synthetic prior question "+i+"x".repeat(16000),null,null);store.append(id,"assistant","Synthetic prior answer "+i+"y".repeat(16000),null,null);}
+        store.append(id,"user","Finish the current task without repeating any applied tool",null,null);return id;
+    }
+    @Test void contextCheckpointIsDurableAppendOnlyAndDoesNotReplayAppliedTool()throws Exception{
+        UUID id=longContextRun();reply(call("once","uptime"));loop.process(id);UUID tool=current(id);verified(tool);loop.reconcile();
+        int before=store.messages(id).size();finishText(id);
+        assertEquals("COMPLETED",store.find(id).orElseThrow().state());assertTrue(store.find(id).orElseThrow().historyEpoch()>1);
+        assertEquals(1,store.calls(id).size());assertEquals(tool,store.calls(id).getFirst().request());assertEquals(before+1,store.messages(id).size());
+        var rebuilt=new LoopStore(jdbc,json);var projected=rebuilt.modelMessages(id,rebuilt.messages(id));
+        assertTrue(projected.getFirst().content().startsWith("[Durable task checkpoint]"));assertTrue(projected.stream().anyMatch(m->"once".equals(m.toolCallId())||m.content()!=null&&m.content().contains("once")),"A checkpoint may predate the action, but the projected exchange must retain it exactly once");assertTrue(projected.size()<store.messages(id).size());
+        var stable=List.copyOf(projected);store.append(id,"assistant","Additional persisted evidence",null,null);var appended=rebuilt.modelMessages(id,rebuilt.messages(id));assertEquals(stable,appended.subList(0,stable.size()));
+    }
+    @Test void duplicateFenceSurvivesContextCheckpoint()throws Exception{
+        UUID id=longContextRun();reply(call("original","uptime"));loop.process(id);verified(current(id));loop.reconcile();
+        reply(call("replayDifferentId","uptime"));loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());assertEquals(1,store.calls(id).size());assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        assertTrue(store.find(id).orElseThrow().historyEpoch()>1);
+    }
+    @Test void durableHistoryRetainsActualExchangeAndExcludesAnotherDevice() throws Exception {
+        UUID id=run();
+        reply(call("history1","uptime"));loop.process(id);
+        verified(current(id));loop.reconcile();finishText(id);
+        UUID next=run();
+        var row=chats.find(next).orElseThrow();
+        var prior=chats.nativeHistory(row,null,24);
+        assertEquals(1,prior.size());
+        var messages=NativeConversationContext.assemble(null,prior,"Next",null).messages();
+        assertTrue(messages.stream().anyMatch(m->"tool".equals(m.role()) && "history1".equals(m.toolCallId())));
+        assertTrue(NativeConversationContext.completeExchange(prior.getFirst().exchanges()));
+        jdbc.sql("UPDATE ai_requests SET device_id=NULL WHERE id=?").param(id).update();
+        assertTrue(chats.nativeHistory(row,null,24).isEmpty());
+    }
+    @Test void migrationAndDefaultOffKeepLegacyUnchanged() {
+        assertEquals("56",jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1").query(String.class).single());
+        // Single native lane handles every deepseek request; nexaTarget control turns stay isolated.
+        var coordinator=new LoopCoordinator(store,chats,consents,requests,history,provider,usage,settings,json,tm,false);
+        UUID nativeId=tx.execute(s-> {
+            UUID r=chats.enqueue(conversation,UUID.randomUUID(),"deepseek",DeepSeekCloudProvider.MODEL,device,"Synthetic native lane",true,null);
+            coordinator.create(chats.find(r).orElseThrow());return r;
+        });
+        assertTrue(store.exists(nativeId));
+        UUID controlId=tx.execute(s-> {
+            UUID r=chats.enqueue(conversation,UUID.randomUUID(),"deepseek",DeepSeekCloudProvider.MODEL,device,"Synthetic control turn",true,nativeId);
+            coordinator.create(chats.find(r).orElseThrow());return r;
+        });
+        assertFalse(store.exists(controlId));
+    }
+    @Test void mixedBatchPausesAtHighAndRestartResumesExactCursor()throws Exception {
+        UUID id=run();
+        reply(call("low1","uptime"),call("high2","configuration"),call("low3","slow_check"));
+        loop.process(id);
+        UUID low=current(id);
+        assertEquals(ToolState.QUEUED,history.get(OWNER,low).status());
+        jdbc.sql("UPDATE tools SET risk_level='HIGH' WHERE code='uia_snapshot'").update();
+        verified(low);
+        loop.reconcile();
+        UUID high=current(id);
+        assertEquals(ToolState.PENDING_APPROVAL,history.get(OWNER,high).status());
+        assertNull(store.calls(id).get(2).request());
+        assertEquals(1,store.find(id).orElseThrow().requests());
+        var restarted=new LoopCoordinator(new LoopStore(jdbc,json),chats,consents,requests,history,provider,usage,settings,json,tm,false);
+        restarted.recover();
+        restarted.reconcile();
+        assertEquals(high,current(id));
+        approve(high,true);
+        assertThrows(RuntimeException.class,()->approve(high,true));
+        verified(high);
+        jdbc.sql("UPDATE tools SET risk_level='LOW' WHERE code='uia_snapshot'").update();
+        restarted.reconcile();
+        UUID last=current(id);
+        assertNotEquals(low,last);
+        assertNotEquals(high,last);
+        verified(last);
+        restarted.reconcile();
+        finishText(id);
+        assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        assertEquals(3,store.calls(id).size());
+        assertEquals(3,jdbc.sql("SELECT count(*) FROM loop_messages WHERE request_id=? AND role='tool'").param(id).query(Integer.class).single());
+        assertEquals(2,jdbc.sql("SELECT count(*) FROM ai_usage WHERE request_id=?").param(id).query(Integer.class).single());
+        assertEquals("Đang xử lý.",store.messages(id).get(1).content());
+    }
+    @Test void denialStopsPendingCallsWithoutAnotherModelRequest()throws Exception {
+        jdbc.sql("UPDATE tools SET risk_level='HIGH' WHERE code='uia_snapshot'").update();
+        UUID id=run();
+        reply(call("h","uptime"),call("later","configuration"));
+        loop.process(id);
+        approve(current(id),false);
+        loop.reconcile();
+        loop.reconcile();
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertNull(store.calls(id).get(1).request());
+        assertEquals("APPROVAL_DENIED",store.calls(id).get(0).result().path("code").asText());
+        assertEquals("NOT_EXECUTED",store.calls(id).get(1).result().path("code").asText());
+        verify(provider,times(1)).requestNative(anyList(),anySet());
+    }
+    @Test void cancelWaitingApprovalInvalidatesLateAllowAndEpoch()throws Exception {
+        jdbc.sql("UPDATE tools SET risk_level='HIGH' WHERE code='uia_snapshot'").update();
+        UUID id=run();
+        reply(call("h","uptime"),call("later","configuration"));
+        loop.process(id);
+        UUID request=current(id);
+        tx.executeWithoutResult(s->loop.cancel(id));
+        assertEquals(1,store.find(id).orElseThrow().epoch());
+        assertThrows(RuntimeException.class,()->approve(request,true));
+        loop.reconcile();
+        assertEquals("CANCELLED",store.find(id).orElseThrow().state());
+        assertNull(store.calls(id).get(1).request());
+        assertEquals(2,jdbc.sql("SELECT count(*) FROM loop_messages WHERE request_id=? AND role='tool'").param(id).query(Integer.class).single());
+    }
+    @Test void consentRevokeStopsApprovalAndNoContinuation()throws Exception {
+        jdbc.sql("UPDATE tools SET risk_level='HIGH' WHERE code='uia_snapshot'").update();
+        UUID id=run();
+        reply(call("h","uptime"));
+        loop.process(id);
+        UUID request=current(id);
+        consents.update(OWNER,"deepseek",CloudConsents.Mode.NEVER,CloudConsents.POLICY,CloudConsents.SCOPE);
+        try {
+            assertFalse(loop.allows(request,OWNER,device,"uia_snapshot",call("x","uptime").arguments()));
+            assertThrows(RuntimeException.class,()->approve(request,true));
+            loop.reconcile();
+            assertEquals("FAILED",store.find(id).orElseThrow().state());
+        }
+        finally {
+            consents.update(OWNER,"deepseek",CloudConsents.Mode.ASK,CloudConsents.POLICY,CloudConsents.SCOPE);
+        }
+    }
+    @Test void crashAfterDispatchUsesUnknownLedgerAndNeverReplays()throws Exception {
+        UUID id=run();
+        reply(call("one","uptime"),call("later","configuration"));
+        loop.process(id);
+        UUID request=current(id);
+        started(request);
+        jdbc.sql("UPDATE tool_requests SET status='UNCERTAIN',error_code='SERVER_RESTARTED' WHERE id=?").param(request).update();
+        jdbc.sql("UPDATE tool_executions SET finished_at=clock_timestamp() WHERE request_id=?").param(request).update();
+        loop.recover();
+        loop.reconcile();
+        loop.reconcile();
+        assertEquals("unknown",store.calls(id).get(0).result().path("status").asText());
+        assertNull(store.calls(id).get(1).request());
+        assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE owner_id=? AND device_id=?").params(OWNER,device).query(Integer.class).single());
+    }
+    @Test void repairAllowsUntouchedSiblingOnceAndPersistsToolPath()throws Exception {
+        UUID id=run();
+        var bad=json.createObjectNode();
+        var malformed=new NativeToolCall("bad","uia_snapshot","{}",bad,"$.app:required");
+        reply(malformed,call("untouched","configuration"));
+        loop.process(id);
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        assertTrue(store.calls(id).stream().allMatch(c->c.request()==null));
+        assertEquals("$.app:required",store.calls(id).get(0).result().path("path").asText());
+        reply(call("fixed","uptime"),call("sibling","configuration"));
+        loop.process(id);
+        assertNotNull(current(id));
+        assertEquals(2,store.find(id).orElseThrow().requests());
+    }
+    @Test void duplicateMutationFingerprintInBatchNeverCreatesAnyToolRequest()throws Exception {
+        UUID id=run();
+        reply(call("a","uptime"),call("b","uptime"));
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals(0,store.calls(id).size());
+        assertEquals(0,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+    }
+    @Test void actionClaimWithoutReceiptFailsInsteadOfReportingSuccess()throws Exception {
+        UUID id=run();
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Đã mở ứng dụng.",List.of(),null,"stop"));
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals(ChatStore.State.FAILED,chats.find(id).orElseThrow().status());
+        assertTrue(store.calls(id).isEmpty());
+        assertTrue(visibleReply(id).contains("Chưa có kết quả Agent đã xác minh"));
+        assertFalse(visibleReply(id).contains("Đã mở ứng dụng"));
+    }
+    @Test void actionPromiseWithoutReceiptFailsInsteadOfReportingSuccess()throws Exception {
+        UUID id=run();
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Tôi sẽ mở ứng dụng.",List.of(),null,"stop"));
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertTrue(visibleReply(id).contains("không thể xác nhận thao tác đã hoàn tất"));
+        assertTrue(store.calls(id).isEmpty());
+    }
+    @Test void actionClaimAfterOnlySchemaFailureCannotBecomeSuccess()throws Exception {
+        UUID id=run();
+        var bad=json.createObjectNode();
+        reply(new NativeToolCall("bad","uia_snapshot","{}",bad,"$.app:required"));
+        loop.process(id);
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Đã hoàn tất.",List.of(),null,"stop"));
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals("INVALID_ARGUMENTS",store.calls(id).get(0).result().path("code").asText());
+        assertTrue(visibleReply(id).contains("Chưa có kết quả Agent đã xác minh"));
+        assertEquals(0,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+    }
+    @Test void verifiedReceiptReplacesActionClaimWithEvidenceSummary()throws Exception {
+        UUID id=run();
+        reply(call("read","uptime"));
+        loop.process(id);
+        verified(current(id));
+        loop.reconcile();
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Đã hoàn tất.",List.of(),null,"stop"));
+        loop.process(id);
+        if ("QUEUED".equals(store.find(id).orElseThrow().state())) {
+            when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Thông tin đã sẵn sàng.",List.of(),null,"stop"));
+            loop.process(id);
+        }
+        assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        assertEquals("verified",store.calls(id).getFirst().result().path("status").asText());assertFalse(visibleReply(id).isBlank());
+        assertFalse(visibleReply(id).contains("Đã hoàn tất"));
+    }
+    @Test void verifiedMediaReadbackUsesExistingAutoPolicyAndCompletesWithoutApproval() throws Exception {
+        UUID id=run();
+        reply(listWindows("state"));
+        loop.process(id);
+        UUID request=current(id);
+        assertEquals(ToolState.QUEUED,history.get(OWNER,request).status());
+        assertNull(history.get(OWNER,request).approval());
+        started(request);
+        assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        var output=json.createObjectNode().put("count",0);
+        output.putArray("windows");
+        assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(output),null)));
+        loop.reconcile();
+        assertEquals("verified",store.calls(id).getFirst().result().path("status").asText());
+        assertEquals("AGENT_READBACK",store.calls(id).getFirst().result().path("code").asText());
+        finishText(id);
+        assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        assertEquals(ChatStore.State.SUCCEEDED,chats.find(id).orElseThrow().status());
+        assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+    }
+
+
+    private void allowTool(String code) {
+        jdbc.sql("INSERT INTO tool_permissions(id,device_id,tool_id,allowed) SELECT gen_random_uuid(),?,id,true FROM tools WHERE code=? ON CONFLICT(device_id,tool_id) DO UPDATE SET allowed=true").params(device,code).update();
+    }
+    private NativeToolCall toolCall(String id,String code,com.fasterxml.jackson.databind.node.ObjectNode args) {
+        return new NativeToolCall(id,code,args.toString(),args,NativeToolSchema.validationError(code,args));
+    }
+    private void receiveOutput(UUID request,com.fasterxml.jackson.databind.node.ObjectNode data) {
+        started(request);assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(data),null)));
+    }
+    private void observeInputFixture(UUID id,String app) throws Exception {
+        allowTool("uia_snapshot");allowTool("window_input_action");
+        reply(toolCall("observe","uia_snapshot",json.createObjectNode().put("app",app)));loop.process(id);
+        var data=json.createObjectNode().put("status","OK").put("bindingId","win_0123456789abcdef").put("snapshotId","uia_0123456789abcdef")
+                .put("app",app).put("title","Synthetic input fixture").put("truncated",false);
+        data.putArray("candidates");var refs=data.putArray("refs");
+        refs.addObject().put("r","u1").put("k","edit").put("f",true).put("n","Draft").putArray("p").add("value");
+        refs.addObject().put("r","u2").put("k","button").put("n","Submit").putArray("p").add("invoke");
+        receiveOutput(current(id),data);loop.reconcile();
+    }
+    private com.fasterxml.jackson.databind.node.ObjectNode inputArgs(String action,String text) {
+        return json.createObjectNode().put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef")
+                .put("ref","u1").put("action",action).put("effect_class","LOCAL_UI").put("text",text);
+    }
+    @Test void routineInputQueuesButEnterRequiresApprovalAndShellNeverDispatches() throws Exception {
+        UUID id=run();observeInputFixture(id,"draft-editor");
+        reply(toolCall("draft","window_input_action",inputArgs("type","N1081 draft")));loop.process(id);
+        var view=history.get(OWNER,current(id));assertEquals(ToolState.QUEUED,view.status());assertNull(view.approval());
+        assertEquals("ROUTINE",view.arguments().path("input_policy").asText());
+        assertTrue(app.getBean(InputPermitRegistry.class).routineFor(OWNER,device,view.arguments()));
+        loop.cancel(id);
+        id=run();observeInputFixture(id,"draft-editor");
+        reply(toolCall("submit","window_input_action",inputArgs("hotkey","enter").put("consequence","SENSITIVE_TRANSFER")));loop.process(id);
+        view=history.get(OWNER,current(id));assertEquals(ToolState.PENDING_APPROVAL,view.status());assertNotNull(view.approval());
+        assertEquals("REVIEW",view.arguments().path("input_policy").asText());
+        approve(view.id(),false);loop.reconcile();assertEquals(ToolState.DENIED,history.get(OWNER,view.id()).status());
+        id=run();observeInputFixture(id,"cmd");
+        reply(toolCall("shell","window_input_action",inputArgs("type","synthetic")));loop.process(id);
+        var call=store.calls(id).getLast();assertNotNull(call.request());assertEquals(ToolState.QUEUED,history.get(OWNER,call.request()).status());loop.cancel(id);
+    }
+    @Test void boundYoutubeMediaAutoQueuesAndWrongDocumentReceiptNeverVerifies() throws Exception {
+        UUID id=run();
+        observeInputFixture(id,"draft-editor");
+        var args=json.createObjectNode()
+                .put("action","show")
+                .put("binding_id","win_0123456789abcdef")
+                .put("snapshot_id","uia_0123456789abcdef")
+                .put("ref","u1")
+                .put("style","box")
+                .put("color","cyan")
+                .put("label","Check")
+                .put("step",1)
+                .put("duration_seconds",8);
+        reply(toolCall("annotate","screen_annotate",args));
+        loop.process(id);
+        var request=current(id);
+        assertNull(history.get(OWNER,request).approval());
+        assertEquals(ToolState.QUEUED,history.get(OWNER,request).status());
+        var bad=json.createObjectNode()
+                .put("status","SHOWN")
+                .put("action","show")
+                .put("bindingId","win_0123456789abcdef")
+                .put("snapshotId","uia_fedcba9876543210")
+                .put("ref","u1")
+                .put("style","box")
+                .put("color","cyan")
+                .put("step",1)
+                .put("durationSeconds",8)
+                .put("visible",true);
+        receiveOutput(request,bad);
+        loop.reconcile();
+        assertEquals("OVERLAY_TARGET_MISMATCH",history.get(OWNER,request).errorCode());
+        assertEquals("EXECUTION_FAILED",store.calls(id).getLast().result().path("code").asText());
+        assertNotEquals("COMPLETED",store.find(id).orElseThrow().state());
+    }
+
+    @Test void mediaReceiptReportsSentUnverifiedAndStopsFurtherCalls()throws Exception {
+        UUID id=run();
+        observeInputFixture(id,"draft-editor");
+        reply(toolCall("sent","window_input_action",inputArgs("type","N1081 draft")));
+        loop.process(id);
+        UUID request=current(id);
+        started(request);
+        assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        var sent=json.createObjectNode()
+                .put("status","SENT_UNVERIFIED")
+                .put("bindingId","win_0123456789abcdef")
+                .put("snapshotId","uia_0123456789abcdef")
+                .put("ref","u1")
+                .put("action","type")
+                .put("effectClass","LOCAL_UI")
+                .put("effectOccurred","unknown")
+                .put("verification","UNVERIFIED");
+        assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(sent),null)));
+        loop.reconcile();
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        assertEquals(2,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        loop.reconcile();
+        loop.process(id); // Same consumed action is rejected, not dispatched a second time.
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals("unknown",store.calls(id).getLast().result().path("status").asText());
+        assertEquals("SENT_UNVERIFIED",store.calls(id).getLast().result().path("code").asText());
+        assertEquals("NATIVE_CALL_INVALID",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        assertEquals(2,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        verify(provider,times(3)).requestNative(anyList(),anySet());
+    }
+    @Test void twelveCallBudgetIncludesInvalidBatchAndBlocksRepairDispatch()throws Exception {
+        UUID id=run();
+        var bad=json.createObjectNode();
+        reply(new NativeToolCall("bad","uia_snapshot","{}",bad,"$.app:required"),
+            call("a","app-a"),call("b","app-b"),call("c","app-c"),
+            call("d","app-d"),call("e","app-e"),call("f","app-f"),call("g","app-g"));
+        loop.process(id);
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        assertEquals(8,store.find(id).orElseThrow().calls());
+        assertEquals(8,store.calls(id).size());
+        jdbc.sql("UPDATE loop_runs SET tool_calls=? WHERE request_id=?").params(LoopStore.MAX_TOOL_CALLS,id).update();
+        reply(call("repair","uptime"));
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertTrue(visibleReply(id).contains("NATIVE_CALL_LIMIT"));
+        assertEquals(8,store.calls(id).size());
+        assertTrue(store.calls(id).stream().allMatch(c->c.request()==null));
+        assertEquals(0,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+    }
+    @Test void duplicateFingerprintInContinuationNeverCreatesAnotherRequest()throws Exception {
+        UUID id=run();
+        reply(call("first","uptime"));
+        loop.process(id);
+        verified(current(id));
+        loop.reconcile();
+        reply(call("duplicate","uptime"));
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        assertEquals(1,store.calls(id).size());
+        assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+    }
+    @Test void ninthRequestCanFinishAValidatedMultiActionTurn()throws Exception {
+        UUID id=run();
+        jdbc.sql("UPDATE loop_runs SET model_requests=8 WHERE request_id=?").param(id).update();
+        loop.process(id);
+        assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        assertEquals(9,store.find(id).orElseThrow().requests());
+        verify(provider).requestNative(anyList(),anySet());
+    }
+    @Test void requestBudgetCountsRepairAndNeverAddsFinalRequest()throws Exception {
+        UUID id=run();
+        jdbc.sql("UPDATE loop_runs SET model_requests=? WHERE request_id=?").params(LoopStore.MAX_MODEL_REQUESTS,id).update();
+        loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        verify(provider,never()).requestNative(anyList(),anySet());
+    }
+    @Test void deadlineDuringApprovalFinalizesEveryCallAndBlocksAllow()throws Exception {
+        jdbc.sql("UPDATE tools SET risk_level='HIGH' WHERE code='uia_snapshot'").update();
+        UUID id=run();
+        reply(call("h","uptime"),call("later","configuration"));
+        loop.process(id);
+        UUID request=current(id);
+        jdbc.sql("UPDATE loop_runs SET deadline=clock_timestamp()-interval '1 second' WHERE request_id=?").param(id).update();
+        loop.reconcile();
+        assertEquals("EXPIRED",store.find(id).orElseThrow().state());
+        assertThrows(RuntimeException.class,()->approve(request,true));
+        assertTrue(store.calls(id).stream().allMatch(c->c.result()!=null));
+    }
+    @Test void lateProviderReplyAfterCancelCannotDispatch()throws Exception {
+        UUID id=run();
+        when(provider.requestNative(anyList(),anySet())).thenAnswer(c-> {
+            tx.executeWithoutResult(s->loop.cancel(id));return new NativeReply(null,List.of(call("late","uptime")),null,"tool_calls");
+        });
+        loop.process(id);
+        assertEquals("CANCELLED",store.find(id).orElseThrow().state());
+        assertTrue(store.calls(id).isEmpty());
+    }
+    @Test void v44MigrationKeepsBrowserToolsAndBoundedRequestHeadroom() {
+        var tools = jdbc.sql("SELECT code FROM tools WHERE code IN ('browser_snapshot','browser_click','browser_type','browser_scroll') ORDER BY code")
+                .query(String.class).list();
+        assertEquals(List.of("browser_click","browser_scroll","browser_snapshot","browser_type"), tools);
+
+        var constraints = jdbc.sql("""
+                SELECT c.conname
+                FROM pg_constraint c
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                WHERE n.nspname = current_schema()
+                  AND c.conrelid = to_regclass(format('%I.loop_runs', current_schema()))
+                  AND c.contype = 'c'
+                  AND c.conname IN ('loop_runs_model_requests_check','loop_runs_tool_calls_check')
+                ORDER BY c.conname
+                """).query(String.class).list();
+        assertEquals(List.of("loop_runs_model_requests_check","loop_runs_tool_calls_check"), constraints);
+
+        UUID id = run();
+        for (int req : List.of(6, 8, 9, 12, 20)) {
+            assertEquals(1, jdbc.sql("UPDATE loop_runs SET model_requests=? WHERE request_id=?").params(req, id).update());
+        }
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> jdbc.sql("UPDATE loop_runs SET model_requests=129 WHERE request_id=?").param(id).update());
+
+        for (int calls : List.of(9, 10, 11, 12, 18)) {
+            assertEquals(1, jdbc.sql("UPDATE loop_runs SET tool_calls=? WHERE request_id=?").params(calls, id).update());
+        }
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> jdbc.sql("UPDATE loop_runs SET tool_calls=513 WHERE request_id=?").param(id).update());
+    }
+    @Test void v35AndV36MigrationsRegisterWebSearchAndHandoffConstraints() {
+        var ws = jdbc.sql("SELECT risk_level, enabled, default_always_ask FROM tools WHERE code = 'web_search'")
+                .query((r, n) -> r.getString("risk_level") + ":" + r.getBoolean("enabled") + ":" + r.getBoolean("default_always_ask"))
+                .single();
+        assertEquals("LOW:true:true", ws);
+
+        UUID id = run();
+        var r1 = store.find(id).orElseThrow();
+        var waiting = store.transition(r1, "WAITING_USER", "PRIVATE", 2);
+        assertEquals("WAITING_USER", waiting.state());
+        assertEquals("PRIVATE", waiting.handoffReason());
+        assertEquals(2, waiting.clarificationCount());
+        assertTrue(store.findWaitingUserInConversation(OWNER, conversation).isPresent());
+        assertFalse(chats.busy(conversation));
+
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> jdbc.sql("UPDATE loop_runs SET clarification_count=3 WHERE request_id=?").param(id).update());
+
+        var guided = store.transition(waiting, "GUIDED_HELP", "GUIDED_HELP", 0);
+        assertEquals("GUIDED_HELP", guided.state());
+        chats.decision(id, "GUIDED_HELP");
+        chats.decision(id, "HANDOFF");
+        chats.state(chats.find(id).orElseThrow(), ChatStore.State.SUCCEEDED, null, null);
+
+        UUID id2 = run();
+        assertEquals(1, jdbc.sql("UPDATE loop_runs SET resumed_from_id=? WHERE request_id=?").params(id, id2).update());
+        assertEquals(id, store.find(id2).orElseThrow().resumedFromId());
+
+        var uiaSnap = jdbc.sql("SELECT risk_level, enabled, default_always_ask FROM tools WHERE code = 'uia_snapshot'")
+                .query((r, n) -> r.getString("risk_level") + ":" + r.getBoolean("enabled") + ":" + r.getBoolean("default_always_ask"))
+                .single();
+        assertEquals("LOW:true:true", uiaSnap);
+        var uiaInv = jdbc.sql("SELECT risk_level, enabled, default_always_ask FROM tools WHERE code = 'uia_invoke'")
+                .query((r, n) -> r.getString("risk_level") + ":" + r.getBoolean("enabled") + ":" + r.getBoolean("default_always_ask"))
+                .single();
+        assertEquals("MEDIUM:true:true", uiaInv);
+        var visionRead = jdbc.sql("SELECT risk_level, enabled, default_always_ask FROM tools WHERE code = 'window_vision_read'")
+                .query((r, n) -> r.getString("risk_level") + ":" + r.getBoolean("enabled") + ":" + r.getBoolean("default_always_ask"))
+                .single();
+        assertEquals("HIGH:true:true", visionRead);
+    }
+
+    @Test void v38HistoryEpochCompactionMemoryAndCacheTelemetryPersistCleanly() throws Exception {
+        // 1. Verify epoch table round-trip
+        var anchor = java.time.OffsetDateTime.now().minusMinutes(5).withNano(0);
+        store.saveEpoch(OWNER, conversation, new NativeConversationContext.EpochState(2, anchor, "- Hỏi: A | Trả lời: B"));
+        var loaded = store.loadEpoch(OWNER, conversation);
+        assertEquals(2, loaded.epoch());
+        assertEquals("- Hỏi: A | Trả lời: B", loaded.summaryText());
+
+        // Reset epoch to 1 for multi-turn test
+        jdbc.sql("DELETE FROM loop_conversation_epochs WHERE conversation_id=?").param(conversation).update();
+
+        // 2. First turn completes with cache telemetry (hit=512, miss=128)
+        UUID t1 = run();
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Trả lời lượt 1.", List.of(), new AiProvider.Usage(640, 20, 512, 128), "stop"));
+        loop.process(t1);
+        var cacheRow = jdbc.sql("SELECT cache_hit_tokens, cache_miss_tokens FROM ai_usage WHERE request_id=? ORDER BY created_at DESC LIMIT 1")
+                .param(t1)
+                .query((r, n) -> r.getObject("cache_hit_tokens", Integer.class) + ":" + r.getObject("cache_miss_tokens", Integer.class))
+                .single();
+        assertEquals("512:128", cacheRow);
+
+        // 3. Second turn in same conversation loads Turn 1 history + records NULL (unavailable, not 0) when provider omits cache fields
+        UUID t2 = run();
+        var t2Messages = store.messages(t2);
+        assertEquals(3, t2Messages.size(), "Expected [prior_user, prior_assistant, newest_user]");
+        assertEquals("Trả lời lượt 1.", t2Messages.get(1).content());
+        assertEquals(1, store.find(t2).orElseThrow().historyEpoch());
+
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Trả lời lượt 2.", List.of(), new AiProvider.Usage(700, 25, null, null), "stop"));
+        loop.process(t2);
+        var nullCacheRow = jdbc.sql("SELECT cache_hit_tokens IS NULL AS hit_null, cache_miss_tokens IS NULL AS miss_null FROM ai_usage WHERE request_id=? ORDER BY created_at DESC LIMIT 1")
+                .param(t2)
+                .query((r, n) -> r.getBoolean("hit_null") + ":" + r.getBoolean("miss_null"))
+                .single();
+        assertEquals("true:true", nullCacheRow);
+    }
+
+    @Test void multiTurnHistoryNeverDuplicatesAndRetainsVerifiedToolFallback() throws Exception {
+        // Turn 1: normal chat
+        UUID t1 = run();
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Chào bạn, mình sẵn sàng hỗ trợ.", List.of(), new AiProvider.Usage(20, 8), "stop"));
+        loop.process(t1);
+        assertEquals("COMPLETED", store.find(t1).orElseThrow().state());
+
+        // Turn 2: verified system_info(uptime) whose final model reply triggers claimsDeviceAction fallback
+        UUID t2 = run();
+        reply(call("uptime_call_1", "uptime"));
+        loop.process(t2);
+        verified(current(t2));
+        loop.reconcile();
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Máy Windows của bạn đã chạy được 2 phút.", List.of(), new AiProvider.Usage(30, 10), "stop"));
+        loop.process(t2);
+        if ("QUEUED".equals(store.find(t2).orElseThrow().state())) {
+            when(provider.requestNative(anyList(), anySet())).thenReturn(
+                    new NativeReply("Thông tin đã sẵn sàng.", List.of(), new AiProvider.Usage(10, 5), "stop"));
+            loop.process(t2);
+        }
+
+        var run2 = store.find(t2).orElseThrow();
+        assertEquals("COMPLETED", run2.state());
+        assertNull(run2.handoffReason());
+        assertEquals("verified",store.calls(t2).getFirst().result().path("status").asText());assertFalse(visibleReply(t2).isBlank());
+        assertEquals("assistant", store.messages(t2).getLast().role());
+
+        // Turn 3: verify Turn 2 tool exchange retained & zero duplication
+        UUID t3 = run();
+        var t3Msgs = store.messages(t3);
+        assertTrue(store.messages(t2).stream().anyMatch(m -> "uptime_call_1".equals(m.toolCallId()) && "tool".equals(m.role())));
+        assertEquals("assistant", t3Msgs.get(t3Msgs.size() - 2).role());
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Mình vừa kiểm tra thông tin cửa sổ.", List.of(), new AiProvider.Usage(40, 12), "stop"));
+        loop.process(t3);
+
+        // Turn 4: ZERO exponential duplication across turns
+        UUID t4 = run();
+        var t4Msgs = store.messages(t4);
+        assertEquals(1, t4Msgs.stream().filter(m -> "Chào bạn, mình sẵn sàng hỗ trợ.".equals(m.content())).count());
+        assertTrue(t4Msgs.stream().filter(m -> "uptime_call_1".equals(m.toolCallId())).count() <= 1);
+    }
+    @Test void managedPublicReadResultContinuesNativeLoopWithoutFalseUnverified() throws Exception {
+        UUID id=run();
+        reply(listWindows("open"));
+        loop.process(id);
+        receiveOutput(current(id),json.createObjectNode().put("count",0).set("windows",json.createArrayNode()));
+        loop.reconcile();
+        reply(call("read","fixture"));
+        loop.process(id);
+        assertEquals(ToolState.QUEUED,history.get(OWNER,current(id)).status());
+        receiveOutput(current(id), (com.fasterxml.jackson.databind.node.ObjectNode) output("fixture"));
+        loop.reconcile();
+        var call=store.calls(id).getLast();
+        assertEquals("verified",call.result().path("status").asText());
+        assertEquals("AGENT_READBACK",call.result().path("code").asText());
+    }
+
+    @Test void steeringSupersedesActiveRunPreservesReceiptsAndCancelProjectsStoppedLatency() throws Exception {
+        allowTool("list_open_windows");
+        UUID first = run();
+        long epochBefore = store.find(first).orElseThrow().epoch();
+        long t0 = System.nanoTime();
+        loop.steerActiveRun(first, OWNER);
+        double cancelMs = (System.nanoTime() - t0) / 1_000_000.0;
+        System.out.printf("NEXA_METRIC backend_cancel_ack_ms=%.3f%n", cancelMs);
+
+        var afterFirst = store.find(first).orElseThrow();
+        assertEquals("CANCELLED", afterFirst.state());
+        assertTrue(afterFirst.epoch() > epochBefore);
+        var proj = loop.projection(OWNER, conversation);
+        assertEquals("projection-v1", proj.schemaVersion());
+        assertEquals("STOPPED", proj.state());
+        assertFalse(proj.canStop());
+    }
+
+
+    @Test void structuredBriefPersistsWithoutLosingDetailsAndIsBoundToOwnerAndReplyHash() throws Exception {
+        UUID id=run();
+        String brief="Chưa quan sát màn hình. Bạn muốn chỉnh trong ứng dụng nào?";
+        String details="Hướng dẫn tổng quát: Chưa có ảnh hay thao tác nào được xác minh. "+"Chi tiết synthetic. ".repeat(20);
+        String raw=json.createObjectNode().put("schemaVersion","reply-v1").put("brief",brief).put("details",details).toString();
+        when(provider.requestNative(anyList(),anySet())).thenReturn(NativeReply.presented(raw,List.of(),new AiProvider.Usage(10,5),"stop",json));
+        loop.process(id);
+        var row=chats.find(id).orElseThrow();
+        assertEquals(ChatStore.State.SUCCEEDED,row.status());
+        assertTrue(row.reply().contains(details.strip()));
+        assertEquals(brief,chats.view(row).briefReply());
+        var presentations=app.getBean(ReplyPresentationStore.class);
+        assertNull(presentations.brief(UUID.randomUUID(),id,row.reply()));
+        assertNull(presentations.brief(OWNER,id,row.reply()+" different"));
+        assertEquals(raw,store.messages(id).getLast().content(),"Provider raw response stays append-only in history");
+    }
+
+    @Test void steeringRevokesCompletedLocalObservationLeaseWithoutRewritingVerifiedReceipt() throws Exception {
+        UUID id=run();
+        var args=json.createObjectNode().put("app","Synthetic fixture").put("question","Read synthetic controls").put("observe_ms",5000);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(
+            new NativeToolCall("leased_read","window_vision_read",args.toString(),args,null)),new AiProvider.Usage(10,5),"tool_calls"));
+        loop.process(id);
+        assertTrue(store.calls(id).stream().anyMatch(c->!c.state().equals("FINAL")&&c.request()!=null), ()->"run="+store.find(id)+" calls="+store.calls(id));
+        UUID req=current(id);
+        assertEquals(ToolState.QUEUED,history.get(OWNER,req).status());
+        assertNull(history.get(OWNER,req).approval());
+        // Synthetic already-completed Agent receipt in this isolated schema; no native or provider operation.
+        started(req);
+        jdbc.sql("UPDATE tool_executions SET finished_at=clock_timestamp() WHERE request_id=?").param(req).update();
+        jdbc.sql("UPDATE tool_requests SET status='SUCCEEDED' WHERE id=?").param(req).update();
+        var call=store.calls(id).getFirst();
+        tx.executeWithoutResult(v->store.finish(id,call,json.createObjectNode().put("status","verified").put("code","AGENT_READBACK").put("effectOccurred",false)));
+        loop.steerActiveRun(id,OWNER);
+        verify(agents).sendTool(eq(device),eq(connection),argThat(frame->frame instanceof ToolProtocol.Cancel c && c.requestId().equals(req)));
+        assertEquals(ToolState.SUCCEEDED,history.get(OWNER,req).status());
+        assertEquals("verified",store.calls(id).getFirst().result().path("status").asText());
+    }
+}

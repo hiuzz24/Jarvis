@@ -1,0 +1,7 @@
+package dev.jarvis.agent.tools;
+import com.sun.jna.platform.win32.IPHlpAPI;import org.junit.jupiter.api.Test;import org.junit.jupiter.api.condition.*;import java.net.*;import static org.junit.jupiter.api.Assertions.*;
+class Win32TcpOwnershipTest {
+ static IPHlpAPI.MIB_TCPROW_OWNER_PID row(int addr,int port,int pid){var r=new IPHlpAPI.MIB_TCPROW_OWNER_PID();r.dwState=2;r.dwLocalAddr=addr;r.dwLocalPort=((port&255)<<8)|((port>>>8)&255);r.dwOwningPid=pid;return r;}
+ @Test void exactLoopbackOwnerRequiredAndPortNetworkOrderDecoded(){for(int p:new int[]{1,80,9222,65535})assertEquals(p,Win32TcpOwnership.hostPort(row(0,p,1).dwLocalPort));var valid=row(0x0100007f,9222,123);assertTrue(Win32TcpOwnership.rowsOwned(new IPHlpAPI.MIB_TCPROW_OWNER_PID[]{valid},9222,123));assertFalse(Win32TcpOwnership.rowsOwned(new IPHlpAPI.MIB_TCPROW_OWNER_PID[]{valid},9222,124));assertFalse(Win32TcpOwnership.rowsOwned(new IPHlpAPI.MIB_TCPROW_OWNER_PID[]{valid,row(0,9222,123)},9222,123));assertFalse(Win32TcpOwnership.rowsOwned(new IPHlpAPI.MIB_TCPROW_OWNER_PID[]{valid,row(0x0100007f,9222,999)},9222,123));valid.dwState=5;assertFalse(Win32TcpOwnership.rowsOwned(new IPHlpAPI.MIB_TCPROW_OWNER_PID[]{valid},9222,123));}
+ @Test @EnabledOnOs(OS.WINDOWS) void realEphemeralLoopbackSocketHasOnlyCurrentProcessAsOwner()throws Exception{try(var socket=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){int pid=Math.toIntExact(ProcessHandle.current().pid());assertTrue(Win32TcpOwnership.owned(socket.getLocalPort(),pid));assertFalse(Win32TcpOwnership.owned(socket.getLocalPort(),pid+1));}}
+}

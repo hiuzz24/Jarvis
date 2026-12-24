@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.Set;
 
 public final class BrowserDestination {
+    public static final String MESSAGES = "https://www.facebook.com/messages/";
     public static final String YOUTUBE = "https://www.youtube.com/";
     private static final Map<String, String> SITES = Map.of(
             "youtube", YOUTUBE, "google", "https://www.google.com/", "github", "https://github.com/", "facebook", "https://www.facebook.com/");
@@ -32,6 +33,24 @@ public final class BrowserDestination {
         return navigation(url) ? url : null;
     }
 
+    public static String siteSearch(String site, String query) {
+        if (site == null || query == null || query.isBlank() || query.length() > 100
+                || query.chars().anyMatch(Character::isISOControl) || ToolCatalog.sensitive(query)) return null;
+        String value = java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+        return switch (site) {
+            case "youtube" -> "https://www.youtube.com/results?search_query=" + value;
+            case "github" -> "https://github.com/search?q=" + value;
+            case "facebook" -> "https://www.facebook.com/search/top/?q=" + value;
+            case "shopee" -> "https://shopee.vn/search?keyword=" + value;
+            case "wikipedia" -> "https://vi.wikipedia.org/w/index.php?title=Special%3ASearch&search=" + value;
+            case "maps" -> "https://www.google.com/maps/dir/?api=1&destination=" + value;
+            case "translate" -> "https://translate.google.com/?sl=auto&tl=vi&op=translate&text=" + value;
+            case "spotify" -> "https://open.spotify.com/search/" + value.replace(".", "%2E");
+            case "youtube_music" -> "https://music.youtube.com/search?q=" + value;
+            default -> null;
+        };
+    }
+
     public static String searchSite(String url) {
         if (!searchResults(url)) return null;
         return url.startsWith(YOUTUBE_SEARCH + "?search_query=") ? "youtube" : "google";
@@ -46,9 +65,15 @@ public final class BrowserDestination {
                 || value.startsWith(GOOGLE_SEARCH + "?q="));
     }
 
+    /** Narrow offline-gated extension route: no channels, other hosts or arbitrary URL effects. */
+    public static boolean ownedYouTubeNavigation(String value) {
+        return YOUTUBE.equals(value) || ToolCatalog.videoUrl(value)
+                || searchResults(value) && "youtube".equals(searchSite(value));
+    }
+
     public static boolean navigation(String value) {
         if (value == null) return false;
-        if (HOMES.contains(value) || ToolCatalog.videoUrl(value) || channelUrl(value)) return true;
+        if (MESSAGES.equals(value) || HOMES.contains(value) || ToolCatalog.videoUrl(value) || channelUrl(value)) return true;
         if (value.length() > 600) return false;
         try {
             URI uri = URI.create(value);

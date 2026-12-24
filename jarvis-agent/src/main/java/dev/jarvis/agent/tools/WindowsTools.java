@@ -18,50 +18,139 @@ import java.util.function.BooleanSupplier;
 
 final class WindowsTools implements AutoCloseable {
     static final JsonNodeFactory JSON = JsonNodeFactory.instance;
-    private final WindowsApplicationLauncher applications = new WindowsApplicationLauncher();
-    private final WindowsFiles files = new WindowsFiles(applications);
-    private final WindowsAudio audio = new WindowsAudio();
-    private final WindowsMetrics metrics = new WindowsMetrics();
-    private final WindowsProcessMemory processes = new WindowsProcessMemory();
-    private final ManagedBrowser browser = new ManagedBrowser();
-    private final Map<String, Operation> operations = Map.ofEntries(
-            Map.entry("get_system_volume", (a, permit) -> audio.volume(null, null, null)),
-            Map.entry("set_system_volume", (a, permit) -> audio.volume(number(a, "percent"), null, null)),
-            Map.entry("adjust_system_volume", (a, permit) -> audio.volume(null, number(a, "delta"), null)),
-            Map.entry("set_system_mute", (a, permit) -> audio.volume(null, null, a.get("mode"))),
-            Map.entry("get_system_metrics", (a, permit) -> metrics.system()),
-            Map.entry("get_disk_information", (a, permit) -> metrics.disk(a.get("drive"))),
-            Map.entry("get_battery_information", (a, permit) -> metrics.battery()),
-            Map.entry("get_process_memory", (a, permit) -> processes.snapshot(Integer.parseInt(a.get("limit")), a.get("name"), permit)),
-            Map.entry("youtube_entities", (a, permit) -> browser.entities(a, permit)),
-            Map.entry("list_allowed_roots", (a, permit) -> files.listRoots()),
-            Map.entry("register_allowed_root", files::registerRoot),
-            Map.entry("list_directory", (a, permit) -> files.list(a, permit)),
-            Map.entry("find_files", (a, permit) -> files.find(a, permit)),
-            Map.entry("open_file", (a, permit) -> files.open(a, permit)),
-            Map.entry("create_directory", (a, permit) -> files.create(a, permit)),
-            Map.entry("browser_open_url", (a, permit) -> browser.open(a.get("url"), false)),
-            Map.entry("browser_search_web", (a, permit) -> browser.search(a.get("query"))),
-            Map.entry("browser_open_tab", (a, permit) -> browser.open(a.get("url"), true)),
-            Map.entry("browser_open_in", browser::openIn),
-            Map.entry("youtube_find", (a, permit) -> browser.findVideo(a.get("tabId"), a.get("query"), permit)),
-            Map.entry("youtube_media", (a, permit) -> browser.media(a.get("tabId"), a.get("action"), a.get("url"), permit)),
-            Map.entry("browser_read_page", (a, permit) -> browser.read(a.get("tabId"))),
-            Map.entry("browser_list_tabs", (a, permit) -> browser.list()),
-            Map.entry("browser_close_tab", (a, permit) -> browser.closeTab(a.get("tabId"))));
+    private final NativePointerOverlay pointerOverlay=new NativePointerOverlay();
+    java.util.Map<String,Long> pointerOverlayDiagnostics(){return pointerOverlay.diagnostics();}
+    private final ManagedSurfaceTools surfaces = new ManagedSurfaceTools();
+    ManagedSurfaceTools managedSurfaces(){return surfaces;}
+    private final PersonalTabs tabs = new PersonalTabs();
+    java.util.List<String> connectedBrowsers(){return tabs.connectedBrowsers();}
+    boolean pairedBrowser() { return tabs.port()>0; }
+    private final WindowsUiaInspector uia = new WindowsUiaInspector(tabs::connectedBrowsers);
+    private final ScreenAnnotator annotator = new ScreenAnnotator(uia);
+    private final EmergencyStopArbiter emergencyStop = new EmergencyStopArbiter();
+    private final WindowInputController windowInput = new WindowInputController(uia, annotator::clear, emergencyStop);
+    private final NexaCursorController cursorController = new NexaCursorController(uia, annotator, windowInput);
+    private final WindowsVisionCapture vision = new WindowsVisionCapture(tabs::connectedBrowsers, uia);
+    private final DesktopControlBackend backend = selectBackend();
+    private final Win32InputGuard inputGuard;
+    private volatile java.util.Map<Long,Long> nativeProcessScope;
+    void restrictNativeProcesses(java.util.Map<Long,Long> identities){
+        var copy=new java.util.HashMap<>(identities);if(copy.entrySet().stream().anyMatch(e->e.getKey()<=0||e.getValue()<=0))throw new IllegalArgumentException("Process identity required");
+        var previous=nativeProcessScope;if(previous!=null)copy.entrySet().removeIf(e->!e.getValue().equals(previous.get(e.getKey())));nativeProcessScope=java.util.Map.copyOf(copy);
+        backend.restrictNativeProcesses(w->nativeProcessAllowed(w.pid(),w.processStartEpochMs()));
+    }
+    private boolean nativeProcessAllowed(long pid,long start){var scope=nativeProcessScope;return scope==null||java.util.Objects.equals(scope.get(pid),start);}
+    private boolean nativeWindowAllowed(BrowserWindowActivator.WindowInfo w){return nativeProcessScope==null||ProcessHandle.of(w.pid()).flatMap(p->p.info().startInstant()).map(t->nativeProcessAllowed(w.pid(),t.toEpochMilli())).orElse(false);}
+
+
+    WindowsTools() {
+        this(null);
+    }
+
+    WindowsTools(java.util.function.Consumer<String> onEmergencyStop) {
+        this(onEmergencyStop, createConfiguredBackend(null));
+    }
+
+    private static DesktopControlBackend createConfiguredBackend(DesktopControlBackend unused) {
+        return null;
+    }
+
+    private DesktopControlBackend selectBackend() {
+        String selected = System.getProperty("nexa.desktop.backend",
+                System.getenv().getOrDefault("NEXA_DESKTOP_BACKEND", NexaNativeDesktopBackend.ID))
+                .strip().toLowerCase(java.util.Locale.ROOT);
+        if (CuaDesktopBackend.ID.equals(selected)) {
+            String dllProp = System.getProperty("nexa.cua.dll.path",
+                    System.getenv().getOrDefault("NEXA_CUA_DLL_PATH",
+                            "D:\\jarvis\\.local\\nexa-backend-benchmark-20261223\\drivers\\cua\\bin\\cua-driver-rs-0.84.1-windows-x86_64\\cua_driver_sdk.dll"));
+            String profileProp = System.getProperty("nexa.cua.profile.dir",
+                    System.getenv().getOrDefault("NEXA_CUA_PROFILE_DIR",
+                            "D:\\jarvis\\.local\\nexa-cua-candidate-20261223\\cua-profile"));
+            System.out.println("NEXA desktop backend selected: id=cua_sdk transport=" + CuaSdkTransport.TRANSPORT_NAME + " dll=" + dllProp + " profile=" + profileProp);
+            return new CuaDesktopBackend(java.nio.file.Path.of(dllProp), java.nio.file.Path.of(profileProp), annotator);
+        }
+        return new NexaNativeDesktopBackend(uia, vision, windowInput, cursorController);
+    }
+
+    private WindowsTools(java.util.function.Consumer<String> onEmergencyStop, DesktopControlBackend ignored) {
+        // A fixture-only environment variable must never expose app-specific scripts.
+        // Fail closed instead of silently broadening an old managed-only test scope.
+        if ("true".equalsIgnoreCase(System.getenv("NEXA_UIA_MANAGED_ONLY"))) uia.restrictWindows(w -> false);
+        if (onEmergencyStop != null) {
+            emergencyStop.setListener((decision, reason) -> onEmergencyStop.accept(reason));
+        } else {
+            emergencyStop.setListener((decision, reason) -> emergencyStop(reason));
+        }
+        boolean guardEnabled = "Windows".equals(Platform.current())
+                && !"false".equalsIgnoreCase(System.getProperty("jarvis.input.guard", "true"));
+        if (guardEnabled) {
+            this.inputGuard = new Win32InputGuard(emergencyStop);
+            this.inputGuard.start();
+        } else {
+            this.inputGuard = null;
+        }
+    }
+
+    String desktopBackendId() {
+        return backend.backendId();
+    }
+
+    String desktopTransportName() {
+        return backend.transportName();
+    }
+
+    boolean inputGuardActive() {
+        return inputGuard != null && inputGuard.isActive();
+    }
+
+    EmergencyStopArbiter emergencyStopArbiter() {
+        return emergencyStop;
+    }
+
+    WindowsVisionCapture visionCapture() {
+        return vision;
+    }
+
+    void configureVisionUpload(java.net.http.HttpClient http, int serverPort, java.util.function.Supplier<String> credentialSupplier) {
+        backend.configureVisionUpload(http, serverPort, credentialSupplier);
+    }
+
+    void clearVisionUpload() {
+        backend.clearVisionUpload();
+    }
+    private final Map<String,Operation> operations=Map.of(
+            "list_open_windows",(a,permit)->backend.listOpenWindows(permit,this::nativeWindowAllowed),
+            "uia_snapshot",(a,permit)->backend.uiaSnapshot(a.get("app"),Integer.parseInt(a.getOrDefault("offset","0")),Integer.parseInt(a.getOrDefault("limit","256")),permit),
+            "window_vision_read",(a,permit)->{
+                check(permit);annotator.clear("VISION_CAPTURE");if(!pointerOverlay.hideAndAwait())throw new ToolFailure(Error.NATIVE_ERROR);
+                boolean allowForegroundRecovery = "DRIVE".equalsIgnoreCase(a.getOrDefault("execution_mode", ""));
+                return backend.windowVisionRead(a.get("app"),a.get("payload_ref"),Integer.parseInt(a.getOrDefault("observe_ms","0")),allowForegroundRecovery,permit);
+            });
 
     Result run(Execute request, BooleanSupplier permitted) {
+        return run(request, permitted, permitted);
+    }
+
+    Result run(Execute request, BooleanSupplier permitted, BooleanSupplier sessionActive) {
         var id = request.requestId();
+        if (!dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(request.toolCode())) return new Result(id,null,Error.UNSUPPORTED_TOOL);
         if (!"Windows".equals(Platform.current())) return new Result(id, null, Error.UNSUPPORTED_PLATFORM);
         try {
             check(permitted);
-            if (ToolProtocol.OPEN_APPLICATION.equals(request.toolCode())) {
-                if (request.arguments().containsKey("applicationId")) {
-                    return new Result(id, new Output(InstalledApplications.INSTANCE.launch(
-                            request.arguments().get("applicationId"), request.arguments().get("fingerprint"), permitted)), null);
+            if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(request.toolCode()))return new Result(id,new Output(surfaces.execute(request.toolCode(),request.arguments(),()->permitted.getAsBoolean()&&sessionActive.getAsBoolean())),null);
+            if (dev.jarvis.shared.protocol.ToolCatalog.SCREEN_ANNOTATE.equals(request.toolCode())) {
+                return new Result(id, new Output(annotator.execute(request.arguments(), permitted, id, sessionActive)), null);
+            }
+            if (dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION.equals(request.toolCode())) {
+                String mode = request.arguments().getOrDefault("execution_mode", "DRIVE").strip().toUpperCase(java.util.Locale.ROOT);
+                if (!java.util.Set.of("GUIDE", "BACKGROUND").contains(mode) && !inputGuardActive()) {
+                    throw new ToolFailure(Error.NATIVE_ERROR);
                 }
-                String key = request.arguments().get("appKey");
-                return new Result(id, new Output(key, true, applications.launch(key, null)), null);
+                JsonNode out;
+                if("DRIVE".equals(mode))backend.pointerObserver(pointerOverlay.begin(()->permitted.getAsBoolean()&&sessionActive.getAsBoolean()));
+                out = backend.windowInputAction(request.arguments(), permitted, sessionActive);
+                backend.markActionOccurred();
+                return new Result(id, new Output(out), null);
             }
             var action = operations.get(request.toolCode());
             if (action == null) throw new ToolFailure(Error.UNSUPPORTED_TOOL);
@@ -90,7 +179,53 @@ final class WindowsTools implements AutoCloseable {
 
     private static int number(Map<String, String> args, String key) { return Integer.parseInt(args.get(key)); }
 
-    @Override public void close() { browser.close(); InstalledApplications.INSTANCE.stopDiscovery(); }
+    void clearOverlay(String reason) { annotator.clear(reason); }
+    void cancelOverlayForRequest(java.util.UUID requestId) { annotator.cancelRequest(requestId); }
+    DesktopControlBackend.StopOutcome cancelActiveInput(java.util.UUID requestId) {
+        pointerOverlay.clear();
+        surfaces.cancelActive();
+        if (requestId != null) {
+            var outcome = backend.cancelActive(requestId, "CANCEL_REQUEST");
+            System.out.println("NEXA input stop backend=" + outcome.backendId() + " transport=" + outcome.transport()
+                    + " state=" + outcome.stopState() + " acked=" + outcome.cancelAcked()
+                    + " quiescent=" + outcome.quiescent() + " opAlive=" + outcome.operationStillAlive()
+                    + " held=" + outcome.heldInputsAfter());
+            return outcome;
+        }
+        return null;
+    }
+    void revokeOverlay() { annotator.revokePermission(); }
+
+    private java.util.UUID currentExecutionTask;
+    void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
+        java.util.UUID next=task==null?null:task.id();
+        if(!java.util.Objects.equals(currentExecutionTask,next)) {
+            backend.resetObservationState();currentExecutionTask=next;
+        }
+        backend.prepareForApprovedRequest(task);
+        if (emergencyStop.isStopped()) emergencyStop.reset();
+    }
+
+    DesktopControlBackend.StopOutcome emergencyStop(String reason) {
+        pointerOverlay.clear();
+        surfaces.cancelActive();
+        annotator.clear(reason == null ? "EMERGENCY_STOP" : reason);
+        var outcome = backend.emergencyStop(reason == null ? "EMERGENCY_STOP" : reason);
+        System.out.println("NEXA emergencyStop backend=" + outcome.backendId() + " transport=" + outcome.transport()
+                + " state=" + outcome.stopState() + " acked=" + outcome.cancelAcked()
+                + " quiescent=" + outcome.quiescent() + " opAlive=" + outcome.operationStillAlive()
+                + " held=" + outcome.heldInputsAfter());
+        return outcome;
+    }
+
+    @Override public void close() {
+        pointerOverlay.close();
+        surfaces.close();
+        if (inputGuard != null) inputGuard.close();
+        backend.close();
+        annotator.close();
+        tabs.close();
+    }
 
     @FunctionalInterface
     private interface Operation {

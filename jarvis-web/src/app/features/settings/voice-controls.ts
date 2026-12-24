@@ -12,7 +12,7 @@ import { JarvisIcon } from '../../shared/icon';
   imports: [JarvisIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="voice-bar" [class.speaking]="isSpeaking()" [class.failed]="isFailed()" aria-label="JARVIS Voice Response">
+    <div class="voice-bar" [class.speaking]="isSpeaking()" [class.failed]="isFailed()" aria-label="Phản hồi giọng nói NEXA">
       <div class="voice-left">
         @if (isSpeaking()) {
           <div class="wave" aria-hidden="true">
@@ -26,8 +26,8 @@ import { JarvisIcon } from '../../shared/icon';
 
         <div class="voice-info">
           <div class="voice-top">
-            <span class="voice-badge" [attr.data-enabled]="voiceEnabled()">
-              {{ !state.speechConfigured() ? 'TTS chưa cấu hình' : voiceEnabled() ? 'Voice đang bật' : 'Voice đang tắt' }}
+            <span class="j-badge" [class]="voiceEnabled() ? 'success' : ''">
+              {{ !state.speechConfigured() ? 'Chưa cấu hình giọng đọc' : voiceEnabled() ? 'Giọng nói đang bật' : 'Giọng nói đang tắt' }}
             </span>
             @if (voiceName(); as vName) {
               <span class="voice-name">{{ vName }}</span>
@@ -69,102 +69,89 @@ import { JarvisIcon } from '../../shared/icon';
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 0.75rem;
-      padding: 0.65rem 0.9rem;
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
-      background: var(--surface-2);
-      font-size: var(--text-xs);
+      gap: var(--nx-space-3);
+      padding: var(--nx-space-3);
+      border: 1px solid var(--nx-border-subtle);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-bg-subtle);
+      font-size: var(--nx-text-xs);
     }
 
     .voice-bar.speaking {
-      border-color: rgba(56, 189, 248, 0.45);
-      background: linear-gradient(90deg, rgba(56, 189, 248, 0.12), var(--surface-2));
+      border-color: var(--nx-info);
+      background: var(--nx-info-subtle);
     }
 
     .voice-bar.failed {
-      border-color: rgba(248, 113, 113, 0.35);
+      border-color: var(--nx-danger);
     }
 
     .voice-left {
       display: flex;
       align-items: center;
-      gap: 0.7rem;
+      gap: var(--nx-space-3);
       min-width: 0;
       flex: 1;
     }
 
     .voice-left jarvis-icon {
-      color: var(--accent-primary);
+      color: var(--nx-accent);
     }
 
     .voice-info {
       display: grid;
-      gap: 0.15rem;
+      gap: 2px;
       min-width: 0;
     }
 
     .voice-top {
       display: flex;
       align-items: center;
-      gap: 0.45rem;
+      gap: var(--nx-space-2);
       flex-wrap: wrap;
     }
 
-    .voice-badge {
-      padding: 0.1rem 0.48rem;
-      border-radius: var(--radius-pill);
-      background: rgba(148, 163, 184, 0.14);
-      color: var(--text-secondary);
-      font-weight: 600;
-    }
-
-    .voice-badge[data-enabled='true'] {
-      background: var(--success-soft);
-      color: var(--success);
-    }
-
     .voice-name {
-      color: var(--text-muted);
+      color: var(--nx-muted);
     }
 
     .voice-status {
-      color: var(--text-secondary);
+      color: var(--nx-text);
       overflow-wrap: anywhere;
     }
 
     .voice-actions {
       display: flex;
       align-items: center;
-      gap: 0.45rem;
+      gap: var(--nx-space-2);
     }
 
     .voice-error {
-      margin: 0.35rem 0 0;
-      color: #fca5a5;
-      font-size: var(--text-xs);
+      margin: var(--nx-space-2) 0 0;
+      color: var(--nx-danger);
+      font-size: var(--nx-text-xs);
     }
 
     .pulse-dot {
       width: 10px;
       height: 10px;
       border-radius: 50%;
-      background: var(--accent-primary);
+      background: var(--nx-accent);
       animation: voice-pulse 1s ease-in-out infinite;
     }
 
     .wave {
       display: flex;
       align-items: center;
-      gap: 2.5px;
+      gap: 3px;
       height: 16px;
     }
 
     .wave span {
-      width: 2.5px;
+      width: 3px;
       height: 6px;
       border-radius: 99px;
-      background: var(--accent-primary);
+      background: var(--nx-info);
       animation: voice-wave 0.8s ease-in-out infinite;
     }
 
@@ -180,6 +167,19 @@ import { JarvisIcon } from '../../shared/icon';
     @keyframes voice-pulse {
       0%, 100% { opacity: 0.45; transform: scale(0.9); }
       50% { opacity: 1; transform: scale(1.2); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-dot,
+      .wave span {
+        animation: none;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .voice-bar {
+        border: 1px solid CanvasText;
+      }
     }
   `,
 })
@@ -252,7 +252,7 @@ export class VoiceControls {
       .subscribe({
         error: (err: unknown) =>
           this.error.set(
-            requestError(err, 'Không còn âm thanh đã tạo. Voice cần được bật và phản hồi còn trong bộ nhớ đệm.'),
+            requestError(err, 'Không còn âm thanh đã tạo. Hãy bật phản hồi giọng nói và thử lại với câu gần nhất.'),
           ),
       });
   }

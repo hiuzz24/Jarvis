@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Directory,
     [Parameter(Mandatory=$true)][string]$TrustedAngularBuild,
     [Parameter(Mandatory=$true)][string]$TrustedWebSource,
+    [string]$TrustedExtensionBuild,
     [string]$SourceRoot = (Split-Path -Parent $PSScriptRoot)
 )
 $ErrorActionPreference = 'Stop'
@@ -43,6 +44,11 @@ ConvertTo-Json -InputObject @($baseline) -Depth 4 | Set-Content -LiteralPath (Jo
 $release | Add-Member -NotePropertyName webSourceBaselineSha256 -NotePropertyValue (Get-DevHash (Join-Path $Directory 'web-source-baseline.json')) -Force
 $files = @($release.serverArtifact,$release.agentArtifact,'source.patch','source-manifest.json','web-source-baseline.json')
 $folders = @('angular','source')
+if (Test-Path -LiteralPath (Join-Path $Directory 'extension')) {
+    if (-not $TrustedExtensionBuild) { throw 'Extension artifact requires its trusted source snapshot.' }
+    $TrustedExtensionBuild = (Resolve-Path -LiteralPath $TrustedExtensionBuild).Path
+    $folders += 'extension'
+}
 if ($release.desktopExeUnchanged -eq $false -and $release.desktopArtifact) {
     $folders += 'desktop'
 }
@@ -51,6 +57,7 @@ foreach ($folder in $folders) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $Directory $folder) -File -Recurse) {
         $relative = $file.FullName.Substring($Directory.Length + 1).Replace('\','/')
         $null = Get-DevBundlePath $Directory $relative
+        if ($folder -eq 'extension') { Assert-DevReleaseHash $TrustedExtensionBuild $relative.Substring(10) (Get-DevHash $file.FullName) }
         if ($folder -eq 'angular' -and $file.Name -ne 'build-meta.json') {
             Assert-DevReleaseHash $TrustedAngularBuild $relative.Substring(8) (Get-DevHash $file.FullName)
         }

@@ -73,6 +73,14 @@ class OwnerService {
         return new Owner(owner.id(), owner.username());
     }
 
+    Owner desktopOwner() {
+        var owner = jdbc.sql("SELECT id, username FROM users WHERE owner_slot")
+                .query((row, index) -> new Owner(row.getObject("id", UUID.class), row.getString("username")))
+                .optional().orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+        audit.record(Kind.LOGIN_SUCCEEDED, owner.id(), null);
+        return owner;
+    }
+
     Owner get(UUID id) {
         return jdbc.sql("SELECT id, username FROM users WHERE id = ?").param(id)
                 .query((row, index) -> new Owner(row.getObject("id", UUID.class), row.getString("username")))

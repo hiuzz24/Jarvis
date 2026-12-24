@@ -115,18 +115,19 @@ type MarkdownBlock =
     }
 
     code {
-      padding: 0.1rem 0.36rem;
+      padding: 1px 6px;
       border-radius: 4px;
-      background: rgba(148, 163, 184, 0.14);
-      font-family: var(--font-mono);
+      background: var(--nx-bg-subtle);
+      border: 1px solid var(--nx-border-subtle);
+      font-family: var(--nx-font-mono);
       font-size: 0.86em;
-      color: #bae6fd;
+      color: var(--nx-text-strong);
     }
 
     .md-code-block {
-      border: 1px solid var(--border-default);
-      border-radius: var(--radius-md);
-      background: #060a11;
+      border: 1px solid var(--nx-border);
+      border-radius: var(--nx-radius-md);
+      background: var(--nx-input-bg);
       overflow: hidden;
     }
 
@@ -134,45 +135,46 @@ type MarkdownBlock =
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0.35rem 0.75rem;
-      border-bottom: 1px solid var(--border-subtle);
-      background: var(--surface-2);
-      color: var(--text-muted);
-      font-family: var(--font-mono);
-      font-size: var(--text-xs);
+      padding: var(--nx-space-1) var(--nx-space-3);
+      border-bottom: 1px solid var(--nx-border-subtle);
+      background: var(--nx-bg-subtle);
+      color: var(--nx-muted);
+      font-family: var(--nx-font-mono);
+      font-size: var(--nx-text-xs);
     }
 
     .copy-code {
       display: inline-flex;
       align-items: center;
-      gap: 0.3rem;
-      padding: 0.18rem 0.45rem;
+      gap: var(--nx-space-1);
+      padding: 2px var(--nx-space-2);
       border: 1px solid transparent;
-      border-radius: var(--radius-sm);
+      border-radius: var(--nx-radius-sm);
       background: transparent;
-      color: var(--text-secondary);
+      color: var(--nx-muted);
       font: inherit;
       cursor: pointer;
     }
 
     .copy-code:hover {
-      background: rgba(148, 163, 184, 0.12);
-      color: var(--text-primary);
+      background: var(--nx-control-hover);
+      color: var(--nx-text-strong);
     }
 
     pre {
       margin: 0;
-      padding: 0.85rem;
+      padding: var(--nx-space-3);
       overflow-x: auto;
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
+      font-family: var(--nx-font-mono);
+      font-size: var(--nx-text-sm);
       line-height: 1.5;
     }
 
     pre code {
       padding: 0;
+      border: 0;
       background: transparent;
-      color: #e2e8f0;
+      color: var(--nx-text);
       font-size: inherit;
     }
   `,

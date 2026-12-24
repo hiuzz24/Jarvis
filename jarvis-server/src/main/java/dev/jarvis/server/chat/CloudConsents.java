@@ -16,14 +16,14 @@ public class CloudConsents {
  public record View(String provider, Mode mode, String policyVersion, String dataScope, long revision) {}
  private final JdbcClient jdbc;
  public CloudConsents(JdbcClient jdbc) { this.jdbc=jdbc; }
- private void provider(String id) { if(!Set.of("gemini","qwen").contains(id)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown cloud provider"); }
+ private void provider(String id) { if(!"deepseek".equals(id)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown cloud provider"); }
  public View get(UUID owner,String provider) {
   provider(provider);
   return jdbc.sql("SELECT * FROM owner_cloud_consents WHERE owner_id=? AND provider=?").params(owner,provider)
    .query((r,n)->new View(provider,Mode.valueOf(r.getString("mode")),r.getString("policy_version"),r.getString("data_scope"),r.getLong("revision")))
    .optional().orElse(new View(provider,Mode.ASK,POLICY,SCOPE,0));
  }
- public List<View> list(UUID owner) { return List.of(get(owner,"gemini"),get(owner,"qwen")); }
+ public List<View> list(UUID owner) { return List.of(get(owner,"deepseek")); }
  @Transactional public View update(UUID owner,String provider,Mode mode,String policy,String scope) {
   provider(provider);
   if(mode==null || !POLICY.equals(policy) || !SCOPE.equals(scope)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Review the current consent policy and data scope");
@@ -46,7 +46,7 @@ public class CloudConsents {
  public boolean valid(UUID request) {
   return jdbc.sql("SELECT c.owner_id, r.provider, r.cloud_consent, COALESCE(r.consent_revision,0) revision FROM ai_requests r JOIN conversations c ON c.id=r.conversation_id WHERE r.id=?")
    .param(request).query((r,n)->{
-    if("mock".equals(r.getString("provider"))) return true;
+    if(!"deepseek".equals(r.getString("provider"))) return false;
     var v=get(r.getObject("owner_id",UUID.class),r.getString("provider"));
     return r.getBoolean("cloud_consent") && v.mode()!=Mode.NEVER && v.revision()==r.getLong("revision") && POLICY.equals(v.policyVersion()) && SCOPE.equals(v.dataScope());
    }).optional().orElse(false);

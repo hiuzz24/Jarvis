@@ -53,7 +53,7 @@ final class SherpaWakeWordDetector implements WakeWordDetector {
                         .setFeatureConfig(features).setOnlineModelConfig(model)
                         .setKeywordsFile(file.toString())
                         .setMaxActivePaths(8).setNumTrailingBlanks(1)
-                        .setKeywordsScore(1.0f).setKeywordsThreshold(0.25f).build());
+                        .setKeywordsScore(1.0f).setKeywordsThreshold(0.10f).build());
             } finally {
                 try {
                     Files.deleteIfExists(file);
@@ -78,6 +78,7 @@ final class SherpaWakeWordDetector implements WakeWordDetector {
 
     private final class DetectionStream implements Stream {
         private final OnlineStream stream;
+        private final WakeLevel level = new WakeLevel();
         private final float[] waveform = new float[FRAME_SAMPLES];
 
         private DetectionStream(OnlineStream stream) {
@@ -90,9 +91,7 @@ final class SherpaWakeWordDetector implements WakeWordDetector {
                 throw new IllegalArgumentException("Unexpected wake word PCM frame length");
             }
             try {
-                for (int i = 0; i < pcm.length; i++) {
-                    waveform[i] = pcm[i] / 32768.0f;
-                }
+                level.prepare(pcm, waveform);
                 stream.acceptWaveform(waveform, SAMPLE_RATE);
                 while (spotter.isReady(stream)) {
                     spotter.decode(stream);

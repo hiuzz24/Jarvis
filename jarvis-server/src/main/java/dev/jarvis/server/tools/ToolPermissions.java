@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.UUID;
 
 @Service
-class ToolPermissions {
+public class ToolPermissions {
 
     private final dev.jarvis.server.audit.AuditEvents audit;
     private final JdbcClient jdbc;
@@ -41,9 +41,30 @@ class ToolPermissions {
     boolean allowed(UUID device, UUID tool) {
         return jdbc.sql("SELECT allowed FROM tool_permissions WHERE device_id = ? AND tool_id = ?")
                 .params(device, tool).query(Boolean.class).optional().orElseGet(() ->
-                        jdbc.sql("SELECT code FROM tools WHERE id=?").param(tool).query(String.class).optional()
-                                .map(code -> "open_application".equals(code) || "youtube_entities".equals(code)
-                                        || ToolCatalog.browserTask(code)).orElse(false));
+                        jdbc.sql("""
+                                SELECT code, default_always_ask OR (code='personal_tab' AND EXISTS (
+                                    SELECT 1 FROM app_metadata WHERE metadata_key=? AND metadata_value='true'
+                                )) AS default_always_ask FROM tools WHERE id=?
+                                """).params(AiAutoApprovalSettings.key(device),tool)
+                                .query((row, index) -> defaultAllowed(row.getString("code"),
+                                        row.getBoolean("default_always_ask"))).optional().orElse(false));
+    }
+
+    static boolean defaultAllowed(String code, boolean alwaysAsk) {
+        return alwaysAsk || !ToolCatalog.interactiveOnly(code) && ("open_application".equals(code)
+                || "youtube_entities".equals(code) || ToolCatalog.browserTask(code) || ToolCatalog.WINDOW_TOOLS.contains(code));
+    }
+
+    public boolean personalTabEnabled(UUID owner, UUID device) {
+        return device != null && device(owner,device,false) == DeviceAccess.ACTIVE
+                && registry.permissionTool("personal_tab").filter(ToolRegistry.Tool::enabled)
+                    .filter(tool -> allowed(device,tool.id())).isPresent();
+    }
+
+    public boolean allowsNexaControl(UUID owner, UUID device) {
+        return device != null && device(owner, device, true) == DeviceAccess.ACTIVE
+                && registry.permissionTool("nexa_control").filter(ToolRegistry.Tool::enabled)
+                    .map(tool -> allowed(device, tool.id())).orElse(false);
     }
 
     Grant grant(UUID device, UUID tool) {
@@ -91,7 +112,7 @@ class ToolPermissions {
             throw new ResponseStatusException(access == DeviceAccess.MISSING ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT,
                     access == DeviceAccess.MISSING ? "Device not found." : "Device was revoked.");
         }
-        var tool = registry.find(code)
+        var tool = registry.permissionTool(code)
                 .filter(found -> ToolRegistry.implemented(found.code()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown tool."));
         Grant grant = null;
@@ -156,7 +177,31 @@ class ToolPermissions {
             case ALWAYS_ASK -> dev.jarvis.server.audit.AuditEvents.Kind.TOOL_SCOPE_RESET;
             case BLOCKED -> dev.jarvis.server.audit.AuditEvents.Kind.TOOL_SCOPE_BLOCKED;
         }, owner, device);
+        if (!allowed && (ToolCatalog.SCREEN_ANNOTATE.equals(code) || "uia_snapshot".equals(code))) {
+            revokeDeviceOverlayAfterCommit(device);
+        }
         return permission(device, tool.code(), allowed, grant);
+    }
+
+    private void revokeDeviceOverlayAfterCommit(UUID device) {
+        Runnable send = () -> {
+            if (agents == null) return;
+            UUID conn = agents.toolConnection(device, ToolCatalog.SCREEN_ANNOTATE);
+            if (conn == null) return;
+            try {
+                agents.sendTool(device, conn, new dev.jarvis.shared.protocol.ToolProtocol.Cancel(ToolCatalog.OVERLAY_REVOKE_REQUEST_ID));
+            } catch (java.io.IOException disconnected) {
+                // Agent disconnected; disconnect hook clears any visible overlay locally.
+            }
+        };
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { send.run(); }
+                    });
+        } else {
+            send.run();
+        }
     }
 
     private static ResponseStatusException invalidScope() {
@@ -171,12 +216,13 @@ class ToolPermissions {
             try { applicationScope = dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(grant.applications()); }
             catch (java.io.IOException invalid) { throw new IllegalStateException("Invalid application scope", invalid); }
         }
-        return new Permission(code, allowed, agents.toolConnection(device,
+        boolean emptyTrustedScope = AutomaticScope.valid(code, dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode());
+        return new Permission(code, allowed, "nexa_control".equals(code) || agents.toolConnection(device,
                 ToolCatalog.browserTask(code) ? ToolCatalog.BROWSER_TASKS : code) != null,
                 agents.toolConnection(device, ToolCatalog.ADVANCED_APPLICATIONS) != null,
                 !allowed ? Mode.BLOCKED : grant == null ? Mode.ALWAYS_ASK : Mode.TRUSTED_SCOPE,
                 grant == null ? null : grant.url(), TrustedWebsite.options(code), applicationScope,
-                grant == null ? null : parseScope(grant.scope()));
+                grant == null ? null : parseScope(grant.scope()), emptyTrustedScope);
     }
 
     private static com.fasterxml.jackson.databind.JsonNode parseScope(String scope) {
@@ -193,6 +239,6 @@ class ToolPermissions {
     record Permission(String toolCode, boolean allowed, boolean supported, boolean advancedApplications,
                       Mode mode, String trustedUrl, List<String> trustedOptions,
                       com.fasterxml.jackson.databind.JsonNode trustedApplications,
-                      com.fasterxml.jackson.databind.JsonNode trustedScope) {
+                      com.fasterxml.jackson.databind.JsonNode trustedScope, boolean emptyTrustedScope) {
     }
 }

@@ -14,6 +14,20 @@ class ApprovalService {
 
     private final ToolPermissions permissions;
     private final ToolPolicy policy;
+    private java.util.List<ToolExecutionGuard> guards = java.util.List.of();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void executionGuards(java.util.List<ToolExecutionGuard> guards) {
+        this.guards = java.util.List.copyOf(guards);
+    }
+
+    private void requireRunPermit(ToolRequestStore.Row row) {
+        var view = row.view();
+        if (!guards.stream().allMatch(guard -> guard.allows(view.id(), row.owner(), view.deviceId(),
+                view.toolCode(), view.arguments()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Run no longer permits this approval.");
+        }
+    }
 
     ApprovalService(ToolRequestStore store, ToolPermissions permissions, ToolPolicy policy) {
         this.policy = policy;
@@ -23,6 +37,7 @@ class ApprovalService {
 
     @Transactional
     public ToolHistory.View decide(UUID owner, UUID approval, boolean allow) {
+        store.lockOwner(owner);
         UUID id = store.requestForApproval(owner, approval)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Approval not found."));
         var row = store.lock(id).orElseThrow();
@@ -31,12 +46,14 @@ class ApprovalService {
         }
         var now = store.now();
         var decision = row.view().approval().status().decide(row.view().approval().expiresAt(), now, allow);
+        if (decision == ApprovalDecision.APPROVED) requireRunPermit(row);
         store.decide(row, decision, now);
         return store.view(owner, id);
     }
 
     @Transactional
     public ToolHistory.View trust(UUID owner, UUID approval) {
+        store.lockOwner(owner);
         UUID id = store.requestForApproval(owner, approval)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Approval not found."));
         UUID device = store.view(owner,id).deviceId();
@@ -56,6 +73,8 @@ class ApprovalService {
         }
         var scope=switch (view.toolCode()) {
             case "browser_open_in" -> AutomaticScope.browserGrant(args);
+            // Read-only public YouTube lookup: the existing empty automatic scope, now grantable from the dialog.
+            case "youtube_entities" -> dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode();
             case "open_application" -> view.application()!=null && view.application().autoEligible()
                     ? dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode()
                         .put("applicationId",view.application().id()).put("fingerprint",view.application().fingerprint())
@@ -63,6 +82,7 @@ class ApprovalService {
             default -> null;
         };
         if (scope==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"This action has no persistent scope.");
+        requireRunPermit(row);
         permissions.setPolicy(owner,device,view.toolCode(),ToolPermissions.Mode.TRUSTED_SCOPE,null,scope);
         store.decide(row,ApprovalDecision.APPROVED,now);
         return store.view(owner,id);

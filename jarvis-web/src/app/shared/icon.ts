@@ -40,6 +40,7 @@ export type JarvisIconName =
   | 'terminal'
   | 'menu'
   | 'more'
+  | 'keyboard'
   | 'expand'
   | 'minimize'
   | 'panel-right'
@@ -231,6 +232,10 @@ export type JarvisIconName =
           <circle cx="12" cy="12" r="1" />
           <circle cx="19" cy="12" r="1" />
           <circle cx="5" cy="12" r="1" />
+        }
+        @case ('keyboard') {
+          <rect x="2" y="5" width="20" height="14" rx="3" />
+          <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8" />
         }
         @case ('expand') {
           <polyline points="15 3 21 3 21 9" />

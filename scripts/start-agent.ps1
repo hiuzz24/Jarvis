@@ -73,14 +73,26 @@ try {
         throw 'Agent JAR missing. Run mvnw.cmd clean verify from the project root.'
     }
     $cloudSecrets = @{}
+    $previousMcpConfiguration = [Environment]::GetEnvironmentVariable('NEXA_MCP_CONFIG', 'Process')
     try {
-        foreach ($name in @('QWEN_API_KEY', 'QWEN_TTS_API_KEY', 'DASHSCOPE_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY')) {
+        $mcpConfiguration = Join-Path $JarvisRoot '.local/mcp/config.json'
+        if (-not $previousMcpConfiguration -and (Test-Path -LiteralPath $mcpConfiguration -PathType Leaf)) {
+            $env:NEXA_MCP_CONFIG = $mcpConfiguration
+        }
+        foreach ($name in @('DEEPSEEK_API_KEY', 'QWEN_API_KEY', 'QWEN_TTS_API_KEY', 'DASHSCOPE_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY')) {
             $cloudSecrets[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
-        & $java "-Djarvis.agent.port=$JarvisServerPort" "-Djarvis.wake.model=$model" -jar $jar
+        $captureLibrary = Join-Path $JarvisRoot 'jarvis-agent/native-capture/bin/nexa_dxgi_capture.dll'
+        $captureArgs = @()
+        if (Test-Path -LiteralPath $captureLibrary -PathType Leaf) {
+            if ((Get-AgentPackageHash $captureLibrary).Replace('-','').ToLowerInvariant() -ne 'a2dcd549649e2b078eba116e325bc41e8fead1a8a832979765ec95b7a161413a') { throw 'Native capture library hash mismatch.' }
+            $captureArgs += "-Dnexa.capture.dxgi.library=$captureLibrary"
+        }
+        & $java @captureArgs "-Djarvis.agent.port=$JarvisServerPort" "-Djarvis.wake.model=$model" -jar $jar
         $result = $LASTEXITCODE
     } finally {
+        [Environment]::SetEnvironmentVariable('NEXA_MCP_CONFIG', $previousMcpConfiguration, 'Process')
         foreach ($name in $cloudSecrets.Keys) {
             [Environment]::SetEnvironmentVariable($name, $cloudSecrets[$name], 'Process')
         }

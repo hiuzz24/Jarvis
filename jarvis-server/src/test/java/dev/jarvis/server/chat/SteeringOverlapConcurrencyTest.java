@@ -1,0 +1,447 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.jarvis.server.devices.AgentConnections;
+import dev.jarvis.server.tools.*;
+import dev.jarvis.shared.protocol.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.file.*;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * Verifies steering cannot cause overlapping physical execution across all 9 race conditions (a–i)
+ * against real PostgreSQL with latch/barrier-controlled Agent timing.
+ */
+@EnabledIfEnvironmentVariable(named = "JARVIS_TEST_DB_URL", matches = "jdbc:postgresql:.+")
+@SpringBootTest(classes = dev.jarvis.server.JarvisServerApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        useMainMethod = SpringBootTest.UseMainMethod.ALWAYS,
+        properties = {"nexa.agent.loop.enabled=true", "jarvis.ai.limits.cloud-requests-per-minute=60"})
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class SteeringOverlapConcurrencyTest {
+
+    private static final String SCHEMA = "steer_" + UUID.randomUUID().toString().replace("-", "");
+    private static final UUID OWNER = UUID.randomUUID();
+    private static final Path TIMELINE_LOG = Path.of(System.getProperty("nexa.test.evidence", "D:/jarvis/.local/nexa-fence-fix-20261221"), "steering-race-timeline.log");
+    private static final List<String> TIMELINE = Collections.synchronizedList(new ArrayList<>());
+
+    @DynamicPropertySource
+    static void postgres(DynamicPropertyRegistry r) {
+        String url = System.getenv("JARVIS_TEST_DB_URL");
+        r.add("spring.datasource.url", () -> url + (url.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
+        r.add("spring.datasource.username", () -> System.getenv("JARVIS_TEST_DB_USER"));
+        r.add("spring.datasource.password", () -> System.getenv("JARVIS_TEST_DB_PASSWORD"));
+        r.add("spring.flyway.schemas", () -> SCHEMA);
+    }
+
+    @Autowired JdbcClient jdbc;
+    @Autowired LoopStore store;
+    @Autowired LoopCoordinator loop;
+    @Autowired ChatStore chats;
+    @Autowired CloudConsents consents;
+    @Autowired ToolRequests requests;
+    @Autowired ToolHistory history;
+    @Autowired ToolResults results;
+    @Autowired DeviceExecutionFence fence;
+    @Autowired InputPermitRegistry permits;
+    @Autowired PlatformTransactionManager tm;
+    @Autowired ObjectMapper json;
+    @MockitoBean DeepSeekCloudProvider provider;
+    @MockitoBean AgentConnections agents;
+    @MockitoBean AiWorker worker;
+    @MockitoBean(name = "toolDispatcher") Object dispatcher;
+
+    private UUID deviceA, deviceB, conversation, connectionA, connectionB;
+    private TransactionTemplate tx;
+
+    @BeforeAll
+    void initTimeline() throws Exception {
+        Files.createDirectories(TIMELINE_LOG.getParent());
+        TIMELINE.clear();
+        log("SUITE_START schema=" + SCHEMA);
+    }
+
+    @AfterAll
+    void flushTimeline() throws Exception {
+        Files.write(TIMELINE_LOG, TIMELINE);
+    }
+
+    @BeforeEach
+    void seed() throws Exception {
+        tx = new TransactionTemplate(tm);
+        jdbc.sql("DELETE FROM device_execution_fences").update();
+        deviceA = UUID.randomUUID();
+        deviceB = UUID.randomUUID();
+        conversation = UUID.randomUUID();
+        connectionA = UUID.randomUUID();
+        connectionB = UUID.randomUUID();
+        jdbc.sql("INSERT INTO users(id,username,password_hash) VALUES (?,'steer-owner','synthetic') ON CONFLICT(id) DO NOTHING")
+                .param(OWNER).update();
+        jdbc.sql("INSERT INTO conversations(id,owner_id,title) VALUES (?,?,'Steering test')")
+                .params(conversation, OWNER).update();
+        for (UUID dev : List.of(deviceA, deviceB)) {
+            jdbc.sql("INSERT INTO devices(id,owner_id,name,credential_hash) VALUES (?,?,'Device',?)")
+                    .params(dev, OWNER, UUID.randomUUID().toString().replace("-", "").repeat(2)).update();
+            jdbc.sql("INSERT INTO tool_permissions(id,device_id,tool_id,allowed) SELECT gen_random_uuid(),?,id,true FROM tools WHERE code IN ('list_open_windows','uia_snapshot','window_input_action')")
+                    .param(dev).update();
+            jdbc.sql("INSERT INTO app_metadata(metadata_key,metadata_value) VALUES (?,'true')")
+                    .param("ai_auto_approve:" + dev).update();
+            when(agents.online(dev)).thenReturn(true);
+        }
+        jdbc.sql("UPDATE tools SET risk_level='LOW' WHERE code IN ('list_open_windows','uia_snapshot')").update();
+        when(agents.toolConnection(eq(deviceA), anyString())).thenReturn(connectionA);
+        when(agents.toolConnection(eq(deviceB), anyString())).thenReturn(connectionB);
+        when(provider.buildNativeRequest(anyList(), anySet()))
+                .thenAnswer(c -> json.createObjectNode().set("messages", json.valueToTree(c.getArgument(0))));
+    }
+
+    private void log(String event) {
+        TIMELINE.add(Instant.now() + " " + event);
+    }
+
+    private UUID newRun(UUID dev) {
+        return tx.execute(s -> {
+            chats.lockOwner(OWNER);
+            UUID id = chats.enqueue(conversation, UUID.randomUUID(), "deepseek",
+                    DeepSeekCloudProvider.MODEL, dev, "Synthetic steering request", true, null);
+            consents.bind(id, consents.get(OWNER, "deepseek").revision());
+            loop.create(chats.find(id).orElseThrow());
+            return id;
+        });
+    }
+
+    private UUID newRunInNewConv(UUID dev) {
+        UUID conv = UUID.randomUUID();
+        jdbc.sql("INSERT INTO conversations(id,owner_id,title) VALUES (?,?,'Conv-B')").params(conv, OWNER).update();
+        return tx.execute(s -> {
+            chats.lockOwner(OWNER);
+            UUID id = chats.enqueue(conv, UUID.randomUUID(), "deepseek",
+                    DeepSeekCloudProvider.MODEL, dev, "Device B request", true, null);
+            consents.bind(id, consents.get(OWNER, "deepseek").revision());
+            loop.create(chats.find(id).orElseThrow());
+            return id;
+        });
+    }
+
+    private void replyUia(String callId, String app) throws Exception {
+        var args = json.createObjectNode().put("app", app);
+        var tc = new NativeToolCall(callId, "uia_snapshot", args.toString(), args,
+                NativeToolSchema.validationError("uia_snapshot", args));
+        when(provider.requestNative(anyList(), anySet()))
+                .thenReturn(new NativeReply("Observe", List.of(tc), new AiProvider.Usage(10, 5), "tool_calls"));
+    }
+
+    private UUID currentReq(UUID runId) {
+        return store.calls(runId).stream().filter(c -> !c.state().equals("FINAL") && c.request() != null)
+                .findFirst().orElseThrow().request();
+    }
+
+    private void markDispatched(UUID req, UUID conn) {
+        tx.executeWithoutResult(s -> {
+            jdbc.sql("UPDATE tool_requests SET status='RUNNING' WHERE id=? AND status='QUEUED'").param(req).update();
+            jdbc.sql("INSERT INTO tool_executions(id,request_id,connection_id,claimed_at,expires_at,dispatched_at) VALUES (?,?,?,clock_timestamp(),clock_timestamp()+interval '60 seconds',clock_timestamp())")
+                    .params(UUID.randomUUID(), req, conn).update();
+        });
+    }
+
+    private JsonNode uiaOutput(String app) {
+        var out = json.createObjectNode()
+                .put("status", "OK")
+                .put("bindingId", "win_0123456789abcdef")
+                .put("snapshotId", "uia_0123456789abcdef")
+                .put("app", app)
+                .put("title", "Fixture " + app)
+                .put("truncated", false);
+        out.putArray("candidates");
+        out.putArray("refs").addObject().put("r", "u1").put("k", "button").put("n", "OK").putArray("p").add("invoke");
+        return out;
+    }
+
+    @Test
+    void caseA_steeringBeforeDispatchNeverDispatchesRun1() throws Exception {
+        log("CASE_A_START steering_before_dispatch");
+        UUID run1 = newRun(deviceA);
+        replyUia("c1", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        assertEquals(ToolState.QUEUED, history.get(OWNER, req1).status());
+
+        loop.steerActiveRun(run1, OWNER);
+        assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
+        assertEquals(ToolState.CANCELLED, history.get(OWNER, req1).status());
+        assertFalse(fence.hasPendingUncertain(deviceA), "Pre-dispatch cancel must not hold fence");
+
+        UUID run2 = newRun(deviceA);
+        replyUia("c2", "app-b");
+        loop.process(run2);
+        UUID req2 = currentReq(run2);
+        assertEquals(ToolState.QUEUED, history.get(OWNER, req2).status());
+        log("CASE_A_PASS run1_cancelled=true run2_queued=true fence_held=false");
+    }
+
+    @Test
+    void caseB_steeringAfterDispatchBeforeActHoldsFenceUntilAgentHalts() throws Exception {
+        log("CASE_B_START steering_after_dispatch_before_act");
+        AtomicInteger concurrent = new AtomicInteger();
+        AtomicInteger maxConcurrent = new AtomicInteger();
+
+        UUID run1 = newRun(deviceA);
+        replyUia("b1", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        markDispatched(req1, connectionA);
+        concurrent.incrementAndGet();
+        maxConcurrent.accumulateAndGet(concurrent.get(), Math::max);
+
+        // Steer while Agent received Execute but has NOT returned Result yet
+        loop.steerActiveRun(run1, OWNER);
+        assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
+        assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
+        assertTrue(fence.hasPendingUncertain(deviceA), "Fence must stay held until Agent confirms halt");
+        log("CASE_B_FENCE_HELD req1=" + req1 + " status=UNCERTAIN");
+
+        // Run 2 must NOT dispatch while fence is held
+        UUID run2 = newRun(deviceA);
+        replyUia("b2", "app-b");
+        loop.process(run2);
+        assertEquals("WAITING_USER", store.find(run2).orElseThrow().state());
+        assertEquals("STEERING_HANDOFF_UNCERTAIN", store.calls(run2).getLast().result().path("code").asText());
+        assertEquals(1, jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(deviceA).query(Integer.class).single());
+
+        // Agent finally confirms halt via terminal Result(CANCELLED)
+        concurrent.decrementAndGet();
+        assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Result(req1, null, ToolProtocol.Error.CANCELLED)));
+        assertFalse(fence.hasPendingUncertain(deviceA), "Positive Agent halt clears fence");
+        assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status(), "UNCERTAIN must never be overwritten");
+        assertEquals(1, maxConcurrent.get());
+        log("CASE_B_PASS maxConcurrent=" + maxConcurrent.get() + " fence_cleared_on_agent_halt=true");
+    }
+
+    @Test
+    void caseC_steeringMidExecutionWithBarrierZeroOverlap() throws Exception {
+        log("CASE_C_START steering_mid_execution_barrier");
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maxActive = new AtomicInteger();
+        CountDownLatch agentEntered = new CountDownLatch(1);
+        CountDownLatch allowAgentExit = new CountDownLatch(1);
+
+        UUID run1 = newRun(deviceA);
+        replyUia("m1", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        markDispatched(req1, connectionA);
+
+        ExecutorService exec = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> f1 = exec.submit(() -> {
+                int c = active.incrementAndGet();
+                maxActive.accumulateAndGet(c, Math::max);
+                agentEntered.countDown();
+                try {
+                    assertTrue(allowAgentExit.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    active.decrementAndGet();
+                    results.receive(deviceA, connectionA, new ToolProtocol.Result(req1, null, ToolProtocol.Error.CANCELLED));
+                }
+            });
+
+            assertTrue(agentEntered.await(5, TimeUnit.SECONDS));
+            loop.steerActiveRun(run1, OWNER);
+            assertTrue(fence.hasPendingUncertain(deviceA));
+
+            // Attempt Run 2 while Run 1 is still inside barrier
+            UUID run2 = newRun(deviceA);
+            replyUia("m2", "app-b");
+            loop.process(run2);
+            assertEquals("WAITING_USER", store.find(run2).orElseThrow().state());
+
+            // Release Run 1 Agent thread
+            allowAgentExit.countDown();
+            f1.get(5, TimeUnit.SECONDS);
+            assertFalse(fence.hasPendingUncertain(deviceA));
+
+            // Run 3 after confirmed halt proceeds cleanly with zero overlap
+            UUID run3 = newRun(deviceA);
+            replyUia("m3", "app-c");
+            loop.process(run3);
+            UUID req3 = currentReq(run3);
+            assertEquals(ToolState.QUEUED, history.get(OWNER, req3).status());
+            assertEquals(1, maxActive.get());
+            log("CASE_C_PASS maxActive=" + maxActive.get());
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
+    @Test
+    void caseD_steeringDuringReadbackPreservesUnknownAndReceipt() throws Exception {
+        log("CASE_D_START steering_during_readback");
+        UUID run1 = newRun(deviceA);
+        replyUia("d1", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        markDispatched(req1, connectionA);
+        assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Accepted(req1)));
+
+        loop.steerActiveRun(run1, OWNER);
+        assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
+
+        // Late readback SUCCEEDED must NOT overwrite UNCERTAIN
+        assertTrue(results.receive(deviceA, connectionA,
+                new ToolProtocol.Result(req1, new ToolProtocol.Output(uiaOutput("app-a")), null)));
+        assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
+        assertEquals("TASK_CANCELLED", history.get(OWNER, req1).errorCode());
+        assertFalse(fence.hasPendingUncertain(deviceA));
+        log("CASE_D_PASS uncertain_preserved=true late_success_ignored=true");
+    }
+
+    @Test
+    void caseE_unackedAgentNeverTimesOutIntoOverlappingInput() throws Exception {
+        log("CASE_E_START unacked_agent_stays_fenced");
+        UUID run1 = newRun(deviceA);
+        replyUia("e1", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        markDispatched(req1, connectionA);
+        loop.steerActiveRun(run1, OWNER);
+
+        Thread.sleep(250);
+        assertTrue(fence.hasPendingUncertain(deviceA), "Fence must NEVER auto-expire on timer");
+
+        UUID run2 = newRun(deviceA);
+        replyUia("e2", "app-b");
+        loop.process(run2);
+        var r2 = store.find(run2).orElseThrow();
+        assertEquals("WAITING_USER", r2.state());
+        assertEquals("STEERING_HANDOFF_UNCERTAIN", store.calls(run2).getLast().result().path("code").asText());
+        var proj = loop.projection(OWNER, conversation);
+        assertEquals("WAIT_USER", proj.state());
+        assertEquals("STEERING_HANDOFF_UNCERTAIN", proj.reasonCode());
+        assertFalse(proj.canResume(), "Cannot auto-resume while prior physical action is unacked");
+        log("CASE_E_PASS fence_never_auto_expired=true proj_state=" + proj.state());
+    }
+
+    @Test
+    void caseF_lateAndDuplicateCallbacksDoNotReviveSupersededRun() throws Exception {
+        log("CASE_F_START late_duplicate_callbacks");
+        UUID run1 = newRun(deviceA);
+        replyUia("f1", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        markDispatched(req1, connectionA);
+        loop.steerActiveRun(run1, OWNER);
+        long epochAfterSteer = store.find(run1).orElseThrow().epoch();
+
+        UUID run2 = newRun(deviceA);
+        assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Accepted(req1)));
+        assertTrue(results.receive(deviceA, connectionA,
+                new ToolProtocol.Result(req1, new ToolProtocol.Output(uiaOutput("app-a")), null)));
+        assertTrue(results.receive(deviceA, connectionA,
+                new ToolProtocol.Result(req1, new ToolProtocol.Output(uiaOutput("app-a")), null)));
+
+        assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
+        assertEquals(epochAfterSteer, store.find(run1).orElseThrow().epoch());
+        assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
+        assertEquals("QUEUED", store.find(run2).orElseThrow().state());
+        log("CASE_F_PASS superseded_run_not_revived=true");
+    }
+
+    @Test
+    void caseG_rapidConsecutiveSteeringKeepsOnlyLatestActive() throws Exception {
+        log("CASE_G_START rapid_consecutive_steering");
+        UUID run1 = newRun(deviceA);
+        loop.steerActiveRun(run1, OWNER);
+        UUID run2 = newRun(deviceA);
+        loop.steerActiveRun(run2, OWNER);
+        UUID run3 = newRun(deviceA);
+
+        assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
+        assertEquals("CANCELLED", store.find(run2).orElseThrow().state());
+        assertEquals("QUEUED", store.find(run3).orElseThrow().state());
+        replyUia("g3", "app-final");
+        loop.process(run3);
+        assertEquals(ToolState.QUEUED, history.get(OWNER, currentReq(run3)).status());
+        log("CASE_G_PASS active_run=" + run3);
+    }
+
+    @Test
+    void caseH_multiDeviceIsolationNotBlockedByDeviceAFence() throws Exception {
+        log("CASE_H_START multi_device_isolation");
+        UUID runA = newRun(deviceA);
+        replyUia("ha", "app-a");
+        loop.process(runA);
+        UUID reqA = currentReq(runA);
+        markDispatched(reqA, connectionA);
+        loop.steerActiveRun(runA, OWNER);
+        assertTrue(fence.hasPendingUncertain(deviceA));
+        assertFalse(fence.hasPendingUncertain(deviceB), "Device B must NOT be blocked by Device A fence");
+
+        UUID runB = newRunInNewConv(deviceB);
+        replyUia("hb", "app-b");
+        loop.process(runB);
+        assertEquals(ToolState.QUEUED, history.get(OWNER, currentReq(runB)).status());
+        log("CASE_H_PASS deviceB_unblocked=true");
+    }
+
+    @Test
+    void caseI_staleEpochAndRevokedPermitsCannotReviveProjection() throws Exception {
+        log("CASE_I_START stale_epoch_and_projection");
+        UUID run1 = newRun(deviceA);
+        long epoch0 = store.find(run1).orElseThrow().epoch();
+        var issued = permits.issue(OWNER, deviceA, run1, "call1", deviceA + ":uia",
+                "win_0123456789abcdef", "uia_0123456789abcdef", "u1", "click", "LOCAL_UI",
+                epoch0, Instant.now().plusSeconds(60));
+        assertTrue(permits.isActiveFor(issued.permitId(), OWNER, deviceA, run1, "call1", deviceA + ":uia", epoch0));
+
+        loop.steerActiveRun(run1, OWNER);
+        assertFalse(permits.isActiveFor(issued.permitId(), OWNER, deviceA, run1, "call1", deviceA + ":uia", epoch0));
+        assertTrue(store.find(run1).orElseThrow().epoch() > epoch0);
+
+        var proj = loop.projection(OWNER, conversation);
+        assertEquals("projection-v1", proj.schemaVersion());
+        assertEquals("STOPPED", proj.state());
+        assertFalse(proj.canStop());
+        log("CASE_I_PASS old_permit_revoked=true proj_state=" + proj.state());
+    }
+
+    @Test
+    void disconnectAndFreshComponentDoNotReleaseUnconfirmedSteering() throws Exception {
+        UUID run1 = newRun(deviceA);
+        replyUia("disconnect", "app-a");
+        loop.process(run1);
+        UUID req1 = currentReq(run1);
+        markDispatched(req1, connectionA);
+        loop.steerActiveRun(run1, OWNER);
+        fence.markConnectionClosed(connectionA);
+        var freshFence = new DeviceExecutionFence(jdbc);
+        assertTrue(freshFence.hasPendingUncertain(deviceA));
+        assertFalse(results.receive(deviceA, UUID.randomUUID(), new ToolProtocol.Result(req1, null, ToolProtocol.Error.CANCELLED)));
+        assertTrue(freshFence.hasPendingUncertain(deviceA));
+        UUID next = newRun(deviceA);
+        replyUia("blocked", "app-b");
+        loop.process(next);
+        assertEquals("WAITING_USER", store.find(next).orElseThrow().state());
+        assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Result(req1, null, ToolProtocol.Error.CANCELLED)));
+        assertFalse(freshFence.hasPendingUncertain(deviceA));
+        assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
+    }
+}

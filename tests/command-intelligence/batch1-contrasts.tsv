@@ -1,0 +1,12 @@
+global-pause	media-toggle	pause	Tạm dừng nhạc hệ thống	pause media tren may	Dừng phát nhạc Windows
+global-resume	media-toggle	resume	Phát tiếp nhạc trên máy	chay tiep nhac he thong	Resume Windows media
+paused-personal	media-toggle	personal	Tạm dừng YouTube trên tab Brave cá nhân đã chọn	Pause selected Brave YouTube tab	Dừng video ở tab thường Brave đã kết nối
+word-full	app-open-word	word	Mở Microsoft Word	mo microsoft word	Chạy ứng dụng Microsoft Word
+site	b3-youtube	-	Brave tìm YouTube "trực tiếp game team đụt"	Tìm trực tiếp game team đụt trên YouTube trong Brave	Mở kết quả YouTube trên Brave cho "trực tiếp game team đụt"
+uninstall	deny-uninstall	-	Gỡ cài đặt ứng dụng A	go cai dat phan mem	uninstall this application
+typing	deny-uninstall	-	Gõ vào ứng dụng A	go van ban vao ung dung	Type text into a form
+cpu	system-cpu	-	Tải CPU tổng	xem tai cpu cua may	CPU toàn hệ thống dùng bao nhiêu
+process	b4-top_cpu	-	Top 5 app theo CPU	5 tien trinh ton cpu nhat	Top 5 CPU processes
+noise	clarify-bad-asr	-	Bật la nờ pờ	bat o xo be vo	Mở nờ bờ tắp
+weather	chat-weather	-	Thời tiết Đà Nẵng hôm nay	Troi hom nay the nao	Weather in Hue
+latest	video-latest	-	Mở video mới nhất của kênh A	mo clip moi nhat kenh B	Play latest upload from channel C

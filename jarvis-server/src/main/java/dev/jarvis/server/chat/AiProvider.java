@@ -26,23 +26,35 @@ interface AiProvider {
     record Proposal(String code, JsonNode arguments) {
     }
 
-    record Usage(int inputTokens, int outputTokens) {
+    record Usage(int inputTokens, int outputTokens, Integer cacheHitTokens, Integer cacheMissTokens) {
+        Usage(int inputTokens, int outputTokens) { this(inputTokens,outputTokens,null,null); }
     }
 
     record Reply(String text, Proposal proposal, Usage usage, String finishReason) {
         Reply(String text, Proposal proposal, Usage usage) { this(text, proposal, usage, "unknown"); }
     }
 
+    record Truncation(int responseBytes, Integer input, Integer output, Integer hit, Integer miss,
+                      Integer toolCalls, Integer argumentChars, Integer contentChars) {}
+
     final class Failure extends RuntimeException {
+        private final transient Truncation truncation;
         private final String code;
         private final String diagnostic;
 
         Failure(String code) { this(code, null); }
         Failure(String code, String diagnostic) {
+            this(code, diagnostic, null);
+        }
+
+        Failure(String code, String diagnostic, Truncation truncation) {
             super(code);
+            this.truncation = truncation;
             this.code = code;
             this.diagnostic = diagnostic;
         }
+
+        Truncation truncation() { return truncation; }
 
         String diagnostic() { return diagnostic; }
         String code() {

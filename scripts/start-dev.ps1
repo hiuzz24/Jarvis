@@ -1,6 +1,5 @@
 param(
     [switch]$Cloud,
-    [string]$QwenEnvFile,
     [switch]$NoBrowser,
     [switch]$Desktop,
     [string]$ChildWindow,
@@ -11,18 +10,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+# Desktop-only: legacy switches remain accepted for the native launcher.
+$Desktop = $true
 if ($ChildWindow) {
     $Host.UI.RawUI.WindowTitle = "JARVIS - $ChildWindow"
     $childArgs = @{}
     if ($ChildScript -eq 'start-server.ps1' -and $Cloud) {
         $childArgs['Cloud'] = $true
-        if ($QwenEnvFile) { $childArgs['QwenEnvFile'] = $QwenEnvFile }
     }
     if ($InstallJar) { $childArgs['InstallJar'] = $InstallJar }
     try {
         & (Join-Path $PSScriptRoot $ChildScript) @childArgs | ForEach-Object {
             $line = [string]$_
-            if ($line -match '((?:NEXA|JARVIS) Desktop Agent started|Agent online\. Heartbeat acknowledged\.|Agent disconnected\.|Started JarvisServerApplication|Application bundle generation complete|Semantic turn .* (?:validation code=|redactedProposal=|AI_REQUEST_CREATED|AI_RESPONSE_RECEIVED).*)') {
+            if ($line -match '((?:NEXA|JARVIS) Desktop Agent started|Agent online\. Heartbeat acknowledged\.|Agent disconnected\.|Server log: [^\r\n]+|Started JarvisServerApplication|Application bundle generation complete|Semantic turn .* (?:validation code=|redactedProposal=|AI_REQUEST_CREATED|AI_RESPONSE_RECEIVED).*)') {
                 Add-Content -LiteralPath $ChildLog -Value $Matches[1].Trim() -Encoding UTF8
             }
             Write-Host $line
@@ -35,20 +35,8 @@ if ($ChildWindow) {
 }
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-if ($QwenEnvFile) {
-    $file = Get-Item -LiteralPath $QwenEnvFile
-    if ($file.PSIsContainer) { throw 'QwenEnvFile must point to a file.' }
-    $QwenEnvFile = $file.FullName
-    $Cloud = $true
-}
 
 $serverUrl = "http://127.0.0.1:$JarvisServerPort"
-if (-not $Desktop) {
-    $angular = Get-Content -LiteralPath (Join-Path $JarvisRoot 'jarvis-web\angular.json') -Raw | ConvertFrom-Json
-    $serve = $angular.projects.'jarvis-web'.architect.serve
-    $webPort = if ($serve.options.port) { [int]$serve.options.port } else { 4200 }
-    $webUrl = "http://127.0.0.1:$webPort"
-}
 $powerShell = Join-Path $PSHOME 'powershell.exe'
 if ($PSVersionTable.PSEdition -eq 'Core') { $powerShell = Join-Path $PSHOME 'pwsh.exe' }
 
@@ -56,15 +44,6 @@ function Test-JarvisHealth([string]$Url) {
     try {
         $health = Invoke-RestMethod -Uri "$Url/api/v1/health" -TimeoutSec 2
         return $health.application -eq 'JARVIS' -and $health.status -eq 'UP'
-    } catch {
-        return $false
-    }
-}
-
-function Test-JarvisWeb {
-    try {
-        $page = Invoke-WebRequest -Uri $webUrl -UseBasicParsing -TimeoutSec 2
-        return $page.StatusCode -eq 200 -and $page.Content -match '<jarvis-root\b' -and (Test-JarvisHealth $webUrl)
     } catch {
         return $false
     }
@@ -88,11 +67,10 @@ function Start-DevWindow([string]$Name, [string]$Script, [string]$InstallPath) {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-ChildWindow', $Name, '-ChildScript', $Script, '-ChildLog', $runLog)
     if ($Script -eq 'start-server.ps1' -and $Cloud) {
         $argList += '-Cloud'
-        if ($QwenEnvFile) { $argList += @('-QwenEnvFile', $QwenEnvFile) }
     }
     if ($InstallPath) { $argList += @('-InstallJar', $InstallPath) }
     Write-Host "Starting $Name in its own PowerShell window..."
-    $windowStyle = if ($Desktop) { 'Hidden' } else { 'Normal' }
+    $windowStyle = 'Hidden'
     Start-Process -FilePath $powerShell -ArgumentList $argList `
         -WorkingDirectory $JarvisRoot -WindowStyle $windowStyle -PassThru
 }
@@ -145,19 +123,6 @@ function Start-DevAgent([string]$InstallPath) {
     Write-DevPhase 'Windows Agent ONLINE.'
 }
 
-function Start-DevWeb {
-    $processes = @(Get-JarvisWebProcess)
-    Assert-DevPort $webPort $processes
-    if ($processes.Count -gt 1) { throw 'Tim thay nhieu Angular dev server JARVIS.' }
-    $child = $null
-    if (-not $processes.Count) {
-        $child = Start-DevWindow 'Web' 'start-web.ps1'
-    }
-    Wait-DevReady 'Angular' { Test-JarvisWeb } 120 $child "Kiem tra log Angular tai $runLog."
-    Assert-DevPort $webPort @(Get-JarvisWebProcess)
-    Write-DevPhase "Web ONLINE - $webUrl"
-}
-
 function Test-DevDatabaseHealth {
     try {
         $health = Invoke-RestMethod -Uri "$serverUrl/api/v1/actuator/health/db" -TimeoutSec 2
@@ -194,82 +159,30 @@ try {
         if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { throw "Thieu JAR: $jar. Khoi phuc artifact da build." }
     }
     $null = Get-JarvisJava
-    if (-not $Desktop) {
-        $nodeVersion = & node.exe --version
-        if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v24\.') { throw 'Angular can Node.js 24.' }
-        if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -or
-            -not (Test-Path -LiteralPath (Join-Path $JarvisRoot 'jarvis-web\node_modules\.bin\ng.cmd'))) {
-            throw 'Angular chua co dependencies. Chay npm.cmd ci trong jarvis-web.'
-        }
-    }
     $stateDir = if ($env:JARVIS_AGENT_STATE_DIR) { $env:JARVIS_AGENT_STATE_DIR } else {
         Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'JARVIS'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $stateDir 'agent-credential.dpapi') -PathType Leaf)) {
-        throw 'Windows Agent chua ghep noi. Khoi dong Server, Web va Agent de pairing theo README.'
-    }
-    $previousCloud = $env:QWEN_ENABLED
-    if (-not $Cloud -and -not $previousCloud) {
-        $key = @($env:QWEN_API_KEY, [Environment]::GetEnvironmentVariable('QWEN_API_KEY','User'), $env:DASHSCOPE_API_KEY) |
-            Where-Object { ([string]$_).Trim() -cmatch '^[!-~]{12,256}$' } | Select-Object -First 1
-        if ($key) { $env:QWEN_API_KEY = $key.Trim(); $Cloud = $true }
-        $key = $null
+        throw 'Windows Agent chua ghep noi. Mo NEXA Desktop de pairing theo README.'
     }
     $started = $false
     Assert-DevPort $JarvisServerPort @(Get-JarvisJavaProcess $serverJar)
-    if (-not $Desktop) { Assert-DevPort $webPort @(Get-JarvisWebProcess) }
     Start-DevDatabase
     Write-DevPhase 'Database ONLINE.'
     $schema = Get-DevSchema
     Write-DevPhase "Flyway V$schema."
-    $release = if (-not $Desktop) { Get-DevRelease $schema }
-    if ($release) {
-        Write-Host "Phat hien JARVIS $($release.id), Flyway V$($release.migration)."
-        Write-Host '[1] Cap nhat va khoi dong    [2] Bo qua    [3] Huy'
-        $choice = Read-Host 'Lua chon'
-        if ($choice -eq '1') {
-            if ($release.format -eq 2) {
-                Write-Host "Owner review: $($release.id), V$schema -> V$($release.migration); source + Web + Desktop assets. Acceptance: $($release.acceptance)."
-                $confirmation = Read-Host "Type UPDATE $($release.sequence) to approve production; anything else cancels"
-                if ($confirmation -cne "UPDATE $($release.sequence)") { Write-DevPhase 'Da huy cap nhat production.'; exit 0 }
-                $script:ownerApprovedRelease = $release.id
-            }
-            Install-DevRelease $release $schema
-        } elseif ($choice -eq '2') {
-            $release = $null
-        } else {
-            Write-DevPhase 'Da huy.'
-            exit 0
-        }
-    }
-    if (-not $release) {
-        Start-DevServer
-        Write-DevPhase "Flyway da kiem tra: V$(Get-DevSchema)."
-        Start-DevAgent
-        if (-not $Desktop) { Start-DevWeb }
-    }
+    # Updates remain explicit through the guarded release tooling.
+    Start-DevServer
+    Write-DevPhase "Flyway da kiem tra: V$(Get-DevSchema)."
+    Start-DevAgent
 
     Write-DevPhase "JARVIS - SAN SANG. Nhat ky: $runLog"
-    $cloudStatus = if ($Cloud -or $env:QWEN_ENABLED -eq 'true') { 'Da co cau hinh khoi dong' } else { 'Theo cau hinh Server hien tai' }
-    Write-Host "Qwen Cloud: $cloudStatus. Kiem tra trang thai provider trong Settings."
+    Write-Host "DeepSeek: kiem tra trang thai provider trong Settings. Groq chi dung speech-to-text."
     try {
         $voice = Invoke-DevSql "SELECT COALESCE((SELECT v.enabled FROM devices d LEFT JOIN voice_settings v ON v.device_id=d.id WHERE d.revoked_at IS NULL ORDER BY d.last_heartbeat_at DESC NULLS LAST LIMIT 1),false)"
         $voiceStatus = if ($voice -eq 't') { 'Bat' } else { 'Tat' }
         Write-Host "Voice Response: $voiceStatus (thiet bi gui heartbeat gan nhat)."
     } catch { Write-Host 'Voice Response: chua xac minh duoc tuy chon thiet bi.' }
-    $browserMarker = Join-Path $runtime 'web-opened.txt'
-    if (-not $NoBrowser -and -not $Desktop) {
-        $webProcess = Get-JarvisWebProcess | Select-Object -First 1
-        if (-not $webProcess) { throw 'Angular process disappeared before browser launch. Retry after checking Web status.' }
-        $webHandle = Get-Process -Id $webProcess.ProcessId -ErrorAction Stop
-        if (-not $webHandle.StartTime) { throw 'Cannot read Angular process start time for browser session identity.' }
-        $webSession = "$webUrl | $($webProcess.ProcessId) | $($webHandle.StartTime.ToUniversalTime().Ticks)"
-        $previous = if (Test-Path -LiteralPath $browserMarker) { Get-Content -LiteralPath $browserMarker -Raw }
-        if (-not [string]::Equals([string]$previous, $webSession, [StringComparison]::Ordinal)) {
-            Start-Process $webUrl
-            Set-Content -LiteralPath $browserMarker -Value $webSession
-        }
-    }
 } catch {
     $message = $_.Exception.Message
     if ($runLog) {

@@ -24,9 +24,16 @@ public final class ToolRunner implements AutoCloseable {
 
     private static final int MAX_REQUESTS = 10_000;
     private final Map<UUID, Job> seen = new HashMap<>();
+    private final java.util.Set<UUID> stoppedTasks=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile Instant stoppedAt;
+    private boolean stoppedScope(Execute request) {
+        Instant cutoff=stoppedAt;
+        if(request.task()!=null&&stoppedTasks.contains(request.task().id()))return true;
+        return cutoff!=null&&(request.task()==null||!Instant.parse(request.task().startedAt()).isAfter(cutoff));
+    }
     private final com.fasterxml.jackson.databind.ObjectMapper json = AgentProtocol.mapper();
     private final WindowsTools tools;
-    private final Function<UUID, Result> launcher;
+    private final java.util.function.BiFunction<Execute, BooleanSupplier, Result> launcher;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(8), operation -> {
                 var thread = new Thread(operation, "jarvis-tool");
@@ -34,12 +41,45 @@ public final class ToolRunner implements AutoCloseable {
                 return thread;
             });
 
+    public java.util.List<String> connectedBrowsers(){return tools==null?java.util.List.of():tools.connectedBrowsers();}
+    public boolean pairedBrowser() { return tools != null && tools.pairedBrowser(); }
+
     public ToolRunner() {
-        this.tools = new WindowsTools();
+        this.tools = new WindowsTools(this::emergencyStop);
         this.launcher = null;
     }
 
+    /** Trusted host provisioning must call on this runner's worker, not attach to personal browser pages. */
+    public synchronized java.util.concurrent.CompletableFuture<Void> registerOwnedSurface(String id,java.util.function.Supplier<com.microsoft.playwright.Page> factory,BooleanSupplier scope,Runnable cleanup) {
+        var done=new java.util.concurrent.CompletableFuture<Void>();
+        worker.execute(()->{try{if(tools==null)throw new IllegalStateException("No native tool host");tools.managedSurfaces().register(id,factory,scope,cleanup);done.complete(null);}catch(RuntimeException e){done.completeExceptionally(e);}});return done;
+    }
+    public java.util.Map<String,Long> pointerDiagnostics(){return tools==null?java.util.Map.of():tools.emergencyStopArbiter().pointerDiagnostics();}
+    public synchronized java.util.concurrent.CompletableFuture<Void> restrictNativeProcesses(java.util.Map<Long,Long> identities){
+        var copy=java.util.Map.copyOf(identities);var done=new java.util.concurrent.CompletableFuture<Void>();worker.execute(()->{try{if(tools==null)throw new IllegalStateException("No native host");tools.restrictNativeProcesses(copy);done.complete(null);}catch(RuntimeException e){done.completeExceptionally(e);}});return done;
+    }
+    public java.util.Map<String,Long> pointerOverlayDiagnostics(){return tools==null?java.util.Map.of():tools.pointerOverlayDiagnostics();}
+    public boolean inputGuardActive() {
+        return tools != null && tools.inputGuardActive();
+    }
+
+    public void configureVisionUpload(java.net.http.HttpClient http, int serverPort, java.util.function.Supplier<String> credentialSupplier) {
+        if (tools != null) {
+            tools.configureVisionUpload(http, serverPort, credentialSupplier);
+        }
+    }
+
+    public void clearVisionUpload() {
+        if (tools != null) {
+            tools.clearVisionUpload();
+        }
+    }
+
     ToolRunner(Function<UUID, Result> launcher) {
+        this((request, permitted) -> launcher.apply(request.requestId()));
+    }
+
+    ToolRunner(java.util.function.BiFunction<Execute, BooleanSupplier, Result> launcher) {
         this.launcher = launcher;
         this.tools = null;
     }
@@ -51,7 +91,7 @@ public final class ToolRunner implements AutoCloseable {
         if (seen.size() >= MAX_REQUESTS) {
             return false;
         }
-        var job = new Job(route);
+        var job = new Job(route,request.task()==null?null:request.task().id());
         seen.put(request.requestId(), job);
         try {
             worker.execute(() -> execute(request, job, connected, sender));
@@ -62,9 +102,37 @@ public final class ToolRunner implements AutoCloseable {
     }
 
     public synchronized void cancel(UUID id, Object route) {
+        if (ToolCatalog.OVERLAY_REVOKE_REQUEST_ID.equals(id)) {
+            if (tools != null) tools.revokeOverlay();
+            return;
+        }
         var job = seen.get(id);
         if (job != null && job.route == route) {
+            System.out.println("NEXA input lifecycle cancel request="+id+" task="+job.task);
             job.cancelled = true;
+            if (job.task != null) stoppedTasks.add(job.task);
+            if (tools != null) {
+                tools.cancelOverlayForRequest(id);
+                tools.cancelActiveInput(id);
+            }
+        }
+    }
+
+    public synchronized void emergencyStop(String reason) {
+        stoppedAt=Instant.now();
+        String source=java.util.Set.of("OVERLAY_STOP","DOUBLE_ESCAPE_EMERGENCY_STOP","OWNER_KEYBOARD_INTERVENTION","OWNER_POINTER_INTERVENTION").contains(reason==null?"":reason)?reason:"OTHER";
+        System.out.println("NEXA input stop taskFence=ACTIVE source="+source+" at="+stoppedAt);
+        seen.values().forEach(job -> {job.cancelled=true;if(job.task!=null)stoppedTasks.add(job.task);});
+        // Let queued jobs emit CANCELLED; clearing the queue loses their terminal receipt.
+        if (tools != null) {
+            tools.emergencyStop(reason);
+        }
+    }
+
+    public void onDisconnected() {
+        if (tools != null) {
+            tools.clearVisionUpload();
+            tools.emergencyStop("AGENT_DISCONNECTED");
         }
     }
 
@@ -84,9 +152,15 @@ public final class ToolRunner implements AutoCloseable {
                 return;
             }
             error = validationError(request, job);
-            Result result = error != null ? new Result(id, null, error) : launcher != null
-                    ? launcher.apply(id) : tools.run(request, () -> !job.cancelled && connected.getAsBoolean()
-                            && Instant.now().isBefore(Instant.parse(request.expiresAt())));
+            BooleanSupplier permitted = () -> !job.cancelled && !stoppedScope(request) && connected.getAsBoolean()
+                    && Instant.now().isBefore(Instant.parse(request.expiresAt())) && !Thread.currentThread().isInterrupted();
+            BooleanSupplier sessionActive = () -> connected.getAsBoolean() && !job.cancelled && !stoppedScope(request);
+            // Only a new validated, still-authorized job may resume after an emergency stop.
+            // Old jobs remain cancelled and old UIA bindings remain invalidated.
+            if (tools != null && error == null && permitted.getAsBoolean()) tools.prepareForApprovedRequest(request.task());
+            Result result = error != null ? new Result(id, null, error) : !permitted.getAsBoolean()
+                    ? new Result(id, null, Error.CANCELLED) : launcher != null
+                    ? launcher.apply(request, permitted) : tools.run(request, permitted, sessionActive);
             if (connected.getAsBoolean()) {
                 if (json.writeValueAsBytes(result).length > AgentProtocol.MAX_MESSAGE_BYTES) {
                     result = new Result(id, null, Error.RESPONSE_TOO_LARGE);
@@ -100,18 +174,21 @@ public final class ToolRunner implements AutoCloseable {
         }
     }
 
-    private static Error validationError(Execute request, Job job) {
+    private Error validationError(Execute request, Job job) {
         if (ToolCatalog.get(request.toolCode()) == null) {
             return Error.UNSUPPORTED_TOOL;
         }
         if (!ToolCatalog.valid(request.toolCode(), request.arguments())) {
             return Error.INVALID_ARGUMENTS;
         }
-        if (job.cancelled) {
+        if (job.cancelled || stoppedScope(request)) {
             return Error.CANCELLED;
         }
         if (!Instant.now().isBefore(Instant.parse(request.expiresAt()))) {
             return Error.DEADLINE_EXCEEDED;
+        }
+        if (!dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(request.toolCode())) {
+            return Error.UNSUPPORTED_TOOL;
         }
         return null;
     }
@@ -141,8 +218,9 @@ public final class ToolRunner implements AutoCloseable {
         final Object route;
         volatile boolean cancelled;
 
-        Job(Object route) {
-            this.route = route;
+        final UUID task;
+        Job(Object route,UUID task) {
+            this.route = route;this.task=task;
         }
     }
 }

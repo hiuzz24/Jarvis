@@ -80,6 +80,27 @@ public class AgentConnections extends TextWebSocketHandler {
     }
 
     @Override
+    protected void handleBinaryMessage(WebSocketSession session, org.springframework.web.socket.BinaryMessage frame) {
+        var identity = (DeviceStore.Identity) session.getAttributes().get(IDENTITY);
+        var current = connections.get(identity.id());
+        if (!ready(current) || !current.socket.getId().equals(session.getId())
+                || !current.capabilities.contains(dev.jarvis.shared.protocol.VoiceAudio.CAPABILITY)) {
+            close(session, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        dev.jarvis.shared.protocol.VoiceAudio audio;
+        try {
+            audio = dev.jarvis.shared.protocol.VoiceAudio.decode(frame.getPayload());
+        } catch (IllegalArgumentException invalid) {
+            close(session, CloseStatus.BAD_DATA);
+            return;
+        }
+        events.publishEvent(new VoiceAudioReceipt(identity.id(), current.id, audio));
+    }
+
+    public record VoiceAudioReceipt(UUID device, UUID connection, dev.jarvis.shared.protocol.VoiceAudio audio) {}
+
+    @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage frame) throws IOException {
         if (frame.getPayloadLength() > AgentProtocol.MAX_MESSAGE_BYTES) {
             close(session, CloseStatus.TOO_BIG_TO_PROCESS);
@@ -97,7 +118,7 @@ public class AgentConnections extends TextWebSocketHandler {
         if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Event voice){
             var current=connections.get(identity.id());
             if(ready(current)&&current.socket.getId().equals(session.getId())&&current.capabilities.contains(dev.jarvis.shared.protocol.VoiceProtocol.CAPABILITY)){
-                events.publishEvent(new VoiceReceipt(identity.id(),voice));return;
+                events.publishEvent(new VoiceReceipt(identity.id(),current.id,voice));return;
             }
             close(session,CloseStatus.POLICY_VIOLATION);return;
         }
@@ -149,6 +170,7 @@ public class AgentConnections extends TextWebSocketHandler {
                 OffsetDateTime received = OffsetDateTime.now(ZoneOffset.UTC);
                 if (devices.heartbeat(identity.id(), received)) {
                     connection.sequence = beat.sequence();
+                    connection.browsers=connection.capabilities.contains("personal_tab")?beat.connectedBrowsers():java.util.List.of();
                     connection.lastSeen = System.nanoTime();
                     acknowledgement = new HeartbeatAck(beat.sequence(), received.toInstant().toString());
                 } else {
@@ -184,6 +206,11 @@ public class AgentConnections extends TextWebSocketHandler {
         return ready(connections.get(id));
     }
 
+    public java.util.List<String> connectedBrowsers(UUID id) {
+        var current=connections.get(id);
+        return ready(current)?current.browsers:java.util.List.of();
+    }
+
     Set<String> onlineCapabilities(UUID id) {
         var connection = connections.get(id);
         return ready(connection) ? connection.capabilities : null;
@@ -211,7 +238,12 @@ public class AgentConnections extends TextWebSocketHandler {
                 return false;
             }
             try {
-                String payload = json.writeValueAsString(message);
+                // Do not send a new field to older strict protocol readers.
+                Message wire=message;
+                if(message instanceof ToolProtocol.Execute command && command.task()!=null
+                        && !connection.capabilities.contains(ToolProtocol.TASK_SCOPE_CAPABILITY))
+                    wire=new ToolProtocol.Execute(command.requestId(),command.toolCode(),command.arguments(),command.expiresAt());
+                String payload = json.writeValueAsString(wire);
                 if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > AgentProtocol.MAX_MESSAGE_BYTES)
                     throw new IllegalArgumentException("Agent frame too large");
                 connection.socket.sendMessage(new TextMessage(payload));
@@ -230,7 +262,7 @@ public class AgentConnections extends TextWebSocketHandler {
     public record Disconnected(UUID connectionId) {
     }
 
-    public record VoiceReceipt(UUID device,dev.jarvis.shared.protocol.VoiceProtocol.Event event){}
+    public record VoiceReceipt(UUID device,UUID connection,dev.jarvis.shared.protocol.VoiceProtocol.Event event){}
     public record SpeechReceipt(UUID device, UUID connection, dev.jarvis.shared.protocol.SpeechProtocol.Status status) {}
 
     void revoke(UUID id) {
@@ -309,6 +341,7 @@ public class AgentConnections extends TextWebSocketHandler {
         volatile long lastSeen = System.nanoTime();
         long sequence;
         volatile boolean hello;
+        volatile java.util.List<String> browsers=java.util.List.of();
         Set<String> capabilities = Set.of();
 
         Connection(DeviceStore.Identity identity, WebSocketSession socket) {

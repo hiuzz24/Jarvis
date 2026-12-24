@@ -29,24 +29,27 @@ class ChatStore {
     private final JdbcClient jdbc;
     private final ToolHistory tools;
 
+    private final java.util.function.BooleanSupplier voiceAvailable;
+
     ChatStore(JdbcClient jdbc, ToolHistory tools) {
+        this(jdbc, tools, () -> false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    ChatStore(JdbcClient jdbc, ToolHistory tools, dev.jarvis.server.speech.SpeechService speech) {
+        this(jdbc, tools, speech::localVoiceAvailable);
+    }
+
+    private ChatStore(JdbcClient jdbc, ToolHistory tools, java.util.function.BooleanSupplier available) {
+        this.voiceAvailable = available;
         this.jdbc = jdbc;
         this.tools = tools;
     }
 
     void lockOwner(UUID owner) {
-        jdbc.sql("SELECT id FROM users WHERE id=? FOR UPDATE").param(owner).query(UUID.class).single();
+        jdbc.sql("SELECT id FROM users WHERE id=? FOR NO KEY UPDATE").param(owner).query(UUID.class).single();
     }
 
-    void geminiScope(UUID id,GeminiPreferences.Scope scope,com.fasterxml.jackson.databind.ObjectMapper json){
-        try{jdbc.sql("UPDATE ai_requests SET cloud_scope=CAST(? AS jsonb) WHERE id=? AND provider='gemini'")
-            .params(json.writeValueAsString(scope),id).update();}
-        catch(java.io.IOException invalid){throw new IllegalStateException(invalid);}
-    }
-    GeminiPreferences.Scope geminiScope(UUID id,com.fasterxml.jackson.databind.ObjectMapper json){
-        String raw=jdbc.sql("SELECT cloud_scope::text FROM ai_requests WHERE id=? AND provider='gemini'").param(id).query(String.class).single();
-        try{return json.readValue(raw,GeminiPreferences.Scope.class);}catch(java.io.IOException invalid){throw new AiProvider.Failure("CLOUD_CONSENT_REQUIRED");}
-    }
     void actualModel(UUID id,String model){
         jdbc.sql("UPDATE ai_requests SET actual_model=? WHERE id=? AND status='RUNNING'").params(model,id).update();
     }
@@ -88,9 +91,47 @@ class ChatStore {
 
     boolean busy(UUID conversation) {
         return jdbc.sql("""
-                SELECT EXISTS(SELECT 1 FROM ai_requests WHERE conversation_id=?
-                    AND status IN ('QUEUED','RUNNING','WAITING_TOOL'))
+                SELECT EXISTS(SELECT 1 FROM ai_requests r WHERE r.conversation_id=?
+                    AND r.status IN ('QUEUED','RUNNING','WAITING_TOOL')
+                    AND NOT EXISTS(SELECT 1 FROM loop_runs l WHERE l.request_id=r.id AND l.state='WAITING_USER'))
                 """).param(conversation).query(Boolean.class).single();
+    }
+
+    Optional<UUID> controlTarget(UUID owner, UUID conversation, UUID device) {
+        if (device == null) return Optional.empty();
+        return jdbc.sql("""
+                SELECT r.id FROM ai_requests r JOIN conversations c ON c.id=r.conversation_id
+                WHERE c.owner_id=? AND r.conversation_id=? AND r.device_id=? AND r.nexa_target_id IS NULL
+                  AND r.status IN ('QUEUED','RUNNING','WAITING_TOOL')
+                  AND NOT EXISTS(SELECT 1 FROM loop_runs l WHERE l.request_id=r.id AND l.state='WAITING_USER')
+                  AND NOT EXISTS (SELECT 1 FROM ai_requests n WHERE n.conversation_id=r.conversation_id
+                        AND n.nexa_target_id IS NOT NULL AND n.status IN ('QUEUED','RUNNING','WAITING_TOOL'))
+                """).params(owner, conversation, device).query(UUID.class).optional();
+    }
+
+    Optional<UUID> previousAnswer(Row command) {
+        if (command.device() == null) return Optional.empty();
+        return jdbc.sql("""
+                SELECT r.id FROM ai_requests r JOIN conversations c ON c.id=r.conversation_id
+                WHERE c.owner_id=? AND r.conversation_id=? AND r.device_id=? AND r.created_at < ?
+                  AND r.status='SUCCEEDED' AND r.nexa_action IS NULL
+                  AND EXISTS(SELECT 1 FROM messages m WHERE m.request_id=r.id AND m.kind IN ('REPLY','TOOL_RESULT')
+                      AND length(btrim(m.content))>0)
+                ORDER BY r.created_at DESC,r.id DESC LIMIT 1
+                """).params(command.owner(), command.conversation(), command.device(), command.createdAt())
+                .query(UUID.class).optional();
+    }
+
+    void nexaAction(UUID id, String action) {
+        jdbc.sql("UPDATE ai_requests SET nexa_action=? WHERE id=?").params(action,id).update();
+    }
+
+    boolean claimNexaUi(UUID id) {
+        return jdbc.sql("""
+                UPDATE ai_requests SET nexa_consumed_at=clock_timestamp()
+                WHERE id=? AND status='SUCCEEDED' AND nexa_consumed_at IS NULL
+                  AND updated_at>=clock_timestamp()-interval '2 minutes'
+                """).param(id).update() == 1;
     }
 
     int pending(UUID owner) {
@@ -105,14 +146,14 @@ class ChatStore {
                 .params(conversation, key).query(ChatStore::row).optional();
     }
 
-    UUID enqueue(UUID conversation, UUID key, String provider, String model, UUID device, String input, boolean consent) {
+    UUID enqueue(UUID conversation, UUID key, String provider, String model, UUID device, String input, boolean consent, UUID controlTarget) {
         UUID id = UUID.randomUUID();
         jdbc.sql("""
-                INSERT INTO ai_requests(id,conversation_id,client_request_id,provider,model,device_id,cloud_consent,status,cloud_scope)
-                VALUES (?,?,?,?,?,?,?,'QUEUED',CASE WHEN ?='gemini' THEN '{}'::jsonb ELSE NULL END)
-                """).params(id, conversation, key, provider, model).param(device).param(consent).param(provider).update();
+                INSERT INTO ai_requests(id,conversation_id,client_request_id,provider,model,device_id,cloud_consent,status,cloud_scope,nexa_target_id)
+                VALUES (?,?,?,?,?,?,?,'QUEUED',CASE WHEN ? = 'deepseek' THEN '{}'::jsonb ELSE NULL END,?)
+                """).params(id, conversation, key, provider, model).param(device).param(consent).param(provider).param(controlTarget).update();
         message(id, conversation, "USER", input);
-        if (device != null) {
+        if (device != null && controlTarget == null) {
             jdbc.sql("UPDATE speech_jobs SET status='STOPPED',updated_at=clock_timestamp() WHERE device_id=? AND status IN ('QUEUED','SYNTHESIZING','SENDING','RECEIVING','SPEAKING')")
                     .param(device).update();
         }
@@ -129,20 +170,26 @@ class ChatStore {
                 .params(conversation, owner).query(ChatStore::row).list().stream().map(this::view).toList();
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ReplyPresentationStore replyPresentations;
+
     Turn view(Row row) {
-        if (row.tool() == null && java.util.Set.of("qwen","gemini").contains(row.provider()) && row.reply() != null
+        if (row.tool() == null && "deepseek".equals(row.provider()) && row.reply() != null
                 && ChatText.claimsDeviceAction(row.reply())) {
             return new Turn(row.id(), row.provider(), row.model(), State.FAILED, "UNVERIFIED_ACTION_CLAIM",
-                    row.input(), null, null, row.createdAt(), row.inputTokens(), row.outputTokens(), null, row.actualModel());
+                    row.input(), null, null, row.createdAt(), row.inputTokens(), row.outputTokens(), null, row.actualModel(), null,null);
         }
         return new Turn(row.id(), row.provider(), row.model(), row.status(), row.error(), row.input(), row.reply(),
                 row.result(), row.createdAt(), row.inputTokens(), row.outputTokens(),
-                row.tool() == null ? null : tools.get(row.owner(), row.tool()),row.actualModel());
+                row.tool() == null ? null : tools.get(row.owner(), row.tool()),row.actualModel(),
+                row.nexaConsumedAt() == null ? row.nexaAction() : null,replyPresentations==null?null:replyPresentations.brief(row.owner(),row.id(),row.reply()));
     }
 
-    Optional<UUID> next() {
-        return jdbc.sql("SELECT id FROM ai_requests WHERE status='QUEUED' ORDER BY created_at,id LIMIT 1")
-                .query(UUID.class).optional();
+    Optional<UUID> next(boolean control) {
+        return jdbc.sql("""
+                SELECT id FROM ai_requests WHERE status='QUEUED' AND (nexa_target_id IS NOT NULL)=?
+                ORDER BY created_at,id LIMIT 1
+                """).param(control).query(UUID.class).optional();
     }
 
     List<UUID> completedTools() {
@@ -155,8 +202,9 @@ class ChatStore {
                 """).query(UUID.class).list();
     }
 
-    List<UUID> running() {
-        return jdbc.sql("SELECT id FROM ai_requests WHERE status='RUNNING'").query(UUID.class).list();
+    List<UUID> running(boolean control) {
+        return jdbc.sql("SELECT id FROM ai_requests WHERE status='RUNNING' AND (nexa_target_id IS NOT NULL)=?")
+                .param(control).query(UUID.class).list();
     }
 
     List<AiProvider.ContextMessage> context(Row turn, int limit) {
@@ -167,7 +215,7 @@ class ChatStore {
                 WHERE r.conversation_id=? AND r.provider=? AND r.status='SUCCEEDED'
                   AND (r.provider = 'mock' OR r.cloud_consent)
                   AND NOT EXISTS(SELECT 1 FROM agent_tasks a WHERE a.id=r.id)
-                  AND r.tool_request_id IS NULL AND r.created_at < ?
+                  AND r.tool_request_id IS NULL AND r.nexa_action IS NULL AND r.created_at < ?
                 ORDER BY r.created_at DESC,r.id DESC LIMIT ?
                 """).params(turn.conversation(), turn.provider(), turn.createdAt(), limit / 2)
                 .query((row, index) -> List.of(new AiProvider.ContextMessage("assistant", row.getString("reply")),
@@ -181,6 +229,72 @@ class ChatStore {
         return context;
     }
 
+    List<NativeConversationContext.PriorTurn> nativeHistory(Row turn, OffsetDateTime since, int limit) {
+        return jdbc.sql("""
+                SELECT r.id, r.created_at, u.content AS input, m.content AS reply, t.content AS tool_result,
+                       (r.tool_request_id IS NOT NULL OR EXISTS (
+                           SELECT 1 FROM loop_calls lc
+                           WHERE lc.request_id = r.id AND lc.state = 'FINAL' AND lc.result->>'status' = 'verified'
+                       )) AS verified_action
+                FROM ai_requests r
+                JOIN conversations c ON c.id = r.conversation_id
+                JOIN messages u ON u.request_id = r.id AND u.kind = 'USER'
+                JOIN messages m ON m.request_id = r.id AND m.kind = 'REPLY'
+                LEFT JOIN messages t ON t.request_id = r.id AND t.kind = 'TOOL_RESULT'
+                WHERE r.conversation_id = ? AND c.owner_id = ? AND r.provider = 'deepseek'
+                  AND r.cloud_consent AND r.status = 'SUCCEEDED' AND r.nexa_action IS NULL
+                  AND NOT r.owner_reported_failure AND r.device_id IS NOT DISTINCT FROM CAST(? AS uuid)
+                  AND COALESCE(r.consent_revision,0)=COALESCE((SELECT revision FROM owner_cloud_consents
+                    WHERE owner_id=c.owner_id AND provider=r.provider),0)
+                  AND r.created_at < ?
+                  AND (CAST(? AS timestamptz) IS NULL OR r.created_at >= CAST(? AS timestamptz))
+                ORDER BY r.created_at ASC, r.id ASC
+                LIMIT ?
+                """)
+                .param(turn.conversation()).param(turn.owner()).param(turn.device()).param(turn.createdAt())
+                .param(since).param(since).param(limit)
+                .query((rs, idx) -> new NativeConversationContext.PriorTurn(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("created_at", OffsetDateTime.class),
+                        rs.getString("input"),
+                        rs.getString("reply"),
+                        rs.getString("tool_result"),
+                        rs.getBoolean("verified_action"), nativeExchanges(rs.getObject("id", UUID.class))))
+                .list();
+    }
+
+    private List<NativeMessage> nativeExchanges(UUID request) {
+        var mapper = dev.jarvis.shared.protocol.AgentProtocol.mapper();
+        return jdbc.sql("""
+                SELECT role,content,tool_calls::text,tool_call_id FROM loop_messages
+                WHERE request_id=?
+                  AND ordinal >= COALESCE((SELECT max(ordinal) FROM loop_messages WHERE request_id=? AND role='user'), 0)
+                ORDER BY ordinal
+                """)
+            .params(request, request).query((rs,n) -> {
+                try {
+                    String raw = rs.getString("tool_calls");
+                    List<NativeToolCall> calls = raw == null ? List.of() : List.of(mapper.readValue(raw, NativeToolCall[].class));
+                    return new NativeMessage(rs.getString("role"),rs.getString("content"),calls,rs.getString("tool_call_id"));
+                } catch (java.io.IOException corrupt) { throw new SQLException("Invalid protected native history",corrupt); }
+            }).list();
+    }
+
+    void failureDetails(UUID id, String diagnostic, com.fasterxml.jackson.databind.JsonNode shape) {
+        jdbc.sql("UPDATE ai_requests SET failure_diagnostic=?,failure_tools=? WHERE id=?")
+                .param(FailureDetails.diagnostic(diagnostic)).param(FailureDetails.tools(shape)).param(id).update();
+    }
+
+    void promptMetadata(UUID id, String promptDigest, String catalog) {
+        jdbc.sql("UPDATE ai_requests SET prompt_digest=?,catalog_digest=? WHERE id=?")
+                .params(promptDigest,FailureDetails.fingerprint(catalog),id).update();
+    }
+
+    void decision(UUID id, String type) {
+        if (!java.util.Set.of("ACTION", "CHAT", "CLARIFICATION", "NO_ACTION", "GUIDED_HELP", "HANDOFF").contains(type)) throw new IllegalArgumentException("Invalid decision type");
+        jdbc.sql("UPDATE ai_requests SET decision_type=? WHERE id=?").params(type,id).update();
+    }
+
     void state(Row row, State next, String error, UUID tool) {
         int changed = jdbc.sql("""
                 UPDATE ai_requests SET status=?, error_code=?,tool_request_id=?,updated_at=clock_timestamp()
@@ -190,21 +304,18 @@ class ChatStore {
             throw new IllegalStateException("AI turn changed before its transition");
         }
         changed(row.owner(), row.conversation());
-        String phase = next == State.WAITING_TOOL ? "PENDING"
-                : next == State.SUCCEEDED || next == State.FAILED ? "FINAL" : null;
-        if (phase != null && row.device() != null) {
-            int queuedSpeech = jdbc.sql("""
-                    INSERT INTO speech_jobs(id,device_id,turn_id,phase)
-                    SELECT ?,s.device_id,?,? FROM voice_settings s JOIN ai_requests a ON a.id=?
-                    WHERE s.device_id=? AND s.enabled AND s.automatic AND a.created_at>=s.enabled_at
-                      AND (s.include_chat OR a.tool_request_id IS NOT NULL OR EXISTS(SELECT 1 FROM agent_tasks t WHERE t.id=a.id))
-                      AND (?='FINAL' OR NOT EXISTS(SELECT 1 FROM agent_tasks t WHERE t.id=a.id))
-                      AND (?='FINAL' OR EXISTS(SELECT 1 FROM tool_requests t WHERE t.id=a.tool_request_id AND t.status='PENDING_APPROVAL'))
-                    ON CONFLICT(turn_id,phase) DO NOTHING
-                    """).params(UUID.randomUUID(),row.id(),phase,row.id(),row.device(),phase,phase).update();
-            if (queuedSpeech == 1) {
-                jdbc.sql("UPDATE users SET speech_revision=speech_revision+1 WHERE id=?").param(row.owner()).update();
-            }
+        if (next == State.SUCCEEDED && row.device() != null && voiceAvailable.getAsBoolean()) {
+            // Voice submissions are scoped to this Owner, turn and device. Never replay old turns.
+            jdbc.sql("""
+                INSERT INTO speech_jobs(id,device_id,turn_id,phase)
+                SELECT ?,a.device_id,a.id,'FINAL' FROM ai_requests a
+                JOIN devices d ON d.id=a.device_id AND d.owner_id=? AND d.revoked_at IS NULL
+                JOIN voice_settings v ON v.device_id=d.id AND v.enabled AND v.automatic
+                WHERE a.id=? AND a.device_id=? AND a.created_at>=v.enabled_at
+                  AND (v.include_chat OR EXISTS (SELECT 1 FROM voice_submissions s
+                     WHERE s.owner_id=d.owner_id AND s.request_id=a.id AND s.conversation_id=a.conversation_id))
+                ON CONFLICT(turn_id,phase) DO NOTHING
+                """).params(UUID.randomUUID(),row.owner(),row.id(),row.device()).update();
         }
     }
 
@@ -212,6 +323,13 @@ class ChatStore {
         String bounded = content.length() > 4000 ? content.substring(0,4000) : content;
         jdbc.sql("INSERT INTO messages(id,conversation_id,request_id,kind,content) VALUES (?,?,?,'TOOL_RESULT',?) ON CONFLICT(request_id,kind) DO UPDATE SET content=EXCLUDED.content,created_at=clock_timestamp()")
                 .params(UUID.randomUUID(),conversation,request,bounded).update();
+    }
+
+    void controlReply(Row row, String text) {
+        jdbc.sql("""
+                INSERT INTO messages(id,conversation_id,request_id,kind,content) VALUES (?,?,?,'REPLY',?)
+                ON CONFLICT(request_id,kind) DO UPDATE SET content=EXCLUDED.content
+                """).params(UUID.randomUUID(), row.conversation(), row.id(), text).update();
     }
 
     void message(UUID request, UUID conversation, String kind, String content) {
@@ -231,7 +349,9 @@ class ChatStore {
                 row.getString("error_code"), row.getObject("tool_request_id", UUID.class), row.getString("input"),
                 row.getString("reply"), row.getString("tool_result"), row.getObject("created_at", OffsetDateTime.class),
                 row.getBoolean("cloud_consent"),
-                row.getObject("input_tokens", Integer.class), row.getObject("output_tokens", Integer.class),row.getString("actual_model"));
+                row.getObject("input_tokens", Integer.class), row.getObject("output_tokens", Integer.class),row.getString("actual_model"),
+                row.getObject("nexa_target_id", UUID.class), row.getString("nexa_action"),
+                row.getObject("nexa_consumed_at", OffsetDateTime.class));
     }
 
     enum State { QUEUED, RUNNING, WAITING_TOOL, SUCCEEDED, FAILED, CANCELLED }
@@ -239,10 +359,11 @@ class ChatStore {
     }
     record Turn(UUID id, String provider, String model, State status, String errorCode, String input, String reply,
                 String toolResult, OffsetDateTime createdAt, Integer inputTokens, Integer outputTokens,
-                ToolHistory.View tool,String actualModel) {
+                ToolHistory.View tool,String actualModel, String nexaAction,String briefReply) {
     }
     record Row(UUID id, UUID conversation, UUID owner, UUID device, String provider, String model, State status,
                String error, UUID tool, String input, String reply, String result, OffsetDateTime createdAt, boolean consent,
-               Integer inputTokens, Integer outputTokens,String actualModel) {
+               Integer inputTokens, Integer outputTokens,String actualModel, UUID nexaTarget, String nexaAction,
+               OffsetDateTime nexaConsumedAt) {
     }
 }

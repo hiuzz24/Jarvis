@@ -8,114 +8,163 @@
 @import '@fontsource/inter/600.css';
 
 /* ============================================================================
- * NEXA SENTIENT Design System — Ethereal x DO.er
- * Themes: Ethereal Minimal (default), Humanized (warm tone), Monochrome
+ * NEXA Design System — Canonical Tokens, Dark & Light Modes, 3 Theme Variants
+ * Preserve NEXA identity (Ethereal, Humanized Champagne, Monochrome Graphite)
  * ========================================================================== */
 :root,
 :root[data-theme='ethereal'] {
   color-scheme: dark;
 
-  /* Core Obsidian & Surface Palette (DESIGN.md) */
-  --nx-canvas: #090a0e;
-  --nx-surface: #11131a;
-  --nx-surface-lowest: #0c0e15;
-  --nx-surface-low: #191b23;
-  --nx-surface-container: #1d1f27;
-  --nx-surface-high: #282a31;
-  --nx-surface-highest: #33343c;
+  /* Canonical Surface & Ink Tokens (--nx-*) */
+  --nx-bg: #080a12;
+  --nx-bg-raised: #141928;
+  --nx-bg-subtle: #1d2233;
+  --nx-bg-hover: #282f45;
+  --nx-input-bg: #0f1320;
 
-  /* Glass & Translucent Containment */
-  --nx-glass: rgba(15, 17, 24, 0.8);
-  --nx-glass-subtle: rgba(22, 25, 36, 0.56);
-  --nx-glass-well: rgba(18, 20, 27, 0.72);
-  --nx-glass-input: rgba(255, 255, 255, 0.048);
+  --nx-text: #e9edfb;
+  --nx-text-strong: #fafbff;
+  --nx-muted: #b3bdd5;
 
-  /* Luminescent Accents */
-  --nx-primary: #cabeff;
-  --nx-lavender: #a99af5;
-  --nx-lavender-soft: #b8a7ec;
-  --nx-pearl: #e7e0f2;
-  --nx-indigo: #6c63ff;
-  --nx-on-primary: #090a0e;
-  --nx-cyan: #90d1df;
-  --nx-cyan-soft: #91cfd8;
-  --nx-cyan-muted: #8acbd9;
+  --nx-border: rgba(226, 224, 240, 0.14);
+  --nx-border-subtle: rgba(226, 224, 240, 0.08);
+  --nx-border-active: rgba(226, 224, 240, 0.24);
+  --nx-border-focus: rgba(180, 198, 255, 0.52);
 
-  /* Typography Ink Hierarchy */
-  --nx-text: #e2e2ec;
-  --nx-text-soft: rgba(245, 245, 248, 0.88);
-  --nx-text-secondary: #c9c4d3;
-  --nx-text-muted: rgba(201, 196, 211, 0.62);
-  --nx-text-faint: rgba(245, 245, 248, 0.38);
+  --nx-accent: #b4c6ff;
+  --nx-accent-subtle: rgba(180, 198, 255, 0.14);
+  --nx-on-accent: #080a12;
 
-  /* Luminous Spectral Borders */
-  --nx-border-faint: rgba(255, 255, 255, 0.05);
-  --nx-border-subtle: rgba(255, 255, 255, 0.075);
-  --nx-border: rgba(255, 255, 255, 0.11);
-  --nx-border-active: rgba(255, 255, 255, 0.18);
-  --nx-border-lavender: rgba(169, 154, 245, 0.42);
+  --nx-ok: #4ade80;
+  --nx-ok-subtle: rgba(74, 222, 128, 0.14);
+  --nx-warn: #fbbf24;
+  --nx-warn-subtle: rgba(251, 191, 36, 0.14);
+  --nx-danger: #fca5a5;
+  --nx-danger-subtle: rgba(248, 113, 113, 0.15);
+  --nx-info: #7dd3fc;
+  --nx-info-subtle: rgba(125, 211, 252, 0.14);
 
-  /* Semantic Telemetry */
-  --nx-success: #34d399;
-  --nx-success-soft: rgba(52, 211, 153, 0.12);
-  --nx-warning: #fbbf24;
-  --nx-warning-soft: rgba(251, 191, 36, 0.12);
-  --nx-danger: #f87171;
-  --nx-danger-soft: rgba(248, 113, 113, 0.14);
+  /* Spacing Scale (4px step) */
+  --nx-space-1: 4px;
+  --nx-space-2: 8px;
+  --nx-space-3: 12px;
+  --nx-space-4: 16px;
+  --nx-space-5: 20px;
+  --nx-space-6: 24px;
+  --nx-space-7: 28px;
+  --nx-space-8: 32px;
 
-  /* Typography Stacks (Vietnamese-safe) */
+  /* Radii Scale */
+  --nx-radius-sm: 6px;
+  --nx-radius-md: 10px;
+  --nx-radius-lg: 14px;
+  --nx-radius-xl: 20px;
+
+  /* Typography Scale & Vietnamese-safe Stacks */
+  --nx-text-xs: 11px;
+  --nx-text-sm: 12px;
+  --nx-text-md: 14px;
+  --nx-text-lg: 16px;
   --nx-font-display: 'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --nx-font-sans: 'Inter', 'Geist', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --nx-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace;
 
-  /* Spatial & Elevation */
-  --nx-shadow-ambient: 0 24px 48px -12px rgba(0, 0, 0, 0.78), 0 0 1px 1px rgba(255, 255, 255, 0.08);
-  --nx-shadow-window: 0 28px 64px -16px rgba(0, 0, 0, 0.84);
-  --nx-shadow-silk: 0 0 36px rgba(184, 167, 236, 0.22);
-  --nx-transition-fast: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  --nx-transition-base: 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Motion Durations & Focus Ring */
+  --nx-dur-1: 75ms;
+  --nx-dur-2: 100ms;
+  --nx-dur-3: 180ms;
+  --nx-dur-4: 300ms;
+  --nx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --nx-focus: 2px solid var(--nx-accent);
 
-  /* Compatibility Semantic Aliases for secondary modules */
-  --bg-canvas: var(--nx-canvas);
-  --bg-elevated: var(--nx-surface-lowest);
-  --surface-1: var(--nx-surface);
-  --surface-2: var(--nx-surface-low);
-  --surface-3: var(--nx-surface-high);
-  --surface-input: rgba(9, 10, 14, 0.72);
+  /* Surface Effects & Scrollbar */
+  --nx-glass: rgba(20, 25, 40, 0.86);
+  --nx-glass-subtle: rgba(29, 34, 51, 0.72);
+  --nx-glass-well: rgba(15, 19, 32, 0.82);
+  --nx-glass-input: var(--nx-input-bg);
+  --nx-scrim: rgba(4, 5, 9, 0.72);
+  --nx-control-bg: rgba(226, 224, 240, 0.06);
+  --nx-control-hover: rgba(226, 224, 240, 0.12);
+  --nx-scrollbar: rgba(226, 224, 240, 0.16);
+  --nx-scrollbar-hover: rgba(226, 224, 240, 0.3);
+  --nx-shadow-ambient: 0 20px 44px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nx-border-subtle);
+  --nx-shadow-window: 0 28px 64px -16px rgba(0, 0, 0, 0.78);
+  --nx-transition-fast: var(--nx-dur-3) var(--nx-ease);
+  --nx-transition-base: var(--nx-dur-4) var(--nx-ease);
+
+  /* Legacy Aliases (retained for existing modules until phased migration completes) */
+  --nx-canvas: var(--nx-bg);
+  --nx-surface: var(--nx-bg-raised);
+  --nx-surface-lowest: var(--nx-bg);
+  --nx-surface-low: var(--nx-bg-subtle);
+  --nx-surface-container: var(--nx-bg-hover);
+  --nx-surface-high: var(--nx-bg-hover);
+  --nx-surface-highest: var(--nx-bg-hover);
+
+  --nx-primary: var(--nx-accent);
+  --nx-lavender: var(--nx-accent);
+  --nx-lavender-soft: var(--nx-accent);
+  --nx-pearl: var(--nx-text-strong);
+  --nx-indigo: #6c63ff;
+  --nx-on-primary: var(--nx-on-accent);
+  --nx-cyan: var(--nx-info);
+  --nx-cyan-soft: var(--nx-info);
+  --nx-cyan-muted: var(--nx-info);
+
+  --nx-text-soft: var(--nx-text-strong);
+  --nx-text-secondary: var(--nx-muted);
+  --nx-text-muted: var(--nx-muted);
+  --nx-text-faint: var(--nx-muted);
+
+  --nx-border-faint: var(--nx-border-subtle);
+  --nx-border-lavender: var(--nx-border-focus);
+
+  --nx-success: var(--nx-ok);
+  --nx-success-soft: var(--nx-ok-subtle);
+  --nx-warning: var(--nx-warn);
+  --nx-warning-soft: var(--nx-warn-subtle);
+  --nx-danger-soft: var(--nx-danger-subtle);
+
+  --bg-canvas: var(--nx-bg);
+  --bg-elevated: var(--nx-bg-raised);
+  --surface-1: var(--nx-bg-raised);
+  --surface-2: var(--nx-bg-subtle);
+  --surface-3: var(--nx-bg-hover);
+  --surface-input: var(--nx-input-bg);
   --surface-glass: var(--nx-glass);
   --border-subtle: var(--nx-border-subtle);
   --border-default: var(--nx-border);
-  --border-strong: var(--nx-border-lavender);
+  --border-strong: var(--nx-border-focus);
   --text-primary: var(--nx-text);
-  --text-secondary: var(--nx-text-secondary);
-  --text-muted: var(--nx-text-muted);
-  --accent-primary: var(--nx-lavender);
-  --accent-primary-hover: var(--nx-primary);
-  --accent-primary-soft: rgba(169, 154, 245, 0.14);
-  --accent-ice: var(--nx-cyan);
-  --accent-secondary: var(--nx-cyan);
-  --accent-secondary-soft: rgba(144, 209, 223, 0.14);
-  --success: var(--nx-success);
-  --success-soft: var(--nx-success-soft);
-  --warning: var(--nx-warning);
-  --warning-soft: var(--nx-warning-soft);
+  --text-secondary: var(--nx-muted);
+  --text-muted: var(--nx-muted);
+  --accent-primary: var(--nx-accent);
+  --accent-primary-hover: var(--nx-text-strong);
+  --accent-primary-soft: var(--nx-accent-subtle);
+  --accent-ice: var(--nx-info);
+  --accent-secondary: var(--nx-info);
+  --accent-secondary-soft: var(--nx-info-subtle);
+  --success: var(--nx-ok);
+  --success-soft: var(--nx-ok-subtle);
+  --warning: var(--nx-warn);
+  --warning-soft: var(--nx-warn-subtle);
   --danger: var(--nx-danger);
-  --danger-soft: var(--nx-danger-soft);
+  --danger-soft: var(--nx-danger-subtle);
   --font-sans: var(--nx-font-sans);
   --font-mono: var(--nx-font-mono);
-  --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
+  --text-xs: var(--nx-text-sm);
+  --text-sm: var(--nx-text-md);
   --text-base: 0.9375rem;
-  --text-lg: 1.0625rem;
+  --text-lg: var(--nx-text-lg);
   --text-xl: 1.25rem;
   --text-2xl: 1.5rem;
-  --topbar-height: 64px;
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1rem;
-  --radius-xl: 1.5rem;
+  --topbar-height: 48px;
+  --radius-sm: var(--nx-radius-sm);
+  --radius-md: var(--nx-radius-md);
+  --radius-lg: var(--nx-radius-lg);
+  --radius-xl: var(--nx-radius-xl);
   --radius-pill: 9999px;
-  --shadow-sm: 0 12px 32px -4px rgba(0, 0, 0, 0.52);
+  --shadow-sm: 0 8px 24px -4px rgba(0, 0, 0, 0.42);
   --shadow-md: var(--nx-shadow-ambient);
   --transition-fast: var(--nx-transition-fast);
   --transition-base: var(--nx-transition-base);
@@ -127,54 +176,152 @@
   text-rendering: optimizeLegibility;
 }
 
-/* Warm Humanized Theme */
+/* Warm Humanized Champagne Theme (Dark) */
 :root[data-theme='humanized'] {
-  --nx-canvas: #0d0b0a;
-  --nx-surface: #151210;
-  --nx-surface-lowest: #100d0c;
-  --nx-surface-low: #1d1916;
-  --nx-surface-container: #241f1b;
-  --nx-surface-high: #2e2823;
-  --nx-glass: rgba(21, 18, 16, 0.82);
-  --nx-glass-subtle: rgba(31, 26, 22, 0.58);
-  --nx-glass-well: rgba(24, 20, 17, 0.75);
-  --nx-primary: #f0d4b8;
-  --nx-lavender: #dfad85;
-  --nx-lavender-soft: #e6bea0;
-  --nx-pearl: #f5ebe0;
+  color-scheme: dark;
+  --nx-bg: #0e0c0b;
+  --nx-bg-raised: #171412;
+  --nx-bg-subtle: #1f1b18;
+  --nx-bg-hover: #29231f;
+  --nx-input-bg: #120f0d;
+  --nx-text: #efe9e2;
+  --nx-text-strong: #faf6f1;
+  --nx-muted: #b3a496;
+  --nx-border: rgba(239, 233, 226, 0.14);
+  --nx-border-subtle: rgba(239, 233, 226, 0.08);
+  --nx-border-active: rgba(239, 233, 226, 0.24);
+  --nx-border-focus: rgba(229, 198, 150, 0.55);
+  --nx-accent: #e5c696;
+  --nx-accent-subtle: rgba(229, 198, 150, 0.14);
+  --nx-on-accent: #120f0d;
+  --nx-glass: rgba(23, 20, 18, 0.88);
+  --nx-glass-subtle: rgba(31, 27, 24, 0.74);
+  --nx-glass-well: rgba(18, 15, 13, 0.82);
   --nx-indigo: #c78b63;
-  --nx-cyan: #d6b6d2;
-  --nx-cyan-soft: #dec3da;
-  --nx-text: #f0eae3;
-  --nx-text-soft: rgba(247, 241, 234, 0.89);
-  --nx-text-secondary: #d4c8bc;
-  --nx-text-muted: rgba(212, 200, 188, 0.64);
-  --nx-border-lavender: rgba(223, 173, 133, 0.42);
+  --nx-control-bg: rgba(239, 233, 226, 0.06);
+  --nx-control-hover: rgba(239, 233, 226, 0.12);
 }
 
-/* Monochrome Minimal Theme */
+/* Monochrome Graphite Theme (Dark) */
 :root[data-theme='monochrome'] {
-  --nx-canvas: #080809;
-  --nx-surface: #111113;
-  --nx-surface-lowest: #0b0b0d;
-  --nx-surface-low: #18181b;
-  --nx-surface-container: #202024;
-  --nx-surface-high: #29292e;
-  --nx-glass: rgba(16, 16, 19, 0.82);
-  --nx-glass-subtle: rgba(26, 26, 30, 0.58);
-  --nx-glass-well: rgba(18, 18, 22, 0.75);
-  --nx-primary: #f4f4f5;
-  --nx-lavender: #d4d4d8;
-  --nx-lavender-soft: #e4e4e7;
-  --nx-pearl: #ffffff;
+  color-scheme: dark;
+  --nx-bg: #09090b;
+  --nx-bg-raised: #141418;
+  --nx-bg-subtle: #1c1c22;
+  --nx-bg-hover: #25252d;
+  --nx-input-bg: #0d0d10;
+  --nx-text: #ececf0;
+  --nx-text-strong: #ffffff;
+  --nx-muted: #a1a1aa;
+  --nx-border: rgba(244, 244, 245, 0.14);
+  --nx-border-subtle: rgba(244, 244, 245, 0.08);
+  --nx-border-active: rgba(244, 244, 245, 0.24);
+  --nx-border-focus: rgba(228, 228, 231, 0.55);
+  --nx-accent: #e4e4e7;
+  --nx-accent-subtle: rgba(228, 228, 231, 0.13);
+  --nx-on-accent: #09090b;
+  --nx-glass: rgba(20, 20, 24, 0.88);
+  --nx-glass-subtle: rgba(28, 28, 34, 0.74);
+  --nx-glass-well: rgba(14, 14, 18, 0.82);
   --nx-indigo: #a1a1aa;
-  --nx-cyan: #c4c4cc;
-  --nx-cyan-soft: #d4d4dc;
-  --nx-text: #f4f4f5;
-  --nx-text-soft: rgba(244, 244, 245, 0.9);
-  --nx-text-secondary: #b4b4bd;
-  --nx-text-muted: rgba(180, 180, 189, 0.62);
-  --nx-border-lavender: rgba(212, 212, 216, 0.42);
+  --nx-control-bg: rgba(244, 244, 245, 0.06);
+  --nx-control-hover: rgba(244, 244, 245, 0.12);
+}
+
+/* Light Mode — Ethereal (default) */
+:root[data-color-mode='light'],
+:root[data-color-mode='light'][data-theme='ethereal'] {
+  color-scheme: light;
+  --nx-bg: #f5f6fa;
+  --nx-bg-raised: #ffffff;
+  --nx-bg-subtle: #eceff6;
+  --nx-bg-hover: #e3e7f2;
+  --nx-input-bg: #ffffff;
+  --nx-text: #1a1d29;
+  --nx-text-strong: #0c0e16;
+  --nx-muted: #52586b;
+  --nx-border: rgba(15, 23, 42, 0.14);
+  --nx-border-subtle: rgba(15, 23, 42, 0.08);
+  --nx-border-active: rgba(15, 23, 42, 0.26);
+  --nx-border-focus: rgba(85, 62, 194, 0.55);
+  --nx-accent: #553ec2;
+  --nx-accent-subtle: rgba(85, 62, 194, 0.1);
+  --nx-on-accent: #ffffff;
+
+  --nx-ok: #12673f;
+  --nx-ok-subtle: rgba(18, 103, 63, 0.1);
+  --nx-warn: #8a5200;
+  --nx-warn-subtle: rgba(180, 110, 0, 0.11);
+  --nx-danger: #b42318;
+  --nx-danger-subtle: rgba(180, 35, 24, 0.1);
+  --nx-info: #0369a1;
+  --nx-info-subtle: rgba(3, 105, 161, 0.1);
+
+  --nx-glass: rgba(255, 255, 255, 0.9);
+  --nx-glass-subtle: rgba(255, 255, 255, 0.78);
+  --nx-glass-well: rgba(236, 239, 246, 0.86);
+  --nx-scrim: rgba(15, 23, 42, 0.36);
+  --nx-control-bg: rgba(15, 23, 42, 0.05);
+  --nx-control-hover: rgba(15, 23, 42, 0.1);
+  --nx-scrollbar: rgba(15, 23, 42, 0.18);
+  --nx-scrollbar-hover: rgba(15, 23, 42, 0.32);
+  --nx-shadow-ambient: 0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 0 0 1px var(--nx-border-subtle);
+  --nx-shadow-window: 0 20px 48px -12px rgba(15, 23, 42, 0.16);
+  --shadow-sm: 0 4px 14px -2px rgba(15, 23, 42, 0.08);
+}
+
+/* Light Mode — Warm Humanized Champagne */
+:root[data-color-mode='light'][data-theme='humanized'] {
+  color-scheme: light;
+  --nx-bg: #f8f5f0;
+  --nx-bg-raised: #ffffff;
+  --nx-bg-subtle: #efeae2;
+  --nx-bg-hover: #e6dfd4;
+  --nx-input-bg: #ffffff;
+  --nx-text: #27211c;
+  --nx-text-strong: #14100d;
+  --nx-muted: #61554a;
+  --nx-border: rgba(39, 33, 28, 0.15);
+  --nx-border-subtle: rgba(39, 33, 28, 0.08);
+  --nx-border-active: rgba(39, 33, 28, 0.28);
+  --nx-border-focus: rgba(130, 83, 28, 0.55);
+  --nx-accent: #82531c;
+  --nx-accent-subtle: rgba(130, 83, 28, 0.1);
+  --nx-on-accent: #ffffff;
+  --nx-glass: rgba(255, 255, 255, 0.9);
+  --nx-glass-subtle: rgba(248, 245, 240, 0.84);
+  --nx-glass-well: rgba(239, 234, 226, 0.86);
+  --nx-control-bg: rgba(39, 33, 28, 0.05);
+  --nx-control-hover: rgba(39, 33, 28, 0.1);
+  --nx-scrollbar: rgba(39, 33, 28, 0.18);
+  --nx-scrollbar-hover: rgba(39, 33, 28, 0.32);
+}
+
+/* Light Mode — Monochrome Graphite */
+:root[data-color-mode='light'][data-theme='monochrome'] {
+  color-scheme: light;
+  --nx-bg: #f4f4f6;
+  --nx-bg-raised: #ffffff;
+  --nx-bg-subtle: #eaeaef;
+  --nx-bg-hover: #e0e0e7;
+  --nx-input-bg: #ffffff;
+  --nx-text: #18181b;
+  --nx-text-strong: #09090b;
+  --nx-muted: #52525b;
+  --nx-border: rgba(24, 24, 27, 0.15);
+  --nx-border-subtle: rgba(24, 24, 27, 0.08);
+  --nx-border-active: rgba(24, 24, 27, 0.28);
+  --nx-border-focus: rgba(39, 39, 42, 0.55);
+  --nx-accent: #27272a;
+  --nx-accent-subtle: rgba(39, 39, 42, 0.09);
+  --nx-on-accent: #ffffff;
+  --nx-glass: rgba(255, 255, 255, 0.9);
+  --nx-glass-subtle: rgba(244, 244, 246, 0.84);
+  --nx-glass-well: rgba(234, 234, 239, 0.86);
+  --nx-control-bg: rgba(24, 24, 27, 0.05);
+  --nx-control-hover: rgba(24, 24, 27, 0.1);
+  --nx-scrollbar: rgba(24, 24, 27, 0.18);
+  --nx-scrollbar-hover: rgba(24, 24, 27, 0.32);
 }
 
 *,
@@ -192,20 +339,106 @@ body {
 
 body {
   color: var(--nx-text);
-  background: var(--nx-canvas);
+  background: transparent;
   overflow-x: hidden;
+  caret-color: var(--nx-accent);
 }
 
+::selection {
+  background: var(--nx-accent-subtle);
+  color: var(--nx-text-strong);
+}
+
+:root[data-surface='overlay'],
+:root[data-surface='overlay'] body,
 :root[data-surface='ambient'],
 :root[data-surface='ambient'] body {
   background: transparent !important;
   overflow: hidden;
 }
 
-/* Minimal Obsidian Scrollbars */
+/* Ambient surfaces are scoped to the companion and follow the active color scheme. */
+.ambient-shell {
+  --nx-ambient-ink: light-dark(#202338, #f4f3ff);
+  --nx-ambient-muted: light-dark(#576380, #c3c8dd);
+  --nx-ambient-well: light-dark(#e9eef8, #32384e);
+  --nx-ambient-action: light-dark(#20243a, #f4f5ff);
+  --nx-ambient-on-action: light-dark(#ffffff, #1a1e31);
+  --nx-ambient-mint: #35debf;
+  --nx-ambient-on-mint: #173036;
+  --nx-ambient-halo: #34d5b733;
+  --nx-ambient-progress: linear-gradient(90deg, #15978e, var(--nx-ambient-mint));
+  --nx-ambient-border: light-dark(#ffffffef, #ffffff36);
+  --nx-ambient-surface: linear-gradient(145deg,
+    light-dark(#fffffffc, #21263bfa), light-dark(#f4f6ffed, #14172afa));
+  --nx-ambient-shadow: 0 5px 11px -6px #14234259, inset 0 1px #ffffff24;
+  --nx-ambient-badge-shadow: 0 3px 7px #17234421;
+  --nx-ambient-approval: #ffce78;
+  --nx-ambient-on-approval: #432700;
+  --nx-ambient-shield: light-dark(#925500, var(--nx-ambient-approval));
+  --nx-ambient-warning: #eaa349;
+  --nx-ambient-failure: #fc737e;
+  --nx-ambient-backdrop:
+    radial-gradient(ellipse at 85% 110%, #9788e342, transparent 55%),
+    linear-gradient(135deg, light-dark(#dcebf4, #16192c), light-dark(#8fa6cd, #303c5e));
+}
+
+/* One glass surface per layer. The desktop itself remains completely transparent. */
+:root {
+  --orb-glass: rgba(15, 17, 24, 0.92);
+  --orb-subtle: rgba(255,255,255,.06);
+  --orb-hover: rgba(255,255,255,.11);
+  --orb-border: rgba(255,255,255,.13);
+  --orb-specular: rgba(255,255,255,.24);
+  --orb-divider: rgba(255,255,255,.085);
+  --orb-solid: rgba(255,255,255,.96);
+  --orb-solid-ink: #0b101d;
+  --orb-shadow: 0 28px 68px -16px rgba(0,0,0,.68), 0 8px 24px -6px rgba(0,0,0,.45), inset 0 1px .5px rgba(255,255,255,.22);
+}
+:root[data-color-mode='light'] {
+  --orb-glass: rgba(250,252,255,.94);
+  --orb-subtle: rgba(15,23,42,.05);
+  --orb-hover: rgba(15,23,42,.095);
+  --orb-border: rgba(255,255,255,.85);
+  --orb-specular: rgba(15,23,42,.24);
+  --orb-divider: rgba(15,23,42,.1);
+  --orb-solid: #101828;
+  --orb-solid-ink: white;
+  --orb-shadow: 0 26px 60px -14px rgba(15,23,42,.18), 0 8px 20px -6px rgba(15,23,42,.09), inset 0 1px .5px rgba(255,255,255,.98);
+}
+.ambient-stage {
+  --nx-text: light-dark(rgba(15,23,42,.94), rgba(248,250,255,.96));
+  --nx-text-strong: light-dark(#0b101d, #fff);
+  --nx-muted: light-dark(#36465f, #c6d0e4);
+  --nx-control-bg: var(--orb-subtle);
+  --nx-control-hover: var(--orb-hover);
+  --nx-input-bg: var(--orb-subtle);
+  --nx-border: var(--orb-divider);
+}
+/* Keep settings on the same glass plane as the conversation. */
+.ambient-stage .settings-content .section-stack { grid-template-columns: minmax(0, 1fr); }
+.ambient-stage .settings-content :is(.settings-card, .devices-block) {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.ambient-stage .settings-content .device-list {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--orb-divider);
+  border-radius: 0;
+}
+.ambient-stage .settings-content .device { padding-inline: 0; }
+.ambient-stage .settings-content :is(select, .policy-btns, input) { max-width: 100%; }
+.ambient-stage :where(*) { scrollbar-width: auto; }
+.ambient-stage :where(*)::-webkit-scrollbar { width:4px; height:4px; }
+.ambient-stage :where(*):not(:hover)::-webkit-scrollbar-thumb { background:transparent; }
+/* Scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
 }
 
 ::-webkit-scrollbar-track {
@@ -213,12 +446,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.13);
+  background: var(--nx-scrollbar);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: var(--nx-scrollbar-hover);
 }
 
 /* Screen Reader Utility */
@@ -234,54 +467,58 @@ body {
   border: 0;
 }
 
-/* Accessible Calm Focus Outlines */
+/* Accessible 2px Focus Ring */
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
-summary:focus-visible {
-  outline: 2px solid var(--nx-lavender);
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: var(--nx-focus);
   outline-offset: 2px;
 }
 
 /* Glass Surface Primitives */
 .nx-glass {
   background: var(--nx-glass);
-  backdrop-filter: blur(36px) saturate(160%);
-  -webkit-backdrop-filter: blur(36px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
   border: 1px solid var(--nx-border-subtle);
 }
 
 .nx-glass-subtle {
   background: var(--nx-glass-subtle);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--nx-border-faint);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--nx-border-subtle);
 }
 
-/* Sentient Buttons */
+/* Buttons */
 .action,
 .j-btn,
 .nx-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45rem;
-  min-height: 2.35rem;
-  padding: 0.5rem 1rem;
-  border: 1px solid rgba(169, 154, 245, 0.28);
-  border-radius: 0.75rem;
-  background: linear-gradient(135deg, var(--nx-lavender), var(--nx-cyan-soft));
-  color: var(--nx-on-primary);
+  gap: var(--nx-space-2);
+  min-height: 2.3rem;
+  padding: var(--nx-space-2) var(--nx-space-4);
+  border: 1px solid var(--nx-border-focus);
+  border-radius: var(--nx-radius-md);
+  background: var(--nx-accent);
+  color: var(--nx-on-accent);
   font-family: var(--nx-font-sans);
-  font-size: 0.84rem;
+  font-size: var(--nx-text-md);
   font-weight: 600;
   line-height: 1.3;
   text-decoration: none;
   cursor: pointer;
-  transition: opacity var(--nx-transition-fast), transform var(--nx-transition-fast),
-    background var(--nx-transition-fast), border-color var(--nx-transition-fast);
+  transition:
+    opacity var(--nx-dur-2) var(--nx-ease),
+    transform var(--nx-dur-1) var(--nx-ease),
+    background var(--nx-dur-3) var(--nx-ease),
+    border-color var(--nx-dur-3) var(--nx-ease);
 }
 
 .action:hover:not(:disabled):not([aria-disabled='true']),
@@ -300,14 +537,14 @@ summary:focus-visible {
 .j-btn:disabled,
 .nx-btn:disabled {
   cursor: not-allowed;
-  opacity: 0.44;
+  opacity: 0.45;
 }
 
 .action.secondary,
 .j-btn.secondary,
 .nx-btn.secondary {
   border-color: var(--nx-border);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--nx-control-bg);
   color: var(--nx-text);
   font-weight: 500;
 }
@@ -315,7 +552,7 @@ summary:focus-visible {
 .action.secondary:hover:not(:disabled),
 .j-btn.secondary:hover:not(:disabled),
 .nx-btn.secondary:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.11);
+  background: var(--nx-control-hover);
   border-color: var(--nx-border-active);
 }
 
@@ -324,37 +561,38 @@ summary:focus-visible {
 .nx-btn.ghost {
   border-color: transparent;
   background: transparent;
-  color: var(--nx-text-secondary);
+  color: var(--nx-muted);
   font-weight: 500;
 }
 
 .action.ghost:hover:not(:disabled),
 .j-btn.ghost:hover:not(:disabled),
 .nx-btn.ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--nx-text);
+  background: var(--nx-control-bg);
+  color: var(--nx-text-strong);
 }
 
 .action.danger,
 .j-btn.danger,
 .nx-btn.danger {
-  border-color: rgba(248, 113, 113, 0.36);
-  background: rgba(248, 113, 113, 0.16);
-  color: #fecaca;
+  border-color: var(--nx-border);
+  background: var(--nx-danger-subtle);
+  color: var(--nx-danger);
 }
 
 .action.danger:hover:not(:disabled),
 .j-btn.danger:hover:not(:disabled),
 .nx-btn.danger:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.26);
+  opacity: 0.94;
+  border-color: var(--nx-danger);
 }
 
 .j-btn.sm,
 .nx-btn.sm {
   min-height: 1.95rem;
-  padding: 0.35rem 0.78rem;
-  font-size: 0.78rem;
-  border-radius: 0.625rem;
+  padding: 5px var(--nx-space-3);
+  font-size: var(--nx-text-sm);
+  border-radius: var(--nx-radius-md);
 }
 
 .nx-icon-btn {
@@ -362,17 +600,21 @@ summary:focus-visible {
   height: 34px;
   display: inline-grid;
   place-items: center;
-  border-radius: 0.625rem;
+  border-radius: var(--nx-radius-md);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--nx-text-secondary);
+  color: var(--nx-muted);
   cursor: pointer;
-  transition: background var(--nx-transition-fast), color var(--nx-transition-fast), border-color var(--nx-transition-fast);
+  transition:
+    background var(--nx-dur-2) var(--nx-ease),
+    color var(--nx-dur-2) var(--nx-ease),
+    border-color var(--nx-dur-2) var(--nx-ease);
 }
 
-.nx-icon-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--nx-text);
+.nx-icon-btn:hover:not(:disabled),
+.nx-icon-btn:focus-visible:not(:disabled) {
+  background: var(--nx-control-hover);
+  color: var(--nx-text-strong);
 }
 
 .nx-icon-btn:disabled {
@@ -388,21 +630,27 @@ summary:focus-visible {
 .nx-select {
   width: 100%;
   min-width: 0;
-  padding: 0.56rem 0.85rem;
+  padding: var(--nx-space-2) var(--nx-space-3);
   border: 1px solid var(--nx-border);
-  border-radius: 0.75rem;
-  background: rgba(13, 15, 22, 0.86);
+  border-radius: var(--nx-radius-md);
+  background: var(--nx-input-bg);
   color: var(--nx-text);
   font-family: var(--nx-font-sans);
-  font-size: 0.84rem;
+  font-size: var(--nx-text-md);
   line-height: 1.5;
-  transition: border-color var(--nx-transition-fast), box-shadow var(--nx-transition-fast);
+  transition: border-color var(--nx-dur-3) var(--nx-ease), box-shadow var(--nx-dur-3) var(--nx-ease);
+}
+
+.j-input::placeholder,
+.j-textarea::placeholder,
+.nx-input::placeholder {
+  color: var(--nx-muted);
 }
 
 .j-select option,
 .nx-select option {
-  background: #131622;
-  color: #e2e2ec;
+  background: var(--nx-bg-raised);
+  color: var(--nx-text);
 }
 
 .j-input:focus,
@@ -410,79 +658,81 @@ summary:focus-visible {
 .j-textarea:focus,
 .nx-input:focus,
 .nx-select:focus {
-  border-color: var(--nx-border-lavender);
-  box-shadow: 0 0 16px rgba(169, 154, 245, 0.22);
+  border-color: var(--nx-accent);
+  box-shadow: 0 0 0 2px var(--nx-accent-subtle);
   outline: none;
 }
 
 /* Surfaces & Badges */
 .j-card {
   border: 1px solid var(--nx-border-subtle);
-  border-radius: 1.25rem;
-  background: var(--nx-glass-subtle);
-  backdrop-filter: blur(20px);
+  border-radius: var(--nx-radius-xl);
+  background: var(--nx-bg-raised);
 }
 
 .j-badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.2rem 0.62rem;
+  gap: var(--nx-space-1);
+  padding: 2px var(--nx-space-2);
   border-radius: 9999px;
-  border: 1px solid var(--nx-border);
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--nx-text-secondary);
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-control-bg);
+  color: var(--nx-muted);
   font-family: var(--nx-font-display);
-  font-size: 0.72rem;
+  font-size: var(--nx-text-xs);
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.4;
   white-space: nowrap;
 }
 
-.j-badge.info,
+.j-badge.info {
+  border-color: transparent;
+  background: var(--nx-info-subtle);
+  color: var(--nx-info);
+}
+
 .j-badge.violet {
-  border-color: rgba(169, 154, 245, 0.32);
-  background: rgba(169, 154, 245, 0.12);
-  color: var(--nx-primary);
+  border-color: transparent;
+  background: var(--nx-accent-subtle);
+  color: var(--nx-accent);
 }
 
 .j-badge.success {
-  border-color: rgba(52, 211, 153, 0.32);
-  background: var(--nx-success-soft);
-  color: var(--nx-success);
+  border-color: transparent;
+  background: var(--nx-ok-subtle);
+  color: var(--nx-ok);
 }
 
 .j-badge.warning {
-  border-color: rgba(251, 191, 36, 0.34);
-  background: var(--nx-warning-soft);
-  color: var(--nx-warning);
+  border-color: transparent;
+  background: var(--nx-warn-subtle);
+  color: var(--nx-warn);
 }
 
 .j-badge.danger {
-  border-color: rgba(248, 113, 113, 0.36);
-  background: var(--nx-danger-soft);
-  color: #fecaca;
+  border-color: transparent;
+  background: var(--nx-danger-subtle);
+  color: var(--nx-danger);
 }
 
-/* Dialog Backdrop & Frosted Containment */
+/* Dialog Backdrop & Containment */
 dialog.j-dialog {
   width: min(100% - 2rem, 31rem);
-  padding: 1.5rem;
+  padding: var(--nx-space-6);
   border: 1px solid var(--nx-border-active);
-  border-radius: 1.5rem;
-  background: var(--nx-glass);
-  backdrop-filter: blur(36px) saturate(160%);
-  -webkit-backdrop-filter: blur(36px) saturate(160%);
+  border-radius: var(--nx-radius-xl);
+  background: var(--nx-bg-raised);
   color: var(--nx-text);
   box-shadow: var(--nx-shadow-ambient);
 }
 
 dialog.j-dialog::backdrop {
-  background: rgba(4, 5, 9, 0.78);
-  backdrop-filter: blur(12px);
+  background: var(--nx-scrim);
+  backdrop-filter: blur(8px);
 }
 
-/* Functional Switch */
+/* Switch */
 .nx-switch {
   position: relative;
   display: inline-flex;
@@ -501,10 +751,10 @@ dialog.j-dialog::backdrop {
   width: 38px;
   height: 22px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--nx-control-hover);
+  border: 1px solid var(--nx-border);
   position: relative;
-  transition: background var(--nx-transition-fast), border-color var(--nx-transition-fast);
+  transition: background var(--nx-dur-2) var(--nx-ease), border-color var(--nx-dur-2) var(--nx-ease);
 }
 
 .nx-switch-track::after {
@@ -515,23 +765,143 @@ dialog.j-dialog::backdrop {
   width: 16px;
   height: 16px;
   border-radius: 9999px;
-  background: #e2e2ec;
-  transition: transform var(--nx-transition-fast), background var(--nx-transition-fast);
+  background: var(--nx-text-strong);
+  transition: transform var(--nx-dur-2) var(--nx-ease), background var(--nx-dur-2) var(--nx-ease);
 }
 
 .nx-switch input:checked + .nx-switch-track {
-  background: rgba(169, 154, 245, 0.35);
-  border-color: rgba(169, 154, 245, 0.65);
+  background: var(--nx-accent-subtle);
+  border-color: var(--nx-accent);
 }
 
 .nx-switch input:checked + .nx-switch-track::after {
   transform: translateX(16px);
-  background: var(--nx-pearl);
+  background: var(--nx-accent);
 }
 
 .nx-switch input:focus-visible + .nx-switch-track {
-  outline: 2px solid var(--nx-lavender);
+  outline: var(--nx-focus);
   outline-offset: 2px;
+}
+
+/* Floating surfaces share the same edge treatment, independent of the native frame. */
+@property --nx-edge-angle {
+  syntax: '<angle>';
+  initial-value: 135deg;
+  inherits: true;
+}
+
+:root {
+  --nx-sky: #5cd7ff;
+  --nx-voice-ink: #101426;
+  --nx-blue: #6585ff;
+  --nx-violet: #b187ff;
+  --nx-rose: #ff84c0;
+  --nx-apricot: #ffb084;
+  --nx-mint: #47ebc5;
+  --nx-amber: #ffc564;
+  --nx-prism: linear-gradient(115deg, var(--nx-sky), var(--nx-violet) 48%, var(--nx-rose) 77%, var(--nx-apricot));
+  --nx-glint: linear-gradient(155deg, var(--nx-border-active), var(--nx-border-subtle) 38%, var(--nx-border));
+  --nx-pane: color-mix(in srgb, var(--nx-bg-raised) 82%, transparent);
+  --nx-sheet: color-mix(in srgb, var(--nx-bg-raised) 96%, transparent);
+  --nx-skyline:
+    radial-gradient(ellipse at 14% 14%, color-mix(in srgb, var(--nx-blue) 16%, transparent), transparent 55%),
+    radial-gradient(ellipse at 91% 84%, color-mix(in srgb, var(--nx-rose) 10%, transparent), transparent 54%),
+    var(--nx-bg);
+}
+
+.nx-edge {
+  position: relative;
+  isolation: isolate;
+  --edge-paint: var(--nx-glint);
+  --edge-alpha: 0;
+  --edge-stroke: 1px;
+  --edge-anim: none;
+  --edge-glow: none;
+  animation: var(--edge-anim);
+}
+
+/* The masked stroke and blurred colour spill never intercept pointer input. */
+.nx-edge::before,
+.nx-edge::after {
+  content: '';
+  position: absolute;
+  border-radius: inherit;
+  inset: 0;
+  pointer-events: none;
+  background: var(--edge-paint);
+}
+
+.nx-edge::before {
+  padding: var(--edge-stroke);
+  mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
+  mask-composite: exclude;
+}
+
+.nx-edge::after {
+  z-index: -1;
+  opacity: var(--edge-alpha);
+  filter: blur(12px);
+  animation: var(--edge-glow);
+}
+
+.nx-edge[data-edge='listening'],
+.nx-edge[data-edge='thinking'] {
+  --edge-stroke: 2px;
+  --edge-alpha: 0.17;
+  --edge-paint: conic-gradient(from var(--nx-edge-angle),
+    var(--nx-sky), var(--nx-blue) 14%, var(--nx-violet) 28%, var(--nx-rose) 42%,
+    var(--nx-apricot) 50%, var(--nx-rose) 61%, var(--nx-violet) 76%, var(--nx-sky));
+  --edge-anim: nx-orbit 2.8s linear infinite;
+}
+
+.nx-edge[data-edge='listening'] {
+  --edge-paint: linear-gradient(var(--nx-edge-angle),
+    var(--nx-sky), var(--nx-blue) 25%, var(--nx-violet), var(--nx-rose), var(--nx-sky));
+  --edge-anim: nx-wave 1.6s ease-in-out infinite alternate;
+  --edge-glow: nx-breathe 1.8s ease-in-out infinite;
+}
+
+.nx-edge[data-edge='approval'] {
+  --edge-stroke: 2px;
+  --edge-alpha: 0.15;
+  --edge-paint: linear-gradient(125deg, var(--nx-amber), var(--nx-apricot), var(--nx-amber));
+}
+
+.nx-edge[data-edge='executing'] {
+  --edge-stroke: 2px;
+  --edge-alpha: 0.19;
+  --edge-paint: linear-gradient(110deg, var(--nx-mint), var(--nx-sky), var(--nx-mint));
+  --edge-glow: nx-breathe 1.9s ease-in-out infinite;
+}
+
+@keyframes nx-orbit { from { --nx-edge-angle: 0deg; } to { --nx-edge-angle: 360deg; } }
+@keyframes nx-wave { from { --nx-edge-angle: 60deg; } to { --nx-edge-angle: 240deg; } }
+@keyframes nx-breathe { 0%, 100% { opacity: 0.10; } 50% { opacity: 0.20; } }
+
+dialog.nx-sheet {
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  margin: auto;
+  color: var(--nx-text);
+  background: var(--nx-sheet);
+  border: 1px solid var(--nx-border-active);
+  border-radius: 25px;
+  box-shadow: var(--nx-shadow-window);
+  backdrop-filter: blur(36px) saturate(135%);
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 20px);
+  overflow: hidden;
+}
+
+dialog.nx-sheet[open] { animation: nx-reveal var(--nx-dur-3) var(--nx-ease); }
+dialog.nx-sheet::backdrop { background: var(--nx-scrim); backdrop-filter: blur(5px); }
+@keyframes nx-reveal { from { opacity: 0; transform: translateY(8px); } }
+
+@media (forced-colors: active) {
+  .nx-edge, dialog.nx-sheet { outline: 1px solid CanvasText; }
+  .nx-edge::before, .nx-edge::after { display: none; }
 }
 
 /* Respect both OS & in-app Reduced Motion settings */
@@ -553,3 +923,69 @@ dialog.j-dialog::backdrop {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
 }
+
+/* Windows High Contrast / Forced Colors Support */
+@media (forced-colors: active) {
+  .nx-btn,
+  .j-btn,
+  .action,
+  .nx-icon-btn,
+  .j-card,
+  .j-badge,
+  .nx-glass,
+  .nx-glass-subtle,
+  dialog.j-dialog,
+  .j-input,
+  .j-select,
+  .j-textarea,
+  .nx-input,
+  .nx-select,
+  .nx-switch-track {
+    border: 1px solid CanvasText !important;
+    forced-color-adjust: auto;
+  }
+
+  .nx-switch input:checked + .nx-switch-track {
+    background: Highlight !important;
+    border-color: Highlight !important;
+  }
+
+  .nx-switch-track::after {
+    background: CanvasText !important;
+  }
+
+  .nx-switch input:checked + .nx-switch-track::after {
+    background: HighlightText !important;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  .status-dot {
+    border: 1px solid CanvasText !important;
+  }
+}
+
+/* Shared colors for the light floating controls. */
+:root {
+  --nx-float-backdrop: #181b23;
+  --nx-float-paper: #f4f4f6;
+  --nx-float-ink: #303035;
+  --nx-float-strong: #161619;
+  --nx-float-muted: #68686f;
+  --nx-float-tray-ink: #292929;
+  --nx-float-border: #0002;
+  --nx-float-shadow: #0003;
+  --nx-float-subtle: #0001;
+  --nx-float-glass: #fff9;
+}
+:root { --nx-float-badge:#f4f4f2; --nx-float-stop:#777; }
+:root { --nx-float-danger:#9f1239; }

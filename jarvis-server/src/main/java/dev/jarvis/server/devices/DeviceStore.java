@@ -24,7 +24,7 @@ import java.util.UUID;
 import static dev.jarvis.shared.protocol.AgentProtocol.PairResponse;
 
 @Service
-class DeviceStore {
+public class DeviceStore {
 
     private static final String CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -107,7 +107,7 @@ class DeviceStore {
         }
     }
 
-    Optional<Identity> authenticate(String credential) {
+    public Optional<Identity> authenticate(String credential) {
         return jdbc.sql("SELECT id, owner_id FROM devices WHERE credential_hash = ? AND revoked_at IS NULL")
                 .param(hash(credential))
                 .query((row, index) -> new Identity(row.getObject("id", UUID.class), row.getObject("owner_id", UUID.class)))
@@ -135,7 +135,7 @@ class DeviceStore {
                 .params(receivedAt, id).update() == 1;
     }
 
-    static boolean validCredential(String value) {
+    public static boolean validCredential(String value) {
         return value != null && value.matches("[A-Za-z0-9_-]{43}");
     }
 
@@ -162,7 +162,7 @@ class DeviceStore {
         }
     }
 
-    record Identity(UUID id, UUID ownerId) {
+    public record Identity(UUID id, UUID ownerId) {
     }
 
     record Device(UUID id, String name, String version, String platform,

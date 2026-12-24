@@ -86,6 +86,9 @@ final class MicrophoneCapture implements WakeWordController.Capture {
                 return false;
             }
             decode(pcm, samples);
+            double energy = 0;
+            for (short sample : samples) energy += (double)sample * sample;
+            AudioInput.level(Math.sqrt(energy / samples.length) / 32768.0);
             return stream.accept(samples);
         } finally {
             Arrays.fill(pcm, (byte) 0);
@@ -101,6 +104,7 @@ final class MicrophoneCapture implements WakeWordController.Capture {
 
     @Override
     public void close() {
+        AudioInput.clearLevel();
         close(line, stream);
     }
 

@@ -21,16 +21,40 @@ class ToolDispatcher {
     private final ApprovalService approvals;
     private final ToolResults results;
     private final AgentConnections agents;
+    private InputPermitRegistry inputPermits;
+    @org.springframework.beans.factory.annotation.Autowired
+    void inputPermits(InputPermitRegistry registry) { this.inputPermits=registry; }
+    private LargePayloadStore payloadStore;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void payloadStore(LargePayloadStore store) { this.payloadStore = store; }
+    private DeviceExecutionFence executionFence;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void executionFence(DeviceExecutionFence executionFence) { this.executionFence = executionFence; }
+    private final AiAutoApprovalSettings aiAutoSettings;
     private final TransactionTemplate transactions;
     private volatile boolean ready;
+    private java.util.List<ToolExecutionGuard> guards = java.util.List.of();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void executionGuards(java.util.List<ToolExecutionGuard> guards) {
+        this.guards = java.util.List.copyOf(guards);
+    }
+
+    private boolean allowed(ToolRequestStore.Row row) {
+        var view = row.view();
+        return guards.stream().allMatch(guard -> guard.allows(view.id(), row.owner(), view.deviceId(),
+                view.toolCode(), view.arguments()));
+    }
 
     ToolDispatcher(ToolRequestStore store, ToolPolicy policy, ApprovalService approvals, ToolResults results,
-            AgentConnections agents, PlatformTransactionManager transactionManager) {
+            AgentConnections agents, PlatformTransactionManager transactionManager,
+            AiAutoApprovalSettings aiAutoSettings) {
         this.store = store;
         this.policy = policy;
         this.approvals = approvals;
         this.results = results;
         this.agents = agents;
+        this.aiAutoSettings = aiAutoSettings;
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
@@ -73,14 +97,25 @@ class ToolDispatcher {
         return row;
     }
 
-    private ToolRequestStore.Row claim(UUID id) {
+    ToolRequestStore.Row claim(UUID id) {
+        // Run cancellation and creation take the same owner fence before any request lock.
+        store.owner(id).ifPresent(store::lockOwner);
         var row = store.lock(id).filter(item -> item.view().status() == ToolState.QUEUED).orElse(null);
         if (row == null) {
             return null;
         }
         var now = store.now();
+        if (!allowed(row)) {
+            store.stopQueued(row, ToolState.CANCELLED, "RUN_FENCE_REJECTED");
+            return null;
+        }
         if (!now.isBefore(row.queueUntil())) {
             store.stopQueued(row, ToolState.EXPIRED, "QUEUE_EXPIRED");
+            return null;
+        }
+        if ((executionFence != null && executionFence.hasPendingUncertain(row.view().deviceId()))
+                || store.hasOtherRunningOnDevice(row.view().deviceId(), row.view().id())) {
+            // Keep QUEUED while waiting for Agent halt confirmation on this device; never overlap physical inputs.
             return null;
         }
         if (row.trustedGrant() == null && (row.view().approval() == null
@@ -98,17 +133,26 @@ class ToolDispatcher {
             return null;
         }
         store.claim(row, decision.connection(), now, now.plusSeconds(decision.tool().timeoutSeconds()));
+        // Claim transaction commits the durable barrier BEFORE the separate dispatch transaction writes to the socket.
+        if (executionFence != null) executionFence.markPendingCancel(row.view().deviceId(), row.view().id(), decision.connection());
         return store.lock(id).orElseThrow();
     }
 
-    private void dispatch(ToolRequestStore.Row claim) {
-        // Hold the device row lock through the socket write so revoke and permission changes serialize with dispatch.
+    void dispatch(ToolRequestStore.Row claim) {
+        // Owner then device then request is shared with cancellation and permission changes.
+        store.lockOwner(claim.owner());
         var decision = check(claim, true);
         var row = store.lock(claim.view().id()).filter(item -> item.view().status() == ToolState.RUNNING).orElse(null);
         if (row == null) {
             return;
         }
+        // A stale dispatcher claim never replays an execution already written to the socket.
+        if (row.view().execution() != null && row.view().execution().dispatchedAt() != null) return;
         var now = store.now();
+        if (!allowed(row)) {
+            store.finish(row, ToolState.CANCELLED, "RUN_FENCE_REJECTED", null, now);
+            return;
+        }
         if (decision.outcome() == ToolPolicy.Outcome.DENY) {
             store.finish(row, ToolState.CANCELLED, decision.denial().name(), null, now);
             return;
@@ -121,9 +165,17 @@ class ToolDispatcher {
             store.finish(row, ToolState.CANCELLED, "DISPATCH_UNAVAILABLE", null, now);
             return;
         }
+        if ((executionFence != null && executionFence.hasPendingOtherThan(row.view().deviceId(), row.view().id()))
+                || store.hasOtherRunningOnDevice(row.view().deviceId(), row.view().id())) {
+            store.finish(row, ToolState.CANCELLED, "DEVICE_EXECUTION_FENCED", null, now);
+            return;
+        }
+        var scopes=guards.stream().flatMap(guard->guard.executionTask(row.view().id()).stream()).distinct().toList();
+        if(scopes.size()>1){store.finish(row,ToolState.CANCELLED,"TASK_SCOPE_CONFLICT",null,now);return;}
+        var task=scopes.isEmpty()?new ToolProtocol.ExecutionTask(row.view().id(),row.view().createdAt().toInstant().toString()):scopes.getFirst();
         var command = new ToolProtocol.Execute(row.view().id(), row.view().toolCode(),
                 ToolCatalog.arguments(row.view().toolCode(), row.view().arguments()),
-                row.executionExpires().toInstant().toString());
+                row.executionExpires().toInstant().toString(),task);
         try {
             long started = System.nanoTime();
             if (agents.sendTool(row.view().deviceId(), row.connection(), command)) {
@@ -151,7 +203,34 @@ class ToolDispatcher {
         }
     }
 
-    private static boolean trustRevoked(ToolRequestStore.Row row, ToolPolicy.Decision decision) {
-        return row.trustedGrant() != null && !row.trustedGrant().equals(decision.grant());
+    boolean trustRevoked(ToolRequestStore.Row row, ToolPolicy.Decision decision) {
+        if (row.trustedGrant() == null) {
+            return false;
+        }
+        if (AiAutoApproval.isAiAutoGrant(row.trustedGrant())) {
+            String code = row.view().toolCode();
+            if (!aiAutoSettings.isEnabled(row.view().deviceId())) {
+                return true;
+            }
+            if (!"browser_read_page".equals(code) && !AiAutoApproval.allows(code, null, row.view().arguments())) {
+                return true;
+            }
+            if (dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION.equals(code))
+                return inputPermits==null||!inputPermits.routineFor(row.owner(),row.view().deviceId(),row.view().arguments());
+            if ("window_vision_read".equals(code))
+                return payloadStore == null || !payloadStore.visionAuthorizedFor(row.owner(), row.view().deviceId(), row.view().arguments());
+            if (!"browser_read_page".equals(code) && decision.tool() != null
+                    && "HIGH".equals(decision.tool().riskLevel())) {
+                return true;
+            }
+            if (("open_application".equals(code) || "close_application".equals(code))
+                    && !("open_application".equals(code) && AiAutoApproval.safeBuiltInApplication(row.view().arguments()))
+                    && !AiAutoApproval.routineLaunch(code, decision.application())
+                    && (decision.application() == null || !decision.application().autoEligible())) {
+                return true;
+            }
+            return false;
+        }
+        return !row.trustedGrant().equals(decision.grant());
     }
 }

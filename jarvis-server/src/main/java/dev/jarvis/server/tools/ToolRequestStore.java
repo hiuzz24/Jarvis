@@ -44,8 +44,13 @@ class ToolRequestStore {
     }
 
     void lockOwner(UUID owner) {
-        jdbc.sql("SELECT id FROM users WHERE id = ? FOR UPDATE").param(owner).query(UUID.class).optional()
+        // Serialize owner work without blocking audit/relationship foreign-key checks.
+        jdbc.sql("SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE").param(owner).query(UUID.class).optional()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+    }
+
+    Optional<UUID> owner(UUID id) {
+        return jdbc.sql("SELECT owner_id FROM tool_requests WHERE id = ?").param(id).query(UUID.class).optional();
     }
 
     Optional<Row> replay(UUID owner, UUID key) {
@@ -57,6 +62,13 @@ class ToolRequestStore {
         // The lock and detail query are separate so concurrent changes to the left-joined rows are visible.
         return jdbc.sql("SELECT id FROM tool_requests WHERE id = ? FOR UPDATE").param(id).query(UUID.class).optional()
                 .flatMap(locked -> jdbc.sql(DETAILS + "WHERE r.id = ?").param(locked).query(this::read).optional());
+    }
+
+    Optional<UUID> executionId(UUID owner, UUID request) {
+        return jdbc.sql("""
+                SELECT e.id FROM tool_executions e JOIN tool_requests r ON r.id=e.request_id
+                WHERE r.owner_id=? AND r.id=?
+                """).params(owner, request).query(UUID.class).optional();
     }
 
     ToolHistory.View view(UUID owner, UUID id) {
@@ -72,6 +84,11 @@ class ToolRequestStore {
 
     UUID create(UUID owner, UUID device, UUID tool, UUID key, JsonNode input, UUID grant,
                 dev.jarvis.shared.protocol.ApplicationProtocol.Entry application) {
+        return create(owner, device, tool, key, input, grant, false, application);
+    }
+
+    UUID create(UUID owner, UUID device, UUID tool, UUID key, JsonNode input, UUID grant, boolean aiAuto,
+                dev.jarvis.shared.protocol.ApplicationProtocol.Entry application) {
         UUID id = UUID.randomUUID();
         var state = grant == null ? ToolState.CREATED : ToolState.QUEUED;
         var deadline = grant == null ? null : now().plusSeconds(20);
@@ -83,7 +100,7 @@ class ToolRequestStore {
                 .param(deadline).param(grant).param(application == null ? null : json.valueToTree(application).toString()).update();
         audit.record(Kind.TOOL_REQUEST_CREATED, owner, device, id);
         if (grant != null) {
-            audit.record(Kind.TOOL_TRUSTED_QUEUED, owner, device, id);
+            audit.record(aiAuto ? Kind.TOOL_AI_AUTO_QUEUED : Kind.TOOL_TRUSTED_QUEUED, owner, device, id);
         }
         return id;
     }
@@ -145,6 +162,18 @@ class ToolRequestStore {
                 """).param(connection).query(UUID.class).list();
     }
 
+    boolean hasOtherRunningOnDevice(UUID deviceId, UUID excludeRequestId) {
+        if (deviceId == null) return false;
+        if (excludeRequestId == null) {
+            return Boolean.TRUE.equals(jdbc.sql("""
+                    SELECT EXISTS(SELECT 1 FROM tool_requests WHERE device_id = ? AND status = 'RUNNING')
+                    """).param(deviceId).query(Boolean.class).single());
+        }
+        return Boolean.TRUE.equals(jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM tool_requests WHERE device_id = ? AND status = 'RUNNING' AND id <> ?)
+                """).params(deviceId, excludeRequestId).query(Boolean.class).single());
+    }
+
     List<UUID> executionExpiry() {
         return jdbc.sql("""
                 SELECT request_id FROM tool_executions WHERE finished_at IS NULL AND expires_at <= clock_timestamp()
@@ -178,6 +207,10 @@ class ToolRequestStore {
 
     void finish(Row row, ToolState status, String error, JsonNode output, OffsetDateTime now) {
         change(row.view.id(), ToolState.RUNNING, status, error, null);
+        // Only definite pre-send cancellation may release a claim without an Agent terminal receipt.
+        if (status == ToolState.CANCELLED && row.view.execution().dispatchedAt() == null) {
+            jdbc.sql("DELETE FROM device_execution_fences WHERE request_id=?").param(row.view.id()).update();
+        }
         jdbc.sql("UPDATE tool_executions SET finished_at = ?, output = CAST(? AS jsonb) WHERE request_id = ?")
                 .param(now).param(output == null ? null : output.toString()).param(row.view.id()).update();
         audit(row, Kind.TOOL_FINISHED);

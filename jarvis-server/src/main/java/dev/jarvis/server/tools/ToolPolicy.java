@@ -24,6 +24,14 @@ class ToolPolicy {
         this.applications = applications;
     }
 
+    boolean nativeBrowserEnabled(UUID owner, UUID device) {
+        var tool=registry.find("browser_open_in").orElse(null);
+        return tool!=null && tool.enabled() && ToolRegistry.implemented("browser_open_in")
+                && permissions.device(owner,device,false)==ToolPermissions.DeviceAccess.ACTIVE
+                && permissions.allowed(device,tool.id()) && agents.online(device)
+                && agents.toolConnection(device,ToolCatalog.BROWSER_NAVIGATION)!=null;
+    }
+
     Decision evaluate(UUID owner, UUID device, String code, JsonNode arguments, boolean lockDevice) {
         var tool = registry.find(code).orElse(null);
         if (tool == null || !ToolRegistry.implemented(code)) {
@@ -51,13 +59,28 @@ class ToolPolicy {
         if (!permissions.allowed(device, tool.id())) {
             return Decision.deny(Denial.PERMISSION_REQUIRED);
         }
-        if ("browser_open_in".equals(code)) {
+        boolean ownerReview = AiAutoApproval.requiresOwnerReview(code, arguments);
+        if (ToolCatalog.interactiveOnly(code) && !"site_search".equals(code)
+                || "media_control".equals(code) && java.util.Set.of("pause","resume","play_pause").contains(wireArguments.get("action"))) {
+            return new Decision(Outcome.REQUIRE_APPROVAL, tool, connection, null, null, null);
+        }
+        if ("browser_open_in".equals(code) || "site_search".equals(code)) {
+            if ("site_search".equals(code) && !wireArguments.containsKey("applicationId"))
+                return Decision.deny(Denial.INVALID_ARGUMENTS);
             if ("normal".equals(wireArguments.get("mode")) && !dev.jarvis.shared.protocol.BrowserDestination.navigation(wireArguments.get("url")))
                 return Decision.deny(Denial.INVALID_ARGUMENTS);
-            var browser = applications.find(device, wireArguments.get("applicationId"), wireArguments.get("fingerprint"));
+            var lookup = applications.verifyBrowser(device, wireArguments.get("applicationId"),
+                    wireArguments.get("fingerprint"), !lockDevice);
+            if (lookup.status() == ApplicationCatalog.BrowserLookupStatus.SNAPSHOT_UNAVAILABLE) {
+                return Decision.deny(Denial.BROWSER_SNAPSHOT_UNAVAILABLE);
+            }
+            var browser = lookup.entry();
             if (browser == null || !browser.autoEligible() || !"EXE".equals(browser.mechanism())
                     || !ToolCatalog.browserIdentity(wireArguments.get("browser"), browser.target(), browser.publisher()))
                 return Decision.deny(Denial.BROWSER_IDENTITY_CHANGED);
+            if ("site_search".equals(code))
+                return new Decision(Outcome.REQUIRE_APPROVAL, tool, connection, null, null, browser);
+            if (ownerReview) return new Decision(Outcome.REQUIRE_APPROVAL, tool, connection, null, null, browser);
             var grant = permissions.grant(device, tool.id());
             if (grant != null && grant.scope() != null) {
                 try {
@@ -69,10 +92,12 @@ class ToolPolicy {
             }
             return new Decision(Outcome.REQUIRE_APPROVAL, tool, connection, null, null, browser);
         }
-        boolean dynamic = "open_application".equals(code) && arguments.has("applicationId");
+        boolean dynamic = ("open_application".equals(code) || "close_application".equals(code))
+                && arguments.has("applicationId");
         var app = dynamic ? applications.find(device, arguments.path("applicationId").asText(),
                 arguments.path("fingerprint").asText()) : null;
         if (dynamic && app == null) return Decision.deny(Denial.INVALID_ARGUMENTS);
+        if (ownerReview) return new Decision(Outcome.REQUIRE_APPROVAL, tool, connection, null, null, app);
         var grant = permissions.grant(device, tool.id());
         if (grant != null && grant.scope() != null) {
             try {
@@ -109,6 +134,7 @@ class ToolPolicy {
         TOOL_DISABLED(HttpStatus.CONFLICT, "Tool is disabled."),
         INVALID_ARGUMENTS(HttpStatus.BAD_REQUEST, "The tool arguments do not match its schema."),
         BROWSER_IDENTITY_CHANGED(HttpStatus.CONFLICT, "Browser identity is stale. Refresh installed applications."),
+        BROWSER_SNAPSHOT_UNAVAILABLE(HttpStatus.CONFLICT, "Browser could not be re-verified. Please try again."),
         DEVICE_NOT_FOUND(HttpStatus.NOT_FOUND, "Device not found."),
         DEVICE_REVOKED(HttpStatus.CONFLICT, "Device was revoked."),
         AGENT_OFFLINE(HttpStatus.CONFLICT, "Agent is offline."),

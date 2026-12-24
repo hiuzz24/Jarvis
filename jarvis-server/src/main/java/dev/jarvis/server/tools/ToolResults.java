@@ -18,10 +18,18 @@ public class ToolResults {
 
     private final ToolRequestStore store;
     private final ObjectMapper json;
+    private final ToolHistory history;
+    private DeviceExecutionFence executionFence;
 
-    ToolResults(ToolRequestStore store, ObjectMapper json) {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void executionFence(DeviceExecutionFence executionFence) {
+        this.executionFence = executionFence;
+    }
+
+    ToolResults(ToolRequestStore store, ObjectMapper json, ToolHistory history) {
         this.store = store;
         this.json = json;
+        this.history = history;
     }
 
     @Transactional
@@ -32,6 +40,11 @@ public class ToolResults {
             return false;
         }
         if (row.view().status() != ToolState.RUNNING) {
+            // Positive Agent halt confirmation clears the per-device steering fence without overwriting UNCERTAIN/FINAL DB state.
+            // Keep the durable fence active if Agent reported STOP_FAILED or OPERATION_STILL_ALIVE!
+            if (frame instanceof Result result && executionFence != null && !reportsStopUnquiesced(result)) {
+                executionFence.markAgentHalted(device, requestId);
+            }
             return true;
         }
         var execution = row.view().execution();
@@ -47,8 +60,13 @@ public class ToolResults {
             com.fasterxml.jackson.databind.JsonNode output = null;
             String failure = result.errorCode() == null ? null : result.errorCode().name();
             if (result.output() != null) {
+                boolean isolated = ToolProtocol.OPEN_APPLICATION.equals(row.view().toolCode())
+                        && "isolated_draft".equals(row.view().arguments().path("mode").asText());
                 boolean application = ToolProtocol.OPEN_APPLICATION.equals(row.view().toolCode())
-                        && !row.view().arguments().has("applicationId");
+                        && !row.view().arguments().has("applicationId") && !isolated;
+                if (isolated && (result.output().data() == null
+                        || !row.view().arguments().path("appKey").equals(result.output().data().path("appKey"))
+                        || !result.output().data().path("isolatedDraft").asBoolean())) return false;
                 if (row.view().arguments().has("applicationId") && (result.output().data() == null
                         || !row.view().arguments().path("applicationId").equals(result.output().data().path("applicationId")))) return false;
                 if (execution.acceptedAt() == null || (application
@@ -57,19 +75,50 @@ public class ToolResults {
                 if (!ToolCatalog.validOutput(row.view().toolCode(), output)) return false;
                 failure = resultFailure(row.view(), output);
             }
+            if (ToolCatalog.temporaryResult(row.view().toolCode(), row.view().arguments()) && failure == null && output != null) {
+                history.rememberTemporaryResult(requestId, output);
+                output = json.createObjectNode();
+            }
             store.finish(row, failure == null && output != null ? ToolState.SUCCEEDED : ToolState.FAILED,
                     failure, output, now);
+        }
+        if (frame instanceof Result result && executionFence != null && !reportsStopUnquiesced(result)) {
+            executionFence.markAgentHalted(device, requestId);
         }
         return true;
     }
 
+    public static boolean reportsStopUnquiesced(Result result) {
+        if (result == null || result.output() == null || result.output().data() == null) {
+            return false;
+        }
+        var data = result.output().data();
+        String status = data.path("status").asText("");
+        String reason = data.path("reason").asText("");
+        return "STOP_FAILED".equals(status)
+                || "STOP_FAILED".equals(reason)
+                || "STOP_UNQUIESCED".equals(reason)
+                || "OPERATION_STILL_ALIVE".equals(reason)
+                || data.path("operationStillAlive").asBoolean(false);
+    }
+
     static String resultFailure(ToolHistory.View tool, com.fasterxml.jackson.databind.JsonNode output) {
-        if (output.has("sampledAt")) {
-            var sample = java.time.Instant.parse(output.path("sampledAt").asText());
-            var dispatched = tool.execution().dispatchedAt().toInstant();
-            if (sample.isBefore(dispatched.minusSeconds(120)) || sample.isAfter(java.time.Instant.now().plusSeconds(120))) {
+        if (output.has("sampledAt") || output.has("retrievedAt")) {
+            String tsField = output.has("sampledAt") ? "sampledAt" : "retrievedAt";
+            try {
+                var sample = java.time.Instant.parse(output.path(tsField).asText());
+                var dispatched = tool.execution().dispatchedAt().toInstant();
+                if (sample.isBefore(dispatched.minusSeconds(120)) || sample.isAfter(java.time.Instant.now().plusSeconds(120))) {
+                    return "STALE_EVIDENCE";
+                }
+            } catch (java.time.format.DateTimeParseException invalid) {
                 return "STALE_EVIDENCE";
             }
+        }
+        if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(tool.toolCode())) {
+            boolean ok=output.path("surfaceId").asText().equals(tool.arguments().path("surface_id").asText());
+            if("surface_pointer".equals(tool.toolCode()))ok &= output.path("snapshotId").asText().equals(tool.arguments().path("snapshot_id").asText())&&output.path("ref").equals(tool.arguments().path("ref"))&&output.path("target_ref").equals(tool.arguments().path("target_ref"))&&output.path("action").equals(tool.arguments().path("action"));
+            return ok?null:"SURFACE_TARGET_MISMATCH";
         }
         return switch (tool.toolCode()) {
             case "get_process_memory" -> output.path("processes").size() <= tool.arguments().path("limit").asInt()
@@ -83,15 +132,33 @@ public class ToolResults {
                 yield status >= 200 && status < 400 && ToolCatalog.https(output.path("url").asText())
                         ? null : "NAVIGATION_HTTP_ERROR";
             }
+            case "system_info", "network_info", "file_control" -> output.path("action").equals(tool.arguments().path("action"))
+                    && ToolCatalog.validMachineResult(tool.toolCode(), output, tool.arguments()) ? null : "MACHINE_RESULT_MISMATCH";
+            case "site_search" -> output.path("site").equals(tool.arguments().path("site"))
+                    && output.path("browser").equals(tool.arguments().path("browser"))
+                    && (output.path("launchPid").asLong() > 0 || "extension".equals(output.path("navigationReceipt").asText())) ? null : "NAVIGATION_FAILED";
+            case "personal_tab" -> output.path("action").equals(tool.arguments().path("action"))
+                    && output.path("browser").equals(tool.arguments().path("browser"))
+                    && (!java.util.Set.of("pause","resume","result_index","result_title","result_random","result_channel").contains(tool.arguments().path("action").asText())
+                        || "verified".equals(output.path("state").asText())) ? null : "PLAYBACK_BLOCKED";
+            case "vision_counter" -> output.path("count").asInt(-1) ==
+                    ("increment".equals(tool.arguments().path("action").asText()) ? 1 : 0) ? null : "COUNTER_NOT_VERIFIED";
+            case "window_assist" -> "focus_editor".equals(tool.arguments().path("action").asText())
+                    && (!output.path("focused").asBoolean() || output.path("documents").asInt()!=1)
+                    ? "FOCUS_NOT_CONFIRMED" : null;
+            case "video_control" -> output.path("action").equals(tool.arguments().path("action"))
+                    && output.path("sent").asBoolean() ? null : "PLAYBACK_BLOCKED";
             case "browser_open_in" -> output.path("url").equals(tool.arguments().path("url"))
                     && output.path("browser").equals(tool.arguments().path("browser"))
-                    && ("normal".equals(tool.arguments().path("mode").asText()) ? output.path("launchPid").asLong() > 0
+                    && ("normal".equals(tool.arguments().path("mode").asText()) ? output.path("launchPid").asLong() > 0 || java.util.Set.of("extension","CURRENT","SELECTED","OPENED").contains(output.path("navigationReceipt").asText())
                         : output.path("status").asInt() >= 200 && output.path("status").asInt() < 400)
                     ? null : "NAVIGATION_HTTP_ERROR";
             case "youtube_find" -> ToolCatalog.videoUrl(output.path("url").asText())
                     && output.path("url").asText().endsWith("=" + output.path("videoId").asText())
                     && output.path("tabId").equals(tool.arguments().path("tabId")) ? null : "VIDEO_NOT_FOUND";
             case "youtube_media" -> {
+                if ("seek_to".equals(tool.arguments().path("action").asText()))
+                    yield ToolCatalog.validManagedMediaResult(output,tool.arguments()) ? null : "PLAYBACK_BLOCKED";
                 String action = tool.arguments().path("action").asText();
                 String state = switch (action) {
                     case "play" -> "PLAYING_VERIFIED";
@@ -99,16 +166,71 @@ public class ToolResults {
                     case "pause" -> "PAUSED_VERIFIED";
                     case "mute" -> "MUTED";
                     case "unmute" -> "UNMUTED";
+                    case "seek_forward_30" -> "SEEKED_FORWARD";
+                    case "seek_back_30" -> "SEEKED_BACK";
                     default -> "";
                 };
                 yield ToolCatalog.videoUrl(output.path("url").asText())
                         && output.path("tabId").equals(tool.arguments().path("tabId"))
-                        && (!action.equals("play") || output.path("url").equals(tool.arguments().path("url")))
+                        && (!(action.equals("play") || (action.equals("resume") || action.equals("pause")) && tool.arguments().hasNonNull("url"))
+                            || output.path("url").equals(tool.arguments().path("url")))
+                        && (!tool.arguments().hasNonNull("url") || output.path("url").equals(tool.arguments().path("url")))
+                        && (!action.startsWith("seek_") || (output.path("advancedMs").asInt() >= 250 && output.path("advancedMs").asInt() <= 30001))
                         && (output.path("state").asText().equals(state)
                             || action.equals("resume") && output.path("state").asText().equals("PLAYING_VERIFIED")
                             || action.equals("pause") && output.path("state").asText().equals("PAUSED"))
                         && (!(action.equals("play") || action.equals("resume")) || output.path("advancedMs").asInt() >= 250)
                         ? null : "PLAYBACK_BLOCKED";
+            }
+            case "browser_snapshot" -> {
+                String status = output.path("status").asText();
+                boolean browserOk = output.path("browser").equals(tool.arguments().path("browser"));
+                boolean idsOk = java.util.Set.of("PRIVATE", "WAITING_USER").contains(status)
+                        || (!output.path("snapshotId").asText().isEmpty() && !output.path("documentId").asText().isEmpty());
+                yield browserOk && idsOk ? null : "BROWSER_TARGET_MISMATCH";
+            }
+            case "browser_click", "browser_type" -> output.path("browser").equals(tool.arguments().path("browser"))
+                    && output.path("snapshotId").asText().equals(tool.arguments().path("snapshot_id").asText())
+                    && output.path("ref").asText().equals(tool.arguments().path("ref").asText())
+                    && !output.path("documentId").asText().isEmpty()
+                    ? null : "BROWSER_TARGET_MISMATCH";
+            case "browser_scroll" -> {
+                String status = output.path("status").asText();
+                boolean ok = output.path("browser").equals(tool.arguments().path("browser"))
+                        && output.path("direction").equals(tool.arguments().path("direction"))
+                        && (java.util.Set.of("PRIVATE", "WAITING_USER").contains(status) || !output.path("documentId").asText().isEmpty());
+                yield ok ? null : "BROWSER_TARGET_MISMATCH";
+            }
+            case "web_search" -> output.path("query").asText().equals(tool.arguments().path("query").asText().strip())
+                    && output.path("results").size() <= tool.arguments().path("limit").asInt()
+                    ? null : "WEB_SEARCH_MISMATCH";
+            case "uia_snapshot" -> {
+                String status = output.path("status").asText();
+                boolean ok = !"OK".equals(status)
+                        || (!output.path("bindingId").asText().isEmpty() && !output.path("snapshotId").asText().isEmpty());
+                yield ok ? null : "UIA_TARGET_MISMATCH";
+            }
+            case "uia_invoke" -> output.path("bindingId").asText().equals(tool.arguments().path("binding_id").asText())
+                    && output.path("snapshotId").asText().equals(tool.arguments().path("snapshot_id").asText())
+                    && output.path("ref").asText().equals(tool.arguments().path("ref").asText())
+                    && output.path("pattern").asText().equals(tool.arguments().path("pattern").asText())
+                    ? null : "UIA_TARGET_MISMATCH";
+            case "window_vision_read" -> {
+                String status = output.path("status").asText();
+                boolean ok = "CAPTURED".equals(status)
+                        ? output.path("payloadRef").asText().equals(tool.arguments().path("payload_ref").asText())
+                            && output.path("sizeBytes").asInt(0) > 0
+                        : output.path("payloadRef").asText().isEmpty();
+                yield ok ? null : "VISION_TARGET_MISMATCH";
+            }
+            case ToolCatalog.SCREEN_ANNOTATE -> {
+                String act = tool.arguments().path("action").asText();
+                boolean ok = output.path("action").asText().equals(act)
+                        && ("clear".equals(act)
+                            || (output.path("bindingId").asText().equals(tool.arguments().path("binding_id").asText())
+                                && output.path("snapshotId").asText().equals(tool.arguments().path("snapshot_id").asText())
+                                && output.path("ref").asText().equals(tool.arguments().path("ref").asText())));
+                yield ok ? null : "OVERLAY_TARGET_MISMATCH";
             }
             default -> null;
         };
@@ -141,6 +263,9 @@ public class ToolResults {
     @EventListener
     @Transactional
     public void disconnected(Disconnected event) {
+        if (executionFence != null) {
+            executionFence.markConnectionClosed(event.connectionId());
+        }
         for (UUID id : store.runningOn(event.connectionId())) {
             markUncertain(id, "CONNECTION_LOST");
         }

@@ -2,11 +2,16 @@
 <html lang="vi" class="h-full">
 <head>
   <meta charset="utf-8">
-  <title>NEXA SENTIENT</title>
+  <title>NEXA</title>
   <base href="/">
   <meta name="viewport" content="width=device-width, initial-scale=1">
 </head>
 <body>
   <jarvis-root></jarvis-root>
+  <section id="ambient-startup-fallback" hidden aria-live="polite">
+    <p>Không tải được giao diện Ambient.</p>
+    <button id="ambient-startup-retry" type="button">Thử lại</button>
+  </section>
+  <script src="assets/ambient-startup.js" defer></script>
 </body>
 </html>

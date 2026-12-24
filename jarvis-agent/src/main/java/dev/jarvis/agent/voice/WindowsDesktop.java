@@ -7,7 +7,7 @@ import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.PointerByReference;
 import com.sun.jna.win32.StdCallLibrary;
 
-final class WindowsDesktop {
+public final class WindowsDesktop {
     private static final int CURRENT_SESSION = -1;
     private static final int CONNECT_STATE = 8;
     private static final int ACTIVE = 0;
@@ -17,7 +17,7 @@ final class WindowsDesktop {
     private WindowsDesktop() {
     }
 
-    static boolean unlocked() {
+    public static boolean unlocked() {
         if (!activeSession()) {
             return false;
         }

@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 final class ChatText {
     private static final Pattern VIETNAMESE = Pattern.compile("[ăâđêôơưĂÂĐÊÔƠƯ\\u1ea0-\\u1ef9áàảãạéèẻẽẹíìỉĩịóòỏõọúùủũụýỳỷỹỵ]");
     private static final Pattern SECRET = Pattern.compile(
-            "(?i)(?:\\b(?:sk-[a-z0-9_-]{8,}|bearer\\s+[a-z0-9._~-]{8,})|"
+            "(?i)(?:\\b(?:sk-[a-z0-9_-]{8,}|gsk_[a-z0-9_-]{16,}|bearer\\s+[a-z0-9._~-]{8,})|"
                     + "-----BEGIN [A-Z ]*PRIVATE KEY-----|"
                     + "\\b(?:api[_ -]?key|password|credential|pairing[_ -]?code)\\s*[:=]\\s*\\S+)");
     private static final Pattern ACTION_CLAIM = Pattern.compile(

@@ -38,6 +38,15 @@ final class ManagedBrowser implements AutoCloseable {
     private String browserId;
     private UUID sessionId;
     private boolean disposing;
+    private final Map<String,Integer> segments = new LinkedHashMap<>();
+
+    static boolean boundVideo(String canonical,Integer seconds,String actual) {
+        if (!ToolCatalog.videoUrl(canonical)) return false;
+        if (seconds==null) return canonical.equals(actual);
+        return seconds>0 && seconds<=86400 && (canonical+"&t="+seconds+"s").equals(actual);
+    }
+
+    private final Map<String,Boolean> requestedMute = new LinkedHashMap<>();
     private String browserFingerprint;
     private final Map<String, String> videos = new java.util.HashMap<>();
 
@@ -80,8 +89,11 @@ final class ManagedBrowser implements AutoCloseable {
                     .put("browser", args.get("browser")).put("launchPid", pid);
         }
         PublicBrowserProxy.destinations(url);
+        var before = BrowserWindowActivator.INSTANCE.snapshotHandles();
+        var resolvedExe = new java.util.concurrent.atomic.AtomicReference<java.nio.file.Path>();
         InstalledApplications.INSTANCE.withBrowser(id, args.get("fingerprint"), args.get("browser"), permit,
                 path -> {
+                    resolvedExe.set(path);
                     if (!id.equals(browserId) || !args.get("fingerprint").equals(browserFingerprint)
                             || browser == null || !browser.isConnected()) {
                         close();
@@ -103,8 +115,20 @@ final class ManagedBrowser implements AutoCloseable {
             discard(tabId);
             throw new ToolFailure(Error.NAVIGATION_FAILED);
         }
+        BrowserWindowActivator.INSTANCE.bringToFront(resolvedExe.get(), 0L, before, permit);
+        if (ToolCatalog.videoUrl(url) && url.equals(page.url())) videos.put(tabId, url);
         result.put("url", url);
         return result.put("browser", args.get("browser")).put("applicationId", id);
+    }
+
+    JsonNode siteSearch(Map<String, String> args, java.util.function.BooleanSupplier permit) throws Exception {
+        String url = dev.jarvis.shared.protocol.BrowserDestination.siteSearch(args.get("site"), args.get("query"));
+        if (url == null || !args.containsKey("applicationId") || !args.containsKey("fingerprint"))
+            throw new ToolFailure(Error.INVALID_ARGUMENTS);
+        long pid = InstalledApplications.INSTANCE.openBrowser(args.get("applicationId"), args.get("fingerprint"),
+                args.get("browser"), url, permit);
+        return WindowsTools.JSON.objectNode().put("site", args.get("site")).put("browser", args.get("browser"))
+                .put("applicationId", args.get("applicationId")).put("launchPid", pid);
     }
 
     private JsonNode navigate(String url, boolean newTab) {
@@ -118,6 +142,7 @@ final class ManagedBrowser implements AutoCloseable {
         }
         Page page = pages.get(selected);
         videos.remove(selected);
+        segments.remove(selected); requestedMute.remove(selected);
         try {
             long started = System.nanoTime();
             var response = page.navigate(url, new Page.NavigateOptions().setTimeout(14_000)
@@ -138,6 +163,7 @@ final class ManagedBrowser implements AutoCloseable {
                     throw new ToolFailure(Error.CONTENT_NOT_READY);
                 }
             }
+            if(response.ok()&&ToolCatalog.videoUrl(page.url()))videos.put(selected,page.url());
             return metadata(selected, page).put("status", response.status());
         } catch (TimeoutError timeout) {
             diagnostic("NAVIGATION_TIMEOUT", timeout, proxy.takeFailure());
@@ -166,6 +192,16 @@ final class ManagedBrowser implements AutoCloseable {
         return ToolCatalog.https(url) && "www.youtube.com".equalsIgnoreCase(URI.create(url).getHost());
     }
 
+    static boolean youtubeRequestAllowed(String url,String method) {
+        if(!ToolCatalog.https(url))return false;
+        URI target=URI.create(url);String host=target.getHost().toLowerCase(java.util.Locale.ROOT);
+        boolean video=host.endsWith(".googlevideo.com");
+        if("GET".equals(method))return host.equals("www.youtube.com")||video||host.endsWith(".ytimg.com");
+        if(!"POST".equals(method))return false;
+        return host.equals("www.youtube.com")&&target.getPath().startsWith("/youtubei/v1/")
+            ||video&&"/videoplayback".equals(target.getPath());
+    }
+
     private BrowserContext youtubeContext() {
         if (youtubeContext == null) {
             youtubeContext = browser.newContext(new Browser.NewContextOptions().setAcceptDownloads(false)
@@ -173,12 +209,7 @@ final class ManagedBrowser implements AutoCloseable {
             youtubeContext.setDefaultTimeout(4000);
             youtubeContext.route("**/*", route -> {
                 String url = route.request().url();
-                String host = ToolCatalog.https(url) ? URI.create(url).getHost().toLowerCase(java.util.Locale.ROOT) : "";
-                String method = route.request().method();
-                boolean allowedHost = host.equals("www.youtube.com") || host.endsWith(".googlevideo.com")
-                        || host.endsWith(".ytimg.com");
-                if (allowedHost && ("GET".equals(method) || "POST".equals(method)
-                        && host.equals("www.youtube.com") && URI.create(url).getPath().startsWith("/youtubei/v1/"))) route.resume();
+                if (youtubeRequestAllowed(url,route.request().method())) route.resume();
                 else route.abort();
             });
             youtubeContext.routeWebSocket("**/*", socket -> socket.close());
@@ -202,24 +233,35 @@ final class ManagedBrowser implements AutoCloseable {
                 throw new ToolFailure(Error.NAVIGATION_FAILED);
             var links = page.locator("ytd-video-renderer a#video-title[href^='/watch?v=']");
             links.first().waitFor(new com.microsoft.playwright.Locator.WaitForOptions().setTimeout(6000));
-            for (int i = 0; i < Math.min(12, links.count()); i++) {
+            // Snapshot a bounded set atomically. Never pair a title with another row's href.
+            var rows=(java.util.List<?>)links.evaluateAll("""
+                links=>links.slice(0,12).filter(e=>e.isConnected && !e.closest('ytd-ad-slot-renderer'))
+                    .map(e=>[e.getAttribute('href')||'',e.getAttribute('title')||e.textContent||''])
+                """);
+            String video=null;
+            int best=0;
+            for(Object row:rows) {
                 WindowsTools.check(permit);
-                var link = links.nth(i);
-                String href = link.getAttribute("href");
-                String title = link.getAttribute("title");
-                if (href == null || title == null || ToolCatalog.sensitive(title)
-                        || title.matches("(?iu).*(?:18\\+|nsfw|explicit|age.restricted).*")) continue;
-                String video = "https://www.youtube.com" + href.split("&", 2)[0];
-                if (!ToolCatalog.videoUrl(video)) continue;
-                lifecycle("search_tab_replaced", id);
-                previous.close();
-                pages.put(id, page);
-                videos.put(id, video);
-                keep = true;
-                return WindowsTools.JSON.objectNode().put("tabId", id).put("videoId", video.substring(video.length()-11))
-                        .put("url", video);
+                if(!(row instanceof java.util.List<?> pair) || pair.size()!=2)continue;
+                String candidate="https://www.youtube.com"+pair.get(0).toString().split("&",2)[0];
+                if(!ToolCatalog.videoUrl(candidate))continue;
+                int rank=titleRank(query,pair.get(1).toString());
+                if(rank>best){video=candidate;best=rank;}
             }
-            throw new ToolFailure(Error.VIDEO_NOT_FOUND);
+            if(video==null)throw new ToolFailure(Error.VIDEO_NOT_FOUND);
+            WindowsTools.check(permit);
+            if(pages.get(id)!=previous || previous.isClosed() || !youtubeHost(page.url()))
+                throw new ToolFailure(Error.TAB_NOT_FOUND);
+            lifecycle("search_tab_replaced",id);
+            previous.close();
+            pages.put(id,page);
+            // A reused tab ID must not carry an old timestamp or mute directive to another video.
+            segments.remove(id);
+            requestedMute.remove(id);
+            videos.put(id,video);
+            keep=true;
+            return WindowsTools.JSON.objectNode().put("tabId",id).put("videoId",video.substring(video.length()-11))
+                    .put("url",video);
         } catch (PlaywrightException unavailable) {
             throw new ToolFailure(Error.VIDEO_NOT_FOUND);
         } finally {
@@ -227,7 +269,81 @@ final class ManagedBrowser implements AutoCloseable {
         }
     }
 
+    private static String titleWords(String value) {
+        return java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD)
+                .toLowerCase(java.util.Locale.ROOT).replace('đ','d')
+                .replaceAll("\\p{M}+","").replaceAll("[^\\p{L}\\p{N}]+"," ").strip();
+    }
+
+    static int titleRank(String query,String title) {
+        if(title==null || title.isBlank() || title.length()>512 || ToolCatalog.sensitive(title)
+                || title.matches("(?iu).*(?:18\\+|nsfw|explicit|age.restricted).*"))return 0;
+        if(query==null || query.isBlank())return 1;
+        String words=titleWords(title),requested=titleWords(query);
+        if(requested.isEmpty())return 0;
+        if(words.equals(requested))return 3;
+        if((" "+words+" ").contains(" "+requested+" "))return 2;
+        var terms=new java.util.HashSet<>(java.util.List.of(words.split(" ")));
+        return terms.containsAll(java.util.List.of(requested.split(" "))) ? 1 : 0;
+    }
+
+    static String videoKey(String action) {
+        return switch (action) {
+            case "seek_forward" -> "l";
+            case "seek_back" -> "j";
+            case "fullscreen" -> "f";
+            case "captions" -> "c";
+            case "speed_up" -> "Shift+Period";
+            case "speed_down" -> "Shift+Comma";
+            case "next_video" -> "Shift+KeyN";
+            default -> throw new ToolFailure(Error.INVALID_ARGUMENTS);
+        };
+    }
+
+    JsonNode videoControl(String id, String action, java.util.function.BooleanSupplier permit) {
+        WindowsTools.check(permit);
+        if (!dev.jarvis.agent.voice.WindowsDesktop.unlocked()) throw new ToolFailure(Error.ACCESS_DENIED);
+        return sendVideoCommand(youtubePage(id), videos.get(id), action, permit);
+    }
+
+    static void requireVideoTarget(String expected, String actual) {
+        if (expected==null || !expected.equals(actual) || !ToolCatalog.videoUrl(actual))
+            throw new ToolFailure(Error.TAB_NOT_FOUND);
+    }
+
+    static JsonNode sendVideoCommand(Page page, String expected, String action, java.util.function.BooleanSupplier permit) {
+        requireVideoTarget(expected,page.url());
+        try {
+            var player = page.querySelector("#movie_player:not(.ad-showing)");
+            if (player==null || player.querySelectorAll("video.html5-main-video").size()!=1)
+                throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+            WindowsTools.check(permit);
+            if (!dev.jarvis.agent.voice.WindowsDesktop.unlocked()) throw new ToolFailure(Error.ACCESS_DENIED);
+            requireVideoTarget(expected,page.url());
+            if ("pip".equals(action)) {
+                player.evaluate("""
+                    async (player,expected) => {
+                        const video=player.querySelector('video.html5-main-video');
+                        if (!video || !player.isConnected || location.href!==expected || player.classList.contains('ad-showing')
+                            || (document.pictureInPictureElement && document.pictureInPictureElement!==video)
+                            || !document.pictureInPictureEnabled) throw Error('PiP unavailable');
+                        if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+                        else await video.requestPictureInPicture();
+                    }
+                    """,expected);
+            } else {
+                player.press(videoKey(action), new com.microsoft.playwright.ElementHandle.PressOptions().setTimeout(2000));
+            }
+            return WindowsTools.JSON.objectNode().put("action", action).put("sent", true);
+        } catch (PlaywrightException failed) {
+            throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+        }
+    }
+
     JsonNode media(String id, String action, String url, java.util.function.BooleanSupplier permit) {
+        return media(id,action,url,null,permit);
+    }
+    JsonNode media(String id, String action, String url, String seconds, java.util.function.BooleanSupplier permit) {
         Page page = youtubePage(id);
         proxy.takeFailure();
         String phase = "VIDEO_OPEN";
@@ -236,13 +352,21 @@ final class ManagedBrowser implements AutoCloseable {
             if ("play".equals(action)) {
                 if (!ToolCatalog.videoUrl(url) || !url.equals(videos.get(id))) throw new ToolFailure(Error.INVALID_ARGUMENTS);
                 WindowsTools.check(permit);
-                var response = page.navigate(url, new Page.NavigateOptions().setTimeout(13_000)
-                        .setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
-                if (response == null || response.status() >= 400 || !url.equals(page.url()))
-                    throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+                if (!boundVideo(url,segments.get(id),page.url())) {
+                    if(segments.containsKey(id)) throw new ToolFailure(Error.TAB_NOT_FOUND);
+                    // A pending search selection can navigate, but never replace a different video.
+                    if (ToolCatalog.videoUrl(page.url())) throw new ToolFailure(Error.TAB_NOT_FOUND);
+                    var response = page.navigate(url, new Page.NavigateOptions().setTimeout(13_000)
+                            .setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+                    if (response == null || response.status() >= 400 || !url.equals(page.url()))
+                        throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+                }
             }
             String current = page.url();
-            if (!ToolCatalog.videoUrl(current) || !current.equals(videos.get(id))) throw new ToolFailure(Error.TAB_NOT_FOUND);
+            String canonical=videos.get(id);
+            if (!boundVideo(canonical,segments.get(id),current)) throw new ToolFailure(Error.TAB_NOT_FOUND);
+            if (("resume".equals(action) || "pause".equals(action)) && url != null && !canonical.equals(url))
+                throw new ToolFailure(Error.TAB_NOT_FOUND);
             phase = "MEDIA_ELEMENT";
             var video = page.locator("video.html5-main-video").first();
             video.waitFor(new com.microsoft.playwright.Locator.WaitForOptions()
@@ -250,40 +374,135 @@ final class ManagedBrowser implements AutoCloseable {
             WindowsTools.check(permit);
             String state;
             int advancedMs = 0;
+            if(action.equals("play")) page.waitForFunction("()=>document.querySelector('video.html5-main-video')?.readyState>=1",null,new Page.WaitForFunctionOptions().setTimeout(9000));
+            boolean wasPaused=Boolean.TRUE.equals(video.evaluate("v=>v.paused"));
+            boolean wasMuted=Boolean.TRUE.equals(video.evaluate("v=>v.muted"));
+            boolean changed=true;
             switch (action) {
                 case "play", "resume" -> {
                     phase = "PLAY_CLICK";
-                    if (Boolean.TRUE.equals(video.evaluate("v => v.paused"))) {
+                    Boolean desiredMute=requestedMute.get(id);
+                    if(desiredMute!=null)setBoundMute(page,current,desiredMute,permit);
+                    if ("resume".equals(action) && url != null) {
+                        if (!Boolean.TRUE.equals(video.evaluate("""
+                                (v, expected) => {
+                                    if (location.href !== expected || v.ended || document.querySelector('.ad-showing')) return false;
+                                    return v.paused ? v.play().then(() => true) : true;
+                                }
+                                """,current)))
+                            throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+                    } else if (Boolean.TRUE.equals(video.evaluate("v => v.paused"))) {
                         page.locator(".ytp-play-button").first().click(new com.microsoft.playwright.Locator.ClickOptions().setTimeout(3500));
                     }
                     double start = ((Number) video.evaluate("v => v.currentTime")).doubleValue();
                     lifecycle("PLAY_REQUESTED", id);
                     phase = "PLAY_PROGRESS";
                     advancedMs = waitForProgress(page, start, permit);
+                    if(desiredMute!=null)setBoundMute(page,current,desiredMute,permit);
+                    changed=wasPaused;
                     state = action.equals("resume") ? "RESUMED_VERIFIED" : "PLAYING_VERIFIED";
                 }
                 case "pause" -> {
                     video.evaluate("v => v.pause()");
                     if (!Boolean.TRUE.equals(video.evaluate("v => v.paused"))) throw new ToolFailure(Error.PLAYBACK_BLOCKED);
-                    state = "PAUSED_VERIFIED";
+                    state = "PAUSED_VERIFIED";changed=!wasPaused;
                 }
                 case "mute", "unmute" -> {
                     boolean mute = action.equals("mute");
-                    if (!Boolean.TRUE.equals(video.evaluate("(v, mute) => {v.muted = mute; return v.muted === mute;}", mute)))
-                        throw new ToolFailure(Error.PLAYBACK_BLOCKED);
-                    state = mute ? "MUTED" : "UNMUTED";
+                    setBoundMute(page,current,mute,permit);
+                    requestedMute.put(id,mute);
+                    state = mute ? "MUTED" : "UNMUTED";changed=wasMuted!=mute;
+                }
+                case "seek_to" -> {
+                    if (!canonical.equals(url) || seconds==null || !seconds.matches("[0-9]{1,5}") || Integer.parseInt(seconds)>86400)
+                        throw new ToolFailure(Error.INVALID_ARGUMENTS);
+                    int target=Integer.parseInt(seconds);
+                    phase="ABSOLUTE_SEEK";
+                    // A time outside the buffered ranges can leave MSE stuck in seeking.
+                    // Request the segment from the same video only, then verify decoded playback.
+                    if (Boolean.TRUE.equals(video.evaluate("""
+                        (v,[url,t])=>location.href===url && !document.querySelector('.ad-showing') &&
+                          Number.isFinite(v.duration) && t>0 && t<v.duration && Math.abs(v.currentTime-t)>10 &&
+                          !Array.from({length:v.buffered.length},(_,i)=>i)
+                            .some(i=>v.buffered.start(i)<=t && t<v.buffered.end(i))
+                        """,java.util.List.of(current,target)))) {
+                        return loadSegment(page,id,canonical,target,wasPaused,wasMuted,permit);
+                    }
+                    lifecycle("LOCAL_SEEK",id);
+                    // Pin a single DOM element for both local attempts. Never replay a toggle.
+                    var element=video.elementHandle();
+                    try {
+                        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+                        int writes=0;
+                        boolean confirmed=false;
+                        while(System.nanoTime()<deadline) {
+                            WindowsTools.check(permit);
+                            Object readback=element.evaluate("""
+                                (v,url)=>{
+                                  if(location.href!==url || !v.isConnected ||
+                                     document.querySelector('video.html5-main-video')!==v ||
+                                     document.querySelector('.ad-showing'))return null;
+                                  if(v.seeking || v.readyState<2 || !Number.isFinite(v.duration))return -1;
+                                  return Math.round(v.currentTime*1000);
+                                }
+                                """,current);
+                            if (!(readback instanceof Number ms)) break;
+                            if (ms.intValue()>=0 && Math.abs(ms.longValue()-1000L*target)<=1000) {
+                                if(confirmed) {
+                                    WindowsTools.check(permit);
+                                    if(!current.equals(page.url()))break;
+                                    return WindowsTools.JSON.objectNode().put("tabId",id).put("url",canonical)
+                                        .put("state","SEEKED_TO").put("positionMs",ms.intValue()).put("advancedMs",0)
+                                        .put("changed",writes>0);
+                                }
+                                confirmed=true;
+                            } else if(ms.intValue()>=0) {
+                                confirmed=false;
+                                if(writes>=2) break;
+                                WindowsTools.check(permit);
+                                if(!Boolean.TRUE.equals(element.evaluate("""
+                                    (v,[url,t])=>{
+                                      if(!v.isConnected || location.href!==url || v.seeking ||
+                                         document.querySelector('video.html5-main-video')!==v ||
+                                         document.querySelector('.ad-showing') || !Number.isFinite(v.duration) ||
+                                         t>=v.duration) return false;
+                                      v.currentTime=t;
+                                      return true;
+                                    }
+                                    """,java.util.List.of(current,target))))break;
+                                writes++;
+                            } else confirmed=false;
+                            page.waitForTimeout(100);
+                        }
+                    } finally {element.dispose();}
+                    throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+                }
+                case "seek_forward_30", "seek_back_30" -> {
+                    phase="SEEK_READBACK";
+                    boolean forward=action.equals("seek_forward_30");
+                    var seek=video.evaluate("""
+                        (v,forward)=>{if(!Number.isFinite(v.duration)||v.duration<=0||document.querySelector('.ad-showing'))return null;
+                        const before=v.currentTime,target=Math.max(0,Math.min(v.duration,before+(forward?30:-30)));
+                        if(Math.abs(target-before)<0.25)return null;v.currentTime=target;return {before,target};}
+                        """,forward);
+                    if(!(seek instanceof java.util.Map<?,?> values))throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+                    double before=((Number)values.get("before")).doubleValue(),destination=((Number)values.get("target")).doubleValue();
+                    page.waitForFunction("t=>{const v=document.querySelector('video.html5-main-video');return v&&!v.seeking&&Math.abs(v.currentTime-t)<1.5;}",destination,new Page.WaitForFunctionOptions().setPollingInterval(100).setTimeout(10000));
+                    advancedMs=(int)Math.round(Math.abs(destination-before)*1000);state=forward?"SEEKED_FORWARD":"SEEKED_BACK";
                 }
                 default -> throw new ToolFailure(Error.INVALID_ARGUMENTS);
             }
             if (!current.equals(page.url())) throw new ToolFailure(Error.PLAYBACK_BLOCKED);
-            return WindowsTools.JSON.objectNode().put("tabId", id).put("url", current).put("state", state).put("advancedMs", advancedMs);
+            return WindowsTools.JSON.objectNode().put("tabId", id).put("url", canonical).put("state", state).put("advancedMs", advancedMs).put("changed",changed)
+                    .put("muted",Boolean.TRUE.equals(video.evaluate("v=>v.muted")))
+                    .put("paused",Boolean.TRUE.equals(video.evaluate("v=>v.paused")));
         } catch (PlaywrightException unavailable) {
             diagnostic(phase, unavailable, proxy.takeFailure());
             try {
                 Object media = page.evaluate("""
                         () => {const v=document.querySelector('video.html5-main-video');
                           return v ? {ready:v.readyState,network:v.networkState,paused:v.paused,ended:v.ended,
-                            time:v.currentTime,error:v.error?.code ?? 0,hasSource:!!v.currentSrc,
+                            time:v.currentTime,seeking:v.seeking,visibility:document.visibilityState,error:v.error?.code ?? 0,hasSource:!!v.currentSrc,
                             ad:!!document.querySelector('.ad-showing')} : {};}
                         """);
                 System.err.println("JARVIS media state " + media);
@@ -296,6 +515,135 @@ final class ManagedBrowser implements AutoCloseable {
             if (unavailable instanceof TimeoutError) throw new ToolFailure(Error.PLAYBACK_TIMEOUT);
             throw new ToolFailure(Error.PLAYBACK_BLOCKED);
         }
+    }
+
+    /** Fixed player operation on the already owner/device-bound canonical video; no arbitrary script input. */
+    private JsonNode loadSegment(Page page, String id, String url, int seconds, boolean paused,
+                                 boolean muted, java.util.function.BooleanSupplier permit) {
+        if (!ToolCatalog.videoUrl(url) || !url.equals(videos.get(id)) || !boundVideo(url,segments.get(id),page.url()))
+            throw new ToolFailure(Error.TAB_NOT_FOUND);
+        String prior = page.url();
+        String timed = url + "&t=" + seconds + "s";
+        lifecycle("SEGMENT_LOADING",id);
+        WindowsTools.check(permit);
+        // Keep autoplay silent until the new player and its identity are verified.
+        var session = page.context().newCDPSession(page);
+        var script = new com.google.gson.JsonObject();
+        script.addProperty("source", "if(window===top && location.href==='" + timed +
+            "') document.addEventListener('play',e=>{if(!window.__nexaReady && location.href==='" + timed +
+            "' && e.target instanceof HTMLVideoElement){e.target.muted=true;e.target.pause()}},true)");
+        String key = session.send("Page.addScriptToEvaluateOnNewDocument",script).get("identifier").getAsString();
+        try {
+            WindowsTools.check(permit);
+            if (!Boolean.TRUE.equals(page.evaluate("""
+                ([url,timed])=>{
+                  if(location.href!==url || document.querySelector('.ad-showing'))return false;
+                  location.replace(timed); return true;
+                }
+                """,java.util.List.of(prior,timed)))) throw new ToolFailure(Error.TAB_NOT_FOUND);
+            segments.put(id,seconds);
+            page.waitForURL(timed,new Page.WaitForURLOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED).setTimeout(9000));
+            WindowsTools.check(permit);
+            page.waitForFunction("""
+                ([url,t])=>{
+                  const v=document.querySelector('video.html5-main-video'),p=document.querySelector('#movie_player');
+                  return location.href===url && v && !v.seeking && v.readyState>=2 &&
+                    !document.querySelector('.ad-showing') && p?.getVideoData?.().video_id===new URL(url).searchParams.get('v') &&
+                    Math.abs(v.currentTime-t)<=1;
+                }
+                """,java.util.List.of(timed,seconds),new Page.WaitForFunctionOptions().setTimeout(8500));
+        } finally {
+            try {
+                var remove = new com.google.gson.JsonObject();
+                remove.addProperty("identifier",key);
+                session.send("Page.removeScriptToEvaluateOnNewDocument",remove);
+            } finally { session.detach(); }
+        }
+        WindowsTools.check(permit);
+        if (!timed.equals(page.url())) throw new ToolFailure(Error.TAB_NOT_FOUND);
+        lifecycle("SEGMENT_READY",id);
+        setBoundMute(page,timed,muted,permit);
+        WindowsTools.check(permit);
+        var v=page.locator("video.html5-main-video").first();
+        // Establish position on a paused decoded frame first. A background timer can run
+        // seconds late, so do not use a later playback sample as the seek position.
+        WindowsTools.check(permit);
+        var value=v.evaluate("""
+            (v,[url,t,muted])=>{
+              const valid=()=>v.isConnected && location.href===url &&
+                document.querySelector('video.html5-main-video')===v &&
+                !document.querySelector('.ad-showing') && !v.ended &&
+                document.querySelector('#movie_player')?.getVideoData?.().video_id===new URL(url).searchParams.get('v');
+              if(!valid())return -1;
+              v.pause();
+              return new Promise(resolve=>{
+                const deadline=performance.now()+3500;
+                let first=null;
+                function sample(){
+                  if(!valid() || performance.now()>deadline)return resolve(-1);
+                  const ms=Math.round(v.currentTime*1000);
+                  if(!v.seeking && v.readyState>=2 && v.paused && v.muted===muted &&
+                      Math.abs(ms-t*1000)<=1000){
+                    if(first===ms)return resolve(ms);
+                    first=ms;
+                  }else first=null;
+                  setTimeout(sample,60);
+                }
+                sample();
+              });
+            }
+            """,java.util.List.of(timed,seconds,muted));
+        WindowsTools.check(permit);
+        int ms=((Number)value).intValue();
+        if(ms<0 || !timed.equals(page.url()) || !url.equals(videos.get(id))){
+            lifecycle("SEGMENT_UNVERIFIED",id);
+            throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+        }
+        lifecycle("SEGMENT_POSITION_VERIFIED",id);
+        WindowsTools.check(permit);
+        if (!Boolean.TRUE.equals(v.evaluate("""
+            (v,[url,ms,paused,muted])=>{
+              if(location.href!==url || document.querySelector('.ad-showing') || v.ended ||
+                 v.seeking || !v.paused || v.muted!==muted || Math.abs(v.currentTime*1000-ms)>5 ||
+                 document.querySelector('#movie_player')?.getVideoData?.().video_id!==new URL(url).searchParams.get('v'))return false;
+              window.__nexaReady=true;
+              if(!paused)v.play().catch(()=>{});
+              return true;
+            }
+            """,java.util.List.of(timed,ms,paused,muted))))throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+        if(!paused)waitForProgress(page,ms/1000.0,permit);
+        WindowsTools.check(permit);
+        if(!Boolean.TRUE.equals(v.evaluate("""
+            (v,[url,paused,muted])=>location.href===url && !document.querySelector('.ad-showing') &&
+              !v.seeking && v.readyState>=2 && !v.ended && v.paused===paused && v.muted===muted
+            """,java.util.List.of(timed,paused,muted))))throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+        return WindowsTools.JSON.objectNode().put("tabId",id).put("url",url)
+            .put("state","SEEKED_TO").put("positionMs",ms).put("advancedMs",0).put("changed",true);
+    }
+
+    /** Only directly address canonical videos here. Timed URLs are scoped by boundVideo. */
+    static void setPlayerMuted(Page page,String expected,boolean muted,java.util.function.BooleanSupplier permit) {
+        WindowsTools.check(permit);
+        requireVideoTarget(expected,page.url());
+        setBoundMute(page,expected,muted,permit);
+    }
+
+    private static void setBoundMute(Page page,String expected,boolean muted,java.util.function.BooleanSupplier permit) {
+        WindowsTools.check(permit);
+        if(!expected.equals(page.url()))throw new ToolFailure(Error.TAB_NOT_FOUND);
+        boolean accepted=Boolean.TRUE.equals(page.evaluate("""
+            ({expected,muted})=>{const p=document.getElementById('movie_player'),v=document.querySelector('video.html5-main-video');
+              if(location.href!==expected||!v||!p||p.classList.contains('ad-showing')||
+                typeof p.mute!=='function'||typeof p.unMute!=='function'||typeof p.isMuted!=='function')return false;
+              if(muted)p.mute();else p.unMute();return true;}
+            """,Map.of("expected",expected,"muted",muted)));
+        if(!accepted)throw new ToolFailure(Error.PLAYBACK_BLOCKED);
+        page.waitForFunction("""
+            ({expected,muted})=>{const p=document.getElementById('movie_player'),v=document.querySelector('video.html5-main-video');
+              return location.href===expected&&v&&p&&!p.classList.contains('ad-showing')&&
+                typeof p.isMuted==='function'&&p.isMuted()===muted&&v.muted===muted;}
+            """,Map.of("expected",expected,"muted",muted),new Page.WaitForFunctionOptions().setPollingInterval(100).setTimeout(2500));
+        WindowsTools.check(permit);
     }
 
     private static int waitForProgress(Page page, double start, java.util.function.BooleanSupplier permit) {
@@ -339,14 +687,7 @@ final class ManagedBrowser implements AutoCloseable {
                 + (proxyFailure == null ? "" : " " + proxyFailure));
     }
 
-    JsonNode read(String id) {
-        prune();
-        String tab = id == null ? selected : id;
-        Page page = pages.get(tab);
-        if (page == null) throw new ToolFailure(Error.TAB_NOT_FOUND);
-        if (!ToolCatalog.https(page.url())) throw new ToolFailure(Error.URL_BLOCKED);
-        try {
-            String text = (String) page.evaluate("""
+    static final String READ_TEXT_SCRIPT = """
                     max => {
                       const region = document.querySelector('main, article, [role=main]') || document.body;
                       if (!region) return '';
@@ -362,7 +703,24 @@ final class ManagedBrowser implements AutoCloseable {
                       }
                       return content;
                     }
-                    """, EXCERPT_LIMIT + 1);
+                    """;
+
+    String publicPageUrl(String id) {
+        prune();
+        Page page = pages.get(id == null ? selected : id);
+        if (page == null) throw new ToolFailure(Error.TAB_NOT_FOUND);
+        if (!ToolCatalog.https(page.url())) throw new ToolFailure(Error.URL_BLOCKED);
+        return page.url();
+    }
+
+    JsonNode read(String id) {
+        prune();
+        String tab = id == null ? selected : id;
+        Page page = pages.get(tab);
+        if (page == null) throw new ToolFailure(Error.TAB_NOT_FOUND);
+        if (!ToolCatalog.https(page.url())) throw new ToolFailure(Error.URL_BLOCKED);
+        try {
+            String text = (String) page.evaluate(READ_TEXT_SCRIPT, EXCERPT_LIMIT + 1);
             boolean truncated = text.length() > EXCERPT_LIMIT;
             text = text.replaceAll("\\s+", " ").strip();
             boolean sensitive = ToolCatalog.sensitive(text);
@@ -391,6 +749,7 @@ final class ManagedBrowser implements AutoCloseable {
 
     private void discard(String id) {
         videos.remove(id);
+        segments.remove(id); requestedMute.remove(id);
         Page page = pages.remove(id);
         if (page != null && !page.isClosed()) page.close();
         if (id.equals(selected)) selected = pages.isEmpty() ? null : pages.lastEntry().getKey();
@@ -406,7 +765,7 @@ final class ManagedBrowser implements AutoCloseable {
         URI uri = URI.create(page.url());
         String safeUrl = ToolCatalog.https(page.url()) ? limit("https://" + uri.getHost()
                 + (uri.getRawPath() == null ? "" : uri.getRawPath()), 260) : "";
-        return WindowsTools.JSON.objectNode().put("tabId", id).put("url", clean(safeUrl))
+        return WindowsTools.JSON.objectNode().put("tabId", id).put("url", clean(ToolCatalog.videoUrl(page.url())?page.url():safeUrl))
                 .put("title", limit(clean(page.title()), 100));
     }
 
@@ -466,6 +825,7 @@ final class ManagedBrowser implements AutoCloseable {
     @Override public void close() {
         pages.clear();
         videos.clear();
+        segments.clear(); requestedMute.clear();
         browserId = null;
         browserFingerprint = null;
         selected = null;

@@ -1,5 +1,7 @@
 # Kiến trúc mục tiêu NEXA Agent
 
+> Cập nhật định hướng: luồng điều khiển desktop theo yêu cầu Owner được đặc tả tại [kiến trúc desktop theo sự kiện](nexa-event-driven-desktop-agent.md). Nội dung Semantic bên dưới được giữ để tra cứu thiết kế trước đây; không mô tả đường thực thi mục tiêu hiện tại.
+
 Hiện trạng mô tả trong [audit AS-IS](../audit/nexa-architecture-audit.md). Đây là đặc tả triển khai Option B sau khi ADR được duyệt. Cấu trúc dưới đây là trách nhiệm logic trong ứng dụng Java hiện tại.
 
 ```mermaid

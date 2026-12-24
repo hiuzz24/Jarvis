@@ -17,19 +17,44 @@ class ChatController {
     private final AiTurns turns;
     private final AiProviders providers;
     private final AiWorker worker;
-    private final AgentTasks tasks;
+    private final TaskHistory tasks;
+    private final ExecutionModeRegistry executionModes;
+    private final LoopCoordinator loops;
 
-    ChatController(ChatStore store, AiTurns turns, AiProviders providers, AiWorker worker, AgentTasks tasks) {
+    ChatController(ChatStore store, AiTurns turns, AiProviders providers, AiWorker worker, TaskHistory tasks,
+            ExecutionModeRegistry executionModes) {
+        this(store, turns, providers, worker, tasks, executionModes, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    ChatController(ChatStore store, AiTurns turns, AiProviders providers, AiWorker worker, TaskHistory tasks,
+            ExecutionModeRegistry executionModes, LoopCoordinator loops) {
         this.store = store;
         this.turns = turns;
         this.providers = providers;
         this.worker = worker;
         this.tasks = tasks;
+        this.executionModes = executionModes;
+        this.loops = loops;
+    }
+
+    @GetMapping("/ai/projection")
+    org.springframework.http.ResponseEntity<CoordinatorProjection> projection(
+            Authentication authentication,
+            @RequestParam(required = false) UUID conversationId) {
+        UUID ownerId = owner(authentication);
+        var body = loops == null
+                ? CoordinatorProjection.idle(conversationId, executionModes.get(ownerId))
+                : loops.projection(ownerId, conversationId);
+        return org.springframework.http.ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(body);
     }
 
     @GetMapping("/ai/tasks/{id}")
-    AgentTasks.TaskView task(Authentication authentication, @PathVariable UUID id) {
-        return tasks.view(owner(authentication), id);
+    org.springframework.http.ResponseEntity<TaskHistory.TaskView> task(Authentication authentication, @PathVariable UUID id) {
+        return org.springframework.http.ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(tasks.view(owner(authentication), id));
     }
 
     @PostMapping("/conversations")
@@ -52,8 +77,22 @@ class ChatController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     ChatStore.Turn send(Authentication authentication, @PathVariable UUID id,
             @RequestHeader("Idempotency-Key") UUID key, @Valid @RequestBody Send request) {
-        return turns.send(owner(authentication), id, key, request.content(), request.provider(), request.model(),
+        UUID ownerId = owner(authentication);
+        if (request.executionMode() != null && !request.executionMode().isBlank()) {
+            executionModes.set(ownerId, request.executionMode());
+        }
+        return turns.send(ownerId, id, key, request.content(), request.provider(), request.model(),
                 request.deviceId(), request.cloudConsent());
+    }
+
+    @GetMapping("/ai/execution-mode")
+    ExecutionModeView getExecutionMode(Authentication authentication) {
+        return new ExecutionModeView(executionModes.get(owner(authentication)));
+    }
+
+    @PutMapping("/ai/execution-mode")
+    ExecutionModeView setExecutionMode(Authentication authentication, @Valid @RequestBody ExecutionModeUpdate request) {
+        return new ExecutionModeView(executionModes.set(owner(authentication), request.mode()));
     }
 
     @DeleteMapping("/conversations/{id}")
@@ -74,6 +113,16 @@ class ChatController {
         return cancelled;
     }
 
+    @PostMapping("/conversations/{conversation}/messages/{id}/nexa-action")
+    org.springframework.http.ResponseEntity<AiTurns.UiAction> takeNexaAction(Authentication authentication,
+            @PathVariable UUID conversation, @PathVariable UUID id, @RequestBody NexaAction request) {
+        var action = turns.takeUiAction(owner(authentication), conversation, request.deviceId(), id, request.allow());
+        return org.springframework.http.ResponseEntity.status(action == null ? 204 : 200)
+                .cacheControl(org.springframework.http.CacheControl.noStore()).body(action);
+    }
+
+    record NexaAction(UUID deviceId, boolean allow) {}
+
     private static UUID owner(Authentication authentication) {
         return UUID.fromString(authentication.getName());
     }
@@ -81,8 +130,14 @@ class ChatController {
     record Create(@NotBlank @Size(max = 100) String title) {
     }
 
-    record Send(@NotBlank @Size(max = 1500) String content, @Size(max = 8) String provider,
-                @Size(max = 32) String model, UUID deviceId,
-                boolean cloudConsent) {
+    record ExecutionModeView(String mode) {}
+    record ExecutionModeUpdate(@NotBlank @Size(max = 16) String mode) {}
+
+    record Send(@NotBlank @Size(max = 1500) String content, @Size(max = 16) String provider,
+                @Size(max = 64) String model, UUID deviceId,
+                boolean cloudConsent, @Size(max = 16) String executionMode) {
+        Send(String content, String provider, String model, UUID deviceId, boolean cloudConsent) {
+            this(content, provider, model, deviceId, cloudConsent, null);
+        }
     }
 }

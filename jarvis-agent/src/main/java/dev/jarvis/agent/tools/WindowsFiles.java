@@ -73,6 +73,33 @@ final class WindowsFiles {
         return WindowsTools.JSON.objectNode().put("path", relative(root, file)).put("started", true).put("processId", pid);
     }
 
+    JsonNode preview(Map<String,String> args,BooleanSupplier permit)throws IOException {
+        return FileChangePreview.prepare(root(args),args.get("root"),args.get("changes"),permit);
+    }
+
+    JsonNode readText(Map<String, String> args, BooleanSupplier permit) throws IOException {
+        return readTextAtRoot(root(args), args, permit);
+    }
+
+    /** Reads from an already resolved Owner-authorized root. */
+    static JsonNode readTextAtRoot(Path root, Map<String, String> args, BooleanSupplier permit) throws IOException {
+        WindowsTools.check(permit);
+        Path file = checked(root, args.get("path"));
+        boolean table="table".equals(args.get("view"));
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !(table?Set.of("csv","xlsx"):TEXT).contains(extension(file))) {
+            throw new ToolFailure(Error.FILE_TYPE_BLOCKED);
+        }
+        WindowsTools.check(permit);
+        file = checked(root, args.get("path"));
+        int chunk=Integer.parseInt(args.getOrDefault("chunk","0"));
+        JsonNode result;
+        if(table){String text=TabularText.read(file,extension(file),Integer.parseInt(args.getOrDefault("sheet","1")),permit);result=TextChunks.chunk(relative(root,file),text,chunk);
+            ((com.fasterxml.jackson.databind.node.ObjectNode)result).put("dataTruncated",dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(text).path("truncated").asBoolean());
+        }else result=TextChunks.read(file,relative(root,file),chunk);
+        WindowsTools.check(permit);
+        return result;
+    }
+
     JsonNode create(Map<String, String> args, BooleanSupplier permit) throws IOException {
         Path root = root(args);
         Path parent = checked(root, args.get("path"));
@@ -84,6 +111,86 @@ final class WindowsFiles {
         checked(root, args.get("path"));
         Files.createDirectory(folder);
         return WindowsTools.JSON.objectNode().put("path", relative(root, folder)).put("created", true);
+    }
+
+    JsonNode control(Map<String, String> args, BooleanSupplier permit) throws IOException {
+        String action = args.get("action");
+        if (!ToolCatalog.valid("file_control", args)) throw new ToolFailure(Error.PATH_BLOCKED);
+        Path configured = root(args);
+        return controlAtRoot(action, configured, args.get("path"), permit);
+    }
+
+    static JsonNode controlAtRoot(String action, Path root, String path, BooleanSupplier permit) throws IOException {
+        Runnable check = () -> {
+            WindowsTools.check(permit);
+            if (!dev.jarvis.agent.voice.WindowsDesktop.unlocked()) throw new ToolFailure(Error.ACCESS_DENIED);
+        };
+        check.run();
+        Path resolved = checked(root, path);
+        var result = WindowsTools.JSON.objectNode().put("action", action).put("opened", false)
+                .putNull("fileName").putNull("modifiedAt").putNull("sizeBytes");
+        switch (action) {
+            case "open_folder", "open_document" -> {
+                boolean directory = "open_folder".equals(action);
+                if (!directory && !ToolCatalog.documentAllowed(path)) throw new ToolFailure(Error.FILE_TYPE_BLOCKED);
+                check.run();
+                resolved = checked(root, path);
+                if (directory ? !Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS)
+                        : !Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) throw new ToolFailure(Error.PATH_BLOCKED);
+                if (com.sun.jna.platform.win32.Shell32.INSTANCE.ShellExecute(null, directory ? "explore" : "open",
+                        resolved.toString(), null, null, 1).longValue() <= 32) throw new ToolFailure(Error.LAUNCH_FAILED);
+                result.put("opened", true);
+            }
+            case "recent_download", "folder_size" -> {
+                if (!Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS)) throw new ToolFailure(Error.PATH_BLOCKED);
+                var stats = new BoundedFileScan(root, check, "folder_size".equals(action));
+                stats.visit(resolved, 0);
+                if ("folder_size".equals(action)) result.put("sizeBytes", stats.bytes);
+                else if (stats.latest != null) result.put("fileName", ToolCatalog.shortPrivateLabel(stats.latest))
+                        .put("modifiedAt", stats.modified.toInstant().toString());
+            }
+            default -> throw new ToolFailure(Error.INVALID_ARGUMENTS);
+        }
+        return result;
+    }
+
+    private static final class BoundedFileScan {
+        private final Path root;
+        private final Runnable check;
+        private final boolean recursive;
+        private final long start = System.nanoTime();
+        private int count;
+        private long bytes;
+        private String latest;
+        private java.nio.file.attribute.FileTime modified;
+
+        private BoundedFileScan(Path root, Runnable check, boolean recursive) {
+            this.root = root;
+            this.check = check;
+            this.recursive = recursive;
+        }
+
+        private void visit(Path directory, int depth) throws IOException {
+            if (depth > 16) throw new ToolFailure(Error.DEADLINE_EXCEEDED);
+            directory = directory.equals(root) ? checked(root, null) : checked(root, relative(root, directory));
+            try (var entries = Files.newDirectoryStream(directory)) {
+                for (Path child : entries) {
+                    check.run();
+                    if (++count > 4000 || System.nanoTime() - start >= java.time.Duration.ofSeconds(3).toNanos())
+                        throw new ToolFailure(Error.DEADLINE_EXCEEDED);
+                    if (!ToolCatalog.safeName(child.getFileName().toString()) || !plain(child)) continue;
+                    var safe = checked(root, relative(root, child));
+                    var attributes = Files.readAttributes(safe, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (recursive && attributes.isDirectory()) visit(safe, depth + 1);
+                    if (!attributes.isRegularFile()) continue;
+                    bytes = Math.addExact(bytes, attributes.size());
+                    if (modified == null || attributes.lastModifiedTime().compareTo(modified) > 0) {
+                        modified = attributes.lastModifiedTime();
+                        latest = safe.getFileName().toString();
+                    }
+                }
+            }
+        }
     }
 
     private Path root(Map<String, String> args) throws IOException {

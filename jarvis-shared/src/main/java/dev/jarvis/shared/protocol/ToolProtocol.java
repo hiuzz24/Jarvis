@@ -17,16 +17,29 @@ public final class ToolProtocol {
     private ToolProtocol() {
     }
 
-    public record Execute(UUID requestId, String toolCode, Map<String, String> arguments, String expiresAt)
-            implements AgentProtocol.Message {
+    public static final String TASK_SCOPE_CAPABILITY = "task_scope_v1";
+    /** Server-only grouping, never a model argument or an execution permission. */
+    public record ExecutionTask(UUID id, String startedAt) {
+        public ExecutionTask {
+            Objects.requireNonNull(id);
+            if(startedAt==null||startedAt.length()>35)throw new IllegalArgumentException("Invalid task time");
+            Instant.parse(startedAt);
+        }
+    }
+    public record Execute(UUID requestId, String toolCode, Map<String, String> arguments, String expiresAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ExecutionTask task) implements AgentProtocol.Message {
+        public Execute(UUID requestId,String toolCode,Map<String,String> arguments,String expiresAt) {
+            this(requestId,toolCode,arguments,expiresAt,null);
+        }
         public Execute {
             Objects.requireNonNull(requestId);
             if (toolCode == null || !toolCode.matches("[a-z][a-z0-9_]{0,63}") || arguments == null
-                    || arguments.size() > 8 || expiresAt == null || expiresAt.length() > 35) {
+                    || arguments.size() > 16 || expiresAt == null || expiresAt.length() > 35) {
                 throw new IllegalArgumentException("Invalid tool execution frame");
             }
             arguments = Map.copyOf(arguments);
-            Instant.parse(expiresAt);
+            Instant expiry=Instant.parse(expiresAt);
+            if(task!=null&&Instant.parse(task.startedAt()).isAfter(expiry))throw new IllegalArgumentException("Task starts after request expiry");
         }
     }
 
@@ -79,6 +92,8 @@ public final class ToolProtocol {
         UNSUPPORTED_TOOL, INVALID_ARGUMENTS, DEADLINE_EXCEEDED, CANCELLED,
         UNSUPPORTED_PLATFORM, EXECUTABLE_UNAVAILABLE, LAUNCH_FAILED, AUDIO_UNAVAILABLE, NATIVE_ERROR,
         PATH_BLOCKED, FILE_NOT_FOUND, ACCESS_DENIED, FILE_TYPE_BLOCKED, ALREADY_EXISTS,
-        URL_BLOCKED, BROWSER_UNAVAILABLE, TAB_NOT_FOUND, TAB_LIMIT, NAVIGATION_FAILED, RESPONSE_TOO_LARGE
+        URL_BLOCKED, BROWSER_UNAVAILABLE, TAB_NOT_FOUND, TAB_LIMIT, NAVIGATION_FAILED, RESPONSE_TOO_LARGE,
+        WINDOW_NOT_FOUND, APP_NOT_RUNNING, CLIPBOARD_UNAVAILABLE,
+        UPLOAD_UNCONFIGURED, UPLOAD_UNAUTHORIZED, UPLOAD_FORBIDDEN, UPLOAD_FAILED
     }
 }

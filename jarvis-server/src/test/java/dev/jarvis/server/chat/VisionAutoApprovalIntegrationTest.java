@@ -1,0 +1,412 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.jarvis.server.devices.AgentConnections;
+import dev.jarvis.server.tools.*;
+import dev.jarvis.shared.protocol.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.*;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * Offline cross-layer integration tests (0 cloud, 0 real desktop input) for Owner-requested
+ * auto-approval of {@code window_vision_read} when all background safety/consent/permission/scope gates pass.
+ * Drives the REAL ToolDispatcher, LargePayloadStore, CloudConsents, ToolPolicy, and LoopCoordinator
+ * on an isolated PostgreSQL test DB with mocked DeepSeekCloudProvider (verified 0 real outbound).
+ */
+@EnabledIfEnvironmentVariable(named = "JARVIS_TEST_DB_URL", matches = "jdbc:postgresql:.+")
+@SpringBootTest(classes = dev.jarvis.server.JarvisServerApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        useMainMethod = SpringBootTest.UseMainMethod.ALWAYS,
+        properties = {"nexa.agent.loop.enabled=true", "jarvis.ai.limits.cloud-requests-per-minute=60", "spring.datasource.hikari.maximum-pool-size=3"})
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class VisionAutoApprovalIntegrationTest {
+
+    private static final String SCHEMA = "visauto_" + UUID.randomUUID().toString().replace("-", "");
+    private static final UUID OWNER = UUID.randomUUID();
+    private static final Path REPORT_LOG = Path.of(System.getProperty(
+            "nexa.vision.integration.log",
+            "D:\\jarvis\\.local\\nexa-vision-auto-approval-20261222\\vision-integration.log"));
+    private static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
+
+    @DynamicPropertySource
+    static void postgres(DynamicPropertyRegistry r) {
+        String url = System.getenv("JARVIS_TEST_DB_URL");
+        r.add("spring.datasource.url", () -> url + (url.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
+        r.add("spring.datasource.username", () -> System.getenv("JARVIS_TEST_DB_USER"));
+        r.add("spring.datasource.password", () -> System.getenv("JARVIS_TEST_DB_PASSWORD"));
+        r.add("spring.flyway.schemas", () -> SCHEMA);
+    }
+
+    @Autowired JdbcClient jdbc;
+    @Autowired LoopStore store;
+    @Autowired LoopCoordinator loop;
+    @Autowired ChatStore chats;
+    @Autowired CloudConsents consents;
+    @Autowired ToolRequests requests;
+    @Autowired ToolHistory history;
+    @Autowired ToolResults results;
+    @Autowired LargePayloadStore payloads;
+    @Autowired ExecutionModeRegistry executionModes;
+    @Autowired PlatformTransactionManager tm;
+    @Autowired ApplicationContext app;
+    @Autowired ObjectMapper json;
+    @MockitoBean DeepSeekCloudProvider provider;
+    @MockitoBean AgentConnections agents;
+    @MockitoBean AiWorker worker;
+
+    private UUID device, conversation, connection;
+    private TransactionTemplate tx;
+    private Object realDispatcher;
+    private final Map<UUID, List<ToolProtocol.Execute>> dispatchedByRequest = new ConcurrentHashMap<>();
+
+    @BeforeAll
+    void initLog() throws Exception {
+        Files.createDirectories(REPORT_LOG.getParent());
+        LOG.clear();
+        record("SUITE_START mode=OFFLINE_INTEGRATION_ZERO_CLOUD schema=" + SCHEMA);
+    }
+
+    @AfterAll
+    void flushLog() throws Exception {
+        Files.write(REPORT_LOG, LOG);
+    }
+
+    @BeforeEach
+    void seed() throws Exception {
+        tx = new TransactionTemplate(tm);
+        realDispatcher = app.getBean("toolDispatcher");
+        ReflectionTestUtils.setField(realDispatcher, "ready", false);
+        dispatchedByRequest.clear();
+        reset(provider, agents);
+        jdbc.sql("DELETE FROM device_execution_fences").update();
+        device = UUID.randomUUID();
+        conversation = UUID.randomUUID();
+        connection = UUID.randomUUID();
+        jdbc.sql("INSERT INTO users(id,username,password_hash) VALUES (?,'vision-auto-owner','synthetic') ON CONFLICT(id) DO NOTHING")
+                .param(OWNER).update();
+        jdbc.sql("INSERT INTO conversations(id,owner_id,title) VALUES (?,?,'Vision Auto-Approval Integration')")
+                .params(conversation, OWNER).update();
+        jdbc.sql("INSERT INTO devices(id,owner_id,name,credential_hash) VALUES (?,?,'Synthetic PC',?)")
+                .params(device, OWNER, UUID.randomUUID().toString().replace("-", "").repeat(2)).update();
+        jdbc.sql("INSERT INTO tool_permissions(id,device_id,tool_id,allowed) SELECT gen_random_uuid(),?,id,true FROM tools WHERE code IN ('uia_snapshot','window_vision_read','window_input_action','surface_pointer')")
+                .param(device).update();
+        jdbc.sql("INSERT INTO app_metadata(metadata_key,metadata_value) VALUES (?,'true')")
+                .param("ai_auto_approve:" + device).update();
+        consents.update(OWNER, "deepseek", CloudConsents.Mode.ALWAYS, CloudConsents.POLICY, CloudConsents.SCOPE);
+        executionModes.set(OWNER, "DRIVE");
+        when(agents.online(device)).thenReturn(true);
+        when(agents.toolConnection(eq(device), anyString())).thenReturn(connection);
+        when(agents.sendTool(eq(device), eq(connection), any(ToolProtocol.Execute.class))).thenAnswer(inv -> {
+            ToolProtocol.Execute cmd = inv.getArgument(2);
+            dispatchedByRequest.computeIfAbsent(cmd.requestId(), ignored -> new CopyOnWriteArrayList<>()).add(cmd);
+            return true;
+        });
+        when(provider.buildNativeRequest(anyList(), anySet()))
+                .thenAnswer(c -> json.createObjectNode().set("messages", json.valueToTree(c.getArgument(0))));
+    }
+
+    private void record(String line) {
+        LOG.add(Instant.now() + " " + line);
+    }
+
+    private synchronized void runDispatcherTick() {
+        ReflectionTestUtils.setField(realDispatcher, "ready", true);
+        try {
+            ReflectionTestUtils.invokeMethod(realDispatcher, "tick");
+        } finally {
+            ReflectionTestUtils.setField(realDispatcher, "ready", false);
+        }
+    }
+
+    private List<ToolProtocol.Execute> dispatched(UUID req) {
+        return dispatchedByRequest.getOrDefault(req, List.of());
+    }
+
+    private UUID run() {
+        return tx.execute(s -> {
+            chats.lockOwner(OWNER);
+            UUID id = chats.enqueue(conversation, UUID.randomUUID(), "deepseek",
+                    DeepSeekCloudProvider.MODEL, device, "Synthetic vision read task", true, null);
+            consents.bind(id, consents.get(OWNER, "deepseek").revision());
+            loop.create(chats.find(id).orElseThrow());
+            return id;
+        });
+    }
+
+    private void replyVision(String callId, String appName, String question) throws Exception {
+        var args = json.createObjectNode().put("app", appName).put("question", question).put("observe_ms", 0);
+        var tc = new NativeToolCall(callId, "window_vision_read", args.toString(), args,
+                NativeToolSchema.validationError("window_vision_read", args));
+        when(provider.requestNative(anyList(), anySet()))
+                .thenReturn(new NativeReply("Inspect", List.of(tc), new AiProvider.Usage(10, 5), "tool_calls"));
+    }
+
+    private UUID currentReq(UUID runId) {
+        return store.calls(runId).stream().filter(c -> !c.state().equals("FINAL") && c.request() != null)
+                .findFirst().orElseThrow().request();
+    }
+
+    private byte[] tinyJpeg() throws Exception {
+        BufferedImage img = new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB);
+        var g = img.createGraphics();
+        g.setColor(new Color(40, 120, 200));
+        g.fillRect(0, 0, 32, 24);
+        g.dispose();
+        var baos = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, "jpg", baos));
+        return baos.toByteArray();
+    }
+
+    @Test
+    void validWindowAndDesktopShellAutoQueueDispatchOnceAndRevokePayloadAfterCloudStub() throws Exception {
+        assertFalse(AiAutoApproval.allows("window_vision_read", null));
+        for (String[] scope : List.of(
+                new String[]{"Blender", "blender", "scene.blend"},
+                new String[]{"DESKTOP_SHELL", "SearchHost", "Search"})) {
+            UUID id = run();
+            replyVision("vis_" + UUID.randomUUID().toString().substring(0, 8), scope[0], "What is shown?");
+            loop.process(id);
+            UUID req = currentReq(id);
+            var view = history.get(OWNER, req);
+            assertEquals("HIGH", view.riskLevel(), "Risk level must stay HIGH globally");
+            assertEquals(ToolState.QUEUED, view.status(), "Eligible window_vision_read must auto-queue: " + scope[0]);
+            assertNull(view.approval(), "Eligible window_vision_read must create 0 Approval: " + scope[0]);
+            String ref = view.arguments().path("payload_ref").asText();
+            assertTrue(LargePayloadProtocol.validRef(ref));
+
+            // Real ToolDispatcher sends exactly once with server-injected DRIVE execution_mode
+            runDispatcherTick();
+            assertEquals(1, dispatched(req).size());
+            assertEquals(ref, dispatched(req).getFirst().arguments().get("payload_ref"));
+            assertEquals("DRIVE", dispatched(req).getFirst().arguments().get("execution_mode"));
+            runDispatcherTick();
+            assertEquals(1, dispatched(req).size());
+
+            // Upload synthetic JPEG to LargePayloadStore
+            byte[] jpeg = tinyJpeg();
+            String sha = LargePayloadProtocol.sha256Hex(jpeg);
+            payloads.receive(device, OWNER, ref, "image/jpeg", sha, jpeg.length, new ByteArrayInputStream(jpeg), () -> false);
+            var receipt = json.createObjectNode()
+                    .put("status", "CAPTURED").put("bindingId", "win_1122334455667788")
+                    .put("snapshotId", "uia_1122334455667788").put("ref", "u1").put("coordinateSpace", "IMAGE_PIXELS")
+                    .put("payloadRef", ref).put("sha256", sha).put("sizeBytes", jpeg.length)
+                    .put("width", 32).put("height", 24).put("app", scope[1]).put("title", scope[2]);
+            receipt.putArray("candidates");
+            assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(req)));
+            assertTrue(results.receive(device, connection, new ToolProtocol.Result(req, new ToolProtocol.Output(receipt), null)));
+
+            when(provider.describeImage(eq("What is shown?"), any(byte[].class)))
+                    .thenReturn(new DeepSeekCloudProvider.Description("Synthetic UI observed.", new AiProvider.Usage(50, 10)));
+            loop.reconcile();
+            verify(provider, times(1)).describeImage(eq("What is shown?"), any(byte[].class));
+            assertFalse(payloads.visionAuthorizedFor(OWNER, device, view.arguments()));
+            assertFalse(loop.allows(req, OWNER, device, "window_vision_read", view.arguments()));
+            loop.cancel(id);
+            reset(provider);
+            when(provider.buildNativeRequest(anyList(), anySet()))
+                    .thenAnswer(c -> json.createObjectNode().set("messages", json.valueToTree(c.getArgument(0))));
+            record("AUTO_QUEUE_PASS scope=" + scope[0] + " approvals=0 dispatch=1 risk=HIGH payloadRevoked=true cloudStub=1");
+        }
+    }
+
+    @Test
+    void revokedConsentPermissionDeniedAndDisabledAutoApproveRespectBackgroundGates() throws Exception {
+        // 1. Revoked consent BEFORE describeImage blocks cloud image send (0 describeImage calls)
+        UUID idConsent = run();
+        replyVision("vis_revoked", "DESKTOP_SHELL", "Check search");
+        loop.process(idConsent);
+        UUID reqConsent = currentReq(idConsent);
+        String ref = history.get(OWNER, reqConsent).arguments().path("payload_ref").asText();
+        runDispatcherTick();
+        byte[] jpeg = tinyJpeg();
+        String sha = LargePayloadProtocol.sha256Hex(jpeg);
+        payloads.receive(device, OWNER, ref, "image/jpeg", sha, jpeg.length, new ByteArrayInputStream(jpeg), () -> false);
+        var receipt = json.createObjectNode()
+                .put("status", "CAPTURED").put("payloadRef", ref).put("sha256", sha).put("sizeBytes", jpeg.length)
+                .put("width", 32).put("height", 24).put("app", "SearchHost").put("title", "Search");
+        receipt.putArray("candidates");
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(reqConsent)));
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(reqConsent, new ToolProtocol.Output(receipt), null)));
+        consents.update(OWNER, "deepseek", CloudConsents.Mode.NEVER, CloudConsents.POLICY, CloudConsents.SCOPE);
+        loop.reconcile();
+        verify(provider, never()).describeImage(anyString(), any());
+        assertFalse(payloads.isAllocatedFor(ref, OWNER, device, idConsent, "vis_revoked", device + ":vision"));
+        record("CONSENT_REVOKED_BEFORE_SEND | dispatch=1 cloudSend=0 payloadRevoked=true");
+
+        // Restore consent, disable tool permission -> DENIED, 0 dispatch, 0 approval
+        consents.update(OWNER, "deepseek", CloudConsents.Mode.ALWAYS, CloudConsents.POLICY, CloudConsents.SCOPE);
+        jdbc.sql("UPDATE tool_permissions SET allowed=false WHERE device_id=? AND tool_id=(SELECT id FROM tools WHERE code='window_vision_read')")
+                .param(device).update();
+        UUID idPerm = run();
+        replyVision("vis_perm", "DESKTOP_SHELL", "Check search");
+        loop.process(idPerm);
+        assertEquals("FAILED", store.find(idPerm).orElseThrow().state());
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM tool_requests r JOIN tools t ON t.id=r.tool_id WHERE r.device_id=? AND t.code='window_vision_read' AND r.id<>?")
+                .params(device, reqConsent).query(Integer.class).single());
+        record("PERMISSION_DENIED | dispatch=0 approval=0 cloudSend=0");
+
+        // Re-enable permission, disable ai_auto_approve -> stays PENDING_APPROVAL
+        jdbc.sql("UPDATE tool_permissions SET allowed=true WHERE device_id=? AND tool_id=(SELECT id FROM tools WHERE code='window_vision_read')")
+                .param(device).update();
+        jdbc.sql("UPDATE app_metadata SET metadata_value='false' WHERE metadata_key=?")
+                .param("ai_auto_approve:" + device).update();
+        UUID idOff = run();
+        replyVision("vis_auto_off", "DESKTOP_SHELL", "Check search");
+        loop.process(idOff);
+        UUID reqOff = currentReq(idOff);
+        assertEquals(ToolState.PENDING_APPROVAL, history.get(OWNER, reqOff).status());
+        assertNotNull(history.get(OWNER, reqOff).approval());
+        runDispatcherTick();
+        assertTrue(dispatched(reqOff).isEmpty());
+        loop.cancel(idOff);
+        record("AI_AUTO_APPROVE_OFF | status=PENDING_APPROVAL dispatch=0 cloudSend=0");
+    }
+
+    @Test
+    void stopBeforeDispatchAndPrivateUacNotFoundRevokePayloadWithZeroCloudCalls() throws Exception {
+        // Stop before dispatch
+        UUID idStop = run();
+        replyVision("vis_stop", "DESKTOP_SHELL", "Read screen");
+        loop.process(idStop);
+        UUID reqStop = currentReq(idStop);
+        String refStop = history.get(OWNER, reqStop).arguments().path("payload_ref").asText();
+        loop.cancel(idStop);
+        runDispatcherTick();
+        assertTrue(dispatched(reqStop).isEmpty());
+        assertFalse(payloads.isAllocatedFor(refStop, OWNER, device, idStop, "vis_stop", device + ":vision"));
+        record("STOP_BEFORE_DISPATCH | dispatch=0 payloadRevoked=true cloudSend=0");
+
+        // PRIVATE, UAC_SECURE_DESKTOP, NOT_FOUND (including FULL_DESKTOP_SCOPE_NOT_GRANTED) all revoke unused payload and send 0 cloud images
+        for (String[] pair : List.of(
+                new String[]{"PRIVATE", "SENSITIVE_WINDOW_BLOCKED"},
+                new String[]{"UAC_SECURE_DESKTOP", "DESKTOP_LOCKED_OR_UAC"},
+                new String[]{"NOT_FOUND", "WINDOW_NOT_FOUND"},
+                new String[]{"NOT_FOUND", "FULL_DESKTOP_SCOPE_NOT_GRANTED"})) {
+            String status = pair[0];
+            String reason = pair[1];
+            String callId = "vis_" + status.toLowerCase(Locale.ROOT) + "_" + Math.abs(reason.hashCode() % 1000);
+            UUID id = run();
+            replyVision(callId, "DESKTOP_SHELL", "Read");
+            loop.process(id);
+            UUID req = currentReq(id);
+            var reqView = history.get(OWNER, req);
+            assertNull(reqView.approval(), "Missing scope must not open Approval: " + reason);
+            String ref = reqView.arguments().path("payload_ref").asText();
+            runDispatcherTick();
+            var out = json.createObjectNode().put("status", status).put("payloadRef", "").put("sha256", "")
+                    .put("sizeBytes", 0).put("width", 0).put("height", 0)
+                    .put("app", "FULL_DESKTOP_SCOPE_NOT_GRANTED".equals(reason) ? "DESKTOP" : "SomeApp")
+                    .put("title", "Window").put("reason", reason);
+            out.putArray("candidates");
+            assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(req)));
+            assertTrue(results.receive(device, connection, new ToolProtocol.Result(req, new ToolProtocol.Output(out), null)));
+            loop.reconcile();
+            assertFalse(payloads.isAllocatedFor(ref, OWNER, device, id, callId, device + ":vision"));
+            verify(provider, never()).describeImage(anyString(), any());
+            if (!store.find(id).orElseThrow().terminal()) loop.cancel(id);
+            record("NON_CAPTURED_REVOKED status=" + status + " reason=" + reason + " approvals=0 payloadRevoked=true cloudSend=0");
+        }
+    }
+
+    @Test
+    void modelSuppliedPayloadRefAndOtherHighToolsStayRestricted() throws Exception {
+        // Model cannot self-supply payload_ref or execution_mode
+        var spoofed = json.createObjectNode().put("app", "DESKTOP_SHELL").put("question", "x")
+                .put("payload_ref", "pl_" + "a".repeat(32));
+        assertNotNull(NativeToolSchema.validationError("window_vision_read", spoofed));
+        var spoofedMode = json.createObjectNode().put("app", "DESKTOP").put("question", "x")
+                .put("execution_mode", "DRIVE");
+        assertNotNull(NativeToolSchema.validationError("window_vision_read", spoofedMode));
+        assertFalse(AiAutoApproval.allows("surface_pointer", null));
+
+        // Switching DRIVE->BACKGROUND before dispatch fences it (RUN_FENCE_REJECTED)
+        executionModes.set(OWNER, "DRIVE");
+        UUID idSwitch = run();
+        replyVision("vis_mode_switch", "DESKTOP", "Read desktop");
+        loop.process(idSwitch);
+        UUID reqSwitch = currentReq(idSwitch);
+        var switchArgs = history.get(OWNER, reqSwitch).arguments();
+        executionModes.set(OWNER, "BACKGROUND");
+        assertFalse(loop.allows(reqSwitch, OWNER, device, "window_vision_read", switchArgs));
+        runDispatcherTick();
+        assertTrue(dispatched(reqSwitch).isEmpty());
+        assertEquals("RUN_FENCE_REJECTED", history.get(OWNER, reqSwitch).errorCode());
+        loop.cancel(idSwitch);
+
+        // BACKGROUND mode injects execution_mode=BACKGROUND
+        executionModes.set(OWNER, "BACKGROUND");
+        UUID idBg = run();
+        replyVision("vis_bg_mode", "DESKTOP", "Read desktop");
+        loop.process(idBg);
+        UUID reqBg = currentReq(idBg);
+        runDispatcherTick();
+        assertEquals(1, dispatched(reqBg).size());
+        assertEquals("BACKGROUND", dispatched(reqBg).getFirst().arguments().get("execution_mode"));
+        var bgOut = json.createObjectNode().put("status", "NOT_FOUND").put("payloadRef", "").put("sha256", "")
+                .put("sizeBytes", 0).put("width", 0).put("height", 0)
+                .put("app", "DESKTOP").put("title", "").put("reason", "FULL_DESKTOP_SCOPE_NOT_GRANTED");
+        bgOut.putArray("candidates");
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(reqBg)));
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(reqBg, new ToolProtocol.Output(bgOut), null)));
+        loop.reconcile();
+        if (!store.find(idBg).orElseThrow().terminal()) loop.cancel(idBg);
+        executionModes.set(OWNER, "DRIVE");
+
+        // Destructive window_input_action still requires Approval despite auto-approve enabled
+        UUID id = run();
+        var obsArgs = json.createObjectNode().put("app", "any-app");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Obs", List.of(new NativeToolCall("obs1", "uia_snapshot", obsArgs.toString(), obsArgs, null)),
+                        new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        UUID obsReq = currentReq(id);
+        runDispatcherTick();
+        var snap = json.createObjectNode().put("status", "OK").put("bindingId", "win_0123456789abcdef")
+                .put("snapshotId", "uia_0123456789abcdef").put("app", "any-app").put("title", "Delete?").put("truncated", false);
+        snap.putArray("candidates");
+        snap.putArray("refs").addObject().put("r", "u1").put("k", "button").put("n", "Delete").put("consequence", "DESTRUCTIVE").putArray("p").add("invoke");
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(obsReq)));
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(obsReq, new ToolProtocol.Output(snap), null)));
+        loop.reconcile();
+
+        var actArgs = json.createObjectNode().put("binding_id", "win_0123456789abcdef").put("snapshot_id", "uia_0123456789abcdef")
+                .put("ref", "u1").put("action", "click").put("effect_class", "LOCAL_UI").put("text", "").put("consequence", "NONE");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Act", List.of(new NativeToolCall("act1", "window_input_action", actArgs.toString(), actArgs, null)),
+                        new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        UUID actReq = currentReq(id);
+        assertEquals(ToolState.PENDING_APPROVAL, history.get(OWNER, actReq).status());
+        assertNotNull(history.get(OWNER, actReq).approval());
+        runDispatcherTick();
+        assertTrue(dispatched(actReq).isEmpty());
+        loop.cancel(id);
+        record("OTHER_HIGH_STILL_PROTECTED | surface_pointer=false destructive_input=PENDING_APPROVAL dispatch=0");
+    }
+}

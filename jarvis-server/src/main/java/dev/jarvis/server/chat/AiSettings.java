@@ -1,30 +1,8 @@
 package dev.jarvis.server.chat;
-
 import org.springframework.boot.context.properties.ConfigurationProperties;
-
 @ConfigurationProperties("jarvis.ai")
-record AiSettings(String provider, Qwen qwen, Limits limits) {
-    AiSettings {
-        if (!"mock".equals(provider) && !"qwen".equals(provider) && !"gemini".equals(provider)) {
-            throw new IllegalArgumentException("NEXA AI provider must be mock, qwen or gemini");
-        }
-    }
-
-    record Qwen(boolean enabled, String baseUrl, String apiKey, String model) {
-        @Override public String toString() {
-            return "Qwen[enabled=" + enabled + ", model=" + model + "]";
-        }
-    }
-
-    record Limits(int maxContextMessages, int maxContextBytes, int maxOutputTokens, int requestTimeoutSeconds,
-                  int cloudRequestsPerMinute, int cloudTokensPerDay) {
-        Limits {
-            if (maxContextMessages < 1 || maxContextMessages > 20 || maxContextBytes < 4500 || maxContextBytes > 16000
-                    || maxOutputTokens < 1 || maxOutputTokens > 1024 || requestTimeoutSeconds < 1
-                    || requestTimeoutSeconds > 60 || cloudRequestsPerMinute < 1 || cloudRequestsPerMinute > 60
-                    || cloudTokensPerDay < 0 || cloudTokensPerDay > 1_000_000) {
-                throw new IllegalArgumentException("Invalid NEXA AI limits");
-            }
-        }
-    }
+record AiSettings(Limits limits) {
+ record Limits(int maxContextMessages,int maxContextBytes,int maxOutputTokens,int requestTimeoutSeconds,int cloudRequestsPerMinute,int cloudTokensPerDay) {
+  Limits {if(maxContextMessages<1||maxContextMessages>1024||maxContextBytes<4500||maxContextBytes>4194304||maxOutputTokens<1||maxOutputTokens>8192||requestTimeoutSeconds<1||requestTimeoutSeconds>60||cloudRequestsPerMinute<1||cloudRequestsPerMinute>60||cloudTokensPerDay<0||cloudTokensPerDay>1000000)throw new IllegalArgumentException("Invalid NEXA AI limits");}
+ }
 }
