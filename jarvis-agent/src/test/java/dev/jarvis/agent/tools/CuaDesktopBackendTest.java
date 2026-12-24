@@ -254,7 +254,7 @@ class CuaDesktopBackendTest {
         CuaDesktopBackend backend = new CuaDesktopBackend(new CuaSdkTransport(multiShell, List::of), null, () -> true, () -> "shell");
         JsonNode out = backend.uiaSnapshot("DESKTOP_SHELL", 0, 32, () -> true);
         assertEquals("OK", out.path("status").asText(), "Expected single prioritized shell window, got: " + out);
-        assertEquals("SearchHost.exe", out.path("app").asText());
+        assertEquals("SearchHost", out.path("app").asText(), "same app label as the native inspector");
         backend.close();
     }
 }

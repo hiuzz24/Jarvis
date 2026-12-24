@@ -1,0 +1,265 @@
+package dev.jarvis.agent.tools;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.jarvis.agent.tools.WindowLayout.Bounds;
+import dev.jarvis.agent.tools.WindowsUiaInspector.RawRef;
+import dev.jarvis.agent.tools.WindowsUiaInspector.ShellRole;
+import dev.jarvis.agent.tools.WindowsUiaInspector.SnapshotResult;
+import dev.jarvis.agent.tools.WindowsUiaInspector.SnapshotState;
+import dev.jarvis.agent.tools.WindowsUiaInspector.WindowCandidate;
+import dev.jarvis.shared.protocol.AgentProtocol;
+import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.ToolProtocol;
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Function;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Offline contract tests for the Cua candidate receipts that the Server validates. A receipt the Server
+ * refuses closes the Agent socket with 1008, so every Cua output is checked against ToolCatalog here.
+ */
+class CuaReceiptContractTest {
+    private static final ObjectMapper JSON = AgentProtocol.mapper();
+    private static final long EXPLORER_PID = 4100;
+    private static final long TASKBAR = 0x10010L;
+
+    /** Scriptable SDK: each tool name maps to a response (status, result JSON, error text). */
+    static final class ScriptedSdk implements CuaSdkTransport.NativeBinding {
+        record Reply(int status, String result, String error) {}
+        final Map<String, Function<JsonNode, Reply>> replies = new java.util.concurrent.ConcurrentHashMap<>();
+        final List<String> calls = java.util.Collections.synchronizedList(new ArrayList<>());
+
+        @Override public void ensureStarted() {}
+        @Override public JsonNode metadata() { return JSON.createObjectNode(); }
+        @Override public CuaSdkTransport.StartResult invokeStart(String tool, byte[] args, CuaSdkTransport.CompletionHandler done) {
+            try {
+                var parsed = JSON.readTree(args);
+                calls.add(tool + (parsed.has("pid") ? "(pid)" : ""));
+                var reply = replies.getOrDefault(tool, a -> new Reply(0, "{}", "")).apply(parsed);
+                done.onDone(reply.status(), reply.result(), reply.error());
+                return new CuaSdkTransport.StartResult(0, "h", done, "");
+            } catch (Exception e) {
+                return new CuaSdkTransport.StartResult(6, null, null, e.getMessage());
+            }
+        }
+        @Override public void operationCancel(Object h) {}
+        @Override public void operationRelease(Object h) {}
+        @Override public CuaSdkTransport.StartResult shutdownStart(CuaSdkTransport.CompletionHandler done) {
+            done.onDone(0, "{}", "");
+            return new CuaSdkTransport.StartResult(0, "s", done, "");
+        }
+        @Override public void destroy() {}
+    }
+
+    static final class FakeWindows implements WindowsUiaInspector.WindowSource {
+        final WindowCandidate taskbar = new WindowCandidate(TASKBAR, (int) EXPLORER_PID, 77L,
+                "C:\\Windows\\explorer.exe", "", true, false, true, false, false);
+        long hit = TASKBAR;
+        @Override public List<WindowCandidate> listTopLevelWindows() { return List.of(taskbar); }
+        @Override public Optional<WindowCandidate> findWindow(long hwnd) { return hwnd == TASKBAR ? Optional.of(taskbar) : Optional.empty(); }
+        @Override public long foregroundHwnd() { return TASKBAR; }
+        @Override public long windowAtPoint(int x, int y) { return hit; }
+    }
+
+    private static String rows(long... hwnds) {
+        var sc = JSON.createObjectNode();
+        var arr = sc.putArray("windows");
+        for (long h : hwnds) arr.addObject().put("window_id", h).put("pid", EXPLORER_PID).put("class_name", "Shell_TrayWnd").put("title", "");
+        var res = JSON.createObjectNode();
+        res.set("structuredContent", sc);
+        return res.toString();
+    }
+
+    private static String frame(int w, int h) throws Exception {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB), "png", out);
+        var res = JSON.createObjectNode();
+        res.putObject("structuredContent").put("screenshot_width", w).put("screenshot_height", h)
+                .putObject("bounds").put("x", 0).put("y", 1040).put("width", 1920).put("height", 40);
+        res.putArray("content").addObject().put("type", "image").put("data", Base64.getEncoder().encodeToString(out.toByteArray()));
+        return res.toString();
+    }
+
+    private static CuaDesktopBackend backend(ScriptedSdk sdk, FakeWindows windows) {
+        var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
+        backend.useWindowSourceForTest(windows, hwnd -> "Shell_TrayWnd");
+        return backend;
+    }
+
+    private static CuaDesktopBackend.WindowRecord taskbarRecord() {
+        return new CuaDesktopBackend.WindowRecord(TASKBAR, EXPLORER_PID, 77L, "explorer.exe", "",
+                new Bounds(0, 1040, 1920, 40), 1.0, 1920, 40, 1920, 40, "win_0000000000000001", "uia_0000000000000001",
+                "UIA_REF", "", Instant.now(), List.of("u1"));
+    }
+
+    private static ObjectNode staleReceipt(CuaDesktopBackend.ClickFrame frame) {
+        var out = JSON.createObjectNode().put("status", "STALE_TARGET").put("bindingId", "win_0000000000000001")
+                .put("snapshotId", "uia_0000000000000001").put("ref", "u1").put("action", "click").put("effectClass", "LOCAL_UI")
+                .put("effectOccurred", "false").put("verification", "NONE").put("reason", frame.reason());
+        out.set("errorDetail", frame.detail());
+        return out;
+    }
+
+    @Test
+    void sdkRefusalOfTheWindowListKeepsTheRawCodeAndPayload() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0,
+                "{\"isError\":true,\"structuredContent\":{\"error\":{\"code\":\"invalid_arguments\",\"message\":\"unknown field pid\"}}}", ""));
+        var frame = backend(sdk, new FakeWindows()).prepareCuaClickFrame(taskbarRecord(), new int[]{30, 1060}, () -> true);
+        assertNull(frame.point());
+        assertEquals("SDK_LIST_WINDOWS_REFUSED", frame.reason());
+        String messages = frame.detail().path("messages").toString();
+        assertTrue(messages.contains("invalid_arguments") && messages.contains("unknown field pid"), messages);
+        assertTrue(messages.contains("class=Shell_TrayWnd"), messages);
+        assertTrue(ToolCatalog.validOutput("window_input_action", staleReceipt(frame)), staleReceipt(frame).toString());
+        assertEquals(List.of("list_windows(pid)"), sdk.calls, "no screenshot and no input after a refusal");
+    }
+
+    @Test
+    void taskbarMissingFromBothListingsIsReportedAsNotEnumeratedWithoutInput() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(0x20020L), ""));
+        var frame = backend(sdk, new FakeWindows()).prepareCuaClickFrame(taskbarRecord(), new int[]{30, 1060}, () -> true);
+        assertEquals("SDK_WINDOW_NOT_ENUMERATED", frame.reason());
+        String messages = frame.detail().path("messages").toString();
+        assertTrue(messages.contains("unfilteredContainsHwnd=false") && messages.contains("pidFilteredRows=1"), messages);
+        assertEquals(List.of("list_windows(pid)", "list_windows"), sdk.calls);
+        assertTrue(ToolCatalog.validOutput("window_input_action", staleReceipt(frame)));
+    }
+
+    @Test
+    void ignoredPidFilterFallsBackToTheUnfilteredListingAndMapsIntoTheSdkFrame() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, a.has("pid") ? rows() : rows(TASKBAR), ""));
+        String png = frame(960, 20);
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0, png, ""));
+        var frame = backend(sdk, new FakeWindows()).prepareCuaClickFrame(taskbarRecord(), new int[]{30, 1060}, () -> true);
+        assertNull(frame.reason());
+        assertArrayEquals(new int[]{15, 10}, frame.point(), "1920x40 desktop bounds map into the 960x20 SDK frame");
+        assertEquals(List.of("list_windows(pid)", "list_windows", "get_window_state(pid)"), sdk.calls);
+    }
+
+    @Test
+    void screenshotRefusalAndMovedTargetKeepDistinctReasons() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(TASKBAR), ""));
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0,
+                "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"screenshot_context_missing: window_never_read\"}]}", ""));
+        var refused = backend(sdk, new FakeWindows()).prepareCuaClickFrame(taskbarRecord(), new int[]{30, 1060}, () -> true);
+        assertEquals("SDK_FRAME_REFUSED", refused.reason());
+        assertTrue(refused.detail().path("messages").toString().contains("window_never_read"));
+
+        String png = frame(1920, 40);
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0, png, ""));
+        var windows = new FakeWindows();
+        windows.hit = 0x30030L;
+        var moved = backend(sdk, windows).prepareCuaClickFrame(taskbarRecord(), new int[]{30, 1060}, () -> true);
+        assertEquals("TARGET_OR_HIT_CHANGED", moved.reason());
+        assertTrue(ToolCatalog.validOutput("window_input_action", staleReceipt(moved)));
+    }
+
+    @Test
+    void errorDetailIsStillRefusedOnReceiptsThatClaimNoEvidenceSlot() {
+        var detail = JSON.createObjectNode().put("abiStatus", 0);
+        detail.putArray("messages").add("x");
+        var frame = CuaDesktopBackend.ClickFrame.failed("SDK_FRAME_REFUSED", detail);
+        var receipt = staleReceipt(frame).put("status", "FOCUS_CHANGED");
+        assertFalse(ToolCatalog.validOutput("window_input_action", receipt));
+        var effect = staleReceipt(frame).put("effectOccurred", "true");
+        assertFalse(ToolCatalog.validOutput("window_input_action", effect), "STALE_TARGET never claims an effect");
+    }
+
+    @Test
+    void windowListKeepsTheNativeRowContract() throws Exception {
+        var sdk = new ScriptedSdk();
+        var sc = JSON.createObjectNode();
+        var arr = sc.putArray("windows");
+        for (int i = 1; i <= 20; i++) {
+            arr.addObject().put("window_id", 1000 + i).put("pid", 7).put("app_name", "msedge.exe")
+                    .put("title", "Trang " + i + " rất dài ".repeat(10) + " - Microsoft Edge");
+        }
+        arr.addObject().put("window_id", 2000).put("pid", 7).put("app_name", "notes.exe").put("title", "token: abc123");
+        arr.addObject().put("window_id", 2001).put("pid", 7).put("app_name", "shell.exe").put("title", "");
+        var res = JSON.createObjectNode();
+        res.set("structuredContent", sc);
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, res.toString(), ""));
+        var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
+        var out = backend.listOpenWindows(() -> true, null);
+        assertTrue(ToolCatalog.validOutput("list_open_windows", out), out.toString());
+        assertEquals(WindowTools.MAX_WINDOWS, out.path("windows").size());
+        assertEquals("msedge", out.path("windows").get(0).path("app").asText());
+        for (var row : out.path("windows")) assertTrue(row.path("title").asText().length() <= 60);
+    }
+
+    @Test
+    void sharedPackerTurnsARawEdgePageIntoAValidSnapshot() {
+        var raw = new ArrayList<RawRef>();
+        raw.add(new RawRef("1", "edit", "Address and search bar", List.of("value"), true));
+        raw.add(new RawRef("2", "text", "Wikipedia", List.of()));                     // kind not on the wire
+        raw.add(new RawRef("3", "link", "Read", List.of()));                          // no actionable pattern
+        raw.add(new RawRef("4", "link", "password: hunter2 example", List.of("invoke")));
+        raw.add(new RawRef("5", "button", "Tải xuống bản PDF", List.of("invoke", "legacy")));
+        raw.add(new RawRef("", "button", "no runtime id", List.of("invoke")));
+        for (int i = 0; i < 400; i++) raw.add(new RawRef("r" + i, "link", "Liên kết bài viết số " + i + " ".repeat(40), List.of("invoke")));
+        var packed = WindowsUiaInspector.pack("win_00000000000000aa", "uia_00000000000000bb", "msedge",
+                WindowsUiaInspector.safeTitle("Hà Nội – Wikipedia tiếng Việt và một tiêu đề rất dài hơn tám mươi ký tự - Microsoft Edge"),
+                ShellRole.NONE, new SnapshotResult(SnapshotState.OK, raw, false), 0, r -> true);
+        var out = packed.out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString().substring(0, 400));
+        assertEquals("u1", out.path("refs").get(0).path("r").asText());
+        assertTrue(out.path("refs").get(0).path("f").asBoolean());
+        assertEquals("1", packed.refTargets().get("u1").runtimeId());
+        assertFalse(out.toString().contains("hunter2"));
+    }
+
+    @Test
+    void desktopShellSnapshotNamesTheProcessAndItsRole() {
+        var packed = WindowsUiaInspector.pack("win_00000000000000aa", "uia_00000000000000bb",
+                WindowsUiaInspector.safeApp("C:\\Windows\\SystemApps\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\SearchHost.exe"),
+                "Search", ShellRole.START_OR_SEARCH,
+                new SnapshotResult(SnapshotState.OK, List.of(new RawRef("9", "edit", "Search box", List.of("value"), true)), false),
+                0, r -> true);
+        assertEquals("SearchHost", packed.out().path("app").asText());
+        assertEquals("START_OR_SEARCH", packed.out().path("surfaceRole").asText());
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", packed.out()));
+    }
+
+    @Test
+    void receiptGuardKeepsTheSocketAndNeverTurnsSentInputIntoAReplayableFailure() {
+        var listRequest = new ToolProtocol.Execute(UUID.randomUUID(), "list_open_windows", Map.of(), Instant.now().plusSeconds(30).toString());
+        var badList = JSON.createObjectNode().put("count", 1);
+        badList.putArray("windows").addObject().put("app", "a").put("title", "x".repeat(80));
+        var guarded = ReceiptGuard.check(listRequest, new ToolProtocol.Result(listRequest.requestId(), new ToolProtocol.Output(badList), null));
+        assertEquals(ToolProtocol.Error.NATIVE_ERROR, guarded.errorCode());
+
+        var args = Map.of("binding_id", "win_0000000000000001", "snapshot_id", "uia_0000000000000001", "ref", "u3",
+                "action", "type", "effect_class", "LOCAL_UI", "text", "x");
+        var input = new ToolProtocol.Execute(UUID.randomUUID(), "window_input_action", args, Instant.now().plusSeconds(30).toString());
+        var badInput = JSON.createObjectNode().put("status", "SENT_UNVERIFIED").put("reason", "lower case reason");
+        var unknown = ReceiptGuard.check(input, new ToolProtocol.Result(input.requestId(), new ToolProtocol.Output(badInput), null));
+        assertNull(unknown.errorCode());
+        assertEquals("UNKNOWN", unknown.output().data().path("status").asText());
+        assertEquals("unknown", unknown.output().data().path("effectOccurred").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action", unknown.output().data()));
+
+        var good = JSON.createObjectNode().put("count", 0);
+        good.putArray("windows");
+        var ok = new ToolProtocol.Result(listRequest.requestId(), new ToolProtocol.Output(good), null);
+        assertSame(ok, ReceiptGuard.check(listRequest, ok));
+        assertFalse(ReceiptGuard.shape(badList).contains("xxxx"), "logs carry lengths, not text");
+    }
+}

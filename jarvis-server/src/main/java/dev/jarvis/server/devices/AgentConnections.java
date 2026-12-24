@@ -159,11 +159,23 @@ public class AgentConnections extends TextWebSocketHandler {
         }
         if (message instanceof ToolProtocol.Accepted || message instanceof ToolProtocol.Result) {
             var connection = connections.get(identity.id());
-            if (ready(connection) && connection.socket.getId().equals(session.getId())
-                    && toolResults.receive(identity.id(), connection.id, message)) {
+            String frameType = message instanceof ToolProtocol.Accepted ? "Accepted" : "Result";
+            UUID requestId = message instanceof ToolProtocol.Accepted accepted ? accepted.requestId()
+                    : ((ToolProtocol.Result) message).requestId();
+            if (!ready(connection) || !connection.socket.getId().equals(session.getId())) {
+                LOG.warn("Agent WS receipt refused socket={} frame={} requestId={} code=SOCKET_NOT_CURRENT closeCode={}",
+                        session.getId(), frameType, requestId, CloseStatus.POLICY_VIOLATION.getCode());
+                close(session, CloseStatus.POLICY_VIOLATION.withReason("RECEIPT_REJECTED SOCKET_NOT_CURRENT"));
                 return;
             }
-            close(session, CloseStatus.POLICY_VIOLATION);
+            var rejection = toolResults.rejection(identity.id(), connection.id, message);
+            if (rejection == null) return;
+            LOG.warn("Agent WS receipt refused socket={} frame={} requestId={} tool={} code={} errorCode={} shape={} closeCode={}",
+                    session.getId(), frameType, requestId, rejection.toolCode(), rejection.code(),
+                    message instanceof ToolProtocol.Result result && result.errorCode() != null ? result.errorCode() : "",
+                    rejection.shape(), CloseStatus.POLICY_VIOLATION.getCode());
+            close(session, CloseStatus.POLICY_VIOLATION.withReason(
+                    closeReason("RECEIPT_REJECTED " + rejection.code() + " " + rejection.toolCode())));
             return;
         }
         Connection connection;
@@ -356,6 +368,12 @@ public class AgentConnections extends TextWebSocketHandler {
                 LOG.warn("Could not reconcile tools for disconnected device {}", connection.identity.id());
             }
         }
+    }
+
+    /** WebSocket close reasons are limited to 123 UTF-8 bytes; codes and tool names here are ASCII. */
+    public static String closeReason(String reason) {
+        String clean = reason.replaceAll("[^A-Za-z0-9_ .:-]", "");
+        return clean.length() > 120 ? clean.substring(0, 120) : clean;
     }
 
     private static void close(WebSocketSession session, CloseStatus status) {

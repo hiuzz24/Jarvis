@@ -140,7 +140,7 @@ final class WindowsUiaInspector {
         ResolvedControl(String bindingId,String snapshotId,String ref,String runtimeId,String kind,Set<String> patterns,WindowCandidate window){this(bindingId,snapshotId,ref,runtimeId,kind,patterns,window,"");}
     }
 
-    private record RefTarget(String runtimeId, String kind, Set<String> patterns,String name) {}
+    record RefTarget(String runtimeId, String kind, Set<String> patterns,String name) {}
 
     private record Binding(
             String bindingId,
@@ -314,6 +314,24 @@ final class WindowsUiaInspector {
 
         String bindingId = "win_" + randomHex(8);
         String snapshotId = "uia_" + randomHex(8);
+        var packed = pack(bindingId, snapshotId, appLabel, titleLabel, windowSource.desktopShellRole(target),
+                raw, offset, ref -> refScope.test(target, ref));
+        storeBinding(new Binding(
+                bindingId, snapshotId, target.hwnd(), target.pid(), target.processStartEpochMs(),
+                target.exePath(), Map.copyOf(packed.refTargets()), clock.instant().plus(BINDING_TTL)));
+        return packed.out();
+    }
+
+    /** Wire snapshot plus the per-ref runtime identities that back it. */
+    record PackedSnapshot(ObjectNode out, Map<String, RefTarget> refTargets) {}
+
+    /**
+     * Packs a raw UIA page into the {@code uia_snapshot} wire contract that {@link ToolCatalog#validOutput} accepts:
+     * allowed kinds and patterns only, redacted labels, consequence analysis, paging and the byte budget.
+     * Shared by every desktop backend so that no backend emits a receipt the Server rejects.
+     */
+    static PackedSnapshot pack(String bindingId, String snapshotId, String appLabel, String titleLabel, ShellRole shellRole,
+            SnapshotResult raw, int offset, java.util.function.Predicate<RawRef> refScope) {
         var packedRefs = WindowsTools.JSON.arrayNode();
         var refTargets = new LinkedHashMap<String, RefTarget>();
         boolean truncated = raw.truncated();
@@ -324,7 +342,7 @@ final class WindowsUiaInspector {
         out.put("snapshotId", snapshotId);
         out.put("app", appLabel);
         out.put("title", titleLabel);
-        var shellRole=windowSource.desktopShellRole(target);if(shellRole!=ShellRole.NONE)out.put("surfaceRole",shellRole.name());
+        if(shellRole!=null&&shellRole!=ShellRole.NONE)out.put("surfaceRole",shellRole.name());
         out.set("refs", packedRefs);
         out.set("candidates", WindowsTools.JSON.arrayNode());
         out.put("truncated", false);
@@ -356,7 +374,7 @@ final class WindowsUiaInspector {
             consumed++;
             if (ref == null || ref.runtimeId() == null || ref.runtimeId().isBlank()) continue;
             if (ref.kind() == null || !ALLOWED_KINDS.contains(ref.kind())) continue;
-            if (!refScope.test(target,ref)) continue;
+            if (!refScope.test(ref)) continue;
             List<String> validPatterns = ref.patterns() == null ? List.of() : ref.patterns().stream()
                     .filter(p -> p != null && ALLOWED_PATTERNS.contains(p))
                     .distinct()
@@ -405,10 +423,7 @@ final class WindowsUiaInspector {
             out.put("truncated", true);
         }
 
-        storeBinding(new Binding(
-                bindingId, snapshotId, target.hwnd(), target.pid(), target.processStartEpochMs(),
-                target.exePath(), Map.copyOf(refTargets), clock.instant().plus(BINDING_TTL)));
-        return out;
+        return new PackedSnapshot(out, refTargets);
     }
 
     JsonNode invoke(String bindingId, String snapshotId, String ref, String pattern, BooleanSupplier permit) throws Exception {

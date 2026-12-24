@@ -350,10 +350,35 @@ final class CuaSdkTransport implements AutoCloseable {
     private volatile java.util.function.LongSupplier injectedEventNanos = () -> 0;
     private volatile java.util.function.BooleanSupplier inputProbeAvailable = () -> true;
 
+    private volatile java.util.function.LongSupplier injectedEventCount = () -> -1;
+    private volatile java.util.function.LongUnaryOperator injectedCadenceNanos = now -> 0;
+    private volatile Long lastQuiescentInjectedCount;
+    static final long MIN_QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(24);
+    static final long MAX_QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(400);
+
     void observeInputDrain(java.util.function.LongSupplier lastInjected,
             java.util.function.BooleanSupplier available) {
         injectedEventNanos = Objects.requireNonNull(lastInjected);
         inputProbeAvailable = Objects.requireNonNull(available);
+    }
+
+    /** Also records the injected-event count at the ACK instant and adapts the quiet window to the typing cadence. */
+    void observeInputDrain(java.util.function.LongSupplier lastInjected, java.util.function.BooleanSupplier available,
+            java.util.function.LongSupplier count, java.util.function.LongUnaryOperator cadenceNanos) {
+        observeInputDrain(lastInjected, available);
+        injectedEventCount = Objects.requireNonNull(count);
+        injectedCadenceNanos = Objects.requireNonNull(cadenceNanos);
+    }
+
+    /** Injected-event count read at the instant the last Stop was declared quiescent, or null. */
+    Long lastQuiescentInjectedCount() { return lastQuiescentInjectedCount; }
+
+    List<String> heldInputsNow() { return safeHeldInputs(); }
+
+    /** Quiet window: twice the recent inter-event gap plus 8 ms, kept within 24..400 ms. */
+    static long quietNanos(long cadenceNanos) {
+        long adaptive = cadenceNanos <= 0 ? 0 : 2 * cadenceNanos + TimeUnit.MILLISECONDS.toNanos(8);
+        return Math.max(MIN_QUIET_NANOS, Math.min(MAX_QUIET_NANOS, adaptive));
     }
 
     CuaSdkTransport(NativeBinding nativeBinding) {
@@ -701,17 +726,30 @@ final class CuaSdkTransport implements AutoCloseable {
     }
 
     private Long awaitInputDrain() {
+        lastQuiescentInjectedCount = null;
         var start = System.nanoTime();
-        long deadline = start + TimeUnit.MILLISECONDS.toNanos(300);
-        long quietNanos = TimeUnit.MILLISECONDS.toNanos(24);
+        // A fixed 24 ms window was shorter than a pause between two keys of a running type_text, so an ACK
+        // could be published while the SDK worker still had a key to send (one event 1.87 ms after ACK).
+        long quietNanos = quietNanos(injectedCadenceNanos.applyAsLong(start));
+        long deadline = start + quietNanos + TimeUnit.MILLISECONDS.toNanos(600);
         while (!Thread.currentThread().isInterrupted() && inputProbeAvailable.getAsBoolean()) {
             long now = System.nanoTime();
             if (now >= deadline) break;
             long last = Math.max(start, injectedEventNanos.getAsLong());
             if (now - last >= quietNanos && !hasLiveOperations() && safeHeldInputs().isEmpty()
-                    && injectedEventNanos.getAsLong() <= last) return System.nanoTime();
+                    && injectedEventNanos.getAsLong() <= last) {
+                long count = injectedEventCount.getAsLong();
+                long ack = System.nanoTime();
+                if (injectedEventNanos.getAsLong() > last) continue;
+                lastQuiescentInjectedCount = count < 0 ? null : count;
+                System.out.println("NEXA STOP_DRAIN quietMs=" + TimeUnit.NANOSECONDS.toMillis(quietNanos)
+                        + " waitedMs=" + TimeUnit.NANOSECONDS.toMillis(ack - start) + " injectedCount=" + count);
+                return ack;
+            }
             java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
         }
+        System.out.println("NEXA STOP_DRAIN quietMs=" + TimeUnit.NANOSECONDS.toMillis(quietNanos)
+                + " drained=false probe=" + inputProbeAvailable.getAsBoolean());
         return null;
     }
 

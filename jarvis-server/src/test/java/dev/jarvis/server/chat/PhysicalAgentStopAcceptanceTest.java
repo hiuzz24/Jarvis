@@ -128,7 +128,7 @@ class PhysicalAgentStopAcceptanceTest {
    assertEquals(200,cancelHttp);
    long cancelResponseAt=System.nanoTime();
    Thread.sleep(1000);String finalText=Files.readString(state);Thread.sleep(500);assertEquals(finalText,Files.readString(state),"No late input after Stop");assertTrue(finalText.length()<text.length());
-   verify(toolResults,timeout(3000).atLeastOnce()).receive(eq(device),eq(agentConnection),argThat(frame -> frame instanceof ToolProtocol.Result result && result.requestId().equals(typingRequest)));
+   verify(toolResults,timeout(3000).atLeastOnce()).rejection(eq(device),eq(agentConnection),argThat(frame -> frame instanceof ToolProtocol.Result result && result.requestId().equals(typingRequest)));
    assertEquals(0,jdbc.sql("SELECT count(*) FROM device_execution_fences WHERE device_id=?").param(device).query(Integer.class).single(),"Authenticated Agent result clears execution fence");
    loop.reconcile();assertEquals("CANCELLED",store.find(run).orElseThrow().state());verify(provider,times(2)).requestNative(anyList(),anySet());
    assertFalse(Files.exists(TASK.resolve("fixture-state/enter.txt")),"Stop must not submit or replay input");

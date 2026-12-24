@@ -32,9 +32,21 @@ interface DesktopControlBackend extends AutoCloseable {
             List<String> heldInputsAfter,
             Long cancelAckNanos,
             Long quiescentNanos,
-            String errorCode) {
+            String errorCode,
+            Long injectedCountAtAck) {
         public StopOutcome {
             heldInputsAfter = heldInputsAfter == null ? List.of() : List.copyOf(heldInputsAfter);
+        }
+
+        public StopOutcome(String backendId, String transport, StopState stopState, boolean cancelAcked, boolean quiescent,
+                boolean operationStillAlive, List<String> heldInputsAfter, Long cancelAckNanos, Long quiescentNanos, String errorCode) {
+            this(backendId, transport, stopState, cancelAcked, quiescent, operationStillAlive, heldInputsAfter,
+                    cancelAckNanos, quiescentNanos, errorCode, null);
+        }
+
+        StopOutcome withAckEvidence(String code, Long countAtAck) {
+            return new StopOutcome(backendId, transport, stopState, cancelAcked, quiescent, operationStillAlive,
+                    heldInputsAfter, cancelAckNanos, quiescentNanos, errorCode == null ? code : errorCode, countAtAck);
         }
 
         static StopOutcome clean(String backendId, String transport, boolean cancelAcked, Long ackNanos, Long quiescentNanos) {

@@ -117,9 +117,41 @@ final class EmergencyStopArbiter {
     long lastInjectedEventNanos() { return lastInjectedEventNanos; }
     long injectedEventCount() { return injectedEvents.get(); }
 
+    private final long[] recentInjected = new long[32];
+    private int recentInjectedNext;
+
     private void recordInjectedEvent() {
+        recordInjectedEventAt(System.nanoTime());
+    }
+
+    void recordInjectedEventAt(long now) {
         injectedEvents.incrementAndGet();
-        lastInjectedEventNanos = System.nanoTime();
+        lastInjectedEventNanos = now;
+        synchronized (recentInjected) {
+            recentInjected[recentInjectedNext] = now;
+            recentInjectedNext = (recentInjectedNext + 1) % recentInjected.length;
+        }
+    }
+
+    /**
+     * Largest gap (< 500 ms) between consecutive injected events of the last 2 s. A Stop must stay quiet
+     * longer than this before its ACK, otherwise a pause between two typed keys reads as "input drained".
+     */
+    long recentInjectedCadenceNanos(long now) {
+        long[] times;
+        synchronized (recentInjected) {
+            times = recentInjected.clone();
+        }
+        java.util.Arrays.sort(times);
+        long window = java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+        long burst = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500);
+        long max = 0;
+        for (int i = 1; i < times.length; i++) {
+            if (times[i - 1] == 0 || now - times[i] > window) continue;
+            long gap = times[i] - times[i - 1];
+            if (gap < burst) max = Math.max(max, gap);
+        }
+        return max;
     }
 
     Decision onKeyEvent(int vkCode, boolean keyDown, long extraInfo, boolean injectedFlag, long nowMs) {

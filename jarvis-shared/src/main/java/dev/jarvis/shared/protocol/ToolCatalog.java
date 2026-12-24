@@ -936,7 +936,8 @@ public final class ToolCatalog {
         if (output.has("errorDetail")) {
             var detail = output.path("errorDetail");
             var messages = detail.path("messages");
-            if (!Set.of("UNKNOWN", "SENT_UNVERIFIED").contains(status)
+            // STALE_TARGET carries SDK evidence only for a pre-input refusal (effectOccurred=false is enforced below).
+            if (!Set.of("UNKNOWN", "SENT_UNVERIFIED", "STALE_TARGET").contains(status)
                     || !exactAllowedKeys(detail, Set.of("abiStatus", "messages"), Set.of("abiStatus", "messages", "truncated"))
                     || !detail.path("abiStatus").isIntegralNumber() || !messages.isArray() || messages.size() > 24
                     || (detail.has("truncated") && !detail.path("truncated").isBoolean())) return false;

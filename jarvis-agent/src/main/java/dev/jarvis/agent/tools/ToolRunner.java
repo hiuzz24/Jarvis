@@ -110,6 +110,7 @@ public final class ToolRunner implements AutoCloseable {
         if (job != null && job.route == route) {
             System.out.println("NEXA input lifecycle cancel request="+id+" task="+job.task);
             job.cancelled = true;
+            if (job.cancelledAtNanos == 0) job.cancelledAtNanos = System.nanoTime();
             if (job.task != null) stoppedTasks.add(job.task);
             if (tools != null) {
                 tools.cancelOverlayForRequest(id);
@@ -122,7 +123,8 @@ public final class ToolRunner implements AutoCloseable {
         stoppedAt=Instant.now();
         String source=java.util.Set.of("OVERLAY_STOP","DOUBLE_ESCAPE_EMERGENCY_STOP","OWNER_KEYBOARD_INTERVENTION","OWNER_POINTER_INTERVENTION").contains(reason==null?"":reason)?reason:"OTHER";
         System.out.println("NEXA input stop taskFence=ACTIVE source="+source+" at="+stoppedAt);
-        seen.values().forEach(job -> {job.cancelled=true;if(job.task!=null)stoppedTasks.add(job.task);});
+        long stopNanos = System.nanoTime();
+        seen.values().forEach(job -> {job.cancelled=true;if(job.cancelledAtNanos==0)job.cancelledAtNanos=stopNanos;if(job.task!=null)stoppedTasks.add(job.task);});
         // Let queued jobs emit CANCELLED; clearing the queue loses their terminal receipt.
         if (tools != null) {
             var outcome = tools.emergencyStop(reason);
@@ -185,11 +187,7 @@ public final class ToolRunner implements AutoCloseable {
             Result result = error != null ? new Result(id, null, error) : !permitted.getAsBoolean()
                     ? new Result(id, null, Error.CANCELLED) : launcher != null
                     ? launcher.apply(request, permitted) : tools.run(request, permitted, sessionActive);
-            if (tools != null && "list_open_windows".equals(request.toolCode()) && result.output() != null
-                    && !ToolCatalog.validOutput(request.toolCode(), result.output().data())) {
-                System.err.println("NEXA rejected invalid local list_open_windows receipt before WebSocket send");
-                result = new Result(id, null, Error.NATIVE_ERROR);
-            }
+            if (tools != null) result = ReceiptGuard.check(request, result);
             synchronized (this) {
                 if (job.cancelled && job.stopOutcome != null) {
                     var outcome = job.stopOutcome;
@@ -197,6 +195,12 @@ public final class ToolRunner implements AutoCloseable {
                             && outcome.heldInputsAfter().isEmpty() ? Error.CANCELLED : Error.STOP_UNQUIESCED);
                 }
                 job.finished = true;
+                if (job.cancelled && job.cancelledAtNanos != 0) {
+                    // Worker-drain evidence for the Stop gate: the job that was running has returned.
+                    System.out.println("NEXA STOP_WORKER request=" + id + " tool=" + request.toolCode()
+                            + " drained=true msAfterStop=" + (System.nanoTime() - job.cancelledAtNanos) / 1_000_000
+                            + " result=" + (result.errorCode() == null ? "OUTPUT" : result.errorCode()));
+                }
             }
             if (connected.getAsBoolean()) {
                 if (json.writeValueAsBytes(result).length > AgentProtocol.MAX_MESSAGE_BYTES) {
@@ -254,6 +258,7 @@ public final class ToolRunner implements AutoCloseable {
     private static final class Job {
         final Object route;
         volatile boolean cancelled;
+        volatile long cancelledAtNanos;
         boolean halted;
         boolean finished;
         DesktopControlBackend.StopOutcome stopOutcome;

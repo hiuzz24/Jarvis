@@ -52,24 +52,34 @@ public class ToolResults {
         return processed;
     }
 
+    /** Why the Server refused an Agent receipt; the socket is then closed with 1008 (policy violation). */
+    public record Rejection(String code, UUID requestId, String toolCode, String shape) {}
+
     @Transactional
     public boolean receive(UUID device, UUID connection, Message frame) {
+        return rejection(device, connection, frame) == null;
+    }
+
+    /** Same checks as {@link #receive}; returns null when accepted, otherwise the first rule that refused it. */
+    @Transactional
+    public Rejection rejection(UUID device, UUID connection, Message frame) {
         UUID requestId = frame instanceof Accepted accepted ? accepted.requestId() : ((Result) frame).requestId();
         var row = store.lock(requestId).orElse(null);
-        if (row == null || !device.equals(row.view().deviceId()) || !connection.equals(row.connection())) {
-            return false;
-        }
+        if (row == null) return new Rejection("UNKNOWN_REQUEST", requestId, "", "");
+        String tool = row.view().toolCode();
+        if (!device.equals(row.view().deviceId())) return new Rejection("DEVICE_MISMATCH", requestId, tool, "");
+        if (!connection.equals(row.connection())) return new Rejection("CONNECTION_MISMATCH", requestId, tool, "");
         if (row.view().status() != ToolState.RUNNING) {
             // Positive Agent halt confirmation clears the per-device steering fence without overwriting UNCERTAIN/FINAL DB state.
             // Keep the durable fence active if Agent reported STOP_FAILED or OPERATION_STILL_ALIVE!
             if (frame instanceof Result result && executionFence != null && !reportsStopUnquiesced(result)) {
                 executionFence.markAgentHalted(device, requestId);
             }
-            return true;
+            return null;
         }
         var execution = row.view().execution();
         if (execution.dispatchedAt() == null) {
-            return false;
+            return new Rejection("NOT_DISPATCHED", requestId, tool, "");
         }
         var now = store.now();
         if (!now.isBefore(row.executionExpires())) {
@@ -86,13 +96,17 @@ public class ToolResults {
                         && !row.view().arguments().has("applicationId") && !isolated;
                 if (isolated && (result.output().data() == null
                         || !row.view().arguments().path("appKey").equals(result.output().data().path("appKey"))
-                        || !result.output().data().path("isolatedDraft").asBoolean())) return false;
+                        || !result.output().data().path("isolatedDraft").asBoolean()))
+                    return new Rejection("ISOLATED_DRAFT_MISMATCH", requestId, tool, "");
                 if (row.view().arguments().has("applicationId") && (result.output().data() == null
-                        || !row.view().arguments().path("applicationId").equals(result.output().data().path("applicationId")))) return false;
-                if (execution.acceptedAt() == null || (application
-                        && !row.view().arguments().path("appKey").asText().equals(result.output().appKey()))) return false;
+                        || !row.view().arguments().path("applicationId").equals(result.output().data().path("applicationId"))))
+                    return new Rejection("APPLICATION_ID_MISMATCH", requestId, tool, "");
+                if (execution.acceptedAt() == null) return new Rejection("RESULT_BEFORE_ACCEPTED", requestId, tool, "");
+                if (application && !row.view().arguments().path("appKey").asText().equals(result.output().appKey()))
+                    return new Rejection("APP_KEY_MISMATCH", requestId, tool, "");
                 output = application ? json.valueToTree(result.output()) : result.output().data();
-                if (!ToolCatalog.validOutput(row.view().toolCode(), output)) return false;
+                if (!ToolCatalog.validOutput(row.view().toolCode(), output))
+                    return new Rejection("OUTPUT_INVALID", requestId, tool, dev.jarvis.shared.protocol.ReceiptShape.of(output));
                 failure = resultFailure(row.view(), output);
             }
             if (ToolCatalog.temporaryResult(row.view().toolCode(), row.view().arguments()) && failure == null && output != null) {
@@ -105,7 +119,7 @@ public class ToolResults {
         if (frame instanceof Result result && executionFence != null && !reportsStopUnquiesced(result)) {
             executionFence.markAgentHalted(device, requestId);
         }
-        return true;
+        return null;
     }
 
     public static boolean reportsStopUnquiesced(Result result) {

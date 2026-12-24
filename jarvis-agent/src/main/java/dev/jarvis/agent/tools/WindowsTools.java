@@ -90,7 +90,8 @@ final class WindowsTools implements AutoCloseable {
             this.inputGuard = null;
         }
         if (backend instanceof CuaDesktopBackend cua) {
-            cua.observeInputDrain(emergencyStop::lastInjectedEventNanos, this::inputGuardActive);
+            cua.observeInputDrain(emergencyStop::lastInjectedEventNanos, this::inputGuardActive,
+                    emergencyStop::injectedEventCount, emergencyStop::recentInjectedCadenceNanos);
         }
     }
 
@@ -224,22 +225,44 @@ final class WindowsTools implements AutoCloseable {
     }
 
     private void observeStopAck(DesktopControlBackend.StopOutcome outcome) {
-        if (!(backend instanceof CuaDesktopBackend) || !outcome.cancelAcked() || !outcome.quiescent()
-                || !inputGuardActive()) return;
-        final long ackCount = emergencyStop.injectedEventCount();
+        if (!(backend instanceof CuaDesktopBackend cua)) return;
         final long started = System.nanoTime();
-        final long ackNs = outcome.cancelAckNanos();
-        final long previousInjected = emergencyStop.lastInjectedEventNanos();
-        System.out.println("NEXA STOP_ACK ackNs=" + ackNs + " injectedCount=" + ackCount);
+        // Count from the instant the drain was declared quiet, not from when this method runs.
+        final Long ackCount = outcome.injectedCountAtAck();
+        final long fallbackCount = emergencyStop.injectedEventCount();
+        System.out.println("NEXA STOP_ACK acked=" + outcome.cancelAcked() + " quiescent=" + outcome.quiescent()
+                + " ackNs=" + outcome.cancelAckNanos() + " injectedCountAtAck=" + ackCount + " code=" + outcome.errorCode());
         Thread.startVirtualThread(() -> {
-            try { Thread.sleep(350); }
+            try { Thread.sleep(STOP_MONITOR_MS); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
-            long after = emergencyStop.injectedEventCount() - ackCount;
-            if (previousInjected > ackNs) after++;
-            System.out.println("NEXA STOP_MONITOR ackNs=" + ackNs + " injectedEventsAfterAck=" + after
-                    + " windowMs=" + ((System.nanoTime() - started) / 1_000_000)
-                    + " hookActive=" + inputGuardActive());
+            long now = emergencyStop.injectedEventCount();
+            long after = now - (ackCount == null ? fallbackCount : ackCount);
+            var heldLater = cua.heldInputsNow();
+            boolean hook = inputGuardActive();
+            System.out.println("NEXA STOP_MONITOR ackNs=" + outcome.cancelAckNanos() + " injectedEventsAfterAck=" + after
+                    + " countBase=" + (ackCount == null ? "LATE_SNAPSHOT" : "ACK_INSTANT")
+                    + " heldAfterMonitor=" + heldLater + " windowMs=" + ((System.nanoTime() - started) / 1_000_000)
+                    + " hookActive=" + hook + " verdict=" + stopVerdict(outcome, hook, ackCount != null, after, heldLater));
         });
+    }
+
+    static final long STOP_MONITOR_MS = 500;
+
+    /**
+     * Stop gate for the Orb acceptance run. PASS needs a valid ACK for a Stop that overlapped real input,
+     * quiescence, released keys/buttons, an active input hook and zero injected events after the ACK instant.
+     * Worker drain is reported separately by the tool runner (NEXA STOP_WORKER).
+     */
+    static String stopVerdict(DesktopControlBackend.StopOutcome outcome, boolean hookActive, boolean exactBase,
+            long injectedAfterAck, java.util.List<String> heldLater) {
+        if (!outcome.cancelAcked()) {
+            return java.util.Set.of("NO_ACTIVE_OPERATION", "ACTION_COMPLETED_BEFORE_CANCEL").contains(outcome.errorCode())
+                    && outcome.quiescent() ? "NOT_EXERCISED" : "FAIL";
+        }
+        if (!outcome.quiescent() || outcome.operationStillAlive() || !outcome.heldInputsAfter().isEmpty()) return "FAIL";
+        if (injectedAfterAck > 0 || !heldLater.isEmpty()) return "FAIL";
+        if (!hookActive || !exactBase) return "UNVERIFIED";
+        return "PASS";
     }
 
     @Override public void close() {
