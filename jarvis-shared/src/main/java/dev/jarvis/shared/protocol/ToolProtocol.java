@@ -55,6 +55,19 @@ public final class ToolProtocol {
         }
     }
 
+    /** Same-process, post-reconnect confirmation of locally quiescent workers. Carries no tool result. */
+    public record Halted(java.util.List<UUID> requestIds) implements AgentProtocol.Message {
+        public Halted {
+            requestIds = java.util.List.copyOf(requestIds);
+            if (requestIds.isEmpty() || requestIds.size() > 64 || requestIds.stream().distinct().count() != requestIds.size())
+                throw new IllegalArgumentException("Invalid halt confirmation");
+        }
+    }
+
+    public record HaltRecorded(java.util.List<UUID> requestIds) implements AgentProtocol.Message {
+        public HaltRecorded { requestIds = new Halted(requestIds).requestIds(); }
+    }
+
     public record Result(UUID requestId, Output output, Error errorCode) implements AgentProtocol.Message {
         public Result {
             Objects.requireNonNull(requestId);
@@ -89,7 +102,7 @@ public final class ToolProtocol {
 
     public enum Error {
         VIDEO_NOT_FOUND, PLAYBACK_BLOCKED, PLAYBACK_TIMEOUT, TARGET_CLOSED, BROWSER_IDENTITY_CHANGED, CONTENT_NOT_READY,
-        UNSUPPORTED_TOOL, INVALID_ARGUMENTS, DEADLINE_EXCEEDED, CANCELLED,
+        UNSUPPORTED_TOOL, INVALID_ARGUMENTS, DEADLINE_EXCEEDED, CANCELLED, STOP_UNQUIESCED,
         UNSUPPORTED_PLATFORM, EXECUTABLE_UNAVAILABLE, LAUNCH_FAILED, AUDIO_UNAVAILABLE, NATIVE_ERROR,
         PATH_BLOCKED, FILE_NOT_FOUND, ACCESS_DENIED, FILE_TYPE_BLOCKED, ALREADY_EXISTS,
         URL_BLOCKED, BROWSER_UNAVAILABLE, TAB_NOT_FOUND, TAB_LIMIT, NAVIGATION_FAILED, RESPONSE_TOO_LARGE,

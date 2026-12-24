@@ -113,7 +113,7 @@ public final class ToolRunner implements AutoCloseable {
             if (job.task != null) stoppedTasks.add(job.task);
             if (tools != null) {
                 tools.cancelOverlayForRequest(id);
-                tools.cancelActiveInput(id);
+                job.stopOutcome = tools.cancelActiveInput(id);
             }
         }
     }
@@ -125,15 +125,39 @@ public final class ToolRunner implements AutoCloseable {
         seen.values().forEach(job -> {job.cancelled=true;if(job.task!=null)stoppedTasks.add(job.task);});
         // Let queued jobs emit CANCELLED; clearing the queue loses their terminal receipt.
         if (tools != null) {
-            tools.emergencyStop(reason);
+            var outcome = tools.emergencyStop(reason);
+            seen.values().stream().filter(job -> !job.finished).forEach(job -> job.stopOutcome = outcome);
         }
     }
 
-    public void onDisconnected() {
+    public void onDisconnected() { onRouteDisconnected(null); }
+
+    public void onRouteDisconnected(Object route) {
+        synchronized (this) {
+            seen.values().stream().filter(job -> job.route == route).forEach(job -> job.cancelled = true);
+        }
         if (tools != null) {
             tools.clearVisionUpload();
             tools.emergencyStop("AGENT_DISCONNECTED");
         }
+        try {
+            // Queue behind the last old worker. A socket closing cannot prove that worker stopped.
+            worker.execute(() -> {
+                var halt = tools == null ? null : tools.emergencyStop("AGENT_DISCONNECTED_DRAIN");
+                if (tools != null && (halt == null || !halt.quiescent() || halt.operationStillAlive()
+                        || !halt.heldInputsAfter().isEmpty())) return;
+                synchronized (this) {
+                    seen.values().stream().filter(job -> job.route == route).forEach(job -> job.halted = true);
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            System.err.println("NEXA Agent cannot schedule disconnect drain; halt remains unconfirmed");
+        }
+    }
+
+    public synchronized java.util.List<UUID> reconnectHalts(java.util.Set<UUID> sent) {
+        return seen.entrySet().stream().filter(e -> e.getValue().halted && !sent.contains(e.getKey()))
+                .map(Map.Entry::getKey).limit(64).toList();
     }
 
     private void execute(Execute request, Job job, BooleanSupplier connected, Sender sender) {
@@ -161,6 +185,19 @@ public final class ToolRunner implements AutoCloseable {
             Result result = error != null ? new Result(id, null, error) : !permitted.getAsBoolean()
                     ? new Result(id, null, Error.CANCELLED) : launcher != null
                     ? launcher.apply(request, permitted) : tools.run(request, permitted, sessionActive);
+            if (tools != null && "list_open_windows".equals(request.toolCode()) && result.output() != null
+                    && !ToolCatalog.validOutput(request.toolCode(), result.output().data())) {
+                System.err.println("NEXA rejected invalid local list_open_windows receipt before WebSocket send");
+                result = new Result(id, null, Error.NATIVE_ERROR);
+            }
+            synchronized (this) {
+                if (job.cancelled && job.stopOutcome != null) {
+                    var outcome = job.stopOutcome;
+                    result = new Result(id, null, outcome.quiescent() && !outcome.operationStillAlive()
+                            && outcome.heldInputsAfter().isEmpty() ? Error.CANCELLED : Error.STOP_UNQUIESCED);
+                }
+                job.finished = true;
+            }
             if (connected.getAsBoolean()) {
                 if (json.writeValueAsBytes(result).length > AgentProtocol.MAX_MESSAGE_BYTES) {
                     result = new Result(id, null, Error.RESPONSE_TOO_LARGE);
@@ -217,6 +254,9 @@ public final class ToolRunner implements AutoCloseable {
     private static final class Job {
         final Object route;
         volatile boolean cancelled;
+        boolean halted;
+        boolean finished;
+        DesktopControlBackend.StopOutcome stopOutcome;
 
         final UUID task;
         Job(Object route,UUID task) {

@@ -1179,6 +1179,12 @@ import java.util.*;
                 // Do not feed private redirects, query strings or titles back into the model.
                 return envelope("waiting_user","PRIVATE",true,false).put("destination","facebook_messages");
             }
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(v.toolCode()) && data.has("errorDetail")) {
+                // The raw diagnostic belongs to the local tool receipt, never to a model turn.
+                var filtered = (ObjectNode) data.deepCopy();
+                filtered.remove("errorDetail");
+                data = filtered;
+            }
             int maxBytes = Set.of("read_text_file","file_preview").contains(v.toolCode()) ? 4096
                     : "surface_snapshot".equals(v.toolCode()) ? 3500
                     : "browser_snapshot".equals(v.toolCode()) ? ToolCatalog.MAX_BROWSER_SNAPSHOT_BYTES

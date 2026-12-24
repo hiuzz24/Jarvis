@@ -77,9 +77,9 @@ final class WindowsTools implements AutoCloseable {
         // Fail closed instead of silently broadening an old managed-only test scope.
         if ("true".equalsIgnoreCase(System.getenv("NEXA_UIA_MANAGED_ONLY"))) uia.restrictWindows(w -> false);
         if (onEmergencyStop != null) {
-            emergencyStop.setListener((decision, reason) -> onEmergencyStop.accept(reason));
+            emergencyStop.setListener((decision, reason) -> Thread.startVirtualThread(() -> onEmergencyStop.accept(reason)));
         } else {
-            emergencyStop.setListener((decision, reason) -> emergencyStop(reason));
+            emergencyStop.setListener((decision, reason) -> Thread.startVirtualThread(() -> emergencyStop(reason)));
         }
         boolean guardEnabled = "Windows".equals(Platform.current())
                 && !"false".equalsIgnoreCase(System.getProperty("jarvis.input.guard", "true"));
@@ -88,6 +88,9 @@ final class WindowsTools implements AutoCloseable {
             this.inputGuard.start();
         } else {
             this.inputGuard = null;
+        }
+        if (backend instanceof CuaDesktopBackend cua) {
+            cua.observeInputDrain(emergencyStop::lastInjectedEventNanos, this::inputGuardActive);
         }
     }
 
@@ -190,6 +193,7 @@ final class WindowsTools implements AutoCloseable {
                     + " state=" + outcome.stopState() + " acked=" + outcome.cancelAcked()
                     + " quiescent=" + outcome.quiescent() + " opAlive=" + outcome.operationStillAlive()
                     + " held=" + outcome.heldInputsAfter());
+            observeStopAck(outcome);
             return outcome;
         }
         return null;
@@ -215,7 +219,27 @@ final class WindowsTools implements AutoCloseable {
                 + " state=" + outcome.stopState() + " acked=" + outcome.cancelAcked()
                 + " quiescent=" + outcome.quiescent() + " opAlive=" + outcome.operationStillAlive()
                 + " held=" + outcome.heldInputsAfter());
+        observeStopAck(outcome);
         return outcome;
+    }
+
+    private void observeStopAck(DesktopControlBackend.StopOutcome outcome) {
+        if (!(backend instanceof CuaDesktopBackend) || !outcome.cancelAcked() || !outcome.quiescent()
+                || !inputGuardActive()) return;
+        final long ackCount = emergencyStop.injectedEventCount();
+        final long started = System.nanoTime();
+        final long ackNs = outcome.cancelAckNanos();
+        final long previousInjected = emergencyStop.lastInjectedEventNanos();
+        System.out.println("NEXA STOP_ACK ackNs=" + ackNs + " injectedCount=" + ackCount);
+        Thread.startVirtualThread(() -> {
+            try { Thread.sleep(350); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+            long after = emergencyStop.injectedEventCount() - ackCount;
+            if (previousInjected > ackNs) after++;
+            System.out.println("NEXA STOP_MONITOR ackNs=" + ackNs + " injectedEventsAfterAck=" + after
+                    + " windowMs=" + ((System.nanoTime() - started) / 1_000_000)
+                    + " hookActive=" + inputGuardActive());
+        });
     }
 
     @Override public void close() {

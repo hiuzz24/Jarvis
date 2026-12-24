@@ -134,7 +134,8 @@ class ToolDispatcher {
         }
         store.claim(row, decision.connection(), now, now.plusSeconds(decision.tool().timeoutSeconds()));
         // Claim transaction commits the durable barrier BEFORE the separate dispatch transaction writes to the socket.
-        if (executionFence != null) executionFence.markPendingCancel(row.view().deviceId(), row.view().id(), decision.connection());
+        if (executionFence != null) executionFence.markPendingCancel(row.view().deviceId(), row.view().id(), decision.connection(),
+                agents.haltSession(row.view().deviceId(), decision.connection()));
         return store.lock(id).orElseThrow();
     }
 

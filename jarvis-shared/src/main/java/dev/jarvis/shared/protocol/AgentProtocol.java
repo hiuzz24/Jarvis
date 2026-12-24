@@ -44,11 +44,13 @@ public final class AgentProtocol {
             @JsonSubTypes.Type(value = ToolProtocol.Execute.class, name = "tool.execute"),
             @JsonSubTypes.Type(value = ToolProtocol.Accepted.class, name = "tool.accepted"),
             @JsonSubTypes.Type(value = ToolProtocol.Result.class, name = "tool.result"),
-            @JsonSubTypes.Type(value = ToolProtocol.Cancel.class, name = "tool.cancel")
+            @JsonSubTypes.Type(value = ToolProtocol.Cancel.class, name = "tool.cancel"),
+            @JsonSubTypes.Type(value = ToolProtocol.Halted.class, name = "tool.halted"),
+            @JsonSubTypes.Type(value = ToolProtocol.HaltRecorded.class, name = "tool.halt_recorded")
     })
     public sealed interface Message permits Hello, Heartbeat, HeartbeatAck,
             VoiceProtocol.Control, VoiceProtocol.Start, VoiceProtocol.Stop, VoiceProtocol.Event,
-            ToolProtocol.Execute, ToolProtocol.Accepted, ToolProtocol.Result, ToolProtocol.Cancel,
+            ToolProtocol.Execute, ToolProtocol.Accepted, ToolProtocol.Result, ToolProtocol.Cancel, ToolProtocol.Halted, ToolProtocol.HaltRecorded,
             ApplicationProtocol.Refresh, ApplicationProtocol.Item,
             SpeechProtocol.Begin, SpeechProtocol.Chunk, SpeechProtocol.Stop, SpeechProtocol.Status {
     }
@@ -81,7 +83,10 @@ public final class AgentProtocol {
         }
     }
 
-    public record HeartbeatAck(long sequence, String receivedAt) implements Message {
+    public record HeartbeatAck(long sequence, String receivedAt,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            Boolean reconcileStops) implements Message {
+        public HeartbeatAck(long sequence, String receivedAt) { this(sequence, receivedAt, null); }
         public HeartbeatAck {
             validateHeartbeat(sequence, receivedAt);
         }

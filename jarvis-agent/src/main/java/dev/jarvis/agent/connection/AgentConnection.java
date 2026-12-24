@@ -13,6 +13,7 @@ import dev.jarvis.shared.protocol.AgentProtocol.Hello;
 import dev.jarvis.shared.protocol.AgentProtocol.Message;
 
 import java.io.IOException;
+import java.util.UUID;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
@@ -70,7 +71,9 @@ public final class AgentConnection {
         this.http = http;
         this.port = port;
         this.url = URI.create("ws://127.0.0.1:" + port + "/ws/agent");
-        this.hello = new Hello(version, platform, desktopCapabilities(platform));
+        var caps = new java.util.ArrayList<>(desktopCapabilities(platform));
+        caps.add("halt_" + UUID.randomUUID().toString().replace("-", "").substring(0, 26));
+        this.hello = new Hello(version, platform, caps);
     }
 
     static java.util.List<String> desktopCapabilities(String platform) {
@@ -175,6 +178,12 @@ public final class AgentConnection {
                 if (outcome instanceof Integer closeCode) {
                     return closed(closeCode, online);
                 }
+                if (outcome instanceof HeartbeatAck reply && Boolean.TRUE.equals(reply.reconcileStops())) {
+                    var halted = tools.reconnectHalts(listener.reportedHalts);
+                    if (!halted.isEmpty()) {
+                        send(connection, new ToolProtocol.Halted(halted));
+                    }
+                }
                 if (!online) {
                     online = true;
                     System.out.println("Agent online. Heartbeat acknowledged.");
@@ -187,11 +196,14 @@ public final class AgentConnection {
                 }
             }
         } catch (ExecutionException | TimeoutException | JsonProcessingException disconnected) {
+            System.err.println("NEXA Agent WS closeCode=" + listener.closed.getNow(1006)
+                    + " phase=heartbeat_or_send exception=" + disconnected.getClass().getSimpleName()
+                    + " timeout=" + (disconnected instanceof TimeoutException));
             return closed(listener.closed.getNow(1006), online);
         } finally {
             activeCredential = null;
             tools.clearVisionUpload();
-            tools.onDisconnected();
+            tools.onRouteDisconnected(connection);
             speech.stop();
             voice.cancel(null);if(wakeWord!=null)wakeWord.configure(false);
             socket = null;
@@ -226,6 +238,12 @@ public final class AgentConnection {
                 current.abort();
             }
         }
+    }
+
+    private static String safeSocketReason(String reason) {
+        if (reason == null || dev.jarvis.shared.protocol.ToolCatalog.containsTypeCredential(reason)) return "";
+        String clean = reason.replaceAll("[\\p{Cntrl}]", " ");
+        return clean.substring(0, Math.min(180, clean.length()));
     }
 
     private static Result closed(int code, boolean online) {
@@ -281,7 +299,13 @@ public final class AgentConnection {
             return null;
         }
 
+        private final java.util.Set<UUID> reportedHalts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
         private boolean receive(WebSocket connection, Message message) {
+            if (message instanceof ToolProtocol.HaltRecorded receipt) {
+                reportedHalts.addAll(receipt.requestIds());
+                return true;
+            }
             if(message instanceof dev.jarvis.shared.protocol.VoiceProtocol.Control control){
                 if(wakeWord!=null)wakeWord.configure(control.enabled());
                 return true;
@@ -341,18 +365,22 @@ public final class AgentConnection {
         }
 
         private void reject(WebSocket socket) {
+            System.err.println("NEXA Agent WS closeCode=1007 reason=invalid_server_frame");
             closed.complete(1007);
             socket.abort();
         }
 
         @Override
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+            System.err.println("NEXA Agent WS onClose closeCode=" + statusCode + " reason=" + safeSocketReason(reason));
             closed.complete(statusCode);
             return null;
         }
 
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
+            System.err.println("NEXA Agent WS onError closeCode=1006 exception="
+                    + error.getClass().getSimpleName() + " reason=" + safeSocketReason(error.getMessage()));
             closed.complete(1006);
         }
 

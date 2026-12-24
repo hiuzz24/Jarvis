@@ -16,13 +16,17 @@ public class DeviceExecutionFence {
     public DeviceExecutionFence(JdbcClient jdbc) { this.jdbc = jdbc; }
 
     public void markPendingCancel(UUID deviceId, UUID requestId, UUID connectionId) {
+        markPendingCancel(deviceId, requestId, connectionId, null);
+    }
+
+    public void markPendingCancel(UUID deviceId, UUID requestId, UUID connectionId, String agentSession) {
         if (deviceId == null || requestId == null || connectionId == null) {
             throw new IllegalArgumentException("Execution fence requires device, request and connection");
         }
         jdbc.sql("""
-                INSERT INTO device_execution_fences(request_id,device_id,connection_id)
-                VALUES (?,?,?) ON CONFLICT(request_id) DO NOTHING
-                """).params(requestId,deviceId,connectionId).update();
+                INSERT INTO device_execution_fences(request_id,device_id,connection_id,agent_session)
+                VALUES (:request,:device,:connection,:session) ON CONFLICT(request_id) DO NOTHING
+                """).param("request", requestId).param("device", deviceId).param("connection", connectionId).param("session", agentSession, java.sql.Types.VARCHAR).update();
     }
 
     /** Caller must first authenticate the terminal Result against request device AND original connection. */
@@ -30,6 +34,13 @@ public class DeviceExecutionFence {
         if (deviceId == null || requestId == null) return;
         jdbc.sql("DELETE FROM device_execution_fences WHERE device_id=? AND request_id=?")
                 .params(deviceId,requestId).update();
+    }
+
+    public boolean markReconnectedAgentHalted(UUID device, UUID request, String session) {
+        return session != null && jdbc.sql("""
+                DELETE FROM device_execution_fences
+                WHERE device_id=? AND request_id=? AND agent_session=?
+                """).params(device, request, session).update() == 1;
     }
 
     /** A transport event supplies no proof that an old worker has stopped. Retain the durable barrier. */

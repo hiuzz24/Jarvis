@@ -48,12 +48,6 @@ final class CuaSdkTransport implements AutoCloseable {
     private static final ObjectMapper JSON = AgentProtocol.mapper();
     private static final int SHUTDOWN_OP_ID = -1;
 
-    private static final int[] TRACKED_VKS = {
-            0x01, 0x02, 0x04, // VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
-            WinUser.VK_SHIFT, WinUser.VK_CONTROL, WinUser.VK_MENU,
-            0x5B, 0x5C        // VK_LWIN, VK_RWIN
-    };
-
     record InvokeResult(
             boolean ok,
             boolean cancelled,
@@ -353,6 +347,14 @@ final class CuaSdkTransport implements AutoCloseable {
     private boolean uncleanShutdown;
     private DesktopControlBackend.StopState stopState = DesktopControlBackend.StopState.IDLE;
     private Long lastQuiescentNanos;
+    private volatile java.util.function.LongSupplier injectedEventNanos = () -> 0;
+    private volatile java.util.function.BooleanSupplier inputProbeAvailable = () -> true;
+
+    void observeInputDrain(java.util.function.LongSupplier lastInjected,
+            java.util.function.BooleanSupplier available) {
+        injectedEventNanos = Objects.requireNonNull(lastInjected);
+        inputProbeAvailable = Objects.requireNonNull(available);
+    }
 
     CuaSdkTransport(NativeBinding nativeBinding) {
         this(nativeBinding, CuaSdkTransport::probeWin32HeldInputs);
@@ -366,7 +368,8 @@ final class CuaSdkTransport implements AutoCloseable {
     static List<String> probeWin32HeldInputs() {
         List<String> held = new ArrayList<>();
         try {
-            for (int vk : TRACKED_VKS) {
+            for (int vk = 1; vk <= 0xfe; vk++) {
+                if (vk >= 0x09 && vk <= 0x1f && vk != 0x0d && vk != 0x1b && vk != 0x10 && vk != 0x11 && vk != 0x12) continue;
                 if ((User32.INSTANCE.GetAsyncKeyState(vk) & 0x8000) != 0) {
                     held.add("VK_0x" + Integer.toHexString(vk));
                 }
@@ -564,6 +567,7 @@ final class CuaSdkTransport implements AutoCloseable {
             op.opHandle = started.opHandle();
             op.cbRef = started.callbackRef();
             op.handleReady = true;
+            if (op.cancelRequested && !op.completed) nativeBinding.operationCancel(op.opHandle);
             scheduleLate = op.completed && op.callerTimedOut && !op.released;
         }
         if (scheduleLate) {
@@ -627,7 +631,9 @@ final class CuaSdkTransport implements AutoCloseable {
             }
         }
         if (op == null) {
-            return new CancelResult(false, false, !hasLiveOperations(), hasLiveOperations(), stopState(), List.of(), null, null, -1, "NO_ACTIVE_OPERATION");
+            var held = safeHeldInputs();
+            boolean active = hasLiveOperations();
+            return new CancelResult(false, false, !active && held.isEmpty(), active, stopState(), held, null, null, -1, "NO_ACTIVE_OPERATION");
         }
         boolean alreadyDone;
         synchronized (op.lock) {
@@ -635,6 +641,7 @@ final class CuaSdkTransport implements AutoCloseable {
                 alreadyDone = true;
             } else if (!op.handleReady) {
                 alreadyDone = false;
+                op.cancelRequested = true;
             } else {
                 alreadyDone = false;
                 op.cancelRequested = true;
@@ -660,13 +667,13 @@ final class CuaSdkTransport implements AutoCloseable {
 
         tryRelease(op);
         int st = op.abiStatus;
-        long ackNs = op.completedNanos;
+        Long drained = st == STATUS_CANCELLED ? awaitInputDrain() : null;
         List<String> heldAfter = safeHeldInputs();
         boolean liveRemaining = hasLiveOperations();
 
         if (st == STATUS_CANCELLED) {
-            boolean quiescent = !liveRemaining && heldAfter.isEmpty();
-            Long qNs = quiescent ? System.nanoTime() : null;
+            boolean quiescent = drained != null && !liveRemaining && heldAfter.isEmpty();
+            Long qNs = quiescent ? drained : null;
             synchronized (stateLock) {
                 if (quiescent) {
                     stopState = DesktopControlBackend.StopState.STOPPED;
@@ -675,9 +682,9 @@ final class CuaSdkTransport implements AutoCloseable {
                     stopState = DesktopControlBackend.StopState.STOP_FAILED;
                 }
             }
-            return new CancelResult(quiescent, true, quiescent, liveRemaining,
+            return new CancelResult(quiescent, quiescent, quiescent, liveRemaining,
                     quiescent ? DesktopControlBackend.StopState.STOPPED : DesktopControlBackend.StopState.STOP_FAILED,
-                    heldAfter, ackNs, qNs, st, quiescent ? null : "STOP_NOT_QUIESCENT");
+                    heldAfter, qNs, qNs, st, quiescent ? null : "STOP_NOT_QUIESCENT");
         }
         if (st == STATUS_OK) {
             synchronized (stateLock) {
@@ -691,6 +698,21 @@ final class CuaSdkTransport implements AutoCloseable {
             stopState = DesktopControlBackend.StopState.STOP_FAILED;
         }
         return new CancelResult(false, false, false, liveRemaining, DesktopControlBackend.StopState.STOP_FAILED, heldAfter, null, null, st, "CUA_ABI_ERROR_" + st);
+    }
+
+    private Long awaitInputDrain() {
+        var start = System.nanoTime();
+        long deadline = start + TimeUnit.MILLISECONDS.toNanos(300);
+        long quietNanos = TimeUnit.MILLISECONDS.toNanos(24);
+        while (!Thread.currentThread().isInterrupted() && inputProbeAvailable.getAsBoolean()) {
+            long now = System.nanoTime();
+            if (now >= deadline) break;
+            long last = Math.max(start, injectedEventNanos.getAsLong());
+            if (now - last >= quietNanos && !hasLiveOperations() && safeHeldInputs().isEmpty()
+                    && injectedEventNanos.getAsLong() <= last) return System.nanoTime();
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+        }
+        return null;
     }
 
     private List<String> safeHeldInputs() {

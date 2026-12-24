@@ -33,6 +33,26 @@ public class ToolResults {
     }
 
     @Transactional
+    public java.util.List<UUID> reconcileHalts(UUID device, String agentSession, java.util.List<UUID> ids) {
+        if (executionFence == null) return java.util.List.of();
+        var processed = new java.util.ArrayList<UUID>();
+        for (UUID id : ids) {
+            var row = store.lock(id).orElse(null);
+            if (row == null || !device.equals(row.view().deviceId())) {
+                processed.add(id);
+                continue;
+            }
+            // A halt can arrive before the disconnect transition commits. Retry in that case.
+            if (row.view().status() == ToolState.RUNNING) continue;
+            if (row.view().status() == ToolState.UNCERTAIN) {
+                executionFence.markReconnectedAgentHalted(device, id, agentSession);
+            }
+            processed.add(id);
+        }
+        return processed;
+    }
+
+    @Transactional
     public boolean receive(UUID device, UUID connection, Message frame) {
         UUID requestId = frame instanceof Accepted accepted ? accepted.requestId() : ((Result) frame).requestId();
         var row = store.lock(requestId).orElse(null);
@@ -89,6 +109,7 @@ public class ToolResults {
     }
 
     public static boolean reportsStopUnquiesced(Result result) {
+        if (result != null && result.errorCode() == ToolProtocol.Error.STOP_UNQUIESCED) return true;
         if (result == null || result.output() == null || result.output().data() == null) {
             return false;
         }

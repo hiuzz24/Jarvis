@@ -39,6 +39,7 @@ class CuaDesktopBackendTest {
         String screenshotB64;
         int winX = -1920, winY = 100, winW = 1200, winH = 800;
         boolean failNextAction;
+        boolean failMcpAction;
 
         @Override public void ensureStarted() {}
         @Override public JsonNode metadata() { return JSON.createObjectNode().put("driver_version", "0.84.1-stub"); }
@@ -75,7 +76,14 @@ class CuaDesktopBackendTest {
                     onDone.onDone(0, res.toString(), "");
                 } else {
                     actionCalls.incrementAndGet();
-                    if (failNextAction) {
+                    if (failMcpAction) {
+                        var failure = JSON.createObjectNode().put("isError", true);
+                        failure.putObject("structuredContent").putObject("error")
+                                .put("code", "FOREGROUND_REJECTED").put("message", "Windows rejected activation");
+                        failure.putArray("content").addObject().put("type", "text")
+                                .put("text", "Search coordinates could not be dispatched.");
+                        onDone.onDone(0, failure.toString(), "");
+                    } else if (failNextAction) {
                         onDone.onDone(6, "", "SIMULATED_TARGET_ERROR");
                     } else {
                         ObjectNode res = JSON.createObjectNode();
@@ -104,7 +112,7 @@ class CuaDesktopBackendTest {
         var rec = new CuaDesktopBackend.WindowRecord(
                 100L, 200L, 300L, "app", "title",
                 new Bounds(-1920, 100, 1200, 800), 1.25,
-                960, 640, "win_1", "uia_1", "IMAGE_PIXELS", "s1", Instant.now(), List.of("u1"));
+                960, 640, 960, 640, "win_1", "uia_1", "IMAGE_PIXELS", "s1", Instant.now(), List.of("u1"));
         int[] origin = CuaDesktopBackend.mapImagePointToDesktop(rec, 0, 0);
         assertArrayEquals(new int[]{-1920, 100}, origin);
         int[] mid = CuaDesktopBackend.mapImagePointToDesktop(rec, 480, 320);
@@ -186,14 +194,27 @@ class CuaDesktopBackendTest {
         assertEquals("unknown", okRes.path("effectOccurred").asText());
         assertEquals("UNVERIFIED", okRes.path("verification").asText());
         assertTrue(ToolCatalog.validOutput("window_input_action", okRes), "okRes validOutput: " + okRes);
-        assertEquals(-1320, fake.lastArgs.path("x").asInt());
-        assertEquals(500, fake.lastArgs.path("y").asInt());
+        assertEquals(480, fake.lastArgs.path("x").asInt());
+        assertEquals(320, fake.lastArgs.path("y").asInt());
 
         // Replaying same permit refused with 0 extra dispatch
         var replay = backend.windowInputAction(okArgs, () -> true, () -> true);
         assertEquals("PERMIT_REPLAYED", replay.path("reason").asText());
         assertTrue(ToolCatalog.validOutput("window_input_action", replay), "replay validOutput: " + replay);
         assertEquals(1, fake.actionCalls.get());
+
+        var retryObservation = backend.windowVisionRead("FixtureApp", "pl_0123456789abcdef0123456789abcdef", 0, false, () -> true);
+        okArgs.put("binding_id", retryObservation.path("bindingId").asText());
+        okArgs.put("snapshot_id", retryObservation.path("snapshotId").asText());
+        okArgs.put("permit_id", "inp_00000000000000000000000000000004");
+        fake.failMcpAction = true;
+        var error = backend.windowInputAction(okArgs, () -> true, () -> true);
+        assertEquals("UNKNOWN", error.path("status").asText());
+        assertEquals("unknown", error.path("effectOccurred").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action", error));
+        assertEquals(List.of("FOREGROUND_REJECTED", "Windows rejected activation",
+                        "Search coordinates could not be dispatched."),
+                JSON.convertValue(error.path("errorDetail").path("messages"), List.class));
 
         backend.close();
     }
@@ -211,7 +232,7 @@ class CuaDesktopBackendTest {
                     long pid = ProcessHandle.current().pid();
                     wins.addObject().put("window_id", 10L).put("pid", pid).put("app_name", "explorer.exe").put("title", "Program Manager");
                     wins.addObject().put("window_id", 20L).put("pid", pid).put("app_name", "StartMenuExperienceHost.exe").put("title", "Start");
-                    wins.addObject().put("window_id", 30L).put("pid", pid).put("app_name", "SearchHost.exe").put("title", "Search");
+                    wins.addObject().put("window_id", 30L).put("pid", pid).put("app_name", "SearchHost.exe").put("title", "Search").put("is_focused", true);
                 } else {
                     ObjectNode sc = res.putObject("structuredContent");
                     sc.put("snapshot_id", "s_shell");

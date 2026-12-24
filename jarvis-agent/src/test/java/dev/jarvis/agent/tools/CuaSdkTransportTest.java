@@ -130,9 +130,11 @@ class CuaSdkTransportTest {
     }
 
     @Test
-    void cancelTransitionsStoppingToStoppedWithDistinctAckAndQuiescentNanos() throws Exception {
+    void cancelKeepsDispatchBlockedAndPublishesAckAfterObservedInputDrains() throws Exception {
         FakeNative fake = new FakeNative();
         CuaSdkTransport sdk = new CuaSdkTransport(fake, List::of);
+        var lateInputNanos = new java.util.concurrent.atomic.AtomicLong();
+        sdk.observeInputDrain(lateInputNanos::get, () -> true);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<CuaSdkTransport.InvokeResult> actFut = pool.submit(() ->
@@ -150,6 +152,7 @@ class CuaSdkTransportTest {
             assertEquals("STOP_IN_PROGRESS", blocked.errorCode());
 
             fake.deliver(fake.handles.get(0), CuaSdkTransport.STATUS_CANCELLED, "", "cancelled");
+            lateInputNanos.set(System.nanoTime());
             var c = cancelFut.get(2, TimeUnit.SECONDS);
             var a = actFut.get(2, TimeUnit.SECONDS);
             assertTrue(a.cancelled());
@@ -159,7 +162,7 @@ class CuaSdkTransportTest {
             assertEquals(DesktopControlBackend.StopState.STOPPED, c.stopState());
             assertNotNull(c.cancelAckNanos());
             assertNotNull(c.quiescentNanos());
-            assertTrue(c.quiescentNanos() >= c.cancelAckNanos());
+            assertTrue(c.cancelAckNanos() - lateInputNanos.get() >= TimeUnit.MILLISECONDS.toNanos(24));
         } finally {
             pool.shutdownNow();
             sdk.close();
@@ -181,7 +184,7 @@ class CuaSdkTransportTest {
             var c = sdk.cancelActive(2000);
             actFut.get(2, TimeUnit.SECONDS);
             assertFalse(c.ok());
-            assertTrue(c.ackValid());
+            assertFalse(c.ackValid(), "SDK cancellation is not a public ACK while any input remains held");
             assertFalse(c.quiescent());
             assertEquals(DesktopControlBackend.StopState.STOP_FAILED, c.stopState());
             assertNull(c.quiescentNanos());

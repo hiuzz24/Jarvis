@@ -1,0 +1,29 @@
+# Claude Duet: finish NEXA candidate acceptance through the real Orb
+
+Work from branch `nexa/latest-20261223` in `D:/jarvis`. Read [AGENTS.md](../../AGENTS.md) and the [NEXA development framework](../architecture/nexa-development-framework.md). NEXA uses a Tauri/Angular Orb, a Java coordinator and a Windows Agent. The coordinator plans one observed action at a time. This candidate exercises the Cua SDK behind the desktop backend interface.
+
+## Scope and limits
+
+- Use the isolated candidate and its loopback model stub. DeepSeek and all other cloud models are off. Verify the existing campaign ledger at **255/268** before and after, including an unchanged hash. Do not reset, extend or replace the ledger.
+- Keep changes, build output and evidence in `D:/jarvis`. Preserve the installed 1134/DB56, the production backend and protection settings. Migration V57 belongs to the candidate until explicitly released.
+- Keep genuine target binding, approval, focus checks, permits, Step verification and Stop/takeover. Keep fixes generic. The test runner may submit goals to the actual Orb and invoke its Stop button. NEXA must perform every action on the target apps. Use real Calculator and Edge windows. Do not use a fixture in place of either target or substitute a direct SDK/API dispatch for Orb E2E.
+- Prepare and test offline first. Ask the Owner for a fresh quiet window before sending live mouse or keyboard input. Record what happens and clean only candidate-owned processes and DB afterward.
+
+## What is already known
+
+- The one-click Search diagnostic returned `screenshot_context_missing / window_never_read` even though the ABI status was 0. Cua lacked a screenshot of that Taskbar HWND in the same SDK session. The next live attempt asked for that frame but Cua said the HWND did not exist in its window registry. The latest patch lists windows by the bound PID before requesting the frame, verifies the exact HWND and uses screenshot pixels. This last change passed offline and needs its first live retest.
+- Shell resolution now uses Windows classes `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` or the active, trusted `SearchHost.exe`. Program Manager is outside that selection.
+- Edge previously reached Alt+D, the focus read, URL submission and scroll, but the independent oracle lost its target after a WebSocket close with code 1008. One concrete mismatch was a possible 80-character title against a 60-character wire limit. The latest patch truncates correctly and rejects malformed local list receipts before sending. The exact cause of that historical close is still unconfirmed.
+- The WebSocket reconnect integration test passed. Only the same authenticated Agent process reporting quiescence can clear the fence. The old result remains UNCERTAIN and is never replayed. Stop now waits for cancel completion, input drain and released buttons before public ACK. A previously observed 1.87 ms post-ACK event has not been ruled out by a live Orb test.
+- 28 targeted offline/integration tests passed. Live Calculator failed. Live Edge outcome was unverified. Mid-action Stop was not exercised.
+
+If you have the same workspace, the local report is `.local/nexa-cua-candidate-20261223/evidence/cua-reconnect-shell-stop-255.json`. The local candidate launcher is `.local/nexa-cua-candidate-20261223/scripts/run-all-candidate-e2e.ps1`. These files are intentionally not in Git. If absent, reconstruct only the isolated test setup from tracked code and this handoff, or ask for the local evidence. Do not ask for credentials.
+
+## Work in this order
+
+1. **Search and Calculator.** Check whether the pinned Cua SDK enumerates the exact Taskbar HWND for the verified Explorer PID. Log the sanitized original SDK error and class/PID/HWND if it does not. If it enumerates the HWND, capture in that same session, confirm the image geometry and dispatch exactly one click against the verified Search control. Confirm the actual SearchHost window and its focused editable ref before typing. Confirm Calculator opened with a separate observation. Do not replay a click after an uncertain receipt. If the SDK excludes the Taskbar by design, report that explicitly before proposing a protected native shell path that preserves the same policy and permit invariants.
+2. **Edge/Wikipedia.** Use an isolated Edge profile and verified window identity. Send Alt+D and observe the actual focused address bar before typing. Confirm the public Wikipedia URL and a real change in scroll position using read-only evidence on the same window. If WS 1008 repeats, log which tool receipt was refused, validate it against ToolCatalog, and preserve the fence until real quiescence proof arrives.
+3. **Stop via Orb.** Start an observable action on a real app and activate the actual Orb Stop button during input. Capture genuine overlap, `acked=true`, zero task input events after ACK, released keys/buttons and a drained worker. Use the observed content/position as corroboration. No overlap means NOT_EXERCISED, and missing ACK or output evidence cannot be counted as PASS.
+4. **Report.** Use PASS/FAIL/UNVERIFIED/NOT_EXERCISED per gate. Include local evidence paths, raw failure codes, offline test counts, cleanup and before/after ledger. A tool dispatch or a COMPLETED projection alone does not prove the user goal.
+
+Do not merge to main, install production, or use the remaining DeepSeek requests for this task.

@@ -335,6 +335,42 @@ class ToolExecutionIntegrationTest {
     }
 
     @Test
+    void droppedSocketReconcilesFenceOnlyAfterSameAgentProcessReportsHalt() throws Exception {
+        Device device = pair();
+        String same = "halt_" + "a".repeat(26);
+        String different = "halt_" + "b".repeat(26);
+        UUID requestId;
+        try (var first = connect(device, List.of(CODE, same))) {
+            allow(device);
+            var request = create(device, UUID.randomUUID());
+            requestId = id(request);
+            assertEquals(200, decide(request, true).statusCode());
+            assertEquals(requestId, assertInstanceOf(ToolProtocol.Execute.class,
+                    first.frames.poll(5, TimeUnit.SECONDS)).requestId());
+            first.send(new ToolProtocol.Accepted(requestId));
+            first.socket.abort();
+            awaitStatus(requestId, "UNCERTAIN", 7);
+        }
+        assertEquals("CONNECTION_LOST", detail(requestId).get("errorCode").asText());
+        assertTrue(requests.hasPendingUncertainOnDevice(device.id()));
+        try (var other = connect(device, List.of(CODE, different))) {
+            other.send(new ToolProtocol.Halted(List.of(requestId)));
+            assertInstanceOf(ToolProtocol.HaltRecorded.class, other.frames.poll(5, TimeUnit.SECONDS));
+            assertTrue(requests.hasPendingUncertainOnDevice(device.id()));
+            other.disconnect();
+            awaitDevice(device.id(), "OFFLINE");
+        }
+        try (var sameAgent = connect(device, List.of(CODE, same))) {
+            sameAgent.send(new ToolProtocol.Halted(List.of(requestId)));
+            assertEquals(List.of(requestId), assertInstanceOf(ToolProtocol.HaltRecorded.class,
+                    sameAgent.frames.poll(5, TimeUnit.SECONDS)).requestIds());
+            assertFalse(requests.hasPendingUncertainOnDevice(device.id()));
+            assertEquals("UNCERTAIN", status(requestId));
+            assertNull(sameAgent.frames.poll(400, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @Test
     void timeoutDisconnectAndReconnectNeverReplayAnUncertainRequest() throws Exception {
         Device device = pair();
         UUID timedOut;

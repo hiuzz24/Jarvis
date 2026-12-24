@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.jarvis.server.audit.AuditEvents;
 import dev.jarvis.server.audit.AuditEvents.Kind;
 import dev.jarvis.server.tools.ToolResults;
+import dev.jarvis.shared.protocol.ToolCatalog;
 import dev.jarvis.shared.protocol.AgentProtocol;
 import dev.jarvis.shared.protocol.AgentProtocol.Heartbeat;
 import dev.jarvis.shared.protocol.AgentProtocol.HeartbeatAck;
@@ -141,6 +142,21 @@ public class AgentConnections extends TextWebSocketHandler {
             close(session, CloseStatus.POLICY_VIOLATION);
             return;
         }
+        if (message instanceof ToolProtocol.Halted halted) {
+            var active = connections.get(identity.id());
+            if (ready(active) && active.socket.getId().equals(session.getId()) && active.haltSession != null) {
+                var processed = toolResults.reconcileHalts(identity.id(), active.haltSession, halted.requestIds());
+                if (!processed.isEmpty()) {
+                    synchronized (active.socket) {
+                        if (active.socket.isOpen()) active.socket.sendMessage(
+                                new TextMessage(json.writeValueAsString(new ToolProtocol.HaltRecorded(processed))));
+                    }
+                }
+                return;
+            }
+            close(session, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
         if (message instanceof ToolProtocol.Accepted || message instanceof ToolProtocol.Result) {
             var connection = connections.get(identity.id());
             if (ready(connection) && connection.socket.getId().equals(session.getId())
@@ -161,6 +177,8 @@ public class AgentConnections extends TextWebSocketHandler {
             if (message instanceof Hello hello && !connection.hello) {
                 if (devices.hello(identity, hello.version(), hello.platform())) {
                     connection.capabilities = Set.copyOf(hello.capabilities());
+                    var sessions = connection.capabilities.stream().filter(c -> c.matches("halt_[0-9a-f]{26}")).toList();
+                    connection.haltSession = sessions.size() == 1 ? sessions.get(0) : null;
                     connection.lastSeen = System.nanoTime();
                     connection.hello = true;
                 } else {
@@ -172,7 +190,7 @@ public class AgentConnections extends TextWebSocketHandler {
                     connection.sequence = beat.sequence();
                     connection.browsers=connection.capabilities.contains("personal_tab")?beat.connectedBrowsers():java.util.List.of();
                     connection.lastSeen = System.nanoTime();
-                    acknowledgement = new HeartbeatAck(beat.sequence(), received.toInstant().toString());
+                    acknowledgement = new HeartbeatAck(beat.sequence(), received.toInstant().toString(), connection.haltSession == null ? null : true);
                 } else {
                     rejection = REVOKED;
                 }
@@ -193,12 +211,15 @@ public class AgentConnections extends TextWebSocketHandler {
 
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
+        LOG.warn("Agent WS onError socket={} closeCode={} exception={} reason={}", session.getId(),
+                CloseStatus.SERVER_ERROR.getCode(), exception.getClass().getSimpleName(), cleanSocketReason(exception.getMessage()));
         disconnected(session);
         close(session, CloseStatus.SERVER_ERROR);
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        LOG.info("Agent WS onClose socket={} closeCode={} reason={}", session.getId(), status.getCode(), cleanSocketReason(status.getReason()));
         disconnected(session);
     }
 
@@ -254,6 +275,17 @@ public class AgentConnections extends TextWebSocketHandler {
         }
     }
 
+    public String haltSession(UUID device, UUID connectionId) {
+        var current = connections.get(device);
+        return current != null && current.id.equals(connectionId) ? current.haltSession : null;
+    }
+
+    private static String cleanSocketReason(String reason) {
+        if (reason == null || ToolCatalog.containsTypeCredential(reason)) return "";
+        String clean = reason.replaceAll("[\\p{Cntrl}]", " ");
+        return clean.substring(0, Math.min(180, clean.length()));
+    }
+
     private static boolean ready(Connection connection) {
         return connection != null && connection.hello && !connection.expired(System.nanoTime())
                 && connection.socket.isOpen();
@@ -290,6 +322,8 @@ public class AgentConnections extends TextWebSocketHandler {
             });
         }
         for (Connection connection : expired) {
+            LOG.warn("Agent WS timeout device={} socket={} closeCode={} phase={}", connection.identity.id(),
+                    connection.socket.getId(), EXPIRED.getCode(), connection.hello ? "heartbeat" : "hello");
             close(connection.socket, EXPIRED);
             recordDisconnect(connection, Kind.AGENT_TIMED_OUT);
         }
@@ -341,6 +375,7 @@ public class AgentConnections extends TextWebSocketHandler {
         volatile long lastSeen = System.nanoTime();
         long sequence;
         volatile boolean hello;
+        volatile String haltSession;
         volatile java.util.List<String> browsers=java.util.List.of();
         Set<String> capabilities = Set.of();
 

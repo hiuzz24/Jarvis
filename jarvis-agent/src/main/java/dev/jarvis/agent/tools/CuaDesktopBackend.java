@@ -63,6 +63,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             double scaleFactor,
             int imageWidth,
             int imageHeight,
+            int sdkWidth,
+            int sdkHeight,
             String bindingId,
             String snapshotId,
             String coordinateSpace,
@@ -206,7 +208,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (allow != null && !allow.test(info)) continue;
                 ObjectNode row = WindowsTools.JSON.objectNode();
                 row.put("app", sanitizeLabel(app, 60));
-                row.put("title", sanitizeLabel(title, 80));
+                row.put("title", sanitizeLabel(title, 60));
                 windows.add(row);
                 if (windows.size() >= 20) break;
             }
@@ -288,7 +290,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 hwnd, pid, startMs, appName, title, bounds,
                 sc.path("frame_scale").asDouble(1.0),
                 sc.path("screenshot_width").asInt(bounds.width()),
-                sc.path("screenshot_height").asInt(bounds.height()),
+                sc.path("screenshot_height").asInt(bounds.height()), bounds.width(), bounds.height(),
                 bid, sid, "UIA_REF", sc.path("snapshot_id").asText(""), Instant.now(), validRefs));
 
         ObjectNode out = WindowsTools.JSON.objectNode();
@@ -306,13 +308,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private JsonNode nativeUiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception {
         WindowsUiaInspector.WindowCandidate target;
         if ("DESKTOP_SHELL".equalsIgnoreCase(app.strip())) {
-            var views = liveWindows.listTopLevelWindows().stream()
-                    .filter(w -> w.visible() && !w.iconic() && !w.elevated() && processAllow.test(w))
-                    .toList();
-            target = views.stream().filter(w -> liveWindows.desktopShellRole(w)
-                            == WindowsUiaInspector.ShellRole.START_OR_SEARCH).findFirst()
-                    .orElseGet(() -> views.stream().filter(w -> liveWindows.desktopShellIdentity(w)
-                                    == WindowsUiaInspector.ShellRole.TASKBAR).findFirst().orElse(null));
+            target = selectDesktopShell();
         } else {
             var matches = findMatchingWindows(app);
             if (matches.size() > 1) return emptyUiaResult("AMBIGUOUS", "MULTIPLE_WINDOWS_MATCH");
@@ -354,7 +350,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var bid = newBindingId();
         var sid = newSnapshotId();
         var record = new WindowRecord(target.hwnd(), target.pid(), target.processStartEpochMs(),
-                target.exePath(), target.title(), bounds, 1.0, bounds.width(), bounds.height(), bid, sid,
+                target.exePath(), target.title(), bounds, 1.0, bounds.width(), bounds.height(), bounds.width(), bounds.height(), bid, sid,
                 "UIA_REF", "", Instant.now(), List.copyOf(allRefs));
         observations.put(obsKey(bid, sid), record);
         editableTargets.put(record, Map.copyOf(focusedEdits));
@@ -396,6 +392,63 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         int x = data.path("l").asInt() + data.path("w").asInt() / 2;
         int y = data.path("t").asInt() + data.path("h").asInt() / 2;
         return liveWindows.windowAtPoint(x, y) == target.hwnd() ? new int[]{x, y} : null;
+    }
+
+    private int[] cacheCuaClickFrame(WindowRecord target, int[] screen, BooleanSupplier permitted) throws Exception {
+        WindowsTools.check(permitted);
+        var listed = transport.invoke("list_windows", withSession(Map.of(
+                "pid", target.pid(), "on_screen_only", false)), 8_000L, false);
+        var listing = listed.ok() ? structuredContent(listed.resultJson()) : null;
+        var windows = listing == null ? null : listing.has("windows") ? listing.get("windows") : listing.get("items");
+        if (windows == null || !windows.isArray()
+                || java.util.stream.StreamSupport.stream(windows.spliterator(), false).noneMatch(w ->
+                        w.path("window_id").asLong() == target.hwnd() && w.path("pid").asLong() == target.pid())) {
+            System.out.println("NEXA Cua click frame reason=BOUND_WINDOW_NOT_ENUMERATED_BY_SDK hwnd=" + target.hwnd());
+            return null;
+        }
+        var result = transport.invoke("get_window_state", withSession(Map.of(
+                "pid", target.pid(), "window_id", target.hwnd(), "include_screenshot", true,
+                "include_accessibility_tree", false)), 8_000L, false);
+        if (!result.ok() || result.resultJson().path("isError").asBoolean(false)) {
+            System.out.println("NEXA Cua click frame rawCuaError=" + cuaFailure(result, ""));
+            return null;
+        }
+        var state = structuredContent(result.resultJson());
+        var encoded = extractImageBase64(result.resultJson());
+        if (state == null || encoded == null) {
+            System.out.println("NEXA Cua click frame reason=NO_SDK_FRAME_FOR_BOUND_WINDOW hwnd=" + target.hwnd());
+            return null;
+        }
+        var actual = liveWindows.findWindow(target.hwnd()).orElse(null);
+        if (actual == null || actual.pid() != target.pid() || actual.processStartEpochMs() != target.processStartEpochMs()
+                || liveWindows.windowAtPoint(screen[0], screen[1]) != target.hwnd()) {
+            System.out.println("NEXA Cua click frame reason=TARGET_OR_HIT_CHANGED hwnd=" + target.hwnd());
+            return null;
+        }
+        int w = state.path("screenshot_width").asInt(0);
+        int h = state.path("screenshot_height").asInt(0);
+        if (w <= 0 || h <= 0) {
+            byte[] bytes = Base64.getDecoder().decode(encoded);
+            try {
+                var image = ImageIO.read(new ByteArrayInputStream(bytes));
+                if (image == null) return null;
+                w = image.getWidth();
+                h = image.getHeight();
+                WindowsVisionCapture.clearImage(image);
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
+            }
+        }
+        Bounds bounds = readBounds(state, null);
+        if (bounds.width() <= 0 || bounds.height() <= 0 || state.path("bounds").isMissingNode()) {
+            bounds = target.windowBounds();
+        }
+        int dx = screen[0] - bounds.left(), dy = screen[1] - bounds.top();
+        if (dx < 0 || dy < 0 || dx >= bounds.width() || dy >= bounds.height()) {
+            System.out.println("NEXA Cua click frame reason=POINT_OUTSIDE_CAPTURED_FRAME hwnd=" + target.hwnd());
+            return null;
+        }
+        return new int[]{(int) ((long) dx * w / bounds.width()), (int) ((long) dy * h / bounds.height())};
     }
 
     private static boolean editableKind(String kind) {
@@ -449,11 +502,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         byte[] jpeg;
         int imgW;
         int imgH;
+        int sdkW;
+        int sdkH;
         try {
             BufferedImage img = ImageIO.read(new ByteArrayInputStream(rawBytes));
             if (img == null) {
                 throw new ToolFailure(ToolProtocol.Error.NATIVE_ERROR);
             }
+            sdkW = img.getWidth();
+            sdkH = img.getHeight();
             BufferedImage scaled = scaleDownIfNeeded(img);
             imgW = scaled.getWidth();
             imgH = scaled.getHeight();
@@ -484,7 +541,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.put(obsKey(bid, sid), new WindowRecord(
                 hwnd, pid, startMs, appName, title, bounds,
                 sc == null ? 1.0 : sc.path("frame_scale").asDouble(1.0),
-                imgW, imgH, bid, sid, "IMAGE_PIXELS",
+                imgW, imgH, sdkW, sdkH, bid, sid, "IMAGE_PIXELS",
                 sc == null ? "" : sc.path("snapshot_id").asText(""), Instant.now(), List.of("u1")));
 
         ObjectNode out = WindowsTools.JSON.objectNode();
@@ -563,6 +620,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
         }
 
+        if (liveWindows != null && "hotkey".equals(action) && liveWindows.foregroundHwnd() != rec.hwnd()) {
+            var live = liveWindows.findWindow(rec.hwnd()).orElse(null);
+            if (live == null || live.pid() != rec.pid() || live.processStartEpochMs() != rec.processStartEpochMs()
+                    || !live.visible() || live.iconic() || live.elevated() || !processAllow.test(live)
+                    || !BrowserWindowActivator.INSTANCE.activateBoundWindow(new WindowInfo(live.hwnd(), live.pid(),
+                        live.visible(), live.toolWindow(), live.owned(), live.iconic(), live.exePath(), live.title()),
+                        () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean()))
+                    || liveWindows.foregroundHwnd() != rec.hwnd()) {
+                return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
+                        "false", "NONE", "FOREGROUND_ACTIVATION_FAILED");
+            }
+        }
         boolean typing = "type".equals(action) || "type_and_submit".equals(action);
         var runtimeId = editableTargets.getOrDefault(rec, Map.of()).get(ref);
         if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
@@ -581,9 +650,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             case "click", "double_click", "right_click", "hover" -> {
                 int[] mapped;
                 if (args.containsKey("x") && args.containsKey("y")) {
-                    mapped = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
+                    mapped = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                 } else {
-                    mapped = resolveObservedClick(rec, ref, permitted);
+                    var desktopPoint = resolveObservedClick(rec, ref, permitted);
+                    if (desktopPoint == null) System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
+                    mapped = desktopPoint == null ? null : cacheCuaClickFrame(rec, desktopPoint, permitted);
                 }
                 if (mapped == null) {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
@@ -593,8 +664,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("y", mapped[1]);
             }
             case "drag" -> {
-                int[] p1 = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
-                int[] p2 = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x2")), Integer.parseInt(args.get("y2")));
+                int[] p1 = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
+                int[] p2 = mapToSdkPixels(rec, Integer.parseInt(args.get("x2")), Integer.parseInt(args.get("y2")));
                 if (p1 == null || p2 == null) {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
                 }
@@ -606,7 +677,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("duration_ms", Math.max(150, Math.min(4000, Integer.parseInt(args.getOrDefault("steps", "24")) * 25)));
             }
             case "scroll" -> {
-                int[] pt = mapImagePointToDesktop(rec,
+                int[] pt = mapToSdkPixels(rec,
                         Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
                         Integer.parseInt(args.getOrDefault("y", String.valueOf(rec.imageHeight() / 2))));
                 if (pt == null) {
@@ -658,9 +729,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", res.errorCode());
         }
         if (!res.ok() || res.resultJson().path("isError").asBoolean(false)) {
-            String err = res.errorCode() == null ? "CUA_ACTION_FAILED" : res.errorCode();
-            System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=REFUSED code=" + err + " goalVerification=NOT_CHECKED");
-            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", err);
+            var failure = cuaFailure(res, text);
+            System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action
+                    + " receipt=UNKNOWN rawCuaError=" + failure);
+            return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass,
+                    "unknown", "NONE", "CUA_ACTION_FAILED").set("errorDetail", failure);
         }
 
         // Handle optional submit Enter strictly after type completes and still permitted
@@ -679,14 +752,24 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             CuaSdkTransport.InvokeResult enterRes = transport.invoke("press_key", withSession(Map.of(
                     "pid", rec.pid(), "window_id", rec.hwnd(), "delivery_mode", "foreground", "key", "enter"
             )), 10_000L, true);
-            if (!enterRes.ok()) {
-                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "ENTER_UNVERIFIED");
+            if (!enterRes.ok() || enterRes.resultJson().path("isError").asBoolean(false)) {
+                var failure = cuaFailure(enterRes, text);
+                System.out.println("NEXA backend=cua_sdk action=submit receipt=UNKNOWN rawCuaError=" + failure);
+                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
+                        "unknown", "UNVERIFIED", "ENTER_UNVERIFIED").set("errorDetail", failure);
             }
         }
 
         // Honest receipt: SDK accepted input, NEVER claims goal VERIFIED without independent observation!
         System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED");
         return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
+    }
+
+    private static int[] mapToSdkPixels(WindowRecord rec, int x, int y) {
+        if (!"IMAGE_PIXELS".equals(rec.coordinateSpace()) || x < 0 || y < 0
+                || x >= rec.imageWidth() || y >= rec.imageHeight() || rec.sdkWidth() <= 0 || rec.sdkHeight() <= 0) return null;
+        return new int[]{(int) ((long) x * rec.sdkWidth() / rec.imageWidth()),
+                (int) ((long) y * rec.sdkHeight() / rec.imageHeight())};
     }
 
     /**
@@ -708,6 +791,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         int dx = b.left() + (int) Math.round(ix * ((double) b.width() / rec.imageWidth()));
         int dy = b.top() + (int) Math.round(iy * ((double) b.height() / rec.imageHeight()));
         return new int[]{dx, dy};
+    }
+
+    void observeInputDrain(java.util.function.LongSupplier activity, BooleanSupplier available) {
+        transport.observeInputDrain(activity, available);
     }
 
     @Override
@@ -800,7 +887,38 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         transport.close();
     }
 
+    private static String shellWindowClass(long hwnd) {
+        char[] name = new char[128];
+        int size = com.sun.jna.platform.win32.User32.INSTANCE.GetClassName(
+                new com.sun.jna.platform.win32.WinDef.HWND(com.sun.jna.Pointer.createConstant(hwnd)), name, name.length);
+        return size > 0 ? new String(name, 0, size) : "";
+    }
+
+    private WindowsUiaInspector.WindowCandidate selectDesktopShell() {
+        var visible = liveWindows.listTopLevelWindows().stream()
+                .filter(w -> w.visible() && !w.iconic() && !w.elevated() && processAllow.test(w)).toList();
+        long foreground = liveWindows.foregroundHwnd();
+        var search = visible.stream().filter(w -> w.hwnd() == foreground
+                && liveWindows.desktopShellRole(w) == WindowsUiaInspector.ShellRole.START_OR_SEARCH
+                && Path.of(w.exePath()).getFileName().toString().equalsIgnoreCase("SearchHost.exe")).findFirst();
+        return search.orElseGet(() -> visible.stream().filter(w ->
+                Set.of("Shell_TrayWnd", "Shell_SecondaryTrayWnd").contains(shellWindowClass(w.hwnd()))
+                && Path.of(w.exePath()).normalize().toString().equalsIgnoreCase(
+                        Path.of(System.getenv("SystemRoot"), "explorer.exe").toString()))
+                .min(java.util.Comparator.comparingInt(w -> "Shell_TrayWnd".equals(shellWindowClass(w.hwnd())) ? 0 : 1))
+                .orElse(null));
+    }
+
     private List<JsonNode> findMatchingWindows(String appSelector) throws Exception {
+        if ("DESKTOP_SHELL".equalsIgnoreCase(appSelector) && liveWindows != null) {
+            var target = selectDesktopShell();
+            if (target == null) return List.of();
+            var selected = WindowsTools.JSON.objectNode().put("window_id", target.hwnd()).put("pid", target.pid())
+                    .put("title", target.title()).put("app_name", Path.of(target.exePath()).getFileName().toString());
+            liveWindows.windowBounds(target).ifPresent(b -> selected.putObject("bounds")
+                    .put("x", b.left()).put("y", b.top()).put("width", b.width()).put("height", b.height()));
+            return List.of(selected);
+        }
         CuaSdkTransport.InvokeResult res = transport.invoke("list_windows", withSession(Map.of("on_screen_only", false)), 15_000L, false);
         if (!res.ok()) return List.of();
         JsonNode sc = structuredContent(res.resultJson());
@@ -809,32 +927,16 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         String needle = appSelector == null ? "" : appSelector.strip().toLowerCase(Locale.ROOT);
         if (needle.isEmpty()) return List.of();
         if ("desktop_shell".equals(needle)) {
-            JsonNode bestSearch = null;
-            JsonNode bestStart = null;
-            JsonNode bestExplorer = null;
-            for (JsonNode w : arr) {
-                String appName = w.path("app_name").asText("").toLowerCase(Locale.ROOT);
-                String title = w.path("title").asText("").toLowerCase(Locale.ROOT);
-                int bw = w.path("bounds").path("width").asInt(0);
-                int bh = w.path("bounds").path("height").asInt(0);
-                boolean hasArea = bw > 0 && bh > 0;
-                if (appName.contains("searchhost") || title.equals("search")) {
-                    if (bestSearch == null || (hasArea && bestSearch.path("bounds").path("width").asInt(0) <= 0)) {
-                        bestSearch = w;
-                    }
-                } else if (appName.contains("startmenuexperiencehost") || title.equals("start")) {
-                    if (bestStart == null || (hasArea && bestStart.path("bounds").path("width").asInt(0) <= 0)) {
-                        bestStart = w;
-                    }
-                } else if (appName.contains("explorer")) {
-                    if (bestExplorer == null || (hasArea && bestExplorer.path("bounds").path("width").asInt(0) <= 0)) {
-                        bestExplorer = w;
-                    }
+            for (var w : arr) {
+                if ("SearchHost.exe".equalsIgnoreCase(w.path("app_name").asText())
+                        && w.path("is_focused").asBoolean(false)) return List.of(w);
+            }
+            for (var w : arr) {
+                if ("explorer.exe".equalsIgnoreCase(w.path("app_name").asText())
+                        && Set.of("Shell_TrayWnd", "Shell_SecondaryTrayWnd").contains(w.path("class_name").asText())) {
+                    return List.of(w);
                 }
             }
-            if (bestSearch != null) return List.of(bestSearch);
-            if (bestStart != null) return List.of(bestStart);
-            if (bestExplorer != null) return List.of(bestExplorer);
             return List.of();
         }
         List<JsonNode> exact = new ArrayList<>();
@@ -976,6 +1078,52 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         }
         if (reason != null && !reason.isBlank()) out.put("reason", reason);
         return out;
+    }
+
+    private static ObjectNode cuaFailure(CuaSdkTransport.InvokeResult result, String typedText) {
+        var detail = WindowsTools.JSON.objectNode().put("abiStatus", result.abiStatus());
+        var messages = new java.util.LinkedHashSet<String>();
+        addCuaMessage(messages, result.errorCode(), typedText);
+        addCuaMessage(messages, result.errorMessage(), typedText);
+        var response = result.resultJson();
+        if (response != null) {
+            collectCuaMessages(response.path("error"), messages, typedText);
+            collectCuaMessages(response.path("structuredContent"), messages, typedText);
+            for (var content : response.path("content")) {
+                if ("text".equals(content.path("type").asText())) {
+                    addCuaMessage(messages, content.path("text").asText(null), typedText);
+                }
+            }
+        }
+        var entries = detail.putArray("messages");
+        for (var message : messages) {
+            if (entries.size() == 24 || detail.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 5200) {
+                detail.put("truncated", true);
+                break;
+            }
+            entries.add(message);
+        }
+        return detail;
+    }
+
+    private static void collectCuaMessages(JsonNode node, Set<String> messages, String typedText) {
+        if (node.isTextual()) {
+            addCuaMessage(messages, node.asText(), typedText);
+        } else if (node.isObject()) {
+            for (String key : List.of("code", "error_code", "message", "detail", "reason", "suggestion", "error")) {
+                JsonNode value = node.path(key);
+                if (value.isNumber()) addCuaMessage(messages, value.asText(), typedText);
+                else collectCuaMessages(value, messages, typedText);
+            }
+        }
+    }
+
+    private static void addCuaMessage(Set<String> messages, String value, String typedText) {
+        if (value == null || value.isBlank()) return;
+        if (typedText != null && typedText.length() >= 4) value = value.replace(typedText, "<INPUT>");
+        if (ToolCatalog.sensitive(value) || ToolCatalog.containsTypeCredential(value)) value = "<REDACTED>";
+        if (value.length() > 1850) value = value.substring(0, 1850) + " [truncated]";
+        messages.add(value);
     }
 
     private static ObjectNode wireResult(

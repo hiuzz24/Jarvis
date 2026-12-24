@@ -111,8 +111,20 @@ final class EmergencyStopArbiter {
      * Pure keyboard event classifier. Returns EMERGENCY_STOP on two distinct Owner Esc presses
      * within doubleEscWindowMs, or OWNER_YIELD on real Owner typing during DRIVE mode.
      */
+    private volatile long lastInjectedEventNanos;
+    private final java.util.concurrent.atomic.AtomicLong injectedEvents = new java.util.concurrent.atomic.AtomicLong();
+
+    long lastInjectedEventNanos() { return lastInjectedEventNanos; }
+    long injectedEventCount() { return injectedEvents.get(); }
+
+    private void recordInjectedEvent() {
+        injectedEvents.incrementAndGet();
+        lastInjectedEventNanos = System.nanoTime();
+    }
+
     Decision onKeyEvent(int vkCode, boolean keyDown, long extraInfo, boolean injectedFlag, long nowMs) {
-        if (!injectedFlag) physicalEpoch.incrementAndGet();
+        if (injectedFlag) recordInjectedEvent();
+        else physicalEpoch.incrementAndGet();
         if (isOurs(extraInfo, injectedFlag, nowMs)) {
             return Decision.NONE;
         }
@@ -157,7 +169,8 @@ final class EmergencyStopArbiter {
     java.util.Map<String,Long> pointerDiagnostics(){return java.util.Map.of("injected",injectedPointerEvents.get(),"physical",physicalPointerEvents.get());}
     Decision onMouseEvent(MouseKind kind, int x, int y, long extraInfo, boolean injectedFlag, long nowMs) {
         if(injectedFlag)injectedPointerEvents.incrementAndGet();else physicalPointerEvents.incrementAndGet();
-        if (!injectedFlag) physicalEpoch.incrementAndGet();
+        if (injectedFlag) recordInjectedEvent();
+        else physicalEpoch.incrementAndGet();
         if (isOurs(extraInfo, injectedFlag, nowMs)) {
             return Decision.NONE;
         }

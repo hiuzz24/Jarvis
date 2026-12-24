@@ -917,7 +917,7 @@ public final class ToolCatalog {
     private static boolean validWindowInputOutput(JsonNode output) {
         if (output == null || !output.isObject()) return false;
         try {
-            if (JSON.writeValueAsBytes(output).length > 1024) return false;
+            if (JSON.writeValueAsBytes(output).length > (output.has("errorDetail") ? 16384 : 1024)) return false;
         } catch (java.io.IOException invalid) {
             return false;
         }
@@ -932,7 +932,18 @@ public final class ToolCatalog {
             if (!output.get("reason").isTextual() || !REASON_CODE.matcher(output.get("reason").asText()).matches()) return false;
         }
         var required = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification");
-        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle");
+        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail");
+        if (output.has("errorDetail")) {
+            var detail = output.path("errorDetail");
+            var messages = detail.path("messages");
+            if (!Set.of("UNKNOWN", "SENT_UNVERIFIED").contains(status)
+                    || !exactAllowedKeys(detail, Set.of("abiStatus", "messages"), Set.of("abiStatus", "messages", "truncated"))
+                    || !detail.path("abiStatus").isIntegralNumber() || !messages.isArray() || messages.size() > 24
+                    || (detail.has("truncated") && !detail.path("truncated").isBoolean())) return false;
+            for (var entry : messages) {
+                if (!entry.isTextual() || entry.asText().length() > 1900 || containsTypeCredential(entry.asText())) return false;
+            }
+        }
         if (output.has("topHwnd") && (!output.path("topHwnd").isIntegralNumber() || output.path("topHwnd").asLong(-1) < 0)) return false;
         if (output.has("topPid") && (!output.path("topPid").isIntegralNumber() || output.path("topPid").asInt(-2) < -1)) return false;
         if (output.has("topTitle") && (!output.path("topTitle").isTextual() || !validSafeLabel(output.path("topTitle").asText(), 60))) return false;
