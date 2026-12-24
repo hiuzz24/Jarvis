@@ -262,4 +262,39 @@ class CuaReceiptContractTest {
         assertSame(ok, ReceiptGuard.check(listRequest, ok));
         assertFalse(ReceiptGuard.shape(badList).contains("xxxx"), "logs carry lengths, not text");
     }
+
+    @Test
+    void scrollOnAUiaObservationUsesTheVerifiedRefDirectionAndSteps() throws Exception {
+        var sdk = new ScriptedSdk();
+        var scrolls = new java.util.concurrent.CopyOnWriteArrayList<JsonNode>();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(TASKBAR), ""));
+        String png;
+        try { png = frame(1920, 40); } catch (Exception e) { throw new AssertionError(e); }
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0, png, ""));
+        sdk.replies.put("scroll", a -> { scrolls.add(a); return new ScriptedSdk.Reply(0, "{}", ""); });
+        var backend = backend(sdk, new FakeWindows());
+        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{960, 1060});
+        var rec = taskbarRecord();
+        java.util.function.Function<Map<String, String>, JsonNode> act = extra -> {
+            backend.rememberObservationForTest(rec);
+            var args = new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(), "ref", "u1",
+                    "action", "scroll", "effect_class", "LOCAL_UI",
+                    "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", "")));
+            args.putAll(extra);
+            try { return backend.windowInputAction(args, () -> true, () -> true); } catch (Exception e) { throw new AssertionError(e); }
+        };
+
+        var wrong = act.apply(Map.of("text", "sideways"));
+        assertEquals("INVALID_SCROLL_DIRECTION", wrong.path("reason").asText());
+        assertTrue(scrolls.isEmpty(), "an unknown direction sends nothing");
+
+        var sent = act.apply(Map.of("text", "up", "steps", "5"));
+        assertEquals("SENT_UNVERIFIED", sent.path("status").asText(), sent.toString());
+        assertTrue(ToolCatalog.validOutput("window_input_action", sent));
+        assertEquals(1, scrolls.size());
+        assertEquals("up", scrolls.get(0).path("direction").asText());
+        assertEquals(5, scrolls.get(0).path("amount").asInt());
+        assertEquals(960, scrolls.get(0).path("x").asInt());
+        assertEquals(20, scrolls.get(0).path("y").asInt());
+    }
 }

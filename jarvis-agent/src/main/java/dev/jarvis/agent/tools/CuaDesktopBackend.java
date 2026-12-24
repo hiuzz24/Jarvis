@@ -758,18 +758,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (args.containsKey("x") && args.containsKey("y")) {
                     mapped = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                 } else {
-                    var desktopPoint = resolveObservedClick(rec, ref, permitted);
-                    if (desktopPoint == null) {
-                        System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
-                        return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "UIA_REF_POINT_UNVERIFIED");
-                    }
-                    var frame = prepareCuaClickFrame(rec, desktopPoint, permitted);
-                    if (frame.point() == null) {
-                        // Nothing was sent: the receipt keeps the exact SDK reason and payload, never a replay.
-                        var refused = wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", frame.reason());
-                        if (frame.detail() != null) refused.set("errorDetail", frame.detail());
-                        return refused;
-                    }
+                    var frame = refFrame(rec, ref, permitted);
+                    if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
                     mapped = frame.point();
                 }
                 if (mapped == null) {
@@ -793,17 +783,30 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("duration_ms", Math.max(150, Math.min(4000, Integer.parseInt(args.getOrDefault("steps", "24")) * 25)));
             }
             case "scroll" -> {
-                int[] pt = mapToSdkPixels(rec,
-                        Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
-                        Integer.parseInt(args.getOrDefault("y", String.valueOf(rec.imageHeight() / 2))));
+                // Same contract as the native controller: an explicit direction and `steps` notches.
+                // Previously an unknown direction scrolled "down" and steps were ignored (always 3).
+                if (!Set.of("up", "down", "left", "right").contains(text)) {
+                    return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "INVALID_SCROLL_DIRECTION");
+                }
+                int[] pt;
+                if (!"IMAGE_PIXELS".equals(rec.coordinateSpace()) && !(args.containsKey("x") && args.containsKey("y"))) {
+                    // A UIA observation (e.g. a browser document) scrolls at its verified ref, as a click does.
+                    var frame = refFrame(rec, ref, permitted);
+                    if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
+                    pt = frame.point();
+                } else {
+                    pt = mapToSdkPixels(rec,
+                            Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
+                            Integer.parseInt(args.getOrDefault("y", String.valueOf(rec.imageHeight() / 2))));
+                }
                 if (pt == null) {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
                 }
                 cuaTool = "scroll";
                 cuaArgs.put("x", pt[0]);
                 cuaArgs.put("y", pt[1]);
-                cuaArgs.put("direction", Set.of("up", "down", "left", "right").contains(text) ? text : "down");
-                cuaArgs.put("amount", 3);
+                cuaArgs.put("direction", text);
+                cuaArgs.put("amount", Integer.parseInt(args.getOrDefault("steps", "1")));
             }
             case "type", "type_and_submit" -> {
                 cuaTool = "type_text";
@@ -880,6 +883,34 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED");
         return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
     }
+
+    /** Verified desktop point of a UIA ref, mapped into a frame the SDK read in this session. */
+    private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
+        var desktopPoint = resolvedRefPoint.resolve(rec, ref, permitted);
+        if (desktopPoint == null) {
+            System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
+            return ClickFrame.failed("UIA_REF_POINT_UNVERIFIED", null);
+        }
+        return prepareCuaClickFrame(rec, desktopPoint, permitted);
+    }
+
+    /** Nothing was sent: the receipt keeps the exact SDK reason and payload, never a replay. */
+    private static ObjectNode refusedFrame(ClickFrame frame, String bindingId, String snapshotId, String ref,
+            String action, String effectClass) {
+        var refused = wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", frame.reason());
+        if (frame.detail() != null) refused.set("errorDetail", frame.detail());
+        return refused;
+    }
+
+    interface RefPointResolver {
+        int[] resolve(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception;
+    }
+
+    private volatile RefPointResolver resolvedRefPoint = this::resolveObservedClick;
+
+    void useRefPointResolverForTest(RefPointResolver resolver) { this.resolvedRefPoint = resolver; }
+
+    void rememberObservationForTest(WindowRecord record) { observations.put(obsKey(record.bindingId(), record.snapshotId()), record); }
 
     private static int[] mapToSdkPixels(WindowRecord rec, int x, int y) {
         if (!"IMAGE_PIXELS".equals(rec.coordinateSpace()) || x < 0 || y < 0
