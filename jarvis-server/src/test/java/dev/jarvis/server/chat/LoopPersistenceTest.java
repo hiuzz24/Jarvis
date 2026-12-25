@@ -157,7 +157,10 @@ import static org.mockito.Mockito.*;
     @Test void duplicateFenceSurvivesContextCheckpoint()throws Exception{
         UUID id=longContextRun();reply(call("original","uptime"));loop.process(id);verified(current(id));loop.reconcile();
         reply(call("replayDifferentId","uptime"));loop.process(id);
-        assertEquals("FAILED",store.find(id).orElseThrow().state());assertEquals(1,store.calls(id).size());assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        // The first identical re-read of a good observation is answered without an Agent request (1135 c950e2c Edge).
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());assertNull(store.calls(id).get(1).request());
+        reply(call("replayAgain","uptime"));loop.process(id);
+        assertEquals("FAILED",store.find(id).orElseThrow().state());assertEquals(2,store.calls(id).size());assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
         assertTrue(store.find(id).orElseThrow().historyEpoch()>1);
     }
     @Test void durableHistoryRetainsActualExchangeAndExcludesAnotherDevice() throws Exception {
@@ -507,9 +510,14 @@ import static org.mockito.Mockito.*;
         loop.reconcile();
         reply(call("duplicate","uptime"));
         loop.process(id);
+        // Answered once as unchanged, with no new Agent request; the next identical read ends the run.
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        reply(call("duplicateAgain","uptime"));
+        loop.process(id);
         assertEquals("FAILED",store.find(id).orElseThrow().state());
         assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
-        assertEquals(1,store.calls(id).size());
+        assertEquals(2,store.calls(id).size());
         assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
     }
     @Test void ninthRequestCanFinishAValidatedMultiActionTurn()throws Exception {
