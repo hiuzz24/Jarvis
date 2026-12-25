@@ -578,4 +578,44 @@ class CuaReceiptContractTest {
         assertEquals("NOT_FOUND", out.path("status").asText());
         assertFalse(out.has("foreground"), out.toString());
     }
+
+    /** 1135 84eaf6f: with Start in front, DESKTOP_SHELL answered NOT_FOUND while its own hint said to read DESKTOP_SHELL. */
+    @Test
+    void theStartMenuInFrontIsTheDesktopShell() throws Exception {
+        long start = 0x80080L;
+        var windows = new ManyWindows() {
+            @Override public WindowsUiaInspector.ShellRole desktopShellRole(WindowCandidate c) {
+                return c.hwnd() == start ? WindowsUiaInspector.ShellRole.START_OR_SEARCH : super.desktopShellRole(c);
+            }
+        };
+        windows.extra.add(new WindowCandidate(start, 9100, 96L,
+                "C:\\Windows\\SystemApps\\StartMenuExperienceHost.exe", "Start", true, false, false, false, false));
+        windows.fg = start;
+        var found = backend(new ScriptedSdk(), windows).resolveWindows("DESKTOP_SHELL", () -> true);
+        assertEquals(start, found.getFirst().path("window_id").asLong());
+    }
+
+    @Test
+    void shellSurfacesThatEnumerationOmitsAreAddedOnce() {
+        var app = new BrowserWindowActivator.WindowInfo(1, 10, true, false, false, false, "a.exe", "A");
+        var taskbar = new BrowserWindowActivator.WindowInfo(2, 20, true, true, false, false, "explorer.exe", "");
+        assertEquals(List.of(app, taskbar), BrowserWindowActivator.Win32NativeWindows.withUnlisted(List.of(app), app, taskbar));
+        assertEquals(List.of(app, taskbar), BrowserWindowActivator.Win32NativeWindows.withUnlisted(List.of(app, taskbar), null, taskbar));
+    }
+
+    @Test
+    void nexasOwnOrbIsNeitherATargetNorNamedInTheHint() throws Exception {
+        long orb = 0x90090L;
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0,
+                rows(orb).replace("\"title\":\"\"", "\"title\":\"NEXA\""), ""));
+        var windows = new ManyWindows();
+        windows.extra.add(new WindowCandidate(orb, 9200, 97L,
+                java.nio.file.Path.of(System.getProperty("user.dir"), "candidate", "desktop", "JARVIS.exe").toString(),
+                "NEXA", true, false, false, false, false));
+        windows.fg = orb;
+        var out = backend(sdk, windows).uiaSnapshot("NEXA", 0, 64, () -> true);
+        assertEquals("NOT_FOUND", out.path("status").asText(), out.toString());
+        assertFalse(out.has("foreground"), out.toString());
+    }
 }

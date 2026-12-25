@@ -328,7 +328,15 @@ final class BrowserWindowActivator {
                 var info=readWindowInfo(hwnd);if(info!=null)windows.add(info);
                 return true;
             }, null);
-            return windows;
+            return withUnlisted(windows,readWindowInfo(User32.INSTANCE.GetForegroundWindow()),
+                    readWindowInfo(User32.INSTANCE.FindWindow("Shell_TrayWnd",null)));
+        }
+
+        /** While Start/Search is open, EnumWindows omits both that surface and the Taskbar; both stay reachable directly. */
+        static List<WindowInfo> withUnlisted(List<WindowInfo> listed,WindowInfo... reachable){
+            var all=new ArrayList<>(listed);
+            for(var extra:reachable)if(extra!=null&&all.stream().noneMatch(w->w.hwnd()==extra.hwnd()))all.add(extra);
+            return all;
         }
 
         @Override public Optional<WindowInfo> windowInfo(long hwnd){

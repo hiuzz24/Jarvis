@@ -9,9 +9,10 @@ final class NexaProcessIdentity {
   try{
    Path exe=Path.of(w.exePath()).toAbsolutePath().normalize();String windows=System.getenv("SystemRoot");
    if(windows!=null&&exe.startsWith(Path.of(windows).toAbsolutePath().normalize())&&Set.of("dwm","winlogon","csrss","lsass","services","svchost","credentialuibroker","logonui").contains(WindowsUiaInspector.appStem(w.exePath())))return true;
-   var info=ProcessHandle.of(w.pid()).map(ProcessHandle::info).orElse(null);if(info==null)return false;
    Path root=Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
-   if(exe.equals(root.resolve(".local/desktop-argon-installed/JARVIS.exe")))return true;
+   // The installed Orb and any isolated candidate Orb both live under the working root.
+   if(exe.startsWith(root)&&exe.getFileName().toString().equalsIgnoreCase("JARVIS.exe"))return true;
+   var info=ProcessHandle.of(w.pid()).map(ProcessHandle::info).orElse(null);if(info==null)return false;
    var args=info.arguments().orElse(new String[0]);
    for(int i=0;i+1<args.length;i++)if("-jar".equals(args[i])){
     Path jar=Path.of(args[i+1]).toAbsolutePath().normalize();

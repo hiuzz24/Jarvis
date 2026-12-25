@@ -623,13 +623,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (liveWindows == null || appSelector == null || appSelector.isBlank()
                 || "DESKTOP_SHELL".equalsIgnoreCase(appSelector.strip())) return List.of();
         var eligible = liveWindows.listTopLevelWindows().stream()
-                .filter(w -> w.visible() && !w.iconic() && processAllow.test(w)
+                .filter(w -> w.visible() && !w.iconic() && processAllow.test(w) && !nexaOwned(w)
                         && !WindowsUiaInspector.appStem(w.exePath()).isEmpty()).toList();
         String needle = appSelector.strip().toLowerCase(Locale.ROOT);
         var found = WindowsUiaInspector.matchByExecutable(eligible, needle);
         if (found.isEmpty()) found = WindowsUiaInspector.matchByTitle(eligible, needle);
         if (found.isEmpty()) found = WindowsUiaInspector.matchByHostedExecutable(liveWindows, eligible, needle);
         return found.stream().map(this::nativeRow).toList();
+    }
+
+    /** NEXA's own Orb and services are never a target, as in the native inspector. */
+    private static boolean nexaOwned(WindowsUiaInspector.WindowCandidate window) {
+        return NexaProcessIdentity.protectedProcess(window, ProcessHandle.current().pid());
     }
 
     private volatile long windowSettleMs = 2_000;
@@ -661,7 +666,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private ObjectNode withForeground(ObjectNode out) {
         if (liveWindows == null) return out;
         var front = liveWindows.findWindow(liveWindows.foregroundHwnd()).orElse(null);
-        if (front == null || !front.visible() || front.elevated() || !processAllow.test(front)
+        if (front == null || !front.visible() || front.elevated() || !processAllow.test(front) || nexaOwned(front)
                 || PrivateSurfacePolicy.isPrivate(front.exePath(), front.title())) return out;
         var role = liveWindows.desktopShellRole(front);
         var hint = out.putObject("foreground");
@@ -1239,8 +1244,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 .filter(w -> w.visible() && !w.iconic() && !w.elevated() && processAllow.test(w)).toList();
         long foreground = liveWindows.foregroundHwnd();
         var search = visible.stream().filter(w -> w.hwnd() == foreground
-                && liveWindows.desktopShellRole(w) == WindowsUiaInspector.ShellRole.START_OR_SEARCH
-                && Path.of(w.exePath()).getFileName().toString().equalsIgnoreCase("SearchHost.exe")).findFirst();
+                && liveWindows.desktopShellRole(w) == WindowsUiaInspector.ShellRole.START_OR_SEARCH).findFirst();
         return search.orElseGet(() -> visible.stream().filter(w ->
                 Set.of("Shell_TrayWnd", "Shell_SecondaryTrayWnd").contains(shellWindowClass(w.hwnd()))
                 && Path.of(w.exePath()).normalize().toString().equalsIgnoreCase(
@@ -1283,6 +1287,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         List<JsonNode> exact = new ArrayList<>();
         List<JsonNode> partial = new ArrayList<>();
         for (JsonNode w : arr) {
+            if (liveWindows != null && liveWindows.findWindow(w.path("window_id").asLong())
+                    .filter(CuaDesktopBackend::nexaOwned).isPresent()) continue;
             String title = w.path("title").asText("");
             String appName = w.path("app_name").asText("");
             if (title.equalsIgnoreCase(appSelector) || appName.equalsIgnoreCase(appSelector)) {
