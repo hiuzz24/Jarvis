@@ -103,7 +103,7 @@ public static class NexaUia3 {
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     // One cross-process call fetches these for the whole tree; reading them one element at a time took over 8 s on a
     // long web page. Scans use the cache; the element that is acted on is always checked again with current values.
-    private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30037, 30041, 30043 };
+    private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30034, 30041, 30043 };
     private static readonly int[] RefKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50019, 50024, 50030 };
     private static object Seen(INexaUIAutomationElement el, int id) {
         try { object v; el.GetCachedPropertyValue(id, out v); return v; } catch { return null; }
@@ -251,7 +251,7 @@ public static class NexaUia3 {
             bool truncated = false;
             var all = Find(root, shown, scan);
             // A target that scrolled out of view is still found, only slower.
-            if (action != "snapshot" && !string.IsNullOrEmpty(targetRid) && !all.Exists(e => Rid(e) == targetRid)) all = Find(root, wanted, scan);
+            if (action != "snapshot" && !string.IsNullOrEmpty(targetRid) && targetRid[0] != '@' && !all.Exists(e => Rid(e) == targetRid)) all = Find(root, wanted, scan);
 
             foreach (var el in all) {
                 if (owners.Contains(SeenInt(el, 30002)) && !SeenBool(el, 30022) && SeenBool(el, 30010) && SeenBool(el, 30019)) {
@@ -301,7 +301,7 @@ public static class NexaUia3 {
                     if (SeenBool(el, 30036)) pats.Add("select");
                     if (SeenBool(el, 30041)) pats.Add("toggle");
                     if (SeenBool(el, 30043)) pats.Add("value");
-                    if (SeenBool(el, 30037)) pats.Add("scroll");
+                    if (SeenBool(el, 30034)) pats.Add("scroll");
                     if (pats.Count == 0) continue;
                     string rid = Rid(el);
                     if (string.IsNullOrEmpty(rid)) continue;
@@ -362,7 +362,28 @@ public static class NexaUia3 {
             if (string.IsNullOrEmpty(targetRid)) return 2;
             INexaUIAutomationElement target = null;
             foreach (var el in all) { if (Rid(el) == targetRid) { target = el; break; } }
-            if (target == null) return 3;
+            if (target == null && targetRid[0] != '@') return 3;
+            int wheel;
+            if (action == "invoke" && pattern == "scroll" && int.TryParse(val, out wheel)) {
+                // Like a wheel: the innermost control under the point that can scroll. "@x,y" is a point on the screenshot.
+                double px, py;
+                if (target == null) {
+                    var at = targetRid.Substring(1).Split(','); px = int.Parse(at[0]); py = int.Parse(at[1]);
+                } else {
+                    var tb = RectProp(target); if (tb == null || tb.Length < 4) return 3;
+                    px = tb[0] + tb[2] / 2; py = tb[1] + tb[3] / 2;
+                }
+                double smallest = double.MaxValue; target = null;
+                foreach (var el in all) {
+                    if (!SeenBool(el, 30034) || !owners.Contains(SeenInt(el, 30002))) continue;
+                    var eb = RectProp(el);
+                    if (eb == null || eb.Length < 4 || px < eb[0] || py < eb[1] || px > eb[0] + eb[2] || py > eb[1] + eb[3]) continue;
+                    object so; el.GetCurrentPattern(10004, out so); var sc = so as INexaScrollPattern; int can = 0;
+                    if (sc != null) sc.get_CurrentVerticallyScrollable(out can);
+                    if (can != 0 && eb[2] * eb[3] < smallest) { smallest = eb[2] * eb[3]; target = el; }
+                }
+                if (target == null) return 6;
+            }
 
             if (action == "probe_control") {
                 var b = RectProp(target); var rb = RectProp(root);

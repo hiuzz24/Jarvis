@@ -299,6 +299,20 @@ class CuaReceiptContractTest {
         assertEquals(5, scrolls.get(0).path("amount").asInt());
         assertEquals(960, scrolls.get(0).path("x").asInt());
         assertEquals(20, scrolls.get(0).path("y").asInt());
+
+        // 1135 Edge run dedab26d: the SDK turns at most 5 notches per call, so 12 need three calls.
+        scrolls.clear();
+        act.apply(Map.of("text", "down", "steps", "12"));
+        assertEquals(List.of(5, 5, 2), scrolls.stream().map(c -> c.path("amount").asInt()).toList());
+        assertTrue(scrolls.stream().allMatch(c -> "down".equals(c.path("direction").asText())));
+
+        // On a screenshot the scrollable control is found under the point, here (100, 20) of the Taskbar image.
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        backend.useUiaActionForTest((target, id, pattern, value, direction, permit) -> asked.add(id + "|" + value + "|" + direction));
+        scrolls.clear();
+        act.apply(Map.of("text", "down", "steps", "30", "x", "100", "y", "20"));
+        assertEquals(List.of("@100,1060|30|down"), asked);
+        assertTrue(scrolls.isEmpty());
     }
 
     private static JsonNode clickTaskbar(CuaDesktopBackend backend) throws Exception {

@@ -400,9 +400,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 String direction, BooleanSupplier permitted) throws Exception;
     }
 
-    private volatile UiaAction uiaAction = (target, runtimeId, pattern, value, direction, permitted) ->
-            WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
-                    target, "invoke", runtimeId, pattern, value, direction, permitted, 8).exitCode() == 0;
+    private volatile UiaAction uiaAction = (target, runtimeId, pattern, value, direction, permitted) -> {
+        var out = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
+                target, "invoke", runtimeId, pattern, value, direction, permitted, 8);
+        return out.exitCode() == 0 && out.stdout().contains("\"status\"");  // a private window answers without acting
+    };
 
     void useUiaActionForTest(UiaAction action) { this.uiaAction = action; }
 
@@ -1022,9 +1024,16 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (!Set.of("up", "down", "left", "right").contains(text)) {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "INVALID_SCROLL_DIRECTION");
                 }
+                // The model may name a ref or, on a screenshot, a point; the script finds the scrollable control there.
                 var scrolled = controlTargets.getOrDefault(rec, Map.of()).get(ref);
+                if (args.containsKey("x") || "IMAGE_PIXELS".equals(rec.coordinateSpace())) {
+                    int[] at = mapImagePointToDesktop(rec,
+                            Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
+                            Integer.parseInt(args.getOrDefault("y", String.valueOf(rec.imageHeight() / 2))));
+                    scrolled = at == null ? null : "@" + at[0] + "," + at[1];
+                }
                 var scrollTarget = liveTarget(rec);
-                if (scrolled != null && scrollTarget != null && Set.of("up", "down").contains(text) && !args.containsKey("x")) {
+                if (scrolled != null && scrollTarget != null && Set.of("up", "down").contains(text)) {
                     boolean sent;
                     try {
                         sent = uiaAction.send(scrollTarget, scrolled, "scroll", args.getOrDefault("steps", "1"), text, permitted);
@@ -1059,7 +1068,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("x", pt[0]);
                 cuaArgs.put("y", pt[1]);
                 cuaArgs.put("direction", text);
-                cuaArgs.put("amount", Integer.parseInt(args.getOrDefault("steps", "1")));
+                cuaArgs.put("amount", Math.min(5, Integer.parseInt(args.getOrDefault("steps", "1"))));
             }
             case "type", "type_and_submit" -> {
                 cuaTool = "type_text";
@@ -1122,6 +1131,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 System.out.println("NEXA pointer=REAL reason=BACKGROUND_UNAVAILABLE action=" + action + " hwnd=" + rec.hwnd());
                 cuaArgs.put("delivery_mode", "foreground");
                 res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+            } else if ("scroll".equals(action)) {
+                System.out.println("NEXA pointer=REAL reason=NO_UIA_SCROLL action=scroll hwnd=" + rec.hwnd());
+                // The SDK turns the wheel at most 5 notches per call and does not say so (1135 Edge run dedab26d).
+                // shortcut: 100 notches at most, use UI Automation for longer distances.
+                for (int left = Math.min(100, Integer.parseInt(args.getOrDefault("steps", "1"))) - 5; left > 0 && res.ok()
+                        && !res.resultJson().path("isError").asBoolean(false) && permitted.getAsBoolean()
+                        && (sessionActive == null || sessionActive.getAsBoolean()); left -= 5) {
+                    cuaArgs.put("amount", Math.min(5, left));
+                    var more = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                    if (!more.ok() || more.resultJson().path("isError").asBoolean(false)) break;
+                    res = more;
+                }
             } else if (pointerClick) {
                 System.out.println("NEXA pointer=VIRTUAL route=SDK_BACKGROUND action=" + action + " hwnd=" + rec.hwnd());
             }
