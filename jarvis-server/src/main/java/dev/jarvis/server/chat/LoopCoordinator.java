@@ -535,7 +535,12 @@ import java.util.*;
                 
             }
             if(r.stop()||ChatText.claimsDeviceAction(text)||ChatText.promisesDeviceAction(text)) {
-                terminal(r,r.stop()||!allResultsVerified?"FAILED":"COMPLETED",r.stop()?"NATIVE_BATCH_STOPPED":allResultsVerified?null:"NATIVE_RESULT_UNVERIFIED");
+                // Cua answers every input SENT_UNVERIFIED, so "every receipt verified" could never hold for a run that
+                // typed or clicked (1135 790d6f8 Calculator showed 56 yet ended NATIVE_RESULT_UNVERIFIED). A fresh,
+                // successful observation after the last effect is the evidence the model judged from; without one the
+                // run still ends unverified. Any uncertain effect earlier is covered because the observation comes after it.
+                boolean evidenced=allResultsVerified||CoordinatorProjection.lastEffectObserved(runCalls);
+                terminal(r,r.stop()||!evidenced?"FAILED":"COMPLETED",r.stop()?"NATIVE_BATCH_STOPPED":evidenced?null:"NATIVE_RESULT_UNVERIFIED");
                 return;
             }
             var outcome = NativeGuidancePolicy.classifyContentReply(text, runCalls, r.clarificationCount());

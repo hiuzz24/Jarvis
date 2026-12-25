@@ -130,6 +130,21 @@ public record CoordinatorProjection(
      */
     static String outcome(LoopStore.Run run, List<LoopStore.Call> calls) {
         if (run == null || !"COMPLETED".equals(run.state())) return null;
+        int[] marks = effectAndObservation(calls);
+        if (marks[0] < 0) return OUTCOME_ANSWERED;
+        return marks[1] > marks[0] ? OUTCOME_VERIFIED : OUTCOME_UNVERIFIED;
+    }
+
+    /**
+     * True when the run changed something and a successful fresh observation came after its last effect. An input
+     * receipt such as SENT_UNVERIFIED is never proof by itself; the later observation is what the model judged from.
+     */
+    static boolean lastEffectObserved(List<LoopStore.Call> calls) {
+        int[] marks = effectAndObservation(calls);
+        return marks[0] >= 0 && marks[1] > marks[0];
+    }
+
+    private static int[] effectAndObservation(List<LoopStore.Call> calls) {
         int lastEffect = -1, lastObservation = -1;
         for (int i = 0; calls != null && i < calls.size(); i++) {
             var c = calls.get(i);
@@ -141,8 +156,7 @@ public record CoordinatorProjection(
             if (FRESH_OBSERVATIONS.contains(c.code()) && "verified".equals(c.result().path("status").asText())
                     && !FAILED_OBSERVATION_STATUSES.contains(c.result().path("data").path("status").asText())) lastObservation = i;
         }
-        if (lastEffect < 0) return OUTCOME_ANSWERED;
-        return lastObservation > lastEffect ? OUTCOME_VERIFIED : OUTCOME_UNVERIFIED;
+        return new int[]{lastEffect, lastObservation};
     }
 
     private static boolean hasStopFailed(List<LoopStore.Call> calls) {

@@ -713,4 +713,65 @@ class VisionAutoApprovalIntegrationTest {
         assertTrue(store.find(id).orElseThrow().terminal(), "a second identical re-read is no progress");
         record("OBSERVATION_UNCHANGED once then NATIVE_NO_PROGRESS");
     }
+
+    // ---- 1135 790d6f8 Calculator: 56 was on screen, yet the run ended NATIVE_RESULT_UNVERIFIED ----
+
+    private com.fasterxml.jackson.databind.node.ObjectNode clickSentUnverified(com.fasterxml.jackson.databind.JsonNode args) {
+        return json.createObjectNode().put("status", "SENT_UNVERIFIED").put("bindingId", args.path("binding_id").asText())
+                .put("snapshotId", args.path("snapshot_id").asText()).put("ref", args.path("ref").asText())
+                .put("action", "click").put("effectClass", "LOCAL_UI").put("effectOccurred", "unknown")
+                .put("verification", "UNVERIFIED").put("reason", "CUA_ACCEPTED_NEEDS_OBSERVATION");
+    }
+
+    private UUID clickedWithCua(String bid, String sid) throws Exception {
+        UUID id = observedRun(uiaSnap(bid, sid, "button", "Equals", "u1"));
+        var click = clickArgs(bid, sid, "u1");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply("Click",
+                List.of(new NativeToolCall("click1", "window_input_action", click.toString(), click, null)), new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        UUID req = currentReq(id);
+        runDispatcherTick();
+        answer(req, clickSentUnverified(history.get(OWNER, req).arguments()));
+        assertEquals("QUEUED", store.find(id).orElseThrow().state());
+        return id;
+    }
+
+    private void finalClaim() throws Exception {
+        String brief = "Đã mở ứng dụng Máy tính và tính được 56.";
+        assertTrue(ChatText.claimsDeviceAction(brief));
+        when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply(
+                "{\"schemaVersion\":\"reply-v1\",\"brief\":\"" + brief + "\",\"details\":\"\"}",
+                List.of(), new AiProvider.Usage(5, 5), "stop"));
+    }
+
+    @Test
+    void anUnverifiedClickFollowedByAFreshObservationCompletesAndIsShownAsDone() throws Exception {
+        UUID id = clickedWithCua("win_00000000000000e5", "uia_00000000000000e5");
+        var obs = json.createObjectNode().put("app", "any-app");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply("Look",
+                List.of(new NativeToolCall("obs_after", "uia_snapshot", obs.toString(), obs, null)), new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        UUID look = currentReq(id);
+        runDispatcherTick();
+        answer(look, uiaSnap("win_00000000000000e6", "uia_00000000000000e6", "button", "Equals", "u1"));
+        finalClaim();
+        loop.process(id);
+        var run = store.find(id).orElseThrow();
+        assertEquals("COMPLETED", run.state());
+        var projection = loop.projection(OWNER, conversation);
+        assertEquals("VERIFIED", projection.outcome());
+        assertTrue(projection.goalVerified());
+        record("CUA_SENT_UNVERIFIED_THEN_OBSERVED completed=true outcome=VERIFIED");
+    }
+
+    @Test
+    void anUnverifiedClickWithNoObservationAfterItStillEndsUnverified() throws Exception {
+        UUID id = clickedWithCua("win_00000000000000e7", "uia_00000000000000e7");
+        finalClaim();
+        loop.process(id);
+        var run = store.find(id).orElseThrow();
+        assertEquals("FAILED", run.state());
+        assertEquals("NATIVE_RESULT_UNVERIFIED", jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        record("CUA_SENT_UNVERIFIED_NOT_OBSERVED completed=false");
+    }
 }
