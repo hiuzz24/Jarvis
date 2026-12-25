@@ -231,6 +231,18 @@ import java.util.*;
             fail(id,"NATIVE_RECONCILE_FAILED");
         }
     }
+    enum VisionStage { CLEAN, REVALIDATE, DESCRIBE }
+    /** Read-only vision failures that sent nothing to the desktop; the loop may observe the window again. */
+    static final Set<String> RECOVERABLE_VISION_FAILURES = Set.of("INVALID_IMAGE", "VISION_REVALIDATION_UNAVAILABLE", "VISION_PROVIDER_FAILED");
+    static String visionFailureCode(VisionStage stage, Exception ex) {
+        return switch (stage) {
+            case CLEAN -> "INVALID_IMAGE";
+            case REVALIDATE -> ex instanceof org.springframework.dao.DataAccessException
+                    || ex instanceof org.springframework.transaction.TransactionException
+                    ? "VISION_REVALIDATION_UNAVAILABLE" : "VISION_REVALIDATION_FAILED";
+            case DESCRIBE -> "VISION_PROVIDER_FAILED";
+        };
+    }
     private record PendingVisionWork(
             UUID runId, long revision, long epoch, String callId, String app, String title,
             String question, UUID receipt, byte[] rawJpeg, UUID executionId, JsonNode observation) {}
@@ -280,8 +292,10 @@ import java.util.*;
         DeepSeekCloudProvider.Description description = null;
         String visionError = null;
         byte[] cleanPixels = null;
+        VisionStage stage = VisionStage.CLEAN;
         try {
             cleanPixels = VisionController.cleanJpegBytes(work.rawJpeg());
+            stage = VisionStage.REVALIDATE;
             Boolean permitted = tx.execute(status -> {
                 var current = locked(work.runId());
                 if (current == null || current.terminal() || current.stop() || current.revision() != work.revision()
@@ -293,14 +307,18 @@ import java.util.*;
             });
             if (!Boolean.TRUE.equals(permitted)) throw new AiProvider.Failure("CLOUD_CONSENT_REVOKED");
             consents.requireValid(work.runId());
+            stage = VisionStage.DESCRIBE;
             description = provider.describeImage(work.question(), cleanPixels);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             visionError = "NATIVE_INTERRUPTED";
         } catch (AiProvider.Failure failure) {
             visionError = failure.code();
-        } catch (Exception malformed) {
-            visionError = "INVALID_IMAGE";
+        } catch (Exception unexpected) {
+            // One catch used to report every failure as INVALID_IMAGE, hiding pool timeouts and provider faults.
+            visionError = visionFailureCode(stage, unexpected);
+            LOG.warn("NEXA vision resolve failed run={} call={} stage={} code={} cause={}", work.runId(), work.callId(),
+                    stage, visionError, unexpected.getClass().getSimpleName());
         } finally {
             java.util.Arrays.fill(work.rawJpeg(), (byte) 0);
             if (cleanPixels != null) java.util.Arrays.fill(cleanPixels, (byte) 0);
@@ -313,6 +331,17 @@ import java.util.*;
             if (r == null || r.terminal() || r.revision() != work.revision() || r.epoch() != work.epoch() || !valid(r)) return;
             var active = loops.calls(r.id()).stream().filter(c -> c.id().equals(work.callId()) && !c.state().equals("FINAL")).findFirst().orElse(null);
             if (active == null) return;
+            if (finalErr != null && RECOVERABLE_VISION_FAILURES.contains(finalErr) && !r.stop()
+                    && r.requests() < MAX_MODEL_REQUESTS && OffsetDateTime.now().isBefore(r.deadline())) {
+                // The image was unusable but nothing was sent to the desktop: observe the same window again.
+                var retry = envelope("failed", finalErr, false, true);
+                retry.put("nextObservation", "uia_snapshot");
+                loops.finish(r.id(), active, retry);
+                for (var other : loops.calls(r.id()))
+                    if (!other.state().equals("FINAL")) loops.finish(r.id(), other, envelope("cancelled", "NOT_EXECUTED", false, false));
+                queue(loops.find(r.id()).orElseThrow());
+                return;
+            }
             if (finalErr != null || finalDesc == null) {
                 stopBatch(r, active, envelope("failed", Objects.toString(finalErr, "VISION_FAILED"), false, false),
                         Objects.toString(finalErr, "VISION_FAILED"));

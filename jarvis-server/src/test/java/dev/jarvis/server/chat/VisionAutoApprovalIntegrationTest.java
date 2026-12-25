@@ -612,4 +612,57 @@ class VisionAutoApprovalIntegrationTest {
             MultiStepPlan.overrideForTest(null);
         }
     }
+
+    // ---- 1135 Calculator: an unusable image must not end the run when nothing reached the desktop ----
+
+    private UUID capturedVision(String callId, byte[] jpeg) throws Exception {
+        UUID id = run();
+        replyVision(callId, "DESKTOP_SHELL", "What is shown?");
+        loop.process(id);
+        UUID req = currentReq(id);
+        String ref = history.get(OWNER, req).arguments().path("payload_ref").asText();
+        runDispatcherTick();
+        String sha = LargePayloadProtocol.sha256Hex(jpeg);
+        payloads.receive(device, OWNER, ref, "image/jpeg", sha, jpeg.length, new ByteArrayInputStream(jpeg), () -> false);
+        var receipt = json.createObjectNode()
+                .put("status", "CAPTURED").put("bindingId", "win_1122334455667799")
+                .put("snapshotId", "uia_1122334455667799").put("ref", "u1").put("coordinateSpace", "IMAGE_PIXELS")
+                .put("payloadRef", ref).put("sha256", sha).put("sizeBytes", jpeg.length)
+                .put("width", 32).put("height", 24).put("app", "SearchHost").put("title", "Search");
+        receipt.putArray("candidates");
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(req)));
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(req, new ToolProtocol.Output(receipt), null)));
+        return id;
+    }
+
+    @Test
+    void visionProviderFaultIsNamedAndTheLoopObservesAgain() throws Exception {
+        UUID id = capturedVision("vis_provider_fault", tinyJpeg());
+        when(provider.describeImage(anyString(), any(byte[].class))).thenThrow(new IllegalStateException("socket closed"));
+        loop.reconcile();
+        var call = store.calls(id).stream().filter(c -> "vis_provider_fault".equals(c.id())).findFirst().orElseThrow();
+        assertEquals("VISION_PROVIDER_FAILED", call.result().path("code").asText(), call.result().toString());
+        assertTrue(call.result().path("retryable").asBoolean());
+        assertEquals("uia_snapshot", call.result().path("nextObservation").asText());
+        var run = store.find(id).orElseThrow();
+        assertFalse(run.terminal(), "an unusable read-only image must not end the run");
+        assertEquals("QUEUED", run.state());
+        loop.cancel(id);
+        record("VISION_PROVIDER_FAILED recoverable=true run=QUEUED");
+    }
+
+    @Test
+    void undecodableJpegIsInvalidImageAndNeverReachesTheProvider() throws Exception {
+        byte[] broken = new byte[64];
+        broken[0] = (byte) 0xFF; broken[1] = (byte) 0xD8; broken[2] = (byte) 0xFF;
+        UUID id = capturedVision("vis_broken_jpeg", broken);
+        loop.reconcile();
+        var call = store.calls(id).stream().filter(c -> "vis_broken_jpeg".equals(c.id())).findFirst().orElseThrow();
+        assertEquals("INVALID_IMAGE", call.result().path("code").asText(), call.result().toString());
+        assertEquals("uia_snapshot", call.result().path("nextObservation").asText());
+        assertEquals("QUEUED", store.find(id).orElseThrow().state());
+        verify(provider, never()).describeImage(anyString(), any());
+        loop.cancel(id);
+        record("INVALID_IMAGE recoverable=true provider=0");
+    }
 }
