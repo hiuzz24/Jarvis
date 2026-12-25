@@ -950,16 +950,19 @@ final class WindowsUiaInspector {
     }
 
     static final class PowerShellUiaBackend implements UiaBackend {
+        // Both tries together must end well before the Server gives up on uia_snapshot (15 s, V37), or a busy page ends the
+        // run as unknown instead of UNAVAILABLE, which the model can recover from (1135 Edge run 25a8e5d0).
+        static final int NATIVE_SECONDS=8,FALLBACK_SECONDS=4;
         @Override
         public SnapshotResult readSnapshot(WindowCandidate target, BooleanSupplier permit) throws Exception {return readSnapshotPage(target,0,4096,permit);}
         @Override public SnapshotResult readSnapshotPage(WindowCandidate target,int offset,int limit,BooleanSupplier permit)throws Exception{
             ScriptOutput res;
-            try {res=runUiaScript(target,"snapshot",null,null,offset+","+limit,null,permit,8);}
+            try {res=runUiaScript(target,"snapshot",null,null,offset+","+limit,null,permit,NATIVE_SECONDS);}
             catch(ToolFailure unavailable){
                 if(unavailable.code!=Error.DEADLINE_EXCEEDED)throw unavailable;
                 WindowsTools.check(permit);
                 System.out.println("NEXA UIA snapshot fallback=MANAGED_READ_ONLY reason=NATIVE_DEADLINE");
-                return parseSnapshot(runUiaResource(target,"snapshot",null,null,offset+","+limit,null,permit,8,"/uia-snapshot-managed.ps1"));
+                return parseSnapshot(runUiaResource(target,"snapshot",null,null,offset+","+limit,null,permit,FALLBACK_SECONDS,"/uia-snapshot-managed.ps1"));
             }
             return parseSnapshot(res);
         }

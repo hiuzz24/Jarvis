@@ -1250,7 +1250,15 @@ import java.util.*;
         if(data==null)return null;
         String seen=data.path("description").asText("").replace("**","").strip();
         String title=data.path("title").asText("").strip();
-        if(seen.isEmpty()||title.isEmpty())return null;
+        if(title.isEmpty())return null;
+        if(seen.isEmpty()) {
+            // A UIA read has no description: use the text it found, or at least the window that is open
+            // (1135 "mở máy tính" opened Calculator, yet the Owner was told there was no evidence).
+            if(!"OK".equals(data.path("status").asText()))return null;
+            var parts=new ArrayList<String>();
+            data.path("texts").forEach(t->parts.add(t.asText()));
+            seen=parts.isEmpty()?"đang mở.":String.join(" · ",parts);
+        }
         int cut=seen.offsetByCodePoints(0,Math.min(400,seen.codePointCount(0,seen.length())));
         return "Quan sát sau thao tác cuối, cửa sổ \""+title+"\": "+seen.substring(0,cut)+(cut<seen.length()?"…":"");
     }

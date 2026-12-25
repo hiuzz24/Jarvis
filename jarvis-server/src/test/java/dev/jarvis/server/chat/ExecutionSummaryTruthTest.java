@@ -41,6 +41,14 @@ class ExecutionSummaryTruthTest {
         assertEquals("Quan sát sau thao tác cuối, cửa sổ \"Vietnam - Wikipedia\": Có, tiêu đề History hiển thị.",
                 LoopCoordinator.observedOutcome(List.of(effect,look)));
         assertNull(LoopCoordinator.observedOutcome(List.of(look,effect)));
+        var read=json.createObjectNode().put("status","verified").put("effectOccurred",false);
+        var window=read.putObject("data").put("status","OK").put("title","Calculator");
+        var snap=new LoopStore.Call("s",1,"uia_snapshot",json.createObjectNode(),"","","FINAL",null,read);
+        assertEquals("Quan sát sau thao tác cuối, cửa sổ \"Calculator\": đang mở.",LoopCoordinator.observedOutcome(List.of(effect,snap)));
+        window.putArray("texts").add("Calculator").add("Display is 6,000");
+        assertEquals("Quan sát sau thao tác cuối, cửa sổ \"Calculator\": Calculator · Display is 6,000",LoopCoordinator.observedOutcome(List.of(effect,snap)));
+        window.put("status","NOT_FOUND");
+        assertNull(LoopCoordinator.observedOutcome(List.of(effect,snap)));
         assertNull(LoopCoordinator.observedOutcome(List.of(look)));
     }
     @Test void readOnlySuccessIsNotGoalCompletionAndUnknownIsNotRetried() {
