@@ -268,7 +268,7 @@ public static class NexaUia3 {
                         if (scroll.Count > 0) entry.Add("scroll", scroll);
                     }
                     refs.Add(entry);
-                    if (focusRect != null && focusRect.Length >= 4 && ("edit".Equals(kind) || "combo".Equals(kind))) {
+                    if (focusRect != null && focusRect.Length >= 4 && ("edit".Equals(kind) || "combo".Equals(kind) || "document".Equals(kind))) {
                         var r = RectProp(el);
                         if (r != null && r.Length >= 4 && r[2] > 0 && r[3] > 0 && focusRect[0] >= r[0] && focusRect[1] >= r[1]
                                 && focusRect[0] + focusRect[2] <= r[0] + r[2] && focusRect[1] + focusRect[3] <= r[1] + r[3]

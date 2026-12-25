@@ -330,6 +330,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return emptyUiaResult("PRIVATE", "PRIVATE_SURFACE");
         }
         var snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+        String focusEvidence = liveUia.lastFocusEvidence;
         if (snapshot.state() != WindowsUiaInspector.SnapshotState.OK) {
             return emptyUiaResult(snapshot.state() == WindowsUiaInspector.SnapshotState.PRIVATE ? "PRIVATE" :
                     "UNAVAILABLE", snapshot.state().name());
@@ -359,6 +360,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.put(obsKey(bid, sid), record);
         editableTargets.put(record, Map.copyOf(focusedEdits));
         controlTargets.put(record, Map.copyOf(runtimeIds));
+        withFocusEvidence(packed.out(), focusEvidence);
+        System.out.println("NEXA uia snapshot focus=" + Objects.toString(focusEvidence, "ABSENT") + " focusedEditables=" + focusedEdits.size());
         return packed.out();
     }
 
@@ -610,6 +613,13 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         liveWindows.windowBounds(target).ifPresent(b -> selected.putObject("bounds")
                 .put("x", b.left()).put("y", b.top()).put("width", b.width()).put("height", b.height()));
         return selected;
+    }
+
+    /** Lets the Server tell the planner why no ref shows f=true (e.g. keyboard focus is in another process). */
+    static void withFocusEvidence(ObjectNode out, String evidence) {
+        if (evidence == null || !Set.of("MATCHED", "CONTAINED", "OTHER_PROCESS", "UNAVAILABLE", "NONE").contains(evidence)) return;
+        if (out.toString().length() + 32 > ToolCatalog.MAX_UIA_SNAPSHOT_BYTES) return;
+        out.put("focus", evidence);
     }
 
     /** Several windows match: say which, so the model can observe again with a narrower name. Nothing is chosen. */

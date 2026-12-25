@@ -691,7 +691,10 @@ import java.util.*;
             boolean retry=repair&&r.requests()<MAX_MODEL_REQUESTS;
             for(var c:loops.calls(r.id()))if(c.state().equals("PENDING")) {
                 var result=envelope(c.id().equals(invalid)?"failed":"cancelled",c.id().equals(invalid)?(repair?"INVALID_ARGUMENTS":"PERMISSION_DENIED"):"NOT_EXECUTED",false,retry&&c.id().equals(invalid));
-                if(repair&&c.id().equals(invalid))result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
+                if(repair&&c.id().equals(invalid)) {
+                    result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
+                    repairHint(result,invalidPath,old,c.arguments());
+                }
                 loops.finish(r.id(),c,result);
             }
             if(retry) {
@@ -1786,48 +1789,84 @@ import java.util.*;
     // A snapshot identifies a control; it does not itself activate or focus it.
     static boolean observedFocusMissing(List<LoopStore.Call> calls, JsonNode args) {
         if(args.hasNonNull("x")||!Set.of("type","type_and_submit").contains(args.path("action").asText()))return false;
+        var data=observedUiaData(calls,args);
+        if(data==null)return true;
+        for(var ref:data.path("refs"))if(args.path("ref").asText().equals(ref.path("r").asText()))return !ref.path("f").asBoolean(false);
+        return true;
+    }
+    /**
+     * Tells the planner which observation is current (stale binding) or why the ref has no observed focus, so the
+     * repair uses the fresh binding or clicks and observes again instead of retrying the same arguments.
+     */
+    static void repairHint(ObjectNode result, String path, List<LoopStore.Call> calls, JsonNode args) {
+        if ("$.binding_id:stale_or_missing".equals(path)) {
+            var active = latestVerifiedUiaSnapshot(calls);
+            if (active != null) result.putObject("activeObservation").put("bindingId", active.bindingId()).put("snapshotId", active.snapshotId());
+            result.put("nextObservation", "uia_snapshot");
+        } else if ("$.ref:focus_required_click_then_observe".equals(path)) {
+            var data = observedUiaData(calls, args);
+            String focus = data == null ? "" : data.path("focus").asText("");
+            if (!focus.isEmpty()) result.put("focusEvidence", focus);
+            boolean anyFocused = false;
+            if (data != null) for (var ref : data.path("refs")) anyFocused |= ref.path("f").asBoolean(false);
+            result.put("focusedRefObserved", anyFocused);
+        }
+    }
+    /** The still-active uia_snapshot that these arguments name, or null. */
+    static JsonNode observedUiaData(List<LoopStore.Call> calls, JsonNode args) {
         var active=latestVerifiedUiaSnapshot(calls);
-        if(active==null||!active.matches(args.path("binding_id").asText(),args.path("snapshot_id").asText()))return true;
+        String bid=args.path("binding_id").asText(),sid=args.path("snapshot_id").asText();
+        if(active==null||!active.matches(bid,sid))return null;
         for(int i=calls.size()-1;i>=0;i--) {
             var c=calls.get(i);
             if(!"uia_snapshot".equals(c.code())||c.result()==null)continue;
             var data=c.result().path("data");
-            if(!active.matches(data.path("bindingId").asText(),data.path("snapshotId").asText()))return true;
-            for(var ref:data.path("refs"))if(args.path("ref").asText().equals(ref.path("r").asText()))return !ref.path("f").asBoolean(false);
-            return true;
+            if(bid.equals(data.path("bindingId").asText())&&sid.equals(data.path("snapshotId").asText()))return data;
         }
-        return true;
+        return null;
     }
-    record ActiveUiaSnapshot(String bindingId, String snapshotId) {
+    /** The newest observation, and the other kind (UIA or vision) when no input happened since it either. */
+    record ActiveUiaSnapshot(String bindingId, String snapshotId, ActiveUiaSnapshot other) {
+        ActiveUiaSnapshot(String bindingId, String snapshotId) { this(bindingId, snapshotId, null); }
         boolean matches(String bindingId, String snapshotId) {
-            return this.bindingId.equals(bindingId) && this.snapshotId.equals(snapshotId);
+            return (this.bindingId.equals(bindingId) && this.snapshotId.equals(snapshotId))
+                    || (other != null && other.matches(bindingId, snapshotId));
         }
     }
     static ActiveUiaSnapshot latestVerifiedUiaSnapshot(List<LoopStore.Call> calls) {
-        ActiveUiaSnapshot current = null;
+        // A read-only vision read does not change the window, so it no longer retires the UIA snapshot taken
+        // just before it (1135 Stop run e75d5531: uia_snapshot, window_vision_read, then type on the UIA ref was
+        // refused as stale). Any dispatched input, open, focus or invoke still retires both.
+        ActiveUiaSnapshot uia = null, vision = null;
+        boolean visionNewest = false;
         for (var c : calls) {
             if (c.result() == null) continue;
             boolean verified = "verified".equals(c.result().path("status").asText());
             var data = c.result().path("data");
             if (Set.of("uia_snapshot","window_vision_read").contains(c.code())) {
-                current = null;
+                ActiveUiaSnapshot seen = null;
                 if (verified && Set.of("OK","VERIFIED").contains(data.path("status").asText())) {
                     String bid = data.path("bindingId").asText();
                     String sid = data.path("snapshotId").asText();
-                    if (!bid.isEmpty() && !sid.isEmpty()) current = new ActiveUiaSnapshot(bid, sid);
+                    if (!bid.isEmpty() && !sid.isEmpty()) seen = new ActiveUiaSnapshot(bid, sid);
                 }
+                if ("uia_snapshot".equals(c.code())) { uia = seen; visionNewest = false; }
+                else { vision = seen; visionNewest = true; }
             } else if (Set.of("open_application", "focus_window", "uia_invoke").contains(c.code())) {
-                current = null;
+                uia = vision = null;
             } else if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
                 // Every dispatched input consumes its observation, including typing and selection.
                 boolean rejectedBeforeDispatch = c.request() == null
                         && "INVALID_ARGUMENTS".equals(c.result().path("code").asText())
                         && c.result().path("effectOccurred").isBoolean()
                         && !c.result().path("effectOccurred").asBoolean();
-                if (!rejectedBeforeDispatch) current = null;
+                if (!rejectedBeforeDispatch) uia = vision = null;
             }
         }
-        return current;
+        var newest = visionNewest ? vision : uia;
+        var older = visionNewest ? uia : vision;
+        if (newest == null) return older;
+        return older == null ? newest : new ActiveUiaSnapshot(newest.bindingId(), newest.snapshotId(), older);
     }
     private record ActiveSnapshot(String browser, String snapshotId, String documentId, JsonNode observation) {
         boolean matches(String browser, String snapshotId) {

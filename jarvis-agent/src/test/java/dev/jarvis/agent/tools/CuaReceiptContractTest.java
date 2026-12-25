@@ -397,4 +397,22 @@ class CuaReceiptContractTest {
         assertTrue(backend.findMatchingWindows("no-such-app").isEmpty());
         assertEquals(List.of("list_windows"), sdk.calls);
     }
+
+    @Test
+    void snapshotCarriesWhereKeyboardFocusWasAndTheContractAcceptsOnlyKnownValues() {
+        var out = WindowsUiaInspector.pack("win_00000000000000f1", "uia_00000000000000f1", "notepad", "Untitled",
+                ShellRole.NONE, new SnapshotResult(SnapshotState.OK, List.of(new RawRef("1,2", "document", "Text editor", List.of("value"))), false),
+                0, r -> true).out();
+        CuaDesktopBackend.withFocusEvidence(out, "OTHER_PROCESS");
+        assertEquals("OTHER_PROCESS", out.path("focus").asText());
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
+        out.put("focus", "SOMEWHERE");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", out));
+        var other = out.deepCopy();
+        other.remove("focus");
+        CuaDesktopBackend.withFocusEvidence(other, "not-a-state");
+        assertFalse(other.has("focus"));
+        CuaDesktopBackend.withFocusEvidence(other, null);
+        assertFalse(other.has("focus"));
+    }
 }

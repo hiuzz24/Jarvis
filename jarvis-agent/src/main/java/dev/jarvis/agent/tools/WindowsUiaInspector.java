@@ -919,7 +919,8 @@ final class WindowsUiaInspector {
                             scrollPercent(item.path("scroll").path("verticalPercent"))));
                 }
             }
-            if (root.has("focus")) lastFocusEvidence = root.path("focus").asText("NONE");
+            // Always overwrite, so an older script's missing field never leaves the previous window's evidence behind.
+            lastFocusEvidence = root.has("focus") ? root.path("focus").asText("NONE") : null;
             return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean());
         }
 
