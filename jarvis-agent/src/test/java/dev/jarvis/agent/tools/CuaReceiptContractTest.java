@@ -358,6 +358,8 @@ class CuaReceiptContractTest {
         @Override public Optional<WindowCandidate> findWindow(long hwnd) {
             return listTopLevelWindows().stream().filter(w -> w.hwnd() == hwnd).findFirst();
         }
+        long fg = TASKBAR;
+        @Override public long foregroundHwnd() { return fg; }
     }
 
     @Test
@@ -438,5 +440,45 @@ class CuaReceiptContractTest {
         var direct = WindowsUiaInspector.matchByHostedExecutable(windows, List.of(frame), "calculatorapp");
         assertEquals(List.of(frame), direct);
         assertTrue(WindowsUiaInspector.matchByHostedExecutable(windows, List.of(frame), "notepad").isEmpty());
+    }
+
+    /** 1135 Stop run e75d5531: a click on the editor did not move keyboard focus. */
+    @Test
+    void aClickOnABackgroundAppWindowActivatesItFirstAndRefusesWithoutInputWhenItCannot() throws Exception {
+        long editorHwnd = 0x60060L;
+        var editor = new WindowCandidate(editorHwnd, 7300, 77L, "C:\\Windows\\notepad.exe", "Untitled", true, false, false, false, false);
+        var windows = new ManyWindows();
+        windows.extra.add(editor);
+        var sdk = new ScriptedSdk();
+        var backend = backend(sdk, windows);
+        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{200, 200});
+        var rec = new CuaDesktopBackend.WindowRecord(editorHwnd, 7300, 77L, "notepad.exe", "Untitled",
+                new Bounds(0, 0, 800, 600), 1.0, 800, 600, 800, 600, "win_00000000000000e1", "uia_00000000000000e1",
+                "UIA_REF", "", Instant.now(), List.of("u1"));
+        java.util.function.Supplier<java.util.HashMap<String, String>> click = () -> new java.util.HashMap<>(Map.of(
+                "binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(), "ref", "u1", "action", "click",
+                "effect_class", "LOCAL_UI", "text", "", "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", "")));
+
+        var activations = new java.util.concurrent.atomic.AtomicInteger();
+        backend.useActivatorForTest((live, permit) -> { activations.incrementAndGet(); return false; });
+        backend.rememberObservationForTest(rec);
+        var refused = backend.windowInputAction(click.get(), () -> true, () -> true);
+        assertEquals("FOCUS_CHANGED", refused.path("status").asText(), refused.toString());
+        assertEquals("FOREGROUND_ACTIVATION_FAILED", refused.path("reason").asText());
+        assertEquals("false", refused.path("effectOccurred").asText());
+        assertEquals(1, activations.get());
+        assertFalse(sdk.calls.stream().anyMatch(c -> c.startsWith("click")), "no input when activation fails");
+
+        backend.useActivatorForTest((live, permit) -> { activations.incrementAndGet(); windows.fg = live.hwnd(); return true; });
+        backend.rememberObservationForTest(rec);
+        var sent = backend.windowInputAction(click.get(), () -> true, () -> true);
+        assertEquals(2, activations.get());
+        assertNotEquals("FOREGROUND_ACTIVATION_FAILED", sent.path("reason").asText(), sent.toString());
+        assertTrue(sdk.calls.contains("list_windows(pid)"), "after activation the click goes on to the SDK frame step: " + sdk.calls);
+
+        sdk.calls.clear();
+        backend.rememberObservationForTest(rec);
+        backend.windowInputAction(click.get(), () -> true, () -> true);
+        assertEquals(2, activations.get(), "already in front: no second activation");
     }
 }

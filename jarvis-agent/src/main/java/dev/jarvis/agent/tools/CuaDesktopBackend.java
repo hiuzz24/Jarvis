@@ -412,6 +412,12 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     void useShellClickerForTest(ShellClicker clicker) { this.shellClicker = clicker; }
 
+    interface WindowActivator { boolean activate(WindowsUiaInspector.WindowCandidate live, BooleanSupplier permitted) throws Exception; }
+    private volatile WindowActivator activator = (live, permitted) -> BrowserWindowActivator.INSTANCE.activateBoundWindow(
+            new WindowInfo(live.hwnd(), live.pid(), live.visible(), live.toolWindow(), live.owned(), live.iconic(), live.exePath(), live.title()),
+            permitted);
+    void useActivatorForTest(WindowActivator testActivator) { this.activator = testActivator; }
+
     /**
      * Protected native path for one case only: a UIA-ref left click on the Windows Taskbar (verified
      * Shell_TrayWnd/Shell_SecondaryTrayWnd of the system explorer.exe, ShellRole TASKBAR) that the SDK refused
@@ -828,16 +834,25 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
         }
 
-        if (liveWindows != null && "hotkey".equals(action) && liveWindows.foregroundHwnd() != rec.hwnd()) {
+        // A person's click activates the window it lands on. The SDK click did not move keyboard focus in 1135
+        // (Stop run e75d5531: two snapshots after a click on the editor showed no focused control), so a click on an
+        // ordinary app window activates the bound window first, exactly as a hotkey already does. Shell surfaces
+        // (Taskbar, Start/Search, desktop) are never activated this way.
+        boolean pointerClick = Set.of("click", "double_click", "right_click").contains(action);
+        if (liveWindows != null && ("hotkey".equals(action) || pointerClick) && liveWindows.foregroundHwnd() != rec.hwnd()) {
             var live = liveWindows.findWindow(rec.hwnd()).orElse(null);
-            if (live == null || live.pid() != rec.pid() || live.processStartEpochMs() != rec.processStartEpochMs()
-                    || !live.visible() || live.iconic() || live.elevated() || !processAllow.test(live)
-                    || !BrowserWindowActivator.INSTANCE.activateBoundWindow(new WindowInfo(live.hwnd(), live.pid(),
-                        live.visible(), live.toolWindow(), live.owned(), live.iconic(), live.exePath(), live.title()),
-                        () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean()))
-                    || liveWindows.foregroundHwnd() != rec.hwnd()) {
-                return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
-                        "false", "NONE", "FOREGROUND_ACTIVATION_FAILED");
+            boolean shell = live != null && (liveWindows.desktopShellRole(live) != WindowsUiaInspector.ShellRole.NONE
+                    || liveWindows.desktopShellIdentity(live) != WindowsUiaInspector.ShellRole.NONE);
+            if (!(pointerClick && shell)) {
+                if (live == null || live.pid() != rec.pid() || live.processStartEpochMs() != rec.processStartEpochMs()
+                        || !live.visible() || live.iconic() || live.elevated() || !processAllow.test(live)
+                        || !activator.activate(live, () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean()))
+                        || liveWindows.foregroundHwnd() != rec.hwnd()) {
+                    System.out.println("NEXA Cua activate before " + action + " ok=false hwnd=" + rec.hwnd());
+                    return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
+                            "false", "NONE", "FOREGROUND_ACTIVATION_FAILED");
+                }
+                System.out.println("NEXA Cua activate before " + action + " ok=true hwnd=" + rec.hwnd());
             }
         }
         boolean typing = "type".equals(action) || "type_and_submit".equals(action);
