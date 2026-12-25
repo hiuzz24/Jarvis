@@ -27,6 +27,10 @@ final class ChatText {
     private static final Pattern ACTION_PROMISE = Pattern.compile(
             "\\b(?:(?:toi|minh|nexa|jarvis) (?:se|dang) (?:yeu cau|gui|mo|chinh|dieu chinh|thuc hien|kiem tra)|"
             + "(?:i will|i'll) (?:ask|send|open|set|adjust|run))\\b");
+    private static final Pattern ANNOUNCEMENT = Pattern.compile(
+            "^(?:(?:vang|duoc|da|ok|sure|okay)[,.! ]+)*(?:(?:toi|minh|em|nexa|jarvis) (?:se|dang) "
+                    + "(?!can\\b|khong\\b|giai thich|huong dan|tra loi|tom tat|trinh bay|goi y)"
+                    + "|(?:i will|i'll|i am going to|i'm going to|let me) (?!need\\b|not\\b|explain|answer|summari|know\\b))");
     private static final Pattern VOLUME_STATE_CLAIM = Pattern.compile(
             "\\b(?:am luong (?:cua ban )?(?:hien|bay gio)|(?:your |system )?volume (?:is now|is set|was set))\\b");
     private static final Pattern DIRECT_COMPLETION = Pattern.compile(
@@ -42,6 +46,13 @@ final class ChatText {
 
     static boolean containsCredential(String text) {
         return SECRET.matcher(text).find();
+    }
+
+    /** A short reply that only says what will be done next, whatever it names (1135 Edge run ab830f42). */
+    static boolean announcesOnly(String text) {
+        String plain = Normalizer.normalize(text.strip().toLowerCase(Locale.ROOT), Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}+", "").replace('đ', 'd').replace('’', '\'');
+        return text.codePointCount(0, text.length()) <= 300 && ANNOUNCEMENT.matcher(plain).find();
     }
 
     static boolean promisesDeviceAction(String text) {

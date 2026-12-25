@@ -279,6 +279,24 @@ class LoopCoordinatorTest {
         assertTrue(h.messages.stream().anyMatch(m -> m.content() != null && m.content().startsWith("[Unverified draft")));
         assertTrue(NativeConversationContext.completeExchange(h.messages));
     }
+    /** 1135 Edge run ab830f42 was recorded as succeeded although no tool was called. */
+    @Test
+    void onlySayingWhatWillBeDoneIsAskedToActOnceAndIsNeverSuccess() throws Exception {
+        String promise = "Tôi sẽ mở Microsoft Edge, vào trang Wikipedia về Việt Nam và cuộn tới mục History.";
+        var h = new FakeLoopHarness();
+        when(h.provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply(promise, List.of(), null, "stop"));
+        h.coordinator.process(h.runId);
+        assertEquals("QUEUED", h.runRef.get().state());
+        assertTrue(h.replies.isEmpty());
+        assertTrue(h.messages.getLast().content().startsWith("No tool has been called"));
+        h.coordinator.process(h.runId);
+        assertEquals("FAILED", h.runRef.get().state());
+        assertFalse(h.replies.getLast().contains("Tôi sẽ mở"));
+
+        for (String s : List.of(promise, "Được, mình sẽ bấm nút đó.", "I'll open Edge and scroll down.", "Let me check that.")) assertTrue(ChatText.announcesOnly(s), s);
+        for (String s : List.of("125 × 48 = 6000.", "Tôi sẽ giải thích ngắn gọn: táo có chất xơ.", "Tôi sẽ không xóa tệp này.",
+                "Bạn muốn tôi mở trang nào?", "Let me know which file you mean.")) assertFalse(ChatText.announcesOnly(s), s);
+    }
     @Test
     void unverifiedClaimDoesNotRewrite() throws Exception {
         var h = new FakeLoopHarness();

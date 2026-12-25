@@ -531,6 +531,20 @@ import java.util.*;
                 terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
                 return;
             }
+            if (!r.stop() && runCalls.isEmpty() && (ChatText.announcesOnly(text) || ChatText.promisesDeviceAction(text))) {
+                // Nothing was done yet: saying it will be done is not a result. Ask once, then report the truth.
+                if (r.repairs().contains(ANNOUNCED_ONLY) || r.requests() >= MAX_MODEL_REQUESTS) {
+                    terminal(r, "FAILED", "NATIVE_RESULT_UNVERIFIED");
+                    return;
+                }
+                String goal = loops.messages(r.id()).stream().filter(m -> "user".equals(m.role())).map(NativeMessage::content)
+                        .filter(Objects::nonNull).reduce((a, b) -> b).orElse("");
+                loops.append(r.id(), "assistant", "[Unverified draft; nothing was done]\n" + text, null, null);
+                loops.append(r.id(), "user", "No tool has been called for this request yet, so nothing has happened. Call the next tool now, or say plainly what prevents it. The request is still:\n" + goal, null, null);
+                loops.repair(r.id(), ANNOUNCED_ONLY);
+                queue(r);
+                return;
+            }
             if (!r.stop() && allResultsVerified && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
                 loops.append(r.id(), "assistant", "[Unverified draft for rewrite only; not evidence]\n" + text, null, null);
                 loops.append(r.id(), "user", "Rewrite the preceding unverified draft, preserving useful non-action information. Do not assert or promise device actions. Do not call tools; verified execution evidence will be appended by the server.", null, null);
@@ -1227,6 +1241,7 @@ import java.util.*;
         chats.state(row,state.equals("COMPLETED")?ChatStore.State.SUCCEEDED:state.equals("CANCELLED")?ChatStore.State.CANCELLED:ChatStore.State.FAILED,code,row.tool());
     }
     private static final String CHAIN_REFUSED="CHAIN_REFUSED";
+    private static final String ANNOUNCED_ONLY="ANNOUNCED_ONLY";
     private static final String GENERIC_OUTCOME="Xem kết quả công cụ để biết trạng thái thực tế.";
     /** What the last fresh observation after the last effect showed; null when there is none. */
     static String observedOutcome(List<LoopStore.Call> calls) {
