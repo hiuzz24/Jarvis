@@ -175,7 +175,7 @@ import static org.mockito.Mockito.*;
         assertTrue(chats.nativeHistory(row,null,24).isEmpty());
     }
     @Test void migrationAndDefaultOffKeepLegacyUnchanged() {
-        assertEquals("56",jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1").query(String.class).single());
+        assertEquals("57",jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1").query(String.class).single());
         // Single native lane handles every deepseek request; nexaTarget control turns stay isolated.
         var coordinator=new LoopCoordinator(store,chats,consents,requests,history,provider,usage,settings,json,tm,false);
         UUID nativeId=tx.execute(s-> {
