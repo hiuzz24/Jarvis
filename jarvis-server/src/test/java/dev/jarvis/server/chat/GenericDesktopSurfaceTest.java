@@ -9,7 +9,7 @@ class GenericDesktopSurfaceTest {
  @Test void advertisedToolsAreExactlyGenericAuthorizedPrimitives(){
   var names=new TreeSet<String>();NativeToolSchema.tools(NativeToolSchema.PILOT).forEach(t->names.add(t.at("/function/name").asText()));
   assertEquals(new TreeSet<>(DesktopInteractionPolicy.TOOLS),names);
-  assertTrue(NativeToolSchema.tools(Set.of("open_application","browser_open_in","youtube_media","uia_invoke","web_search")).isEmpty());
+  assertTrue(NativeToolSchema.tools(Set.of("browser_open_url","open_file","youtube_media","uia_invoke","web_search")).isEmpty());
   assertEquals(1,NativeToolSchema.tools(Set.of("uia_snapshot")).size());
  }
  @Test void noPermissionIsInventedByTheGenericProjection(){assertTrue(NativeToolSchema.tools(Set.of()).isEmpty());assertFalse(DesktopInteractionPolicy.allows(null));assertFalse(DesktopInteractionPolicy.allows("arbitrary_new_plugin"));}
@@ -22,5 +22,23 @@ class GenericDesktopSurfaceTest {
    assertNull(LoopCoordinator.latestVerifiedUiaSnapshot(List.of(snap,input)),action);
    assertNotNull(LoopCoordinator.latestVerifiedUiaSnapshot(List.of(snap,input,snap)));
   }
+ }
+ /** 1135 a96fae8 "mở notepad": a blank Search window was read 40 times under two names. */
+ @Test void alternatingReadsOfABlankWindowAreCounted()throws Exception{
+  String blank="{\"status\":\"verified\",\"data\":{\"status\":\"OK\",\"app\":\"SearchHost\",\"refs\":[],\"candidates\":[]}}";
+  var a=call("uia_snapshot","{\"app\":\"DESKTOP_SHELL\"}",blank);var b=call("uia_snapshot","{\"app\":\"SearchHost\"}",blank);
+  var dark=call("window_vision_read","{}","{\"status\":\"verified\",\"data\":{\"status\":\"OCCLUDED\"}}");
+  var useful=call("uia_snapshot","{}","{\"status\":\"verified\",\"data\":{\"status\":\"OK\",\"refs\":[{\"r\":\"u1\"}]}}");
+  var described=call("window_vision_read","{}","{\"status\":\"verified\",\"data\":{\"status\":\"DESCRIBED\"}}");
+  assertEquals(4,LoopCoordinator.blankReads(List.of(useful,a,b,dark,a)));
+  assertEquals(0,LoopCoordinator.blankReads(List.of(a,b,useful)));assertEquals(0,LoopCoordinator.blankReads(List.of(a,described)));
+  assertEquals(1,LoopCoordinator.blankReads(List.of(a,b,call("window_input_action","{}","{\"status\":\"unknown\"}"),a)));
+ }
+ @Test void theSameTextIsNotTypedForever()throws Exception{
+  var typed=call("window_input_action","{\"action\":\"type\",\"text\":\"abc\"}","{\"status\":\"unknown\",\"effectOccurred\":\"unknown\"}");
+  var refused=call("window_input_action","{\"action\":\"type\",\"text\":\"abc\"}","{\"status\":\"failed\",\"effectOccurred\":false}");
+  assertEquals(2,LoopCoordinator.timesTyped(List.of(typed,refused,typed),typed.arguments()));
+  assertEquals(0,LoopCoordinator.timesTyped(List.of(typed),json.readTree("{\"action\":\"type\",\"text\":\"abd\"}")));
+  assertEquals(0,LoopCoordinator.timesTyped(List.of(typed),json.readTree("{\"action\":\"hotkey\",\"text\":\"abc\"}")));
  }
 }

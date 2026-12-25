@@ -37,7 +37,7 @@ class ManagedMediaResultTest {
   assertFalse(ToolCatalog.validManagedMediaResult(out.deepCopy().put("muted",false),args));
  }
  @Test void strictNativeCatalogExposesManagedControlsWithinDeclaredFunctionLimit(){
-  assertEquals(java.util.Set.of("surface_snapshot","surface_pointer","list_open_windows","uia_snapshot","window_vision_read","window_input_action","screen_annotate"),java.util.stream.StreamSupport.stream(NativeToolSchema.tools(NativeToolSchema.PILOT).spliterator(),false).map(t->t.at("/function/name").asText()).collect(java.util.stream.Collectors.toSet()));assertFalse(NativeToolSchema.PILOT.contains("personal_tab"));
+  assertEquals(java.util.Set.of("surface_snapshot","surface_pointer","list_open_windows","uia_snapshot","window_vision_read","window_input_action","screen_annotate","open_application","browser_open_in"),java.util.stream.StreamSupport.stream(NativeToolSchema.tools(NativeToolSchema.PILOT).spliterator(),false).map(t->t.at("/function/name").asText()).collect(java.util.stream.Collectors.toSet()));assertFalse(NativeToolSchema.PILOT.contains("personal_tab"));
   assertNull(NativeToolSchema.validationError("youtube_media",j.createObjectNode().put("tabId","01234567-0123-0123-0123-012345678901").put("url","https://www.youtube.com/watch?v=aqz-KE-bpKQ").put("action","seek_back_30")));
  }
  @Test void isolatedDraftCannotSelectOtherAppsOrCallerControlledPaths(){

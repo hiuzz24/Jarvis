@@ -1115,7 +1115,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 // An empty document is still filled in one write whatever the pace (1135 ab3735e), so the first
                 // character goes alone below.
                 // shortcut: texts over 700 characters stay unpaced to fit the tool's 15 s limit; split them when that matters.
-                if (text.length() > 100 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
+                // Short texts need it too: Notepad showed "256 x 3 = 768 NX218736" as "256 XXXXXXXXXX218736" (1135 a96fae8).
+                if (text.codePointCount(0, text.length()) > 1 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
             }
             case "hotkey" -> {
                 String[] parts = text.split("\\+");

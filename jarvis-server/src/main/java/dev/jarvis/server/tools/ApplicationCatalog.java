@@ -97,17 +97,45 @@ public class ApplicationCatalog {
     }
 
     /** Resolve on the paired device only. Never turn fuzzy matches into launch authority. */
-    public ApplicationProtocol.Entry resolveBrave(UUID owner, UUID device) throws InterruptedException {
+    public ApplicationProtocol.Entry resolveBrowser(UUID owner,UUID device,String family) throws InterruptedException {
+        requireOwner(owner,device);
+        var known=BrowserResolver.select(family,known(device)).entry();
+        if(known!=null)return known;
         long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
         do {
-            var state=browserSnapshot(owner,device,"brave");
-            if(!state.loading())return state.error()==null?BrowserResolver.select("brave",state.applications()).entry():null;
+            var state=browserSnapshot(owner,device,family);
+            if(!state.loading())return state.error()==null?BrowserResolver.select(family,state.applications()).entry():null;
             Thread.sleep(200);
         } while(System.nanoTime()<end);
         return null;
     }
 
+    public String defaultBrowser(UUID device) {
+        for(String family:List.of("edge","brave","chrome","firefox"))
+            if(agents.toolConnection(device,ApplicationProtocol.HTTPS_DEFAULT+family)!=null)return family;
+        return null;
+    }
+
+    /** Start reading the installed applications before one is asked for; the first read is slow. Never waits. */
+    public void warm(UUID owner,UUID device) {
+        var connection=agents.toolConnection(device,ApplicationProtocol.CAPABILITY);
+        var state=connection==null?null:ApplicationSnapshots.get(device,connection);
+        if(connection==null || state!=null && state.error()==null && clock.millis()-state.started()<1_800_000)return;
+        try { snapshot(owner,device,false,null); }
+        catch(ResponseStatusException unavailable) { /* the launch itself reports this */ }
+    }
+
+    private List<ApplicationProtocol.Entry> known(UUID device) {
+        var connection=agents.toolConnection(device,ApplicationProtocol.CAPABILITY);
+        var state=connection==null?null:ApplicationSnapshots.get(device,connection);
+        return state==null||state.loading()||state.error()!=null?List.of():state.applications();
+    }
+
     public ApplicationProtocol.Entry resolveInstalled(UUID owner,UUID device,String label) throws InterruptedException {
+        requireOwner(owner,device);
+        // An older list still names the application; the Agent checks its identity again before it starts anything.
+        var known=exactApplications(known(device),label);
+        if(known.size()==1)return known.getFirst();
         var state=snapshot(owner,device,false,null);
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
         for(int attempt=0;attempt<2;attempt++) {

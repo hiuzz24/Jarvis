@@ -50,7 +50,7 @@ class AiWorker {
         ready = true;
     }
 
-    @Scheduled(fixedDelay = 400)
+    @Scheduled(fixedDelay = 100) // each model turn waits for this once or twice
     void tick() {
         if (ready) {
             if(loop!=null)loop.reconcile();

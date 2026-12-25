@@ -72,8 +72,8 @@ Capture, audio và bộ dừng có thể dùng worker riêng. Chỉ một nơi c
 - Timeout/disconnect sau tác động không tự replay. Input đã tới hệ điều hành không thể bảo đảm hoàn tác.
 - Steering vô hiệu hóa quyết định cũ; run mới không được tác động khi run cũ còn có thể phát input. Đổi DB status không đủ chứng minh đã bàn giao an toàn.
 - BACKGROUND/GUIDE chỉ quan sát/hướng dẫn. Input vật lý cần DRIVE được cho phép.
-- DESKTOP_SHELL là giao diện Windows/Start/taskbar, không phải terminal. Mở app qua GUI đang quan sát; không dùng API/CLI/Process.Start hoặc adapter riêng theo app.
-- Launch tool tổng quát có allowlist chỉ là đề xuất tương lai sau đo Giai đoạn F và Owner duyệt riêng; hiện chưa là ngoại lệ.
+- DESKTOP_SHELL là giao diện Windows/Start/taskbar, không phải terminal. Không có adapter riêng theo app.
+- Mở trực tiếp (Owner duyệt 2026-12-26): `open_application` chỉ mở một app đã cài trong Start, `browser_open_in` chỉ mở một địa chỉ https công khai. Cần DRIVE, không nhận đường dẫn, lệnh hay tham số; Agent kiểm lại định danh file trước khi chạy và chặn shell, console, trình cài đặt. Không khớp thì mở qua GUI đang quan sát. Không có đường nào khác tới API/CLI/Process.Start.
 
 ## 4. Quan sát realtime: hướng hiện tại và điểm chưa tương đương
 

@@ -174,6 +174,8 @@ import java.util.*;
                     .put("style","box").put("color","cyan").put("label","").put("step",0).put("duration_seconds",8));
             for(var probe:probes.entrySet())
                 if(requests.validateProposal(row.owner(),row.device(),probe.getKey(),probe.getValue())==null)tools.add(probe.getKey());
+            for(String launch:LAUNCHES)if(applicationCatalog!=null&&requests.permitted(row.owner(),row.device(),launch))tools.add(launch);
+            if(tools.contains("open_application"))applicationCatalog.warm(row.owner(),row.device());
         }
         String initialUser = row.input();
         String handoffReason = null;
@@ -236,6 +238,31 @@ import java.util.*;
                 ? "NATIVE_DB_UNAVAILABLE" : "NATIVE_PROVIDER_FAILED";
     }
     static final String UNCHANGED_OBSERVATION_PATH = "$:observation_unchanged_use_latest";
+    static final String EMPTY_WINDOW_PATH = "$:window_shows_nothing_press_escape_or_open_it_another_way";
+    static final int MAX_BLANK_READS = 4;
+    static final String REPEATED_TEXT_PATH = "$.text:already_typed_four_times_report_what_the_window_shows";
+    /** How often this exact text was already sent to the desktop in this run. */
+    static long timesTyped(List<LoopStore.Call> calls,JsonNode args) {
+        String text=args.path("text").asText("");
+        if(text.isBlank()||!Set.of("type","type_and_submit").contains(args.path("action").asText()))return 0;
+        return calls.stream().filter(c->ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())&&c.result()!=null
+                &&text.strip().equals(c.arguments().path("text").asText("").strip())
+                &&!Boolean.FALSE.toString().equals(c.result().path("effectOccurred").asText())).count();
+    }
+    /** Reads in a row, whatever they were aimed at, that showed no control, no text and no picture. */
+    static int blankReads(List<LoopStore.Call> calls) {
+        int n=0;
+        for(int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);
+            if(c.result()==null||EMPTY_WINDOW_PATH.equals(c.result().path("path").asText()))continue;
+            if(!Set.of("uia_snapshot","window_vision_read").contains(c.code()))break;
+            var data=c.result().path("data");
+            if(!data.path("refs").isEmpty()||!data.path("texts").isEmpty()||!data.path("candidates").isEmpty()
+                    ||"window_vision_read".equals(c.code())&&!Set.of("OCCLUDED","NOT_FOUND","UNAVAILABLE").contains(data.path("status").asText()))break;
+            n++;
+        }
+        return n;
+    }
     enum VisionStage { CLEAN, REVALIDATE, DESCRIBE }
     /** Read-only vision failures that sent nothing to the desktop; the loop may observe the window again. */
     static final Set<String> RECOVERABLE_VISION_FAILURES = Set.of("INVALID_IMAGE", "VISION_REVALIDATION_UNAVAILABLE", "VISION_PROVIDER_FAILED");
@@ -409,37 +436,33 @@ import java.util.*;
         long latencyMs = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
         latencyMetrics.recordModel(work.id(), latencyMs);
         Map<String,JsonNode> bindings=new HashMap<>();
-        if(applicationCatalog!=null && work.tools().contains("open_application") && reply.toolCalls().size()==1) {
+        if(applicationCatalog!=null && reply.toolCalls().size()==1) {
             var call=reply.toolCalls().getFirst();
-            if("open_application".equals(call.name()) && call.arguments()!=null
-                    && "installed".equals(call.arguments().path("mode").asText())
+            if(LAUNCHES.contains(call.name()) && work.tools().contains(call.name()) && call.arguments()!=null
                     && NativeToolSchema.validationError(call.name(),call.arguments())==null
                     && !sensitive(call.arguments().toString())) {
                 var run=loops.find(id).orElse(null);
-                if(run!=null && !run.terminal() && !run.stop() && consents.valid(id)) {
-                    try {
-                        var app=applicationCatalog.resolveInstalled(run.owner(),run.device(),call.arguments().path("appKey").asText());
-                        if(app!=null)bindings.put(call.id(),json.createObjectNode().put("applicationId",app.id()).put("fingerprint",app.fingerprint()));
-                    } catch(InterruptedException e) { fail(id,"NATIVE_INTERRUPTED");throw e; }
-                    catch(org.springframework.web.server.ResponseStatusException unavailable) { LOG.info("Installed app catalog unavailable"); }
-                }
-            }
-        }
-        if(applicationCatalog!=null && work.tools().contains("browser_open_in") && reply.toolCalls().size()==1) {
-            var c=reply.toolCalls().getFirst();
-            if("browser_open_in".equals(c.name()) && c.arguments()!=null
-                    && NativeToolSchema.validationError(c.name(),c.arguments())==null) {
-                var run=loops.find(id).orElse(null);
                 if(run!=null && !run.terminal() && !run.stop() && consents.valid(id)) try {
-                    var app=applicationCatalog.resolveBrave(run.owner(),run.device());
-                    if(app!=null)bindings.put(c.id(),json.createObjectNode().put("applicationId",app.id())
-                            .put("fingerprint",app.fingerprint()).put("mode","normal").put("browser","brave")
-                            .put("url",c.arguments().path("url").asText()));
-                } catch(InterruptedException e){ fail(id,"NATIVE_INTERRUPTED");throw e; }
-                catch(org.springframework.web.server.ResponseStatusException ignored){LOG.info("Browser unavailable");}
+                    var bound=bindLaunch(run,call);
+                    if(bound!=null)bindings.put(call.id(),bound);
+                } catch(InterruptedException e) { fail(id,"NATIVE_INTERRUPTED");throw e; }
+                catch(org.springframework.web.server.ResponseStatusException unavailable) { LOG.info("Installed app catalog unavailable"); }
             }
         }
         tx.executeWithoutResult(s->complete(work,reply,latencyMs,bindings));
+    }
+    private static final Set<String> LAUNCHES=dev.jarvis.shared.protocol.DesktopInteractionPolicy.LAUNCHES;
+    /** The exact installed program for a launch the model named; null when no single one matches. */
+    private ObjectNode bindLaunch(LoopStore.Run run,NativeToolCall call) throws InterruptedException {
+        if("open_application".equals(call.name())) {
+            var app=applicationCatalog.resolveInstalled(run.owner(),run.device(),call.arguments().path("appKey").asText());
+            return app==null?null:json.createObjectNode().put("applicationId",app.id()).put("fingerprint",app.fingerprint());
+        }
+        String family=call.arguments().path("browser").asText();
+        if("default".equals(family))family=applicationCatalog.defaultBrowser(run.device());
+        var app=family==null?null:applicationCatalog.resolveBrowser(run.owner(),run.device(),family);
+        return app==null?null:json.createObjectNode().put("applicationId",app.id()).put("fingerprint",app.fingerprint())
+                .put("mode","normal").put("browser",family).put("url",call.arguments().path("url").asText());
     }
     record Work(UUID id,long revision,long epoch,List<NativeMessage> messages,Set<String> tools) {
     }
@@ -666,19 +689,37 @@ import java.util.*;
                 return;
             }
             String schemaErr=NativeToolSchema.validationError(c.name(),c.arguments());
-            if(schemaErr==null && ("browser_open_in".equals(c.name()) || ("open_application".equals(c.name()) && "installed".equals(c.arguments().path("mode").asText())))) {
+            if(schemaErr==null && LAUNCHES.contains(c.name())) {
                 var bound=bindings.get(c.id());
                 if(bound==null) {
-                    terminal(r,"FAILED","APPLICATION_NOT_RESOLVED");
-                    return;
-                }
-                c=new NativeToolCall(c.id(),c.name(),bound.toString(),bound,null);
+                    // Nothing was started. The model may try the exact Start name once more or use the visible controls.
+                    schemaErr=batch.size()>1?"$:one_launch_only":"$:not_one_installed_match_try_exact_start_name_or_use_the_gui";
+                } else if(executionModes==null||!"DRIVE".equals(executionModes.get(r.owner()))) schemaErr="$:drive_mode_required";
+                else c=new NativeToolCall(c.id(),c.name(),bound.toString(),bound,null);
                 batch.set(index,c);
             }
             String fp=fingerprint(c.name(),c.arguments(),r.device());
             if(!batchFingerprints.add(fp)) {
                 terminal(r,"FAILED","NATIVE_NO_PROGRESS");
                 return;
+            }
+            // 1135 a96fae8 "mở notepad": two selectors of one blank Search window were read in turn for 40 requests.
+            if(Set.of("uia_snapshot","window_vision_read").contains(c.name())&&blankReads(old)>=MAX_BLANK_READS) {
+                if(EMPTY_WINDOW_PATH.equals(old.getLast().result().path("path").asText())) {
+                    terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                    return;
+                }
+                if(invalid==null){invalid=c.id();invalidPath=EMPTY_WINDOW_PATH;repair=true;}
+                continue;
+            }
+            // 1135 a96fae8: one line was selected and typed again 24 times because the window kept showing it wrong.
+            if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())&&timesTyped(old,c.arguments())>=4) {
+                if(old.stream().anyMatch(p->p.result()!=null&&REPEATED_TEXT_PATH.equals(p.result().path("path").asText()))) {
+                    terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                    return;
+                }
+                if(invalid==null){invalid=c.id();invalidPath=REPEATED_TEXT_PATH;repair=true;}
+                continue;
             }
             if(isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
@@ -979,7 +1020,7 @@ import java.util.*;
                 latencyMetrics.recordDispatch(r.id(), execMs);
             }
         }
-        if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())&&"SENT_UNVERIFIED".equals(result.path("code").asText())){
+        if((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())||LAUNCHES.contains(c.code()))&&"SENT_UNVERIFIED".equals(result.path("code").asText())){
             // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
             // the consumed observation/permit can never dispatch the same action again.
             loops.finish(id,c,result);
@@ -1006,7 +1047,7 @@ import java.util.*;
                     && r.requests() < MAX_MODEL_REQUESTS
                     && OffsetDateTime.now().isBefore(r.deadline())
                     && (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || "uia_invoke".equals(c.code())
-                        || "window_vision_read".equals(c.code()))) {
+                        || "window_vision_read".equals(c.code()) || LAUNCHES.contains(c.code()))) {
                 loops.finish(id, c, result);
                 for (var other : loops.calls(id)) {
                     if (!other.state().equals("FINAL")) {
@@ -1395,16 +1436,6 @@ import java.util.*;
     private JsonNode result(UUID owner,ToolHistory.View v,ActiveSnapshot snapshot) {
         if(v.status()==ToolState.SUCCEEDED&&ChatText.verified(v)&&v.execution().output()!=null) {
             var data=v.execution().output();
-            if("browser_open_in".equals(v.toolCode())) {
-                if(!ToolCatalog.validOutput(v.toolCode(),data) || !data.has("navigationReceipt")
-                        || !data.path("applicationId").equals(v.arguments().path("applicationId"))
-                        || !data.path("url").equals(v.arguments().path("url")) || !"brave".equals(data.path("browser").asText()))
-                    return envelope("waiting_user","PRIVATE",true,false);
-                var receipt=envelope("verified","BRAVE_ADDRESS_VERIFIED",true,false);
-                receipt.set("data",json.createObjectNode().put("browser","brave").put("url",data.path("url").asText())
-                        .put("tab",data.path("navigationReceipt").asText()));
-                return receipt;
-            }
             if("browser_open_url".equals(v.toolCode()) && messengerTarget(v.arguments().path("url").asText())
                     && !messengerTarget(data.path("url").asText())) {
                 // Do not feed private redirects, query strings or titles back into the model.
@@ -1655,6 +1686,19 @@ import java.util.*;
                 failed.set("data", data);
                 return failed;
             }
+            if(LAUNCHES.contains(v.toolCode())) {
+                if(!ToolCatalog.validOutput(v.toolCode(),data)
+                        ||!v.arguments().path("applicationId").equals(data.path("applicationId")))return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                boolean seen="open_application".equals(v.toolCode())&&data.path("windowVerified").asBoolean();
+                // A page, or an app that hands over to a running copy, has to be looked at before it counts as open.
+                var out=seen?envelope("verified","AGENT_READBACK",true,false):envelope("unknown","SENT_UNVERIFIED",null,false);
+                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                var shown=json.createObjectNode();
+                if("open_application".equals(v.toolCode()))shown.put("name",data.path("name").asText()).put("windowVerified",seen);
+                else shown.put("url",data.path("url").asText()).put("browser",data.path("browser").asText());
+                out.set("data",shown);
+                return out;
+            }
             if(DAILY_READ_ONLY.contains(v.toolCode())||DAILY_MUTATING.contains(v.toolCode())) {
                 if(!ToolCatalog.validOutput(v.toolCode(), data)
                         || (ToolCatalog.MACHINE_COMMANDS.contains(v.toolCode()) && !ToolCatalog.validMachineResult(v.toolCode(), data, v.arguments()))) {
@@ -1667,11 +1711,7 @@ import java.util.*;
                 if("youtube_media".equals(v.toolCode())) changed=data.path("changed").asBoolean(false);
                 var out=envelope("verified","file_preview".equals(v.toolCode())?"PREVIEW_ONLY":"AGENT_READBACK",changed,false);
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
-                if("open_application".equals(v.toolCode()) && v.arguments().has("applicationId")) {
-                    if(!v.arguments().path("applicationId").equals(data.path("applicationId")) || !data.path("windowVerified").asBoolean())
-                        return envelope("unknown","WINDOW_UNVERIFIED",null,false);
-                    out.set("data",json.createObjectNode().put("name",data.path("name").asText()).put("windowVerified",true));
-                } else out.set("data", data);
+                out.set("data", data);
                 return out;
             }
             if(!v.toolCode().equals("system_info")||!ToolCatalog.validOutput(v.toolCode(),data)||!ToolCatalog.validMachineResult(v.toolCode(),data,v.arguments()))return envelope("unknown","RESULT_UNVERIFIED",null,false);
@@ -1687,6 +1727,9 @@ import java.util.*;
             return envelope("waiting_user","WAITING_USER",false,false).put("destination","code_update");
         if(v.status()==ToolState.FAILED && "browser_open_in".equals(v.toolCode()) && "CONTENT_NOT_READY".equals(v.errorCode()))
             return envelope("waiting_user","WAITING_USER",null,false).put("destination","browser_tab");
+        // The Agent refuses these before it starts anything.
+        if(v.status()==ToolState.FAILED && LAUNCHES.contains(v.toolCode()) && Set.of("EXECUTABLE_UNAVAILABLE","BROWSER_IDENTITY_CHANGED").contains(Objects.toString(v.errorCode())))
+            return envelope("failed",v.errorCode(),false,true).put("nextObservation","uia_snapshot");
         if(v.status()==ToolState.FAILED && ("UAC_SECURE_DESKTOP".equals(v.errorCode()) || "DESKTOP_LOCKED".equals(v.errorCode()))) {
             return envelope("waiting_user", "UAC_SECURE_DESKTOP", false, false);
         }

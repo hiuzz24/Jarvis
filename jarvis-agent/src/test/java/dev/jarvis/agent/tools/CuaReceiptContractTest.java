@@ -324,12 +324,12 @@ class CuaReceiptContractTest {
     }
 
     @Test
-    void onlyLongTextIsPacedSoAStopCanInterruptIt() throws Exception {
+    void textIsPacedSoItArrivesWholeAndAStopCanInterruptIt() throws Exception {
         var sdk = new ScriptedSdk();
         var typed = new java.util.concurrent.CopyOnWriteArrayList<JsonNode>();
         sdk.replies.put("type_text", a -> { typed.add(a); return new ScriptedSdk.Reply(0, "{}", ""); });
         var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
-        for (int length : new int[]{100, 101, 700, 701}) {
+        for (int length : new int[]{1, 22, 700, 701}) {
             var rec = taskbarRecord();
             backend.rememberObservationForTest(rec);
             var sent = backend.windowInputAction(new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
@@ -338,7 +338,7 @@ class CuaReceiptContractTest {
             assertEquals("SENT_UNVERIFIED", sent.path("status").asText(), sent.toString());
         }
         // The first character of a paced text goes alone: the SDK fills an empty document in one write otherwise.
-        assertEquals(List.of(100, 1, 100, 1, 699, 701), typed.stream().map(a -> a.path("text").asText().length()).toList());
+        assertEquals(List.of(1, 1, 21, 1, 699, 701), typed.stream().map(a -> a.path("text").asText().length()).toList());
         assertEquals(List.of(false, true, true, true, true, false), typed.stream().map(a -> a.path("delay_ms").asInt() > 0).toList());
     }
 

@@ -85,12 +85,11 @@ public final class AiAutoApproval {
     // Opening only. This does not grant close, file arguments, input or future permissions.
     static boolean routineLaunch(String code, dev.jarvis.shared.protocol.ApplicationProtocol.Entry app) {
         return "open_application".equals(code) && app != null && app.available()
+                // Any packaged app Windows itself registered; the Agent already drops shells, installers and consoles.
                 && "AUMID".equals(app.mechanism()) && "PACKAGED_REGISTRATION".equals(app.source())
-                && Set.of("Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
-                          "Microsoft.Paint_8wekyb3d8bbwe!App",
-                          "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
-                          "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
-                          "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App").contains(app.target());
+                && app.target().matches("[A-Za-z0-9._-]+![A-Za-z0-9._-]+")
+                && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.runsCommands(app.target())
+                && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.runsCommands(app.name());
     }
 
     static boolean safeBuiltInApplication(com.fasterxml.jackson.databind.JsonNode arguments) {

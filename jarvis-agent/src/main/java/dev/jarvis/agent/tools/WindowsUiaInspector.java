@@ -1043,28 +1043,74 @@ final class WindowsUiaInspector {
         private static ScriptOutput runUiaResource(WindowCandidate target,String action,String runtimeId,String pattern,
                 String value,String direction,BooleanSupplier permit,int timeoutSeconds,String resource)throws Exception {
             WindowsTools.check(permit);
+            var values=new LinkedHashMap<String,String>();
+            values.put("NEXA_WINDOW", Long.toString(target.hwnd()));
+            values.put("NEXA_WINDOW_PID", Integer.toString(target.pid()));
+            values.put("NEXA_UIA_ACTION", action);
+            if (runtimeId != null) values.put("NEXA_UIA_RUNTIME_ID", runtimeId);
+            if (pattern != null) values.put("NEXA_UIA_PATTERN", pattern);
+            if (value != null) values.put("NEXA_UIA_VALUE", value);
+            if (direction != null) values.put("NEXA_UIA_DIRECTION", direction);
+            String[] parts=scriptParts(resource);
+            // Base64 keeps text from a window or the model out of the script itself.
+            var code=new StringBuilder();
+            values.forEach((name,text)->code.append("$env:").append(name)
+                    .append("=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('")
+                    .append(Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8))).append("'))\n"));
+            code.append(parts[1]);
+            var helper=resource.equals(INSPECT)?SPARES.poll():null;
+            if(helper==null||!helper.process.isAlive())helper=Helper.start(parts[0]);
+            if(resource.equals(INSPECT))prewarm();
+            return awaitOutput(helper.process,helper.loaded,code.toString().getBytes(StandardCharsets.UTF_8),permit,timeoutSeconds);
+        }
+        private static final String INSPECT="/uia-inspect.ps1";
+        /** What can be loaded ahead (the declarations) and what does the work: the last line, or a whole other script. */
+        static String[] scriptParts(String resource)throws IOException {
             try (var script = WindowsUiaInspector.class.getResourceAsStream(resource)) {
                 if (script == null) throw new ToolFailure(Error.NATIVE_ERROR);
+                String text=new String(script.readAllBytes(),StandardCharsets.UTF_8).replace("\r\n","\n").strip();
+                if(!resource.equals(INSPECT))return new String[]{"",text};
+                int run=text.lastIndexOf('\n');
+                return new String[]{text.substring(0,run),text.substring(run+1)};
+            }
+        }
+        /**
+         * Helpers that have already started and compiled the script, waiting on stdin. Starting one takes seconds, using
+         * one about half a second. Each still serves exactly one action and is then gone, so permits, deadlines and Stop
+         * work as before, and no state is carried over. Two, because a click probes and then invokes. They exit with
+         * the Agent, when their stdin closes.
+         */
+        private static final java.util.concurrent.ArrayBlockingQueue<Helper> SPARES=new java.util.concurrent.ArrayBlockingQueue<>(2);
+        static void prewarm() {
+            Thread.startVirtualThread(()->{
+                synchronized(SPARES) {
+                    SPARES.removeIf(h->!h.process.isAlive());
+                    try{while(SPARES.remainingCapacity()>0)SPARES.add(Helper.start(scriptParts(INSPECT)[0]));}
+                    catch(IOException|ToolFailure e){System.out.println("NEXA UIA helper prewarm failed");}
+                }
+            });
+        }
+        private record Helper(Process process,java.util.concurrent.Future<?> loaded) {
+            static Helper start(String declarations)throws IOException {
                 var shell = Path.of(System.getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-                byte[] codeBytes = script.readAllBytes();
                 var builder = new ProcessBuilder(shell.toString(), "-Mta", "-NoProfile", "-NonInteractive", "-Command", "-");
                 var env = builder.environment();
                 env.keySet().removeIf(k -> !Set.of("systemroot", "windir", "temp", "tmp", "userprofile", "localappdata", "appdata", "path")
                         .contains(k.toLowerCase(Locale.ROOT)));
                 env.put("PSModulePath", shell.getParent().resolve("Modules").toString());
-                env.put("NEXA_WINDOW", Long.toString(target.hwnd()));
-                env.put("NEXA_WINDOW_PID", Integer.toString(target.pid()));
-                env.put("NEXA_UIA_ACTION", action);
-                if (runtimeId != null) env.put("NEXA_UIA_RUNTIME_ID", runtimeId);
-                if (pattern != null) env.put("NEXA_UIA_PATTERN", pattern);
-                if (value != null) env.put("NEXA_UIA_VALUE", value);
-                if (direction != null) env.put("NEXA_UIA_DIRECTION", direction);
                 var process = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
-                return awaitOutput(process,codeBytes,permit,timeoutSeconds);
-
+                var loaded=new java.util.concurrent.FutureTask<Void>(()->{
+                    // The blank line ends the last statement, so it is compiled now and not when the work arrives.
+                    var stdin=process.getOutputStream();stdin.write((declarations+"\n\n").getBytes(StandardCharsets.UTF_8));stdin.flush();return null;
+                });
+                Thread.startVirtualThread(loaded);
+                return new Helper(process,loaded);
             }
         }
         static ScriptOutput awaitOutput(Process process,byte[] code,BooleanSupplier permit,int timeoutSeconds)throws Exception {
+            return awaitOutput(process,java.util.concurrent.CompletableFuture.completedFuture(null),code,permit,timeoutSeconds);
+        }
+        private static ScriptOutput awaitOutput(Process process,java.util.concurrent.Future<?> loaded,byte[] code,BooleanSupplier permit,int timeoutSeconds)throws Exception {
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(Math.max(2,timeoutSeconds));
             var executor=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
             var output=executor.submit(()->{
@@ -1077,7 +1123,7 @@ final class WindowsUiaInspector {
                     return bytes.toByteArray();
                 }
             });
-            var written=executor.submit(()->{try(var stdin=process.getOutputStream()){stdin.write(code);stdin.write('\n');stdin.flush();}return true;});
+            var written=executor.submit(()->{try(var stdin=process.getOutputStream()){loaded.get();stdin.write(code);stdin.write('\n');stdin.flush();}return true;});
             try {
                 while(System.nanoTime()<deadline){
                     WindowsTools.check(permit);

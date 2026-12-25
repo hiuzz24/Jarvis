@@ -82,6 +82,8 @@ public final class AgentConnection {
                 dev.jarvis.shared.protocol.DesktopInteractionPolicy.TOOLS.stream().sorted(),
                 java.util.stream.Stream.of(dev.jarvis.shared.protocol.VoiceProtocol.CAPABILITY,
                         dev.jarvis.shared.protocol.VoiceAudio.CAPABILITY,
+                        ApplicationProtocol.CAPABILITY, ApplicationProtocol.BROWSER_CAPABILITY,
+                        dev.jarvis.shared.protocol.ToolCatalog.BROWSER_NAVIGATION, dev.jarvis.shared.protocol.ToolCatalog.BROWSER_MODES,
                         dev.jarvis.shared.protocol.ToolProtocol.TASK_SCOPE_CAPABILITY)).toList();
     }
 

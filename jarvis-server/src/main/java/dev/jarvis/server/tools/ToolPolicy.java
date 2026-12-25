@@ -32,6 +32,13 @@ class ToolPolicy {
                 && agents.toolConnection(device,ToolCatalog.BROWSER_NAVIGATION)!=null;
     }
 
+    boolean permitted(UUID owner, UUID device, String code) {
+        var tool = registry.find(code).orElse(null);
+        return tool != null && ToolRegistry.implemented(code) && tool.enabled()
+                && permissions.device(owner, device, false) == ToolPermissions.DeviceAccess.ACTIVE
+                && permissions.allowed(device, tool.id()) && agents.toolConnection(device, code) != null;
+    }
+
     Decision evaluate(UUID owner, UUID device, String code, JsonNode arguments, boolean lockDevice) {
         var tool = registry.find(code).orElse(null);
         if (tool == null || !ToolRegistry.implemented(code)) {
@@ -67,7 +74,7 @@ class ToolPolicy {
         if ("browser_open_in".equals(code) || "site_search".equals(code)) {
             if ("site_search".equals(code) && !wireArguments.containsKey("applicationId"))
                 return Decision.deny(Denial.INVALID_ARGUMENTS);
-            if ("normal".equals(wireArguments.get("mode")) && !dev.jarvis.shared.protocol.BrowserDestination.navigation(wireArguments.get("url")))
+            if ("normal".equals(wireArguments.get("mode")) && !dev.jarvis.shared.protocol.BrowserDestination.open(wireArguments.get("url")))
                 return Decision.deny(Denial.INVALID_ARGUMENTS);
             var lookup = applications.verifyBrowser(device, wireArguments.get("applicationId"),
                     wireArguments.get("fingerprint"), !lockDevice);

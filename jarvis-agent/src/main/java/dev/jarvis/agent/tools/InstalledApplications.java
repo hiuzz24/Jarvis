@@ -202,7 +202,10 @@ public final class InstalledApplications {
     public JsonNode launch(String id, String expected, BooleanSupplier permit) throws Exception {
         Entry app = entries.get(id);
         if (app == null || !app.available()) throw new ToolFailure(ToolProtocol.Error.EXECUTABLE_UNAVAILABLE);
-        if (!app.fingerprint().equals(expected)) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+        if (!app.fingerprint().equals(expected)
+                || dev.jarvis.shared.protocol.DesktopInteractionPolicy.runsCommands(app.name())
+                || app.mechanism().equals("AUMID") && dev.jarvis.shared.protocol.DesktopInteractionPolicy.runsCommands(app.target()))
+            throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
         long pid;
         WindowsTools.check(permit);
         if (app.mechanism().equals("EXE")) {

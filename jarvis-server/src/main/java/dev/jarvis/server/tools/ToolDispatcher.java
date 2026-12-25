@@ -64,7 +64,7 @@ class ToolDispatcher {
         ready = true;
     }
 
-    @Scheduled(fixedDelay = 250)
+    @Scheduled(fixedDelay = 50) // each tool call waits for this
     void tick() {
         if (!ready) {
             return;

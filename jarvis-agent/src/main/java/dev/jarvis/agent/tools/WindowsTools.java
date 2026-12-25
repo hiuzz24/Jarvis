@@ -67,6 +67,7 @@ final class WindowsTools implements AutoCloseable {
                     System.getenv().getOrDefault("NEXA_CUA_PROFILE_DIR",
                             "D:\\jarvis\\.local\\nexa-cua-candidate-20261223\\cua-profile"));
             System.out.println("NEXA desktop backend selected: id=cua_sdk transport=" + CuaSdkTransport.TRANSPORT_NAME + " dll=" + dllProp + " profile=" + profileProp);
+            WindowsUiaInspector.PowerShellUiaBackend.prewarm();
             return new CuaDesktopBackend(java.nio.file.Path.of(dllProp), java.nio.file.Path.of(profileProp), annotator);
         }
         return new NexaNativeDesktopBackend(uia, vision, windowInput, cursorController);
@@ -123,6 +124,16 @@ final class WindowsTools implements AutoCloseable {
         backend.clearVisionUpload();
     }
     private final Map<String,Operation> operations=Map.of(
+            "open_application",(a,permit)->{
+                if(!a.containsKey("applicationId"))throw new ToolFailure(Error.INVALID_ARGUMENTS);
+                return InstalledApplications.INSTANCE.launch(a.get("applicationId"),a.get("fingerprint"),permit);
+            },
+            "browser_open_in",(a,permit)->{
+                String url=a.get("url");
+                if(!"normal".equals(a.get("mode"))||!dev.jarvis.shared.protocol.BrowserDestination.open(url))throw new ToolFailure(Error.URL_BLOCKED);
+                long pid=InstalledApplications.INSTANCE.openBrowser(a.get("applicationId"),a.get("fingerprint"),a.get("browser"),url,permit);
+                return JSON.objectNode().put("url",url).put("applicationId",a.get("applicationId")).put("browser",a.get("browser")).put("launchPid",pid);
+            },
             "list_open_windows",(a,permit)->backend.listOpenWindows(permit,this::nativeWindowAllowed),
             "uia_snapshot",(a,permit)->backend.uiaSnapshot(a.get("app"),Integer.parseInt(a.getOrDefault("offset","0")),Integer.parseInt(a.getOrDefault("limit","256")),permit),
             "window_vision_read",(a,permit)->{

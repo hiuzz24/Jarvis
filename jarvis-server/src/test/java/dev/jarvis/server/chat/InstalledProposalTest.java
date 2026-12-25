@@ -19,7 +19,7 @@ class InstalledProposalTest {
     @Test void acceptsDisplayNamesOnly(){
         var m=dev.jarvis.shared.protocol.AgentProtocol.mapper();
         for(String name:java.util.List.of("Camera","Paint","Windows Media Player","Đồng hồ")){
-            var arg=m.createObjectNode().put("appKey",name).put("mode","installed");
+            var arg=m.createObjectNode().put("appKey",name);
             assertNull(NativeToolSchema.validationError("open_application",arg));
             assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("open_application",arg));
             assertNotNull(NativeToolSchema.validationError("open_application",arg.put("fingerprint","forged")));

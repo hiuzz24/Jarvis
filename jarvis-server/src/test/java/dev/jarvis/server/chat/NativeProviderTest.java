@@ -118,7 +118,7 @@ class NativeProviderTest {
         assertEquals("NATIVE_ARGUMENTS_JSON",assertThrows(AiProvider.Failure.class,()->parse(root)).diagnostic());
     }
     @Test void strictSchemaClosesEveryObjectAndEveryEmittedActionHasCatalogParity() {
-        var tools=NativeToolSchema.tools(allowed);assertEquals(7,tools.size());
+        var tools=NativeToolSchema.tools(allowed);assertEquals(9,tools.size());
         for(var tool:tools){
             String name=tool.at("/function/name").asText();assertTrue(tool.at("/function/strict").asBoolean());NativeToolSchema.assertStrict(tool.at("/function/parameters"));
             if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(name)){
@@ -136,10 +136,16 @@ class NativeProviderTest {
                 };
                 assertNull(NativeToolSchema.validationError(name,args));assertNotNull(ToolCatalog.arguments(name,args));
             }else if("browser_open_in".equals(name)){
-                var site=json.createObjectNode().put("url","https://www.youtube.com/");
+                var site=json.createObjectNode().put("url","https://vi.wikipedia.org/wiki/Hà_Nội".replace("à","%C3%A0").replace("ộ","%E1%BB%99")).put("browser","default");
                 assertNull(NativeToolSchema.validationError(name,site));
-                assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("url","https://www.facebook.com/login.php")));
+                assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("url","http://192.168.1.1/")));
+                for(String bad:List.of("file:///C:/x.exe","javascript:alert(1)","https://localhost/","https://user:pw@example.com/","--app=https://example.com","cmd /c calc"))assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("url",bad)),bad);
+                assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("browser","opera")));
                 assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("fingerprint","fake")));
+            }else if("open_application".equals(name)){
+                assertNull(NativeToolSchema.validationError(name,json.createObjectNode().put("appKey","Calculator")));
+                for(String bad:List.of("powershell","Windows PowerShell","Terminal","Command Prompt","Ubuntu","Registry Editor","SQL Server 2025 Installation Center","C:/x.exe"))
+                    assertNotNull(NativeToolSchema.validationError(name,json.createObjectNode().put("appKey",bad)),bad);
             }else if("web_search".equals(name)){
                 var okArgs = json.createObjectNode().put("query","thời tiết Hà Nội").put("limit",3);
                 assertNull(NativeToolSchema.validationError(name,okArgs));assertNotNull(ToolCatalog.arguments(name,okArgs));
@@ -187,7 +193,6 @@ class NativeProviderTest {
                     case "adjust_system_volume" -> json.createObjectNode().put("delta",-10);
                     case "set_system_mute" -> json.createObjectNode().put("mode","toggle");
                     case "focus_window" -> json.createObjectNode().put("query","Notepad");
-                    case "open_application" -> json.createObjectNode().put("appKey","notepad").put("mode","default");
                     case "find_files" -> json.createObjectNode().put("root","DOCUMENTS").put("query","report").put("limit",5);
                     case "file_preview" -> json.createObjectNode().put("root","DOCUMENTS").put("changes","[{\"operation\":\"delete\",\"path\":\"sample.txt\"}]");
                     case "read_text_file" -> json.createObjectNode().put("root","DOCUMENTS").put("path","notes.txt").put("chunk",0).put("view","text").put("sheet",1);
@@ -235,13 +240,13 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.50",NativePrompt.VERSION);
+        assertEquals("native-v1.51",NativePrompt.VERSION);
         // 1135 790d6f8: 21 model turns clicking buttons one by one where one typed entry would do.
         assertTrue(NativePrompt.SYSTEM.contains("Prefer the keyboard when it can express the step"));
         assertTrue(NativePrompt.SYSTEM.contains("send entry and Enter together with type_and_submit"));
         assertTrue(NativePrompt.SYSTEM.contains("instead of clicking on-screen buttons, keys or characters one by one"));
         assertTrue(NativePrompt.SYSTEM.contains("one dependent action at a time, observe afterwards, and the focus rules still apply"));
-        for(String rule:List.of(NativePrompt.VERSION,"currently observed user-interface controls","Owner takeover is not by itself proof","before/after values","one or two short Vietnamese sentences","exact fresh binding_id", "physical mouse/keyboard", "fresh read-only observation", "WAITING_USER", "UAC/secure desktop", "PAIRED_BROWSER", "server permit", "Approval Dock", "Do not relabel a high-risk effect", "EXTERNAL_DISCLOSURE", "Only claim a permission is missing or denied", "Never replay cancelled prior HIGH actions", "Hướng dẫn tổng quát:", "window_vision_read", "screen_annotate"))
+        for(String rule:List.of(NativePrompt.VERSION,"generic observed UI controls","Do not request a legacy tool, shell","Owner takeover is not by itself proof","before/after values","one or two short Vietnamese sentences","exact fresh binding_id", "physical mouse/keyboard", "fresh read-only observation", "WAITING_USER", "UAC/secure desktop", "PAIRED_BROWSER", "server permit", "Approval Dock", "Do not relabel a high-risk effect", "EXTERNAL_DISCLOSURE", "Only claim a permission is missing or denied", "Never replay cancelled prior HIGH actions", "Hướng dẫn tổng quát:", "window_vision_read", "screen_annotate"))
             assertTrue(NativePrompt.SYSTEM.contains(rule),"Missing generic/safety rule: "+rule);
         assertTrue(NativeToolSchema.function("window_input_action").toString().contains("BACKGROUND cannot change UI"));
         assertFalse(NativePrompt.SYSTEM.contains("browser_snapshot"));
@@ -251,7 +256,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.39",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.40",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));

@@ -627,7 +627,7 @@ public final class ToolCatalog {
             return output.size() == 4 && output.path("launchPid").isIntegralNumber()
                     && output.path("launchPid").asLong() > 0 && output.path("browser").isTextual()
                     && output.path("applicationId").asText().matches("[a-f0-9]{64}")
-                    && BrowserDestination.navigation(output.path("url").asText()) && !sensitive(output.path("url").asText());
+                    && BrowserDestination.open(output.path("url").asText()) && !sensitive(output.path("url").asText());
         }
         if(ToolProtocol.OPEN_APPLICATION.equals(code)&&output!=null&&output.has("isolatedDraft")) {
             return exactAllowedKeys(output,Set.of("appKey","started","processId","isolatedDraft","windowQuery"),Set.of("appKey","started","processId","isolatedDraft","windowQuery"))

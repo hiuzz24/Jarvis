@@ -71,6 +71,11 @@ public final class BrowserDestination {
                 || searchResults(value) && "youtube".equals(searchSite(value));
     }
 
+    /** Any public https page. Private hosts, ports, user info and other schemes are refused by ToolCatalog.https. */
+    public static boolean open(String value) {
+        return navigation(value) || value != null && value.length() <= 600 && ToolCatalog.https(value);
+    }
+
     public static boolean navigation(String value) {
         if (value == null) return false;
         if (MESSAGES.equals(value) || HOMES.contains(value) || ToolCatalog.videoUrl(value) || channelUrl(value)) return true;

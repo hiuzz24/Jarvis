@@ -135,7 +135,7 @@ class ToolRunnerTest {
 
     @Test void appSpecificLaunchesNeverReachTheBackendEvenWithValidArguments() throws Exception {
         try(var runner=new ToolRunner(id -> { throw new AssertionError("Legacy backend reached"); })) {
-            reject(runner,"open_application",Map.of("appKey","notepad"),Instant.now().plusSeconds(30),Error.UNSUPPORTED_TOOL);
+            reject(runner,"browser_open_url",Map.of("url","https://example.org"),Instant.now().plusSeconds(30),Error.UNSUPPORTED_TOOL);
             reject(runner,"system_info",Map.of("action","uptime"),Instant.now().plusSeconds(30),Error.UNSUPPORTED_TOOL);
         }
     }

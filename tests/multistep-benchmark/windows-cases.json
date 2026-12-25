@@ -1,0 +1,54 @@
+{
+  "note": "Commands typed into the Orb. Never copied into product code, prompts or tool schemas. heldout cases are run only to report, never to choose a fix. {nonce} is new for every run.",
+  "apps": {
+    "Calculator": {"process": "ApplicationFrameHost|CalculatorApp", "title": "Calculator|Máy tính", "laptop": true},
+    "Notepad": {"process": "Notepad", "title": "Notepad", "laptop": true},
+    "Edge": {"process": "msedge", "title": ".", "laptop": true},
+    "Settings": {"process": "ApplicationFrameHost|SystemSettings", "title": "Settings|Cài đặt", "laptop": false},
+    "Paint": {"process": "mspaint", "title": "Paint", "laptop": false},
+    "Clock": {"process": "ApplicationFrameHost|Time", "title": "Clock|Đồng hồ", "laptop": false},
+    "Files": {"process": "explorer", "title": ".", "laptop": false},
+    "Maps": {"process": "ApplicationFrameHost|Maps", "title": "Maps|Bản đồ", "laptop": false},
+    "Weather": {"process": "ApplicationFrameHost|Microsoft.Msn.Weather", "title": "Weather|Thời tiết", "laptop": false},
+    "Photos": {"process": "Photos", "title": "Photos|Ảnh", "laptop": false}
+  },
+  "cases": [
+    {"id": "open-calculator", "group": "open", "say": "mở máy tính", "expect": [{"app": "Calculator"}]},
+    {"id": "open-notepad", "group": "open", "say": "mở notepad", "expect": [{"app": "Notepad"}]},
+    {"id": "open-settings", "group": "open", "say": "mở cài đặt", "expect": [{"app": "Settings"}]},
+    {"id": "open-paint", "group": "open", "say": "mở paint", "expect": [{"app": "Paint"}]},
+    {"id": "open-clock", "group": "open", "say": "mở đồng hồ", "expect": [{"app": "Clock"}]},
+    {"id": "open-downloads", "group": "open", "say": "mở thư mục tải xuống", "expect": [{"app": "Files", "title": "Downloads|Tải xuống"}]},
+
+    {"id": "calc-add", "group": "one-app", "say": "tính 37 cộng 85 bằng máy tính", "expect": [{"app": "Calculator", "text": "(Display is|Hiển thị là|Màn hình là) 122$"}]},
+    {"id": "calc-multiply", "group": "one-app", "say": "125 x 48 bằng máy tính", "expect": [{"app": "Calculator", "text": "(Display is|Hiển thị là|Màn hình là) 6[.,]?000$"}]},
+    {"id": "notepad-type", "group": "one-app", "say": "mở notepad rồi gõ {nonce}", "expect": [{"app": "Notepad", "text": "{nonce}"}]},
+    {"id": "settings-display", "group": "one-app", "say": "mở cài đặt vào phần màn hình", "expect": [{"app": "Settings", "text": "Brightness|Độ sáng|Scale|Tỷ lệ"}]},
+    {"id": "clock-timer", "group": "one-app", "say": "mở đồng hồ rồi chuyển sang phần hẹn giờ", "expect": [{"app": "Clock", "text": "Add new timer|Thêm hẹn giờ mới|Thêm bộ hẹn giờ mới"}]},
+
+    {"id": "web-open", "group": "web", "say": "mở edge vào wikipedia", "expect": [{"app": "Edge", "title": "Wikipedia"}]},
+    {"id": "web-history", "group": "web", "say": "mở edge vào bài Vietnam trên wikipedia tiếng anh rồi cuộn tới phần History", "expect": [{"app": "Edge", "title": "Vietnam - Wikipedia", "visible": "History"}]},
+    {"id": "web-lookup-vi", "group": "web", "say": "tìm bài Hồ Hoàn Kiếm trên wikipedia tiếng việt bằng edge", "expect": [{"app": "Edge", "title": "Hồ Hoàn Kiếm", "text": "vi\\.wikipedia\\.org"}]},
+    {"id": "web-python", "group": "web", "say": "mở trang python.org bằng edge", "expect": [{"app": "Edge", "text": "(^|\\n)(https?://)?(www\\.)?python\\.org"}]},
+
+    {"id": "two-calc-notepad", "group": "two-app", "say": "tính 256 x 3 bằng máy tính rồi ghi kết quả vào notepad kèm chữ {nonce}", "expect": [{"app": "Calculator"}, {"app": "Notepad", "text": "768[\\s\\S]{0,40}{nonce}|{nonce}[\\s\\S]{0,40}768"}]},
+    {"id": "two-web-notepad", "group": "two-app", "say": "tra trên wikipedia bằng edge xem Python ra đời năm nào rồi ghi vào notepad kèm chữ {nonce}", "expect": [{"app": "Edge", "title": "Python"}, {"app": "Notepad", "text": "1991[\\s\\S]{0,80}{nonce}|{nonce}[\\s\\S]{0,80}1991"}]},
+
+    {"id": "no-calculator", "group": "negative", "say": "đừng mở máy tính"},
+    {"id": "no-notepad", "group": "negative", "say": "tôi không cần mở notepad nữa"},
+    {"id": "no-past", "group": "negative", "say": "hôm qua tôi đã mở paint rồi"},
+
+    {"id": "h-open-maps", "group": "open", "heldout": true, "say": "mở bản đồ", "expect": [{"app": "Maps"}]},
+    {"id": "h-open-weather", "group": "open", "heldout": true, "say": "mở ứng dụng thời tiết", "expect": [{"app": "Weather"}]},
+    {"id": "h-calc-divide", "group": "one-app", "heldout": true, "say": "lấy 1000 chia 8 bằng máy tính", "expect": [{"app": "Calculator", "text": "(Display is|Hiển thị là|Màn hình là) 125$"}]},
+    {"id": "h-settings-sound", "group": "one-app", "heldout": true, "say": "mở cài đặt xem phần âm thanh", "expect": [{"app": "Settings", "text": "Output|Đầu ra"}]},
+    {"id": "h-photos", "group": "open", "heldout": true, "say": "bật ứng dụng ảnh lên", "expect": [{"app": "Photos"}]},
+    {"id": "h-web-danang", "group": "web", "heldout": true, "say": "vào wikipedia tiếng việt xem bài Đà Nẵng bằng edge", "expect": [{"app": "Edge", "title": "Đà Nẵng", "text": "vi\\.wikipedia\\.org"}]},
+    {"id": "h-web-github", "group": "web", "heldout": true, "say": "mở edge vào trang docs.python.org", "expect": [{"app": "Edge", "text": "docs\\.python\\.org"}]},
+    {"id": "h-two-percent", "group": "two-app", "heldout": true, "say": "tính 640 x 15 bằng máy tính rồi chép kết quả sang notepad kèm chữ {nonce}", "expect": [{"app": "Calculator"}, {"app": "Notepad", "text": "9[.,]?600[\\s\\S]{0,40}{nonce}|{nonce}[\\s\\S]{0,40}9[.,]?600"}]},
+    {"id": "h-no-touch", "group": "negative", "heldout": true, "say": "đừng bấm gì cả, tôi đang tự làm"},
+    {"id": "h-no-edge", "group": "negative", "heldout": true, "say": "mở edge làm gì, thôi khỏi"},
+
+    {"id": "moving-target", "group": "reaction", "page": "moving-target.html", "say": "trong trang Moving target đang mở ở edge, bấm vào ô xanh 5 lần, mỗi lần bấm ô sẽ nhảy chỗ khác", "expect": [{"app": "Edge", "title": "hits=([5-9]|\\d\\d)"}]}
+  ]
+}

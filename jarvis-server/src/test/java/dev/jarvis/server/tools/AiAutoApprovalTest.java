@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AiAutoApprovalTest {
-    @Test void onlySpecificWindowsRegistrationsMayLaunchWithoutReview() {
+    @Test void onlyPackagedAppsThatRunNoCommandsMayLaunchWithoutReview() {
         String id="Microsoft.Paint_8wekyb3d8bbwe!App";
-        for (String target : List.of(id, id+" --flag", "Microsoft.Terminal_8wekyb3d8bbwe!App", "FakePaint")) {
+        for (String target : List.of(id, id+" --flag", "Microsoft.Terminal_8wekyb3d8bbwe!App", "CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc!ubuntu", "Microsoft.PowerShell_8wekyb3d8bbwe!App", "FakePaint")) {
             for (boolean available : List.of(true,false)) {
                 var app=new dev.jarvis.shared.protocol.ApplicationProtocol.Entry("a".repeat(64),"Paint","",
                         target,"AUMID","PACKAGED_REGISTRATION","b".repeat(64),available,false,"","");

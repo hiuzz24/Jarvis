@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Moving target hits=0</title>
+<style>body{margin:0;height:100vh;font:16px sans-serif}button{position:absolute;width:90px;height:90px;background:#0a5;color:#fff;border:0}</style>
+<button id="t">Target</button>
+<script>
+// The square jumps after each hit. Reaction = time from the jump to the next hit, the median is put in the title.
+const t=document.getElementById('t'),times=[];let shown;
+function jump(){t.style.left=Math.random()*(innerWidth-100)+'px';t.style.top=Math.random()*(innerHeight-100)+'px';shown=performance.now()}
+t.onclick=()=>{times.push(performance.now()-shown);const s=times.slice(1).sort((a,b)=>a-b);
+document.title=`Moving target hits=${times.length} medianMs=${s.length?Math.round(s[s.length>>1]):'-'}`;jump()};
+jump();
+</script>

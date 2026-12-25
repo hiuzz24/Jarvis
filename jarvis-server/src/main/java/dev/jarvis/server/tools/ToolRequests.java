@@ -84,6 +84,11 @@ public class ToolRequests {
         return decision.outcome() == ToolPolicy.Outcome.DENY ? decision.denial().name() : null;
     }
 
+    /** Whether the Owner allows this tool on this device, before any exact target is known. Grants nothing. */
+    public boolean permitted(UUID owner, UUID device, String code) {
+        return policy.permitted(owner, device, code);
+    }
+
     private Proposal request(UUID owner, UUID key, UUID device, String code, JsonNode arguments,
                              TrustSource trustSource, String verifiedTabUrl) {
         store.lockOwner(owner);
