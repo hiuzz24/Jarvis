@@ -771,6 +771,6 @@ Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực ti�
 
 ### Quan sát đủ một lần, đọc lại khi còn đổi — 2026-12-25 (`SOURCE`)
 
-- `uia_snapshot` kèm `texts` (chữ tĩnh đang hiện). Đây là bằng chứng để đọc, không phải đích thao tác.
+- `uia_snapshot` kèm `texts` (chữ đang hiện; với trang web là cả đoạn văn trên màn hình). Đây là bằng chứng để đọc, không phải đích thao tác.
 - Sau thao tác, đọc lại cùng cửa sổ là đọc thật chừng nào nội dung còn đổi.
 - G4 vẫn mặc định tắt; chỉ bản thử bật. Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 14.
