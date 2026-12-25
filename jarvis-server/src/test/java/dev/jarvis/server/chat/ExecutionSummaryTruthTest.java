@@ -47,6 +47,8 @@ class ExecutionSummaryTruthTest {
         assertEquals("Quan sát sau thao tác cuối, cửa sổ \"Calculator\": đang mở.",LoopCoordinator.observedOutcome(List.of(effect,snap)));
         window.putArray("texts").add("Calculator").add("Display is 6,000");
         assertEquals("Quan sát sau thao tác cuối, cửa sổ \"Calculator\": Calculator · Display is 6,000",LoopCoordinator.observedOutcome(List.of(effect,snap)));
+        assertFalse(LoopCoordinator.needsVisibleEvidence(List.of(effect,snap),"Máy tính hiển thị 6.000."));
+        assertTrue(LoopCoordinator.needsVisibleEvidence(List.of(snap,effect),"Máy tính hiển thị 6.000."),"nothing was observed after the last action");
         window.put("status","NOT_FOUND");
         assertNull(LoopCoordinator.observedOutcome(List.of(effect,snap)));
         assertNull(LoopCoordinator.observedOutcome(List.of(look)));

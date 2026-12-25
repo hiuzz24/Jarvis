@@ -1265,6 +1265,8 @@ import java.util.*;
     // Keep complete tool receipts in loop_calls. Suppress only generic duplicate success text.
     static boolean needsVisibleEvidence(List<LoopStore.Call> calls,String reply) {
         if(reply==null || reply.isBlank() || calls.isEmpty()) return true;
+        // The reply came after a fresh look at the result, so "no evidence" would contradict it (1135 run c2: 37 + 85).
+        if(CoordinatorProjection.lastEffectObserved(calls) && summary(calls,null).endsWith(GENERIC_OUTCOME)) return false;
         for(var c:calls) {
             if(c.result()==null || !"verified".equals(c.result().path("status").asText()))return true;
             if(Set.of("AMBIGUOUS","NOT_FOUND").contains(c.result().path("data").path("status").asText()))return true;

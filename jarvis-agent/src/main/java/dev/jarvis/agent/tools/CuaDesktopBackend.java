@@ -330,7 +330,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (target.elevated() || PrivateSurfacePolicy.isPrivate(target.exePath(), target.title())) {
             return emptyUiaResult("PRIVATE", "PRIVATE_SURFACE");
         }
-        var snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+        WindowsUiaInspector.SnapshotResult snapshot;
+        try {
+            snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+        } catch (ToolFailure busy) {
+            // Nothing was sent. Say it could not be read, as the native inspector does, so the model can read again or
+            // look instead of losing the run (1135 Edge run 3bfe4609: the page was still loading).
+            if (busy.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw busy;
+            return emptyUiaResult("UNAVAILABLE", "UIA_UNAVAILABLE_USE_VISION");
+        }
         if ("NONE".equals(liveUia.lastFocusEvidence) && liveWindows.foregroundHwnd() == target.hwnd()
                 && snapshot.state() == WindowsUiaInspector.SnapshotState.OK
                 && snapshot.refs().stream().anyMatch(r -> editableKind(r.kind()))) {
