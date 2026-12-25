@@ -101,6 +101,9 @@ class ApprovalPolicyEndToEndIntegrationTest {
     void seed() throws Exception {
         tx = new TransactionTemplate(tm);
         realDispatcher = app.getBean("toolDispatcher");
+        // Opening "ready" for a test tick would also let the 250 ms background tick in, so unschedule that one.
+        app.getBean(org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor.class)
+                .postProcessBeforeDestruction(realDispatcher, "toolDispatcher");
         // Keep background @Scheduled ticks paused so each test drives deterministic dispatcher ticks.
         ReflectionTestUtils.setField(realDispatcher, "ready", false);
         dispatchedByRequest.clear();
@@ -226,6 +229,23 @@ class ApprovalPolicyEndToEndIntegrationTest {
     private void approve(UUID req, boolean allow) {
         var view = history.get(OWNER, req);
         ReflectionTestUtils.invokeMethod(app.getBean("approvalService"), "decide", OWNER, view.approval().id(), allow);
+    }
+
+    /** Round e0f0938: the 250 ms background tick took a request while a test tick had the gate open. */
+    @Test
+    void theBackgroundSchedulerNeverTakesARequestFromATestTick() throws Exception {
+        UUID id = run();
+        reply("obs_gate", "uia_snapshot", json.createObjectNode().put("app", "any-app"));
+        loop.process(id);
+        UUID req = currentReq(id);
+        ReflectionTestUtils.setField(realDispatcher, "ready", true);
+        try {
+            Thread.sleep(700);
+        } finally {
+            ReflectionTestUtils.setField(realDispatcher, "ready", false);
+        }
+        assertEquals(0, dispatched(req).size(), "only runDispatcherTick may dispatch");
+        loop.cancel(id);
     }
 
     @Test

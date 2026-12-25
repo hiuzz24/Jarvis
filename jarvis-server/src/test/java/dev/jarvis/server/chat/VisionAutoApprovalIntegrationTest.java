@@ -101,6 +101,9 @@ class VisionAutoApprovalIntegrationTest {
     void seed() throws Exception {
         tx = new TransactionTemplate(tm);
         realDispatcher = app.getBean("toolDispatcher");
+        // Opening "ready" for a test tick would also let the 250 ms background tick in, so unschedule that one.
+        app.getBean(org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor.class)
+                .postProcessBeforeDestruction(realDispatcher, "toolDispatcher");
         ReflectionTestUtils.setField(realDispatcher, "ready", false);
         dispatchedByRequest.clear();
         reset(provider, agents);
