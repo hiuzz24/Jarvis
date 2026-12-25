@@ -144,6 +144,22 @@ public static class NexaUia3 {
     }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int limit);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    private delegate bool NexaChildVisit(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, NexaChildVisit visit, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    // A packaged app draws inside a frame owned by a host process: its controls belong to the process that owns a
+    // visible child window of this same top-level window. Only those processes count; the root stays the frame's.
+    private static HashSet<int> Owners(long hwnd, int ownerId) {
+        var owners = new HashSet<int> { ownerId };
+        int seen = 0;
+        EnumChildWindows(new IntPtr(hwnd), (child, data) => {
+            if (++seen > 800) return false;
+            uint pid; GetWindowThreadProcessId(child, out pid);
+            if (pid != 0 && IsWindowVisible(child)) owners.Add((int)pid);
+            return owners.Count < 5;
+        }, IntPtr.Zero);
+        return owners;
+    }
     [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW")] private static extern IntPtr ReadEditSelection(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out UIntPtr result);
     private static string EditSelection(INexaUIAutomationElement el,long rootHwnd,int ownerId) {
         string legacy=LegacyEditSelection(el,rootHwnd,ownerId);if(legacy.Length>0)return legacy;
@@ -191,6 +207,7 @@ public static class NexaUia3 {
             INexaUIAutomationElement root;
             uia.ElementFromHandle(new IntPtr(hwnd), out root);
             if (root == null || !ValidRoot(root, hwnd, ownerId)) return 3;
+            var owners = Owners(hwnd, ownerId);
 
             IntPtr trueCond; uia.CreateTrueCondition(out trueCond);
             INexaUIAutomationElementArray arr; root.FindAll(4, trueCond, out arr);
@@ -203,7 +220,7 @@ public static class NexaUia3 {
             }
 
             foreach (var el in all) {
-                if (IntProp(el, 30002) == ownerId && !BoolProp(el, 30022) && BoolProp(el, 30010) && BoolProp(el, 30019)) {
+                if (owners.Contains(IntProp(el, 30002)) && !BoolProp(el, 30022) && BoolProp(el, 30010) && BoolProp(el, 30019)) {
                     if (action == "probe_control" || action == "probe_box") Console.WriteLine("PRIVATE");
                     else Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                         { "private", true }, { "truncated", false }, { "refs", new object[0] }
@@ -232,7 +249,7 @@ public static class NexaUia3 {
                 try {
                     INexaUIAutomationElement focusedEl; uia.GetFocusedElement(out focusedEl);
                     if (focusedEl != null) {
-                        if (IntProp(focusedEl, 30002) != ownerId) focusEvidence = "OTHER_PROCESS";
+                        if (!owners.Contains(IntProp(focusedEl, 30002))) focusEvidence = "OTHER_PROCESS";
                         else if (!BoolProp(focusedEl, 30019)) { focusRid = Rid(focusedEl); focusRect = RectProp(focusedEl); }
                     }
                 } catch { focusEvidence = "UNAVAILABLE"; }
@@ -240,7 +257,7 @@ public static class NexaUia3 {
                 int pageOffset=0,pageLimit=256,eligible=0;var page=(val??"0,256").Split(',');
                 if(page.Length!=2||!int.TryParse(page[0],out pageOffset)||!int.TryParse(page[1],out pageLimit)||pageOffset<0||pageLimit<1||pageLimit>4096)return 3;
                 foreach (var el in all) {
-                    if (IntProp(el, 30002) != ownerId || BoolProp(el, 30022) || !BoolProp(el, 30010) || BoolProp(el, 30019)) continue;
+                    if (!owners.Contains(IntProp(el, 30002)) || BoolProp(el, 30022) || !BoolProp(el, 30010) || BoolProp(el, 30019)) continue;
                     string kind = KindOf(IntProp(el, 30003));
                     if (kind == null) continue;
                     string name = StrProp(el, 30005);
@@ -333,7 +350,7 @@ public static class NexaUia3 {
             }
 
             if (pattern != "invoke" && pattern != "select" && pattern != "toggle" && pattern != "value" && pattern != "scroll") return 2;
-            if (IntProp(target, 30002) != ownerId || BoolProp(target, 30022) || !BoolProp(target, 30010) || BoolProp(target, 30019)) return 3;
+            if (!owners.Contains(IntProp(target, 30002)) || BoolProp(target, 30022) || !BoolProp(target, 30010) || BoolProp(target, 30019)) return 3;
             if (!ValidRoot(root, hwnd, ownerId)) return 3;
 
             string status = "UNVERIFIED";

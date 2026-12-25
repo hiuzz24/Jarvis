@@ -117,6 +117,8 @@ final class WindowsUiaInspector {
         default long windowAtPoint(int x,int y){return 0;}
         default Optional<WindowLayout.Bounds> windowBounds(WindowCandidate window){return Optional.empty();}
         default Optional<WindowCandidate> desktopWindow(){return listTopLevelWindows().stream().filter(w->desktopShellIdentity(w)==ShellRole.DESKTOP).findFirst();}
+        /** Executables of other processes that own visible child windows (a packaged app inside its frame host). */
+        default List<String> hostedExePaths(WindowCandidate window){return List.of();}
     }
 
     interface UiaBackend {
@@ -280,6 +282,9 @@ final class WindowsUiaInspector {
             matches = matchByExecutable(eligible, needle);
             if (matches.isEmpty()) {
                 matches = matchByTitle(eligible, needle);
+            }
+            if (matches.isEmpty()) {
+                matches = matchByHostedExecutable(windowSource, eligible, needle);
             }
             if (matches.isEmpty()) {
                 return snapshotError("NOT_FOUND", "", "", "WINDOW_NOT_FOUND");
@@ -695,6 +700,22 @@ final class WindowsUiaInspector {
         return exact;
     }
 
+    /**
+     * Packaged apps live in a frame window owned by a host process, so the top-level executable never names the app.
+     * Match the name against the processes that own the frame's child windows; the frame itself stays the target.
+     */
+    static List<WindowCandidate> matchByHostedExecutable(WindowSource source, List<WindowCandidate> windows, String needle) {
+        var matched = new ArrayList<WindowCandidate>();
+        for (WindowCandidate w : windows) {
+            for (String hosted : source.hostedExePaths(w)) {
+                var view = new WindowCandidate(w.hwnd(), w.pid(), w.processStartEpochMs(), hosted, w.title(),
+                        w.visible(), w.iconic(), w.toolWindow(), w.owned(), w.elevated());
+                if (!matchByExecutable(List.of(view), needle).isEmpty()) { matched.add(w); break; }
+            }
+        }
+        return matched;
+    }
+
     static List<WindowCandidate> matchByTitle(List<WindowCandidate> windows, String needle) {
         var matched = new ArrayList<WindowCandidate>();
         for (WindowCandidate w : windows) {
@@ -844,6 +865,19 @@ final class WindowsUiaInspector {
             return new WindowCandidate(info.hwnd(),info.pid(),started,info.exePath()==null?"":info.exePath(),info.title()==null?"":info.title(),info.visible(),info.iconic(),info.toolWindow(),info.owned(),info.exePath()==null||info.exePath().isBlank()||started<0);
         }
         @Override public Optional<WindowCandidate> findWindow(long hwnd){return natives.windowInfo(hwnd).map(this::candidate);}
+        @Override public List<String> hostedExePaths(WindowCandidate window){
+            var pids=new java.util.LinkedHashSet<Integer>();int[] seen={0};
+            User32.INSTANCE.EnumChildWindows(new HWND(Pointer.createConstant(window.hwnd())),(child,data)->{
+                if(++seen[0]>800)return false;
+                var pid=new com.sun.jna.ptr.IntByReference();
+                if(User32.INSTANCE.IsWindowVisible(child)&&User32.INSTANCE.GetWindowThreadProcessId(child,pid)!=0
+                        &&pid.getValue()>0&&pid.getValue()!=window.pid())pids.add(pid.getValue());
+                return pids.size()<4;
+            },null);
+            var paths=new ArrayList<String>();
+            for(int pid:pids)ProcessHandle.of(pid).flatMap(p->p.info().command()).ifPresent(paths::add);
+            return paths;
+        }
         @Override public Optional<WindowLayout.Bounds> windowBounds(WindowCandidate window){var box=new com.sun.jna.platform.win32.WinDef.RECT();return User32.INSTANCE.GetWindowRect(new HWND(Pointer.createConstant(window.hwnd())),box)?Optional.of(WindowLayout.Bounds.of(box)):Optional.empty();}
         @Override public Optional<WindowCandidate> desktopWindow(){var h=ShellNative.API.GetShellWindow();return h==null?Optional.empty():findWindow(Pointer.nativeValue(h.getPointer()));}
         @Override public long windowAtPoint(int x,int y){var point=new com.sun.jna.platform.win32.WinDef.POINT.ByValue();point.x=x;point.y=y;var h=ShellNative.API.WindowFromPoint(point);if(h==null)return 0;var root=User32.INSTANCE.GetAncestor(h,com.sun.jna.platform.win32.WinUser.GA_ROOT);return root==null?0:Pointer.nativeValue(root.getPointer());}

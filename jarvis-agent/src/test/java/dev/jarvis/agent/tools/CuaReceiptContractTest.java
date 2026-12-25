@@ -348,7 +348,7 @@ class CuaReceiptContractTest {
     }
 
     /** 1135: windows that the SDK does not list (shell surfaces) or that a click just opened. */
-    static final class ManyWindows extends FakeWindows {
+    static class ManyWindows extends FakeWindows {
         final List<WindowCandidate> extra = new java.util.ArrayList<>();
         @Override public List<WindowCandidate> listTopLevelWindows() {
             var all = new java.util.ArrayList<WindowCandidate>(List.of(taskbar));
@@ -414,5 +414,29 @@ class CuaReceiptContractTest {
         assertFalse(other.has("focus"));
         CuaDesktopBackend.withFocusEvidence(other, null);
         assertFalse(other.has("focus"));
+    }
+
+    /** Packaged apps (e.g. Calculator) sit in a frame owned by a host process; the name belongs to the hosted process. */
+    @Test
+    void aPackagedAppIsFoundThroughTheProcessThatOwnsItsChildWindowButTheFrameStaysTheTarget() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var frame = new WindowCandidate(0x50050L, 6100, 93L, "C:\\Windows\\System32\\ApplicationFrameHost.exe", "M\u00e1y t\u00ednh",
+                true, false, false, false, false);
+        var windows = new ManyWindows() {
+            @Override public List<String> hostedExePaths(WindowCandidate w) {
+                return w.hwnd() == frame.hwnd() ? List.of("C:\\Program Files\\WindowsApps\\Calc\\CalculatorApp.exe") : List.of();
+            }
+        };
+        windows.extra.add(frame);
+        var backend = backend(sdk, windows);
+        var found = backend.findMatchingWindows("Calculator");
+        assertEquals(1, found.size());
+        assertEquals(0x50050L, found.getFirst().path("window_id").asLong());
+        assertEquals(6100, found.getFirst().path("pid").asInt(), "the frame's own process stays the identity");
+        assertTrue(sdk.calls.isEmpty());
+        var direct = WindowsUiaInspector.matchByHostedExecutable(windows, List.of(frame), "calculatorapp");
+        assertEquals(List.of(frame), direct);
+        assertTrue(WindowsUiaInspector.matchByHostedExecutable(windows, List.of(frame), "notepad").isEmpty());
     }
 }

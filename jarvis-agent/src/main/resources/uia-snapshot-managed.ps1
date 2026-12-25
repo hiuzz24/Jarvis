@@ -16,7 +16,8 @@ public static class NexaLegacyPasswordGuard {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr window,StringBuilder value,int size);
  [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")]static extern IntPtr Style64(IntPtr window,int index);
  [DllImport("user32.dll",EntryPoint="GetWindowLongW")]static extern int Style32(IntPtr window,int index);
- public static int Check(long root,int expected){uint actual;GetWindowThreadProcessId(new IntPtr(root),out actual);if(actual!=(uint)expected)return 3;int count=0,result=0;EnumChildWindows(new IntPtr(root),(window,data)=>{if(++count>800){result=2;return false;}uint pid;GetWindowThreadProcessId(window,out pid);if(pid!=(uint)expected||!IsWindowVisible(window)||!IsWindowEnabled(window))return true;var name=new StringBuilder(128);GetClassName(window,name,128);string type=name.ToString();if(type.Equals("Edit",StringComparison.OrdinalIgnoreCase)||type.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase)||type.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)){long style=IntPtr.Size==8?Style64(window,-16).ToInt64():Style32(window,-16);if((style&0x20)!=0){result=1;return false;}}return true;},IntPtr.Zero);GetWindowThreadProcessId(new IntPtr(root),out actual);return actual==(uint)expected?result:3;}
+ public static int[] Owners(long root,int expected){var owners=new System.Collections.Generic.HashSet<int>{expected};int count=0;EnumChildWindows(new IntPtr(root),(window,data)=>{if(++count>800)return false;uint pid;GetWindowThreadProcessId(window,out pid);if(pid!=0&&IsWindowVisible(window))owners.Add((int)pid);return owners.Count<5;},IntPtr.Zero);var list=new int[owners.Count];owners.CopyTo(list);return list;}
+ public static int Check(long root,int expected){uint actual;GetWindowThreadProcessId(new IntPtr(root),out actual);if(actual!=(uint)expected)return 3;int count=0,result=0;EnumChildWindows(new IntPtr(root),(window,data)=>{if(++count>800){result=2;return false;}uint pid;GetWindowThreadProcessId(window,out pid);if(!IsWindowVisible(window)||!IsWindowEnabled(window))return true;var name=new StringBuilder(128);GetClassName(window,name,128);string type=name.ToString();if(type.Equals("Edit",StringComparison.OrdinalIgnoreCase)||type.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase)||type.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)){long style=IntPtr.Size==8?Style64(window,-16).ToInt64():Style32(window,-16);if((style&0x20)!=0){result=1;return false;}}return true;},IntPtr.Zero);GetWindowThreadProcessId(new IntPtr(root),out actual);return actual==(uint)expected?result:3;}
 }
 '@
 try {
@@ -27,16 +28,17 @@ try {
  $legacy=[NexaLegacyPasswordGuard]::Check($handle,$expected)
  if($legacy -eq 1){'{"private":true,"truncated":false,"refs":[]}';exit 0}
  if($legacy -ne 0){exit 3}
+ $owners=[NexaLegacyPasswordGuard]::Owners($handle,$expected)
  $all=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
- foreach($e in $all){$c=$e.Current;if($c.ProcessId-eq$expected-and$c.IsEnabled-and-not$c.IsOffscreen-and$c.IsPassword){'{"private":true,"truncated":false,"refs":[]}';exit 0}}
+ foreach($e in $all){$c=$e.Current;if(($owners-contains$c.ProcessId)-and$c.IsEnabled-and-not$c.IsOffscreen-and$c.IsPassword){'{"private":true,"truncated":false,"refs":[]}';exit 0}}
  $kinds=@{50000='button';50002='checkbox';50003='combo';50004='edit';50005='link';50007='listitem';50011='menuitem';50013='radio';50019='tab';50024='treeitem';50030='document'}
  $patterns=@{10000='invoke';10010='select';10015='toggle';10002='value';10004='scroll'}
  $focusRid='';$focusEvidence='NONE'
- try{$f=[Windows.Automation.AutomationElement]::FocusedElement;if($null-ne$f){if($f.Current.ProcessId-ne$expected){$focusEvidence='OTHER_PROCESS'}elseif(-not$f.Current.IsPassword){$focusRid=(($f.GetRuntimeId()|ForEach-Object {$_.ToString([Globalization.CultureInfo]::InvariantCulture)}) -join ',')}}}catch{$focusEvidence='UNAVAILABLE'}
+ try{$f=[Windows.Automation.AutomationElement]::FocusedElement;if($null-ne$f){if($owners-notcontains$f.Current.ProcessId){$focusEvidence='OTHER_PROCESS'}elseif(-not$f.Current.IsPassword){$focusRid=(($f.GetRuntimeId()|ForEach-Object {$_.ToString([Globalization.CultureInfo]::InvariantCulture)}) -join ',')}}}catch{$focusEvidence='UNAVAILABLE'}
  $refs=New-Object 'Collections.Generic.List[object]';$truncated=$false;$seen=0;$pageOffset=0;$pageLimit=256
  if($env:NEXA_UIA_VALUE){$page=$env:NEXA_UIA_VALUE.Split(',');$pageOffset=[int]$page[0];$pageLimit=[int]$page[1]}
  foreach($e in $all){
-  $c=$e.Current;if($c.ProcessId-ne$expected-or-not$c.IsEnabled-or$c.IsOffscreen-or$c.IsPassword){continue}
+  $c=$e.Current;if(($owners-notcontains$c.ProcessId)-or-not$c.IsEnabled-or$c.IsOffscreen-or$c.IsPassword){continue}
   $kind=$kinds[$c.ControlType.Id];if(-not$kind){continue}
   if($kind-eq'button'-and$c.AutomationId-in@('Minimize','Maximize','Close')){continue}
   if($kind-eq'menuitem'-and$c.Name-eq'System'){continue}

@@ -1187,6 +1187,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             String needle = appSelector.strip().toLowerCase(Locale.ROOT);
             var found = WindowsUiaInspector.matchByExecutable(eligible, needle);
             if (found.isEmpty()) found = WindowsUiaInspector.matchByTitle(eligible, needle);
+            if (found.isEmpty()) found = WindowsUiaInspector.matchByHostedExecutable(liveWindows, eligible, needle);
             if (!found.isEmpty()) {
                 System.out.println("NEXA Cua window match source=NATIVE count=" + found.size());
                 return found.stream().map(this::nativeRow).toList();
