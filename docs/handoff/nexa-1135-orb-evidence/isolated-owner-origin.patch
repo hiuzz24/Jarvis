@@ -1,0 +1,70 @@
+diff --git a/jarvis-desktop/src-tauri/src/gateway.rs b/jarvis-desktop/src-tauri/src/gateway.rs
+index dfd07d8..fcfbb26 100644
+--- a/jarvis-desktop/src-tauri/src/gateway.rs
++++ b/jarvis-desktop/src-tauri/src/gateway.rs
+@@ -22,7 +22,7 @@ use std::{
+ use tauri::{AppHandle, Wry};
+ use tower_http::services::{ServeDir, ServeFile};
+ 
+-pub const ORIGIN: &str = "http://127.0.0.1:8080";
++pub const ORIGIN: &str = "http://127.0.0.1:18335";
+ const HOST: &str = "127.0.0.1:8080";
+ 
+ pub fn port() -> u16 {
+diff --git a/jarvis-server/src/main/java/dev/jarvis/server/auth/AuthController.java b/jarvis-server/src/main/java/dev/jarvis/server/auth/AuthController.java
+index 7ea9db4..ec42cb5 100644
+--- a/jarvis-server/src/main/java/dev/jarvis/server/auth/AuthController.java
++++ b/jarvis-server/src/main/java/dev/jarvis/server/auth/AuthController.java
+@@ -71,7 +71,7 @@ class AuthController {
+     @PostMapping(path = "/auth/desktop", consumes = MediaType.APPLICATION_JSON_VALUE)
+     OwnerService.Owner desktop(@RequestBody Boot input, HttpServletRequest request, HttpServletResponse response) {
+         limits.login();
+-        if (!"http://127.0.0.1:8080".equals(request.getHeader("Origin")) || !DesktopBoot.verify(input.proof()))
++        if (!"http://127.0.0.1:18335".equals(request.getHeader("Origin")) || !DesktopBoot.verify(input.proof()))
+             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED);
+         return establish(owners.desktopOwner(), request, response);
+     }
+diff --git a/jarvis-server/src/test/java/dev/jarvis/server/auth/DesktopAuthTest.java b/jarvis-server/src/test/java/dev/jarvis/server/auth/DesktopAuthTest.java
+index 476498a..e9323f0 100644
+--- a/jarvis-server/src/test/java/dev/jarvis/server/auth/DesktopAuthTest.java
++++ b/jarvis-server/src/test/java/dev/jarvis/server/auth/DesktopAuthTest.java
+@@ -17,7 +17,7 @@ import static org.mockito.Mockito.*;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+ 
+-@WebMvcTest(controllers=AuthController.class,excludeAutoConfiguration=UserDetailsServiceAutoConfiguration.class)
++@WebMvcTest(controllers=AuthController.class,excludeAutoConfiguration=UserDetailsServiceAutoConfiguration.class,properties="jarvis.browser-origins=http://127.0.0.1:18335,http://127.0.0.1:8080")
+ @Import({SecurityConfig.class, RateLimits.class})
+ class DesktopAuthTest {
+     @Autowired MockMvc client;
+@@ -25,7 +25,7 @@ class DesktopAuthTest {
+     @MockitoBean AuditEvents audit;
+ 
+     @Test void desktopRequiresCsrfOriginAndProofAndEstablishesOrdinaryOwnerSession() throws Exception {
+-        String endpoint="/api/v1/auth/desktop", origin="http://127.0.0.1:8080";
++        String endpoint="/api/v1/auth/desktop", origin="http://127.0.0.1:18335";
+         String body="{\"proof\":\"fixture\"}";
+         client.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
+         client.perform(post(endpoint).header("Origin",origin).contentType("application/json").content(body))
+@@ -44,6 +44,8 @@ class DesktopAuthTest {
+         when(owners.get(owner.id())).thenReturn(owner);
+         try(var boot=mockStatic(DesktopBoot.class)) {
+             boot.when(()->DesktopBoot.verify("fixture")).thenReturn(true);
++            client.perform(post(endpoint).session(session).header(name,value).header("Origin","http://127.0.0.1:8080")
++                    .contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+             client.perform(post(endpoint).session(session).header(name,value).header("Origin",origin)
+                     .contentType("application/json").content(body)).andExpect(status().isOk());
+         }
+diff --git a/jarvis-web/src/app/core/guards/auth-guards.ts b/jarvis-web/src/app/core/guards/auth-guards.ts
+index ca33577..045e423 100644
+--- a/jarvis-web/src/app/core/guards/auth-guards.ts
++++ b/jarvis-web/src/app/core/guards/auth-guards.ts
+@@ -12,7 +12,7 @@ export const ownerGuard: CanActivateFn = () => {
+   const proof = host.__nexaOwnerBoot;
+   delete host.__nexaOwnerBoot;
+   const owner = proof && /^[0-9a-f]{64}$/.test(proof) &&
+-    location.origin === 'http://127.0.0.1:8080' && location.pathname === '/' &&
++    location.origin === 'http://127.0.0.1:18335' && location.pathname === '/' &&
+     new URLSearchParams(location.search).has('nexaBoot')
+     ? auth.mutate('POST', '/api/v1/auth/desktop', {proof}).pipe(catchError(() => auth.me()))
+     : auth.me();

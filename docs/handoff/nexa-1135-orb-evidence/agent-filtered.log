@@ -1,0 +1,12 @@
+# Candidate 1135. Original Agent lines 7–14 have no UTC timestamp or run ID. Correlate with Server and receipts.
+6: NEXA desktop backend selected: id=cua_sdk transport=CUA_DRIVER_SDK_C_ABI_V1
+7: Agent online. Heartbeat acknowledged.
+8: NEXA Cua click frame reason=SDK_WINDOW_NOT_ENUMERATED detail={"abiStatus":0,"messages":["step=list_windows hwnd=65780 pid=8808 class=Shell_TrayWnd pidFilteredRows=1 pidFilterHonored=true samePid=[65860::true] unfilteredRows=15 unfilteredContainsHwnd=false unfilteredSamePid=[65860::true]"]}
+9: NEXA Cua click frame fallback=NATIVE_SHELL_CLICK sdkReason=SDK_WINDOW_NOT_ENUMERATED hwnd=65780 pid=8808 class=Shell_TrayWnd point=740,1050
+10: NEXA backend=cua_sdk transport=CUA_DRIVER_SDK_C_ABI_V1 action=type receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED
+11: NEXA Cua click frame reason=SDK_WINDOW_NOT_ENUMERATED detail={"abiStatus":0,"messages":["step=list_windows hwnd=65780 pid=8808 class=Shell_TrayWnd pidFilteredRows=1 pidFilterHonored=true samePid=[65860::true] unfilteredRows=15 unfilteredContainsHwnd=false unfilteredSamePid=[65860::true]"]}
+12: NEXA Cua click frame fallback=NATIVE_SHELL_CLICK sdkReason=SDK_WINDOW_NOT_ENUMERATED hwnd=65780 pid=8808 class=Shell_TrayWnd point=740,1050
+13: NEXA backend=cua_sdk transport=CUA_DRIVER_SDK_C_ABI_V1 action=click receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED
+14: NEXA backend=cua_sdk transport=CUA_DRIVER_SDK_C_ABI_V1 action=click receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED
+stderr: NEXA personal tabs unavailable: loopback port in use.
+# No request-scoped STOP_CANCEL_RECEIVED, STOP_ACK, STOP_MONITOR or STOP_WORKER was recorded.
