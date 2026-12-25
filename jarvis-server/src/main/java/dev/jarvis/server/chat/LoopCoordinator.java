@@ -1870,6 +1870,13 @@ import java.util.*;
             }
         }
         if (lastIdx < 0) return false;
+        if(Set.of("uia_snapshot","window_vision_read").contains(code)) {
+            // A window that a click just opened can take a moment to appear: one identical re-read after
+            // NOT_FOUND/AMBIGUOUS/UNAVAILABLE is allowed; a third identical read is no progress (1135 Edge run 5f2a72c0).
+            String seen=old.get(lastIdx).result().path("data").path("status").asText("");
+            long same=old.stream().filter(c->c.fingerprint().equals(fp)).count();
+            if(Set.of("NOT_FOUND","AMBIGUOUS","UNAVAILABLE").contains(seen)&&same<2)return false;
+        }
         if(!Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(code)&&Set.of("unknown","SENT_UNVERIFIED","UNKNOWN").contains(old.get(lastIdx).result().path("status").asText()))return true;
         for(int i=lastIdx+1;i<old.size();i++){
             var after=old.get(i);if(after.result()==null)continue;

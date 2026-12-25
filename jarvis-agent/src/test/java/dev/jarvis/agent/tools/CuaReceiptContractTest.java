@@ -65,7 +65,7 @@ class CuaReceiptContractTest {
         @Override public void destroy() {}
     }
 
-    static final class FakeWindows implements WindowsUiaInspector.WindowSource {
+    static class FakeWindows implements WindowsUiaInspector.WindowSource {
         final WindowCandidate taskbar = new WindowCandidate(TASKBAR, (int) EXPLORER_PID, 77L,
                 "C:\\Windows\\explorer.exe", "", true, false, true, false, false);
         long hit = TASKBAR;
@@ -345,5 +345,56 @@ class CuaReceiptContractTest {
         var other = new CuaDesktopBackend.WindowRecord(0x40040L, EXPLORER_PID, 77L, "msedge.exe", "", rec.windowBounds(), 1.0,
                 1, 1, 1, 1, rec.bindingId(), rec.snapshotId(), "UIA_REF", "", Instant.now(), List.of("u1"));
         assertEquals("FOREGROUND_NOT_BOUND_WINDOW", backend.focusGap(other, "1,2,3", () -> true));
+    }
+
+    /** 1135: windows that the SDK does not list (shell surfaces) or that a click just opened. */
+    static final class ManyWindows extends FakeWindows {
+        final List<WindowCandidate> extra = new java.util.ArrayList<>();
+        @Override public List<WindowCandidate> listTopLevelWindows() {
+            var all = new java.util.ArrayList<WindowCandidate>(List.of(taskbar));
+            all.addAll(extra);
+            return all;
+        }
+        @Override public Optional<WindowCandidate> findWindow(long hwnd) {
+            return listTopLevelWindows().stream().filter(w -> w.hwnd() == hwnd).findFirst();
+        }
+    }
+
+    @Test
+    void aWindowTheSdkDoesNotListIsFoundByTheNativeListWithoutAnSdkCall() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var windows = new ManyWindows();
+        windows.extra.add(new WindowCandidate(0x30030L, 4242, 88L, "C:\\Windows\\SystemApps\\SearchHost.exe", "Search", true, false, false, false, false));
+        var backend = backend(sdk, windows);
+        var found = backend.findMatchingWindows("SearchHost");
+        assertEquals(1, found.size());
+        assertEquals(0x30030L, found.getFirst().path("window_id").asLong());
+        assertEquals(4242, found.getFirst().path("pid").asInt());
+        assertTrue(sdk.calls.isEmpty(), "no SDK listing needed when the native list resolves the name");
+    }
+
+    @Test
+    void severalMatchingWindowsAreReportedWithCandidatesAndNothingIsChosen() throws Exception {
+        var sdk = new ScriptedSdk();
+        var windows = new ManyWindows();
+        windows.extra.add(new WindowCandidate(0x40040L, 5150, 91L, "C:\\Program Files\\Edge\\msedge.exe", "Wikipedia", true, false, false, false, false));
+        windows.extra.add(new WindowCandidate(0x40050L, 5150, 91L, "C:\\Program Files\\Edge\\msedge.exe", "New tab", true, false, false, false, false));
+        var backend = backend(sdk, windows);
+        var out = backend.uiaSnapshot("msedge", 0, 64, () -> true);
+        assertEquals("AMBIGUOUS", out.path("status").asText());
+        assertEquals("MULTIPLE_WINDOWS_MATCH", out.path("reason").asText());
+        assertEquals(2, out.path("candidates").size());
+        assertEquals("", out.path("bindingId").asText(), "no binding is issued for an ambiguous name");
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
+    }
+
+    @Test
+    void anUnknownNameStillFallsBackToTheSdkListing() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var backend = backend(sdk, new ManyWindows());
+        assertTrue(backend.findMatchingWindows("no-such-app").isEmpty());
+        assertEquals(List.of("list_windows"), sdk.calls);
     }
 }

@@ -316,7 +316,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             target = selectDesktopShell();
         } else {
             var matches = findMatchingWindows(app);
-            if (matches.size() > 1) return emptyUiaResult("AMBIGUOUS", "MULTIPLE_WINDOWS_MATCH");
+            if (matches.size() > 1) return ambiguousUiaResult(matches);
             target = matches.isEmpty() ? null : liveWindows
                     .findWindow(matches.get(0).path("window_id").asLong()).orElse(null);
             if (target != null && target.pid() != matches.get(0).path("pid").asInt()) {
@@ -602,6 +602,27 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         } catch (Throwable unavailable) {
             return "?";
         }
+    }
+
+    private JsonNode nativeRow(WindowsUiaInspector.WindowCandidate target) {
+        var selected = WindowsTools.JSON.objectNode().put("window_id", target.hwnd()).put("pid", target.pid())
+                .put("title", target.title()).put("app_name", WindowTools.appName(target.exePath()) + ".exe");
+        liveWindows.windowBounds(target).ifPresent(b -> selected.putObject("bounds")
+                .put("x", b.left()).put("y", b.top()).put("width", b.width()).put("height", b.height()));
+        return selected;
+    }
+
+    /** Several windows match: say which, so the model can observe again with a narrower name. Nothing is chosen. */
+    private static ObjectNode ambiguousUiaResult(List<JsonNode> matches) {
+        ObjectNode out = emptyUiaResult("AMBIGUOUS", "MULTIPLE_WINDOWS_MATCH");
+        ArrayNode cands = (ArrayNode) out.get("candidates");
+        for (JsonNode m : matches) {
+            if (cands.size() >= 6) break;
+            String app = WindowsUiaInspector.safeApp(m.path("app_name").asText(""));
+            if (app.isBlank()) continue;
+            cands.addObject().put("app", app).put("title", WindowsUiaInspector.safeTitle(m.path("title").asText("")));
+        }
+        return out;
     }
 
     void useWindowSourceForTest(WindowsUiaInspector.WindowSource source, java.util.function.LongFunction<String> classes) {
@@ -1140,15 +1161,26 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 .orElse(null));
     }
 
-    private List<JsonNode> findMatchingWindows(String appSelector) throws Exception {
+    List<JsonNode> findMatchingWindows(String appSelector) throws Exception {
         if ("DESKTOP_SHELL".equalsIgnoreCase(appSelector) && liveWindows != null) {
             var target = selectDesktopShell();
             if (target == null) return List.of();
-            var selected = WindowsTools.JSON.objectNode().put("window_id", target.hwnd()).put("pid", target.pid())
-                    .put("title", target.title()).put("app_name", Path.of(target.exePath()).getFileName().toString());
-            liveWindows.windowBounds(target).ifPresent(b -> selected.putObject("bounds")
-                    .put("x", b.left()).put("y", b.top()).put("width", b.width()).put("height", b.height()));
-            return List.of(selected);
+            return List.of(nativeRow(target));
+        }
+        if (liveWindows != null && appSelector != null && !appSelector.isBlank()) {
+            // The SDK listing omits shell surfaces (1135: the Taskbar HWND was in neither listing), so a window that
+            // just opened from the Taskbar or Search was reported WINDOW_NOT_FOUND. Resolve names the same way the
+            // native inspector does (exact executable, then title) over the live window list; the SDK list stays the fallback.
+            var eligible = liveWindows.listTopLevelWindows().stream()
+                    .filter(w -> w.visible() && !w.iconic() && processAllow.test(w)
+                            && !WindowsUiaInspector.appStem(w.exePath()).isEmpty()).toList();
+            String needle = appSelector.strip().toLowerCase(Locale.ROOT);
+            var found = WindowsUiaInspector.matchByExecutable(eligible, needle);
+            if (found.isEmpty()) found = WindowsUiaInspector.matchByTitle(eligible, needle);
+            if (!found.isEmpty()) {
+                System.out.println("NEXA Cua window match source=NATIVE count=" + found.size());
+                return found.stream().map(this::nativeRow).toList();
+            }
         }
         CuaSdkTransport.InvokeResult res = transport.invoke("list_windows", withSession(Map.of("on_screen_only", false)), 15_000L, false);
         if (!res.ok()) return List.of();

@@ -681,7 +681,7 @@ final class WindowsUiaInspector {
         return result;
     }
 
-    private List<WindowCandidate> matchByExecutable(List<WindowCandidate> windows, String needle) {
+    static List<WindowCandidate> matchByExecutable(List<WindowCandidate> windows, String needle) {
         String normalized = normalizeExeNeedle(needle);
         if (normalized.isEmpty()) return List.of();
         Set<String> aliases = APP_ALIASES.get(normalized);
@@ -695,7 +695,7 @@ final class WindowsUiaInspector {
         return exact;
     }
 
-    private List<WindowCandidate> matchByTitle(List<WindowCandidate> windows, String needle) {
+    static List<WindowCandidate> matchByTitle(List<WindowCandidate> windows, String needle) {
         var matched = new ArrayList<WindowCandidate>();
         for (WindowCandidate w : windows) {
             String title = safeTitle(w.title()).toLowerCase(Locale.ROOT);
