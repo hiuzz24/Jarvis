@@ -119,4 +119,16 @@ class StopAckEvidenceTest {
         assertEquals(42L, transport.lastQuiescentInjectedCount());
         transport.close();
     }
+
+    @Test
+    void arbiterFollowsTheSharedPriorityTable() {
+        var Y = EmergencyStopArbiter.Decision.OWNER_YIELD;
+        var S = EmergencyStopArbiter.Decision.EMERGENCY_STOP;
+        var N = EmergencyStopArbiter.Decision.NONE;
+        assertEquals(S, EmergencyStopArbiter.escalate(Y, S), "Orb Stop after a click on the Orb");
+        assertEquals(S, EmergencyStopArbiter.escalate(S, Y));
+        assertEquals(Y, EmergencyStopArbiter.escalate(N, Y));
+        assertEquals(Y, EmergencyStopArbiter.escalate(Y, N));
+        assertEquals(N, EmergencyStopArbiter.escalate(N, N));
+    }
 }

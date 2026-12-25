@@ -176,7 +176,7 @@ final class EmergencyStopArbiter {
                 if (lastEscDownMs != Long.MIN_VALUE && (nowMs - lastEscDownMs) <= doubleEscWindowMs && (nowMs - lastEscDownMs) >= 0) {
                     lastEscDownMs = Long.MIN_VALUE;
                     stopped = true;
-                    lastDecision = Decision.EMERGENCY_STOP;
+                    lastDecision = escalate(lastDecision, Decision.EMERGENCY_STOP);
                     decision = Decision.EMERGENCY_STOP;
                     reason = "DOUBLE_ESCAPE_EMERGENCY_STOP";
                 } else {
@@ -184,7 +184,7 @@ final class EmergencyStopArbiter {
                 }
             } else if (keyDown && activeMode == ExecutionMode.DRIVE && !stopped) {
                 stopped = true;
-                lastDecision = Decision.OWNER_YIELD;
+                lastDecision = escalate(lastDecision, Decision.OWNER_YIELD);
                 decision = Decision.OWNER_YIELD;
                 reason = "OWNER_KEYBOARD_INTERVENTION";
             }
@@ -214,7 +214,7 @@ final class EmergencyStopArbiter {
             }
             if (kind == MouseKind.BUTTON_DOWN || kind == MouseKind.WHEEL) {
                 stopped = true;
-                lastDecision = Decision.OWNER_YIELD;
+                lastDecision = escalate(lastDecision, Decision.OWNER_YIELD);
                 decision = Decision.OWNER_YIELD;
                 reason = "OWNER_MOUSE_INTERVENTION";
             } else if (kind == MouseKind.MOVE) {
@@ -225,7 +225,7 @@ final class EmergencyStopArbiter {
                     long dy = (long) y - driveAnchorCursor.y;
                     if (dx * dx + dy * dy > (long) pointerTolerancePx * pointerTolerancePx) {
                         stopped = true;
-                        lastDecision = Decision.OWNER_YIELD;
+                        lastDecision = escalate(lastDecision, Decision.OWNER_YIELD);
                         decision = Decision.OWNER_YIELD;
                         reason = "OWNER_POINTER_MOVED";
                     }
@@ -243,6 +243,24 @@ final class EmergencyStopArbiter {
             return activeInjections > 0
                     || (lastInjectionEndMs != Long.MIN_VALUE && (nowMs - lastInjectionEndMs) <= injectedGraceMs);
         }
+    }
+
+    /** The shared priority table decides; a yield never replaces a Stop, a Stop always replaces a yield. */
+    static Decision escalate(Decision current, Decision incoming) {
+        var winner = dev.jarvis.shared.protocol.ControlPriority.resolve(signal(current), signal(incoming));
+        return switch (winner) {
+            case STOP -> Decision.EMERGENCY_STOP;
+            case OWNER_TAKEOVER -> Decision.OWNER_YIELD;
+            default -> Decision.NONE;
+        };
+    }
+
+    private static dev.jarvis.shared.protocol.ControlPriority.Signal signal(Decision decision) {
+        return switch (decision == null ? Decision.NONE : decision) {
+            case EMERGENCY_STOP -> dev.jarvis.shared.protocol.ControlPriority.Signal.STOP;
+            case OWNER_YIELD -> dev.jarvis.shared.protocol.ControlPriority.Signal.OWNER_TAKEOVER;
+            case NONE -> dev.jarvis.shared.protocol.ControlPriority.Signal.NONE;
+        };
     }
 
     private void notifyIfTriggered(Decision decision, String reason) {
