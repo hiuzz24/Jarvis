@@ -4,8 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
+import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.User32;
+import com.sun.jna.platform.win32.WinDef;
 import com.sun.jna.platform.win32.WinDef.HWND;
 import dev.jarvis.agent.tools.BrowserWindowActivator.NativeWindows;
 import dev.jarvis.agent.tools.BrowserWindowActivator.WindowInfo;
@@ -903,7 +906,23 @@ final class WindowsUiaInspector {
         }
         @Override public Runnable keepOrbInactive(){
             HWND orb=orbWindow();if(orb==null)return ()->{};
-            noActivate(orb,true);return ()->noActivate(orb,false);
+            noActivate(orb,true);presetOrbFocus(orb);return ()->noActivate(orb,false);
+        }
+        /**
+         * The SDK ends its typing on any focus event on the desktop, even one inside a background window. An Orb page
+         * that lost its focus takes it back on the next click, so Stop would cut the typing before it could cancel it.
+         * Giving the page its thread-local focus up front leaves nothing to change on that click.
+         */
+        private static void presetOrbFocus(HWND orb){
+            var user=User32.INSTANCE;
+            if(orb.equals(user.GetForegroundWindow())||user.SendMessageTimeout(orb,0,null,null,2,200,null).longValue()==0)return; // SMTO_ABORTIFHUNG
+            var page=new HWND[1];
+            user.EnumChildWindows(orb,(child,data)->{var name=new char[64];user.GetClassName(child,name,64);
+                if(user.IsWindowVisible(child)&&"Chrome_WidgetWin_1".equals(Native.toString(name)))page[0]=child;return page[0]==null;},null);
+            if(page[0]==null)return;
+            var own=new WinDef.DWORD(Kernel32.INSTANCE.GetCurrentThreadId());var theirs=new WinDef.DWORD(user.GetWindowThreadProcessId(orb,null));
+            if(!user.AttachThreadInput(own,theirs,true))return;
+            try{user.SetFocus(page[0]);}finally{user.AttachThreadInput(own,theirs,false);}
         }
         private static void noActivate(HWND window,boolean on){
             long style=User32.INSTANCE.GetWindowLongPtr(window,-20).longValue(),bit=0x08000000L; // GWL_EXSTYLE, WS_EX_NOACTIVATE
