@@ -322,6 +322,8 @@ import static org.mockito.Mockito.*;
         UUID id=run();
         when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Tôi sẽ mở ứng dụng.",List.of(),null,"stop"));
         loop.process(id);
+        assertEquals("QUEUED",store.find(id).orElseThrow().state(),"one chance to act instead of promising");
+        loop.process(id);
         assertEquals("FAILED",store.find(id).orElseThrow().state());
         assertTrue(visibleReply(id).contains("không thể xác nhận thao tác đã hoàn tất"));
         assertTrue(store.calls(id).isEmpty());

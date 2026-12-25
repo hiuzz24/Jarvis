@@ -172,7 +172,7 @@ class VisionAutoApprovalIntegrationTest {
 
     private UUID currentReq(UUID runId) {
         return store.calls(runId).stream().filter(c -> !c.state().equals("FINAL") && c.request() != null)
-                .findFirst().orElseThrow().request();
+                .findFirst().orElseThrow(() -> new AssertionError("no open request; run=" + store.find(runId) + " calls=" + store.calls(runId))).request();
     }
 
     private byte[] tinyJpeg() throws Exception {
