@@ -30,13 +30,22 @@ final class Win32ClientCapture {
 
     /** Fail-closed: returns true if the window has capture protection or the query fails. */
     static boolean captureProtected(HWND hwnd) {
-        if (hwnd == null) return true;
+        return protection(hwnd) != null;
+    }
+
+    /** Null when WDA_NONE is confirmed; otherwise the refusal that names why pixels may not be taken. */
+    static CaptureRefused protection(HWND hwnd) {
+        if (hwnd == null) return new CaptureRefused(CaptureRefused.DISPLAY_AFFINITY_UNKNOWN, "hwnd=0");
         try {
             var affinity = new IntByReference(-1);
-            if (!DisplayAffinity.INSTANCE.GetWindowDisplayAffinity(hwnd, affinity)) return true;
-            return affinity.getValue() != WDA_NONE;
+            if (!DisplayAffinity.INSTANCE.GetWindowDisplayAffinity(hwnd, affinity)) {
+                return new CaptureRefused(CaptureRefused.DISPLAY_AFFINITY_UNKNOWN,
+                        "GetWindowDisplayAffinity=false lastError=" + com.sun.jna.Native.getLastError());
+            }
+            return affinity.getValue() == WDA_NONE ? null
+                    : new CaptureRefused(CaptureRefused.CAPTURE_PROTECTED, "affinity=0x" + Integer.toHexString(affinity.getValue()));
         } catch (Throwable failed) {
-            return true;
+            return new CaptureRefused(CaptureRefused.DISPLAY_AFFINITY_UNKNOWN, "exception=" + failed.getClass().getSimpleName());
         }
     }
 
@@ -51,7 +60,7 @@ final class Win32ClientCapture {
                 observation,
                 () -> capturePixels(hwnd, observation.client().width(), observation.client().height(), 0, 0),
                 Win32ClientCapture::captureDesktop,
-                () -> captureProtected(hwnd),
+                () -> protection(hwnd),
                 stillValidAndUnoccluded);
     }
 
@@ -61,14 +70,27 @@ final class Win32ClientCapture {
             Function<WindowLayout.Bounds, BufferedImage> screenCropGrabber,
             BooleanSupplier isCaptureProtected,
             BooleanSupplier stillValidAndUnoccluded) {
+        return captureWithFallback(observation, clientGrabber, screenCropGrabber,
+                () -> isCaptureProtected.getAsBoolean()
+                        ? new CaptureRefused(CaptureRefused.CAPTURE_PROTECTED, "legacy_probe") : null,
+                stillValidAndUnoccluded);
+    }
+
+    static BufferedImage captureWithFallback(
+            WindowObservation observation,
+            Supplier<BufferedImage> clientGrabber,
+            Function<WindowLayout.Bounds, BufferedImage> screenCropGrabber,
+            Supplier<CaptureRefused> protection,
+            BooleanSupplier stillValidAndUnoccluded) {
         BufferedImage image = clientGrabber.get();
         if (!isUniformBlack(image)) {
             return image;
         }
         WindowsVisionCapture.clearImage(image);
         // Never bypass capture protection (WDA_MONITOR / WDA_EXCLUDEFROMCAPTURE) or unknown affinity.
-        if (isCaptureProtected.getAsBoolean()) {
-            throw new ToolFailure(Error.ACCESS_DENIED);
+        var refused = protection.get();
+        if (refused != null) {
+            throw new CaptureRefused(refused.reason, "clientFrame=UNIFORM_BLACK " + refused.evidence);
         }
         // Only crop exact client bounds when target identity, geometry, DPI and non-occlusion are verified.
         if (!stillValidAndUnoccluded.getAsBoolean()) {

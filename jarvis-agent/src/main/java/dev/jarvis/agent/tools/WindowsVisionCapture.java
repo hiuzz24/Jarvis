@@ -375,6 +375,15 @@ final class WindowsVisionCapture {
                 frame=continuous.latest(key);
                 if(frame==null)frame=capturer.captureClient(target,permit);
             } else frame = capturer.captureClient(target, permit);
+        } catch (CaptureRefused refused) {
+            // No pixels were taken. Report the refusing layer as a receipt so the loop can re-observe with UIA
+            // (e.g. SearchHost results) instead of stopping on a bare ACCESS_DENIED.
+            System.out.println("NEXA vision refused layer=capture reason=" + refused.reason + " app=" + appLabel
+                    + " hwnd=" + target.hwnd() + " pid=" + target.pid()
+                    + " role=" + windowSource.desktopShellRole(target) + " " + refused.evidence);
+            return resultError(CaptureRefused.FULL_DESKTOP_SCOPE_NOT_GRANTED.equals(refused.reason) ? "NOT_FOUND"
+                    : CaptureRefused.DESKTOP_CONTAINS_PRIVATE_SURFACE.equals(refused.reason) ? "PRIVATE" : "OCCLUDED",
+                    appLabel, titleLabel, refused.reason);
         } catch (ToolFailure tf) {
             if (tf.code == Error.WINDOW_NOT_FOUND) {
                 if (!shellScope && allowForegroundRecovery
@@ -595,8 +604,11 @@ final class WindowsVisionCapture {
     }
 
     private CapturedFrame captureDesktopFrame(WindowCandidate target,BooleanSupplier permit)throws Exception{
-        WindowsTools.check(permit);if(!unlocked.getAsBoolean()||!fullDesktopAllowed())throw new ToolFailure(Error.ACCESS_DENIED);
-        for(var w:eligibleWindows())if(w.elevated()||privacyCheck.isPrivateSurface(w,permit))throw new ToolFailure(Error.ACCESS_DENIED);
+        WindowsTools.check(permit);
+        if(!unlocked.getAsBoolean())throw new ToolFailure(Error.ACCESS_DENIED);
+        if(!fullDesktopAllowed())throw new CaptureRefused(CaptureRefused.FULL_DESKTOP_SCOPE_NOT_GRANTED,"role=DESKTOP");
+        for(var w:eligibleWindows())if(w.elevated()||privacyCheck.isPrivateSurface(w,permit))
+            throw new CaptureRefused(CaptureRefused.DESKTOP_CONTAINS_PRIVATE_SURFACE,"elevated="+w.elevated());
         var api=com.sun.jna.platform.win32.User32.INSTANCE;
         var bounds=new WindowLayout.Bounds(api.GetSystemMetrics(76),api.GetSystemMetrics(77),api.GetSystemMetrics(78),api.GetSystemMetrics(79));
         int dpi = 96;

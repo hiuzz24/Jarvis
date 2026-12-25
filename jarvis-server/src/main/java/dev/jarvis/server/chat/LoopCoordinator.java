@@ -859,7 +859,8 @@ import java.util.*;
                     && !r.stop()
                     && r.requests() < MAX_MODEL_REQUESTS
                     && OffsetDateTime.now().isBefore(r.deadline())
-                    && (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || "uia_invoke".equals(c.code()))) {
+                    && (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || "uia_invoke".equals(c.code())
+                        || "window_vision_read".equals(c.code()))) {
                 loops.finish(id, c, result);
                 for (var other : loops.calls(id)) {
                     if (!other.state().equals("FINAL")) {
@@ -1347,6 +1348,7 @@ import java.util.*;
                 }
                 var out=envelope("verified","AGENT_READBACK",false,false);
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
+                if (Set.of("OCCLUDED", "NOT_FOUND").contains(status)) out.put("nextObservation", "uia_snapshot");
                 out.set("data", data);
                 return out;
             }
@@ -1457,6 +1459,16 @@ import java.util.*;
             return envelope("waiting_user","WAITING_USER",null,false).put("destination","browser_tab");
         if(v.status()==ToolState.FAILED && ("UAC_SECURE_DESKTOP".equals(v.errorCode()) || "DESKTOP_LOCKED".equals(v.errorCode()))) {
             return envelope("waiting_user", "UAC_SECURE_DESKTOP", false, false);
+        }
+        if (v.status() == ToolState.FAILED && "window_vision_read".equals(v.toolCode())
+                && Set.of("ACCESS_DENIED", "WINDOW_NOT_FOUND").contains(v.errorCode())) {
+            // A read-only capture took no pixels and sent no input. Revoke the payload slot and let the loop
+            // observe again through UIA instead of stopping the whole batch on one refused frame.
+            if (payloads != null) payloads.revoke(v.arguments().path("payload_ref").asText(""));
+            var refused = envelope("failed", "VISION_CAPTURE_REFUSED", false, true);
+            refused.put("nextObservation", "uia_snapshot");
+            refused.put("agentError", v.errorCode());
+            return refused;
         }
         if (v.status() == ToolState.FAILED && v.errorCode() != null
                 && Set.of("UPLOAD_UNCONFIGURED", "UPLOAD_UNAUTHORIZED", "UPLOAD_FORBIDDEN", "UPLOAD_FAILED").contains(v.errorCode())) {

@@ -409,4 +409,27 @@ class VisionAutoApprovalIntegrationTest {
         loop.cancel(id);
         record("OTHER_HIGH_STILL_PROTECTED | surface_pointer=false destructive_input=PENDING_APPROVAL dispatch=0");
     }
+
+    @Test
+    void refusedCaptureRevokesPayloadAndLetsTheLoopObserveAgainInsteadOfStopping() throws Exception {
+        UUID id = run();
+        replyVision("vis_refused", "DESKTOP_SHELL", "Read search results");
+        loop.process(id);
+        UUID req = currentReq(id);
+        String ref = history.get(OWNER, req).arguments().path("payload_ref").asText();
+        runDispatcherTick();
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(req)));
+        // An older Agent (e.g. 1134) reports a refused SearchHost frame as a bare ACCESS_DENIED.
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(req, null, ToolProtocol.Error.ACCESS_DENIED)));
+        loop.reconcile();
+        var call = store.calls(id).stream().filter(c -> "vis_refused".equals(c.id())).findFirst().orElseThrow();
+        assertEquals("VISION_CAPTURE_REFUSED", call.result().path("code").asText(), call.result().toString());
+        assertEquals("uia_snapshot", call.result().path("nextObservation").asText());
+        assertFalse(call.result().path("effectOccurred").asBoolean(true));
+        assertFalse(payloads.isAllocatedFor(ref, OWNER, device, id, "vis_refused", device + ":vision"));
+        assertFalse(store.find(id).orElseThrow().stop(), "a refused read-only frame must not stop the batch");
+        verify(provider, never()).describeImage(anyString(), any());
+        if (!store.find(id).orElseThrow().terminal()) loop.cancel(id);
+        record("VISION_CAPTURE_REFUSED recoverable=true payloadRevoked=true cloudSend=0");
+    }
 }
