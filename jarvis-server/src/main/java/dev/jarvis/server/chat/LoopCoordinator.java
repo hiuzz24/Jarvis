@@ -1004,10 +1004,26 @@ import java.util.*;
         }
         advance(id);
     }
+    /**
+     * Earlier refusals of this same step. Each retry binds a fresh snapshot, so the fingerprint check never sees the
+     * repeat (1135 c6a4bc7 Stop run fcf96896: the same key refused 14 times).
+     */
+    static long sameRefusals(List<LoopStore.Call> calls,LoopStore.Call current,String reason) {
+        return calls.stream().filter(c->!c.id().equals(current.id())&&c.code().equals(current.code())&&c.result()!=null
+                &&reason.equals(c.result().path("code").asText())
+                &&withoutBinding(c.arguments()).equals(withoutBinding(current.arguments()))).count();
+    }
+    private static JsonNode withoutBinding(JsonNode args) {
+        return ((ObjectNode)args.deepCopy()).without(List.of("binding_id","snapshot_id"));
+    }
     // Only before dispatch. Never retry an operation with uncertain effects.
     private void staleBeforeDispatch(LoopStore.Run r,LoopStore.Call current,String reason) {
         if(current.request()!=null || r.requests()>=MAX_MODEL_REQUESTS) {
             stopBatch(r,current,envelope("failed",reason,false,false),"NATIVE_BATCH_STOPPED");
+            return;
+        }
+        if(sameRefusals(loops.calls(r.id()),current,reason)>=2) {
+            stopBatch(r,current,envelope("failed",reason,false,false),"NATIVE_NO_PROGRESS");
             return;
         }
         var result=envelope("failed",reason,false,true);

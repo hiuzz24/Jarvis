@@ -17,7 +17,7 @@ final class CampaignRequestLedger {
     int reserve(String caseId) throws IOException {
         try (var file=FileChannel.open(path,StandardOpenOption.READ,StandardOpenOption.WRITE);
              var lock=file.tryLock()) {
-            if(lock==null || file.size()>65536) throw new IOException("CAMPAIGN_LEDGER_UNAVAILABLE");
+            if(lock==null || file.size()>262144) throw new IOException("CAMPAIGN_LEDGER_UNAVAILABLE");
             var bytes=ByteBuffer.allocate((int)file.size());
             while(bytes.hasRemaining()) if(file.read(bytes)<0) throw new IOException("CAMPAIGN_LEDGER_SHORT_READ");
             String content=new String(bytes.array(),java.nio.charset.StandardCharsets.UTF_8);

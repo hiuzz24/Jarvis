@@ -351,6 +351,13 @@ class CuaReceiptContractTest {
         assertTrue(ToolCatalog.validOutput("window_input_action", moved), moved.toString());
         assertEquals(1, sdk.calls.stream().filter(c -> c.startsWith("click")).count(), "never replayed");
 
+        // 1135 c6a4bc7: the Owner's mouse kept the cursor from its place; the SDK states that no click went out.
+        error.set("foreground_unavailable: could not verify cursor placement at (420, 132); no mouse buttons or modifiers were sent");
+        var unsent = clickTaskbar(backend);
+        assertEquals("STALE_TARGET", unsent.path("status").asText(), unsent.toString());
+        assertEquals("false", unsent.path("effectOccurred").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action", unsent), unsent.toString());
+
         for (String other : List.of("foreground_unavailable: target was not foreground before the click", "click failed")) {
             error.set(other);
             var failed = clickTaskbar(backend);

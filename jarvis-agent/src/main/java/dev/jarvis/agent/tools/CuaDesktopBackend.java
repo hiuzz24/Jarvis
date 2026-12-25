@@ -1085,6 +1085,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
                         "unknown", "UNVERIFIED", "CLICK_CHANGED_FOREGROUND").set("errorDetail", failure);
             }
+            // The SDK states that the click never went out, e.g. the Owner's mouse was moving (1135 c6a4bc7): observe again.
+            if (Set.of("click", "double_click", "right_click").contains(action)
+                    && failure.toString().contains("no mouse buttons or modifiers were sent")) {
+                System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action
+                        + " receipt=STALE_TARGET reason=CURSOR_NOT_PLACED rawCuaError=" + failure);
+                return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass,
+                        "false", "NONE", "CURSOR_NOT_PLACED").set("errorDetail", failure);
+            }
             System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action
                     + " receipt=UNKNOWN rawCuaError=" + failure);
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass,
