@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { NoteLifetimes, layoutNote, notePreview } from '../skydive/overlay-lifecycle.ts';
+import { NoteLifetimes, layoutNote, movedNote, notePreview } from '../skydive/overlay-lifecycle.ts';
 import { formatCleanNoteText, reduceOverlayScene, EMPTY_OVERLAY_SCENE } from '../skydive/skydive-model.ts';
 const note = { id: 'reply-1', x: 12, y: 78, text: 'Đã nhập nội dung. Chưa xác minh gửi thành công. Bạn có thể xem chi tiết.', theme: 'light' as const, expiresAt: 7000 };
 
@@ -39,12 +39,26 @@ test('reply replaces previous reply while spatial annotations remain; layout fit
   scene = reduceOverlayScene(scene, { type: 'SHOW_NOTE', note: { ...note, id: 'reply-2' } });
   assert.deepEqual(scene.notes.map((n) => n.id), ['hint-1', 'reply-2']);
   const box = layoutNote({ ...note, placement: 'top-center' }, 320, 240);
-  assert.equal(box.x, 16); assert.equal(box.width, 288);
+  assert.equal(box.x, 16);
   assert.ok(box.y + box.maxHeight <= 224);
   const edge = layoutNote({ ...note, x: 5000, y: 5000 }, 800, 600);
-  assert.ok(edge.x + edge.width <= 784); assert.ok(edge.y + edge.maxHeight <= 584);
+  assert.ok(edge.x + 360 <= 784); assert.ok(edge.y + edge.maxHeight <= 584);
 });
 
+test('a reply opens beside the Orb, and a dragged one keeps its place on any monitor', () => {
+  const reply = { ...note, placement: 'top-center' as const }, size = { w: 200, h: 60 };
+  const top = layoutNote(reply, 1920, 1080, { size, orb: { x: 1700, y: 12, w: 144, h: 72 } });
+  assert.deepEqual([top.x, top.y], [1672, 94]);
+  const low = layoutNote(reply, 1920, 1080, { size, orb: { x: 0, y: 990, w: 144, h: 72 } });
+  assert.deepEqual([low.x, low.y], [16, 920]);
+  const moved = movedNote(1704, 1004, size, 1920, 1080);
+  assert.deepEqual(moved, { x: 1, y: 1 });
+  const other = layoutNote(reply, 1280, 720, { size, moved });
+  assert.deepEqual([other.x, other.y], [1064, 644]);
+  const longer = layoutNote(reply, 1280, 720, { size: { w: 200, h: 400 }, moved });
+  assert.deepEqual([longer.y, longer.maxHeight], [304, 688]);
+  assert.deepEqual(movedNote(-50, 9999, size, 1920, 1080), { x: 0, y: 1 });
+});
 
 test('explicit reply brief is shown intact while every detail remains available', () => {
   const brief = 'Chưa quan sát màn hình. Bạn muốn chỉnh ở ứng dụng nào?';

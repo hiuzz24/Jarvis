@@ -144,31 +144,54 @@ pub fn ensure_created(app: &AppHandle<Wry>) {
     if let Ok(win) = builder.build() {
         let _ = win.set_ignore_cursor_events(true);
         let _ = crate::tray_host::capture_visible(&win);
-        fit_primary_monitor(&win, false);
+        fit_orb_monitor(&win, false);
     }
 }
 
-fn fit_primary_monitor(win: &tauri::WebviewWindow<Wry>, show: bool) {
-    let monitor = win
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| win.current_monitor().ok().flatten());
-    let Some(m) = monitor else { return };
+/// Notes belong on the monitor the Owner put the Orb on, not always on the primary one.
+fn orb_monitor(win: &tauri::WebviewWindow<Wry>) -> Option<tauri::Monitor> {
+    win.get_webview_window(crate::MAIN)
+        .and_then(|orb| orb.current_monitor().ok().flatten())
+        .or_else(|| win.primary_monitor().ok().flatten())
+        .or_else(|| win.current_monitor().ok().flatten())
+}
+
+/// Physical desktop rect to the overlay's own CSS pixels; the inverse of `scale_rect`.
+pub fn unscale_rect(r: InteractiveRect, scale: f64, origin_x: i32, origin_y: i32) -> InteractiveRect {
+    InteractiveRect {
+        x: (r.x - origin_x as f64) / scale,
+        y: (r.y - origin_y as f64) / scale,
+        w: r.w / scale,
+        h: r.h / scale,
+    }
+}
+
+fn orb_rect(win: &tauri::WebviewWindow<Wry>) -> Option<InteractiveRect> {
+    let orb = win.get_webview_window(crate::MAIN)?;
+    let (m, p, s) = (orb_monitor(win)?, orb.outer_position().ok()?, orb.outer_size().ok()?);
+    let physical = InteractiveRect { x: p.x as f64, y: p.y as f64, w: s.width as f64, h: s.height as f64 };
+    Some(unscale_rect(physical, m.scale_factor(), m.position().x, m.position().y))
+}
+
+fn fit_orb_monitor(win: &tauri::WebviewWindow<Wry>, show: bool) {
+    let Some(m) = orb_monitor(win) else { return };
     let pos = m.position();
     let size = m.size();
     if let Ok(hwnd) = win.hwnd() {
         let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { 0 };
-        unsafe {
-            SetWindowPos(
-                hwnd.0,
-                HWND_TOPMOST as *mut std::ffi::c_void,
-                pos.x,
-                pos.y,
-                size.width as i32,
-                size.height as i32,
-                flags,
-            );
+        // Twice: entering a monitor with another DPI makes Windows resize the window after the first call.
+        for _ in 0..2 {
+            unsafe {
+                SetWindowPos(
+                    hwnd.0,
+                    HWND_TOPMOST as *mut std::ffi::c_void,
+                    pos.x,
+                    pos.y,
+                    size.width as i32,
+                    size.height as i32,
+                    flags,
+                );
+            }
         }
     } else {
         let _ = win.set_position(*pos);
@@ -230,7 +253,7 @@ pub fn set_regions(app: &AppHandle<Wry>, raw_json: &str) {
     let (scale, ox, oy) = app
         .get_webview_window(OVERLAY)
         .and_then(|w| {
-            let m = w.primary_monitor().ok().flatten()?;
+            let m = w.current_monitor().ok().flatten()?;
             let p = m.position();
             Some((m.scale_factor(), p.x, p.y))
         })
@@ -254,9 +277,13 @@ pub fn push_state(app: &AppHandle<Wry>, payload_json: String) {
         let Some(win) = handle.get_webview_window(OVERLAY) else {
             return;
         };
-        fit_primary_monitor(&win, true);
+        fit_orb_monitor(&win, true);
+        let orb = orb_rect(&win).map_or("null".to_owned(), |r| {
+            format!("{{x:{},y:{},w:{},h:{}}}", r.x, r.y, r.w, r.h)
+        });
         let script = format!(
-            "window.dispatchEvent(new CustomEvent('nexa-overlay-state',{{detail:{payload_json}}}));"
+            "window.__nexaOrb={orb};\
+             window.dispatchEvent(new CustomEvent('nexa-overlay-state',{{detail:{payload_json}}}));"
         );
         let _ = win.eval(&script);
         start_hit_test_monitor(handle.clone());
@@ -321,6 +348,7 @@ mod tests {
         assert_eq!(phys.y, 120.0);
         assert_eq!(phys.w, 390.0);
         assert_eq!(phys.h, 96.0);
+        assert_eq!(unscale_rect(phys, 1.5, -1920, 0), r);
     }
 
     #[test]

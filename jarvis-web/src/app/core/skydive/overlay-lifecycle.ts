@@ -58,11 +58,39 @@ export class NoteLifetimes {
   clear(): void { this.deadlines.clear(); this.dismissed.clear(); this.pauses.clear(); }
 }
 
-export function layoutNote(note: OverlayNote, viewportWidth: number, viewportHeight: number) {
-  const margin = 16;
-  const width = Math.max(0, Math.min(360, viewportWidth - margin * 2));
-  const x = note.placement === 'top-center' ? (viewportWidth - width) / 2
-    : Math.min(Math.max(margin, note.x), Math.max(margin, viewportWidth - width - margin));
-  const y = Math.min(Math.max(margin, note.y), Math.max(margin, viewportHeight - 100));
-  return { x, y, width, maxHeight: Math.max(0, viewportHeight - y - margin) };
+export interface NotePoint { x: number; y: number }
+export interface NotePlacement {
+  size?: { w: number; h: number };
+  orb?: { x: number; y: number; w: number; h: number } | null;
+  moved?: NotePoint | null;
+}
+
+export function layoutNote(note: OverlayNote, viewportWidth: number, viewportHeight: number, placed: NotePlacement = {}) {
+  const margin = 16, gap = 10;
+  const width = Math.max(0, Math.min(placed.size?.w ?? 360, 360, viewportWidth - margin * 2));
+  const maxX = Math.max(margin, viewportWidth - width - margin);
+  const clampX = (x: number) => Math.min(Math.max(margin, x), maxX);
+  const full = Math.max(0, viewportHeight - margin * 2);
+  const height = Math.min(placed.size?.h ?? 84, full);
+  const maxY = Math.max(margin, viewportHeight - height - margin);
+  if (note.placement !== 'anchored' && placed.moved) {
+    // Near the bottom edge a longer text grows upwards instead of being squeezed.
+    return { x: margin + placed.moved.x * (maxX - margin), y: margin + placed.moved.y * (maxY - margin), maxHeight: full };
+  }
+  if (note.placement === 'top-center' && placed.orb) {
+    const orb = placed.orb;
+    const x = clampX(orb.x + (orb.w - width) / 2);
+    const below = viewportHeight - margin - (orb.y + orb.h + gap), above = orb.y - gap - margin;
+    if (below >= Math.min(height, 200) || below >= above) return { x, y: orb.y + orb.h + gap, maxHeight: Math.max(0, below) };
+    return { x, y: Math.max(margin, orb.y - gap - height), maxHeight: above };
+  }
+  const x = note.placement === 'top-center' ? (viewportWidth - width) / 2 : clampX(note.x);
+  const y = Math.min(Math.max(margin, note.y), maxY);
+  return { x, y, maxHeight: Math.max(0, viewportHeight - y - margin) };
+}
+
+/** Where a dragged note sits, as a share of the free space, so it also fits another monitor. */
+export function movedNote(x: number, y: number, size: { w: number; h: number }, viewportWidth: number, viewportHeight: number): NotePoint {
+  const share = (value: number, free: number) => (free <= 0 ? 0 : Math.min(1, Math.max(0, (value - 16) / free)));
+  return { x: share(x, viewportWidth - size.w - 32), y: share(y, viewportHeight - size.h - 32) };
 }

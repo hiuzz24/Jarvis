@@ -18,8 +18,16 @@ import {
   OverlayNote,
   OverlayShape,
 } from '../../core/skydive/skydive-model';
-import { layoutNote, NoteLifetimes, notePreview } from '../../core/skydive/overlay-lifecycle';
+import { layoutNote, movedNote, NoteLifetimes, NotePlacement, NotePoint, notePreview } from '../../core/skydive/overlay-lifecycle';
 import { OverlayBridgeService } from '../../core/services/overlay-bridge';
+
+const MOVED_KEY = 'nexa-note-position';
+function readMoved(): NotePoint | null {
+  try {
+    const at = JSON.parse(localStorage.getItem(MOVED_KEY) ?? 'null') as NotePoint | null;
+    return at && [at.x, at.y].every((v) => v >= 0 && v <= 1) ? { x: at.x, y: at.y } : null;
+  } catch { return null; }
+}
 
 /**
  * Fullscreen transparent click-through Universal Screen Overlay.
@@ -77,12 +85,19 @@ import { OverlayBridgeService } from '../../core/services/overlay-bridge';
       @for (note of bridge.scene().notes; track note.id) {
         <div
           #noteEl
+          [attr.data-id]="note.id"
           class="skydive-note visible"
           [class]="'skydive-note visible theme-' + note.theme"
           [style.left.px]="position(note).x"
           [style.top.px]="position(note).y"
-          [style.width.px]="position(note).width"
           [style.max-height.px]="position(note).maxHeight"
+          title="Kéo để dời, bấm đúp để về cạnh Orb"
+          [class.dragging]="dragging()"
+          (pointerdown)="startDrag($event, note)"
+          (pointermove)="drag($event)"
+          (pointerup)="endDrag()"
+          (lostpointercapture)="endDrag()"
+          (dblclick)="resetPosition($event)"
           (mouseenter)="pause(note)"
           (mouseleave)="resume(note)"
           (focusin)="pause(note)"
@@ -193,7 +208,11 @@ import { OverlayBridgeService } from '../../core/services/overlay-bridge';
     .skydive-note {
       position: absolute;
       box-sizing: border-box;
-      max-width: calc(100vw - 32px);
+      width: max-content;
+      max-width: min(360px, calc(100vw - 32px));
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
       display: flex;
       flex-direction: column;
       border-radius: 16px;
@@ -207,6 +226,7 @@ import { OverlayBridgeService } from '../../core/services/overlay-bridge';
       pointer-events: auto;
       transition: opacity 0.22s ease, transform 0.22s ease, background-color 0.2s ease, color 0.2s ease;
     }
+    .skydive-note.dragging { cursor: grabbing; }
     .skydive-note.theme-light {
       background: rgba(255, 255, 255, 0.92);
       border: 1px solid rgba(0, 0, 0, 0.08);
@@ -347,17 +367,57 @@ export class UniversalOverlayComponent implements AfterViewInit {
   readonly expanded = signal<ReadonlySet<string>>(new Set());
   readonly pinned = signal<ReadonlySet<string>>(new Set());
   readonly copiedId = signal<string | null>(null);
+  private readonly sizes = signal<ReadonlyMap<string, { w: number; h: number }>>(new Map());
+  private readonly orb = signal<NotePlacement['orb']>(null);
+  private readonly moved = signal<NotePoint | null>(readMoved());
+  readonly dragging = signal(false);
+  private grab?: { dx: number; dy: number; w: number; h: number };
   private readonly viewport = signal({ w: window.innerWidth, h: window.innerHeight });
   readonly preview = (note: OverlayNote) => notePreview(note.text,note.brief);
   readonly position = (note: OverlayNote) => {
-    const base = layoutNote(note, this.viewport().w, this.viewport().h);
+    const base = layoutNote(note, this.viewport().w, this.viewport().h,
+      { size: this.sizes().get(note.id), orb: this.orb(), moved: this.moved() });
     const notes = this.bridge.scene().notes;
     const index = notes.findIndex((n) => n.id === note.id);
-    if (index <= 0 || note.placement === 'anchored') return base;
+    if (index <= 0 || note.placement === 'anchored' || this.moved()) return base;
     const offsetY = index * 92;
     const y = Math.min(Math.max(16, base.y + offsetY), Math.max(16, this.viewport().h - 100));
     return { ...base, y, maxHeight: Math.max(0, this.viewport().h - y - 16) };
   };
+
+  startDrag(event: PointerEvent, note: OverlayNote): void {
+    const target = event.target as HTMLElement;
+    // A press on the scroller itself is its scrollbar.
+    if (event.button !== 0 || note.placement === 'anchored' || target.closest('button') || target.classList.contains('note-content')) return;
+    const el = event.currentTarget as HTMLElement, box = el.getBoundingClientRect();
+    this.grab = { dx: event.clientX - box.left, dy: event.clientY - box.top, w: box.width, h: box.height };
+    el.setPointerCapture(event.pointerId);
+    this.dragging.set(true);
+    this.reportRegions();
+  }
+  drag(event: PointerEvent): void {
+    if (!this.grab) return;
+    this.moved.set(movedNote(event.clientX - this.grab.dx, event.clientY - this.grab.dy, this.grab, this.viewport().w, this.viewport().h));
+  }
+  endDrag(): void {
+    if (!this.grab) return;
+    this.grab = undefined;
+    this.dragging.set(false);
+    this.saveMoved();
+  }
+  resetPosition(event: Event): void {
+    if ((event.target as HTMLElement).closest('button')) return;
+    this.moved.set(null);
+    this.saveMoved();
+  }
+  private saveMoved(): void {
+    try {
+      const at = this.moved();
+      if (at) localStorage.setItem(MOVED_KEY, JSON.stringify(at));
+      else localStorage.removeItem(MOVED_KEY);
+    } catch { /* The position is only a preference. */ }
+    requestAnimationFrame(() => this.reportRegions());
+  }
 
   pause(note: OverlayNote): void { this.lifetimes.pause(note, Date.now()); }
   resume(note: OverlayNote): void {
@@ -401,8 +461,19 @@ export class UniversalOverlayComponent implements AfterViewInit {
     this.viewport.set({ w: window.innerWidth, h: window.innerHeight });
     requestAnimationFrame(() => this.reportRegions());
   }
+  private measure(): void {
+    const next = new Map(this.noteEls().map((ref) => [ref.nativeElement.dataset['id']!,
+      { w: ref.nativeElement.offsetWidth, h: ref.nativeElement.offsetHeight }] as const));
+    const now = this.sizes();
+    if (next.size !== now.size || [...next].some(([id, s]) => now.get(id)?.w !== s.w || now.get(id)?.h !== s.h)) this.sizes.set(next);
+  }
   private reportRegions(): void {
     if (this.destroyed) return;
+    // While dragging, the pointer may outrun the note; the whole overlay keeps receiving it.
+    if (this.dragging()) {
+      this.bridge.reportInteractiveRegions([{ x: 0, y: 0, w: this.viewport().w, h: this.viewport().h }]);
+      return;
+    }
     const rects = this.noteEls().map((ref) => {
       const r = ref.nativeElement.getBoundingClientRect();
       return { x: Math.max(0, r.left - 12), y: Math.max(0, r.top - 14), w: r.width + 24, h: r.height + 24 };
@@ -442,7 +513,11 @@ export class UniversalOverlayComponent implements AfterViewInit {
       queueMicrotask(() => {
         if (this.destroyed) return;
         this.resizeObserver?.disconnect();
-        this.resizeObserver = new ResizeObserver(() => this.reportRegions());
+        this.resizeObserver = new ResizeObserver(() => {
+          this.measure();
+          requestAnimationFrame(() => this.reportRegions());
+        });
+        this.measure();
         for (const ref of els) this.resizeObserver.observe(ref.nativeElement);
         requestAnimationFrame(() => this.reportRegions());
       });
@@ -465,6 +540,7 @@ export class UniversalOverlayComponent implements AfterViewInit {
   onNativeState(event: Event): void {
     const detail = (event as CustomEvent).detail;
     if (detail && typeof detail === 'object') {
+      this.orb.set((window as { __nexaOrb?: NotePlacement['orb'] }).__nexaOrb ?? null);
       this.bridge.scene.set({
         shapes: Array.isArray(detail.shapes) ? detail.shapes : [],
         notes: this.lifetimes.accept(Array.isArray(detail.notes) ? detail.notes : [], Date.now()),
@@ -477,6 +553,8 @@ export class UniversalOverlayComponent implements AfterViewInit {
   onNativeClear(): void {
     for (const note of this.bridge.scene().notes) this.lifetimes.dismiss(note);
     this.expanded.set(new Set());
+    this.grab = undefined;
+    this.dragging.set(false);
     this.bridge.scene.set({
       shapes: [],
       notes: [],

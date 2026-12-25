@@ -664,6 +664,79 @@ class CuaReceiptContractTest {
         assertTrue(sdk.calls.isEmpty(), "nothing is sent");
     }
 
+    /** Owner 2026-12-25: NEXA works with its own pointer. The real one is used only after the SDK says nothing was sent. */
+    @Test
+    void clicksLeaveTheRealPointerAloneUnlessTheWindowCannotTakeThem() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(TASKBAR), ""));
+        String png = frame(1920, 40);
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0, png, ""));
+        var modes = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var refusal = new java.util.concurrent.atomic.AtomicReference<String>();
+        sdk.replies.put("click", a -> {
+            modes.add(a.path("delivery_mode").asText());
+            boolean refuse = refusal.get() != null && "background".equals(a.path("delivery_mode").asText());
+            return new ScriptedSdk.Reply(0, refuse ? JSON.createObjectNode().put("isError", true).set("content", JSON.createArrayNode()
+                    .add(JSON.createObjectNode().put("type", "text").put("text", refusal.get()))).toString() : "{}", "");
+        });
+        var backend = backend(sdk, new FakeWindows());
+        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{960, 1060});
+        var shown = new java.util.concurrent.CopyOnWriteArrayList<NativePointerOverlay.Event>();
+        backend.pointerObserver(shown::add);
+
+        assertEquals("SENT_UNVERIFIED", clickTaskbar(backend).path("status").asText());
+        assertEquals(List.of("background"), modes);
+        assertEquals(List.of(new NativePointerOverlay.Event(960, 1060, true), new NativePointerOverlay.Event(960, 1060, false)), shown);
+
+        modes.clear();
+        refusal.set("background_unavailable: this window takes no background input; nothing was sent");
+        assertEquals("SENT_UNVERIFIED", clickTaskbar(backend).path("status").asText());
+        assertEquals(List.of("background", "foreground"), modes);
+
+        modes.clear();
+        refusal.set("click failed");
+        assertEquals("UNKNOWN", clickTaskbar(backend).path("status").asText());
+        assertEquals(List.of("background"), modes, "a click that may have gone out is never repeated");
+    }
+
+    @Test
+    void scrollAndTaskbarButtonsUseUiAutomationBeforeTheRealPointer() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(0x20020L), ""));
+        var backend = backend(sdk, new FakeWindows());
+        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{30, 1060});
+        var realClicks = new java.util.concurrent.atomic.AtomicInteger();
+        backend.useShellClickerForTest((x, y) -> realClicks.incrementAndGet());
+        var sentByUia = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var supported = new java.util.concurrent.atomic.AtomicBoolean(true);
+        backend.useUiaActionForTest((target, id, pattern, value, direction, permit) -> {
+            sentByUia.add(id + "|" + pattern + "|" + value + "|" + direction);
+            return supported.get();
+        });
+        var rec = taskbarRecord();
+        java.util.function.Function<Map<String, String>, JsonNode> act = extra -> {
+            backend.rememberObservationForTest(rec);
+            backend.rememberControlForTest(rec, "u1", "42.7");
+            var args = new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(), "ref", "u1",
+                    "effect_class", "LOCAL_UI", "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", "")));
+            args.putAll(extra);
+            try { return backend.windowInputAction(args, () -> true, () -> true); } catch (Exception e) { throw new AssertionError(e); }
+        };
+
+        var scrolled = act.apply(Map.of("action", "scroll", "text", "down", "steps", "3"));
+        assertEquals("SENT_UNVERIFIED", scrolled.path("status").asText(), scrolled.toString());
+        assertTrue(ToolCatalog.validOutput("window_input_action", scrolled));
+        assertTrue(sdk.calls.isEmpty(), "no SDK wheel, which needs the real pointer");
+        var clicked = act.apply(Map.of("action", "click", "text", ""));
+        assertEquals("NATIVE_SHELL_CLICK_NEEDS_OBSERVATION", clicked.path("reason").asText(), clicked.toString());
+        assertEquals(List.of("42.7|scroll|3|down", "42.7|toggle|null|null"), sentByUia);
+        assertEquals(0, realClicks.get());
+
+        supported.set(false);  // an app button on the Taskbar offers no pattern
+        act.apply(Map.of("action", "click", "text", ""));
+        assertEquals(1, realClicks.get());
+    }
+
     /** Pressing Stop on the Orb must not end long typing by taking the foreground; the Orb is released afterwards. */
     @Test
     void theOrbCannotTakeTheForegroundWhileLongTextIsTyped() throws Exception {

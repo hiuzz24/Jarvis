@@ -756,3 +756,10 @@ Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực ti�
 - Cùng một bước bị từ chối ba lần liên tiếp thì lượt dừng `NATIVE_NO_PROGRESS`.
 - Orb hiện sẵn Stop và ô bổ sung chỉ dẫn khi đang làm. Trạng thái đã xong tự ẩn; lỗi và Stop chưa xác nhận thì giữ lại.
 - Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 9 và 10.
+
+### Click và cuộn không dùng chuột thật — 2026-12-25 (`SOURCE`)
+
+- Trong DRIVE đã được duyệt, click gửi thẳng tới cửa sổ đích và cuộn đi qua UI Automation khi control hỗ trợ. Chuột thật chỉ là đường dự phòng khi SDK xác nhận chưa gửi gì hoặc control không có pattern, và luôn ghi `NEXA pointer=REAL` cùng lý do.
+- Đây không phải chuột độc lập cho mọi cửa sổ: cửa sổ đích vẫn được đưa lên trước; gõ phím, phím tắt, kéo và rê vẫn dùng input của hệ thống. Mode `BACKGROUND` vẫn không có thao tác.
+- Ghi chú trả lời mở cạnh Orb trên cùng màn hình, kéo được và nhớ vị trí.
+- Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 11.

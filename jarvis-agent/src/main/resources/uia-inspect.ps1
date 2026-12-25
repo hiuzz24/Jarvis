@@ -227,6 +227,7 @@ public static class NexaUia3 {
         if (action != "snapshot" && action != "invoke" && action != "probe_control" && action != "probe_box" && action != "restore_window_focus") return 2;
         var json = new JavaScriptSerializer();
         IntPtr previousDpi = IntPtr.Zero;
+        bool sent = false; // after this, a failed read-back must not look like "nothing was sent"
         try {
             // UIA provider coordinates must use the same physical pixel space as Win32 input.
             previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -397,7 +398,8 @@ public static class NexaUia3 {
                 for (int w = 0; w < 8; w++) { int s; sp.get_CurrentIsSelected(out s); if (s != 0) { status = "VERIFIED"; break; } Thread.Sleep(40); }
             } else if (pattern == "toggle") {
                 object o; target.GetCurrentPattern(10015, out o);
-                var tp = (INexaTogglePattern)o; int before; tp.get_CurrentToggleState(out before); tp.Toggle();
+                if (o == null) return 6;
+                var tp = (INexaTogglePattern)o; int before; tp.get_CurrentToggleState(out before); sent = true; tp.Toggle();
                 for (int w = 0; w < 8; w++) { int after; tp.get_CurrentToggleState(out after); if (after != before) { status = "VERIFIED"; break; } Thread.Sleep(40); }
             } else if (pattern == "value") {
                 if (val == null) return 2;
@@ -409,18 +411,27 @@ public static class NexaUia3 {
                 }
             } else if (pattern == "scroll") {
                 object o; target.GetCurrentPattern(10004, out o);
+                if (o == null) return 6;
                 var scp = (INexaScrollPattern)o; int vs; scp.get_CurrentVerticallyScrollable(out vs);
+                double view; scp.get_CurrentVerticalViewSize(out view); var box = RectProp(target); int notches;
+                bool counted = int.TryParse(val, out notches);
+                if (counted && (vs == 0 || view <= 0 || view >= 100 || box == null || box.Length < 4 || box[3] <= 0)) return 6;
                 if (vs != 0) {
                     double before; scp.get_CurrentVerticalScrollPercent(out before);
-                    scp.Scroll(2, dir == "up" ? 0 : 3);
+                    sent = true;
+                    // About 100 px per wheel notch; the percentage is of the part of the content outside the view.
+                    if (counted) scp.SetScrollPercent(-1, Math.Max(0, Math.Min(100, before + (dir == "up" ? -1 : 1) * notches * 100.0 * view / (box[3] * (100 - view)) * 100)));
+                    else scp.Scroll(2, dir == "up" ? 0 : 3);
                     for (int w = 0; w < 8; w++) { double after; scp.get_CurrentVerticalScrollPercent(out after); if (Math.Abs(after - before) > 0.01) { status = "VERIFIED"; break; } Thread.Sleep(40); }
                 }
             }
             Console.WriteLine("{\"status\":\"" + status + "\"}");
             return 0;
         } catch (UnauthorizedAccessException) {
+            if (sent) { Console.WriteLine("{\"status\":\"UNVERIFIED\"}"); return 0; }
             return 5;
         } catch {
+            if (sent) { Console.WriteLine("{\"status\":\"UNVERIFIED\"}"); return 0; }
             return 3;
         } finally {
             if (previousDpi != IntPtr.Zero) SetThreadDpiAwarenessContext(previousDpi);
