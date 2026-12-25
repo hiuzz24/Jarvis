@@ -127,12 +127,14 @@ import { UniversalOverlayComponent } from './universal-overlay';
         </div>
 
         @if (!textMode()) {
+          <!-- Stop keeps page focus where it is on mousedown: a focus change ends the SDK's typing before Stop arrives. -->
           <div class="orb-hover-controls" (mouseenter)="onStageEnter()" (mouseleave)="onStageLeave()">
             <button
               type="button"
               class="micro-glass-btn stop-btn"
               title="Dừng khẩn cấp (Esc × 2)"
               aria-label="Dừng khẩn cấp"
+              (mousedown)="$event.preventDefault()"
               (click)="emergencyStop('ui', $event)">
               <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
                 <rect x="4" y="4" width="16" height="16" rx="3" />
