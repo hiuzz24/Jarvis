@@ -34,6 +34,14 @@ class GenericDesktopSurfaceTest {
   assertEquals(0,LoopCoordinator.blankReads(List.of(a,b,useful)));assertEquals(0,LoopCoordinator.blankReads(List.of(a,described)));
   assertEquals(1,LoopCoordinator.blankReads(List.of(a,b,call("window_input_action","{}","{\"status\":\"unknown\"}"),a)));
  }
+ @Test void aClosedAppIsNotReadForever()throws Exception{
+  var edge=call("uia_snapshot","{\"app\":\"msedge\"}","{\"status\":\"verified\",\"data\":{\"status\":\"NOT_FOUND\",\"reason\":\"WINDOW_NOT_FOUND\"}}");
+  var bar=call("uia_snapshot","{\"app\":\"DESKTOP_SHELL\"}","{\"status\":\"verified\",\"data\":{\"status\":\"OK\",\"refs\":[{\"r\":\"u1\"}]}}");
+  var open=call("browser_open_in","{}","{\"status\":\"unknown\"}");
+  assertEquals(3,LoopCoordinator.readsWhileClosed(List.of(edge,bar,edge,bar,edge,bar),"msedge"));
+  assertEquals(0,LoopCoordinator.readsWhileClosed(List.of(edge,bar,edge),"notepad"));
+  assertEquals(1,LoopCoordinator.readsWhileClosed(List.of(edge,edge,open,edge),"msedge"));
+ }
  @Test void theSameTextIsNotTypedForever()throws Exception{
   var typed=call("window_input_action","{\"action\":\"type\",\"text\":\"abc\"}","{\"status\":\"unknown\",\"effectOccurred\":\"unknown\"}");
   var refused=call("window_input_action","{\"action\":\"type\",\"text\":\"abc\"}","{\"status\":\"failed\",\"effectOccurred\":false}");

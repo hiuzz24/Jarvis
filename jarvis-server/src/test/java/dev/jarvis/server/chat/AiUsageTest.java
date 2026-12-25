@@ -35,6 +35,8 @@ class AiUsageTest {
         var jdbc = database(8, 0);
         assertEquals("CLOUD_RATE_LIMIT", new AiUsage(jdbc, settings(0)).reserve(row(), "deepseek-flash", 14000));
         verify(jdbc, never()).sql(startsWith("INSERT INTO ai_usage"));
+        assertTrue(new AiUsage(database(8, 0), settings(0)).minuteIsFull(row().owner()));
+        assertFalse(new AiUsage(database(7, 0), settings(0)).minuteIsFull(row().owner()));
     }
     @Test void explicitPositiveCapStillWorks() {
         var jdbc = database(0, 900);

@@ -34,11 +34,15 @@ class AiUsage {
                 .params(actual.inputTokens(),actual.outputTokens(),receipt).update();
     }
 
-    private String reserve(UUID owner,UUID request,UUID receipt,String model,int tokens) {
-        int recent = jdbc.sql("""
+    /** True while the last minute is full; a run that already started waits for it instead of failing. */
+    boolean minuteIsFull(UUID owner) {
+        return jdbc.sql("""
                 SELECT count(*) FROM ai_usage WHERE owner_id=? AND created_at>clock_timestamp()-interval '1 minute'
-                """).param(owner).query(Integer.class).single();
-        if (recent >= limits.cloudRequestsPerMinute()) {
+                """).param(owner).query(Integer.class).single() >= limits.cloudRequestsPerMinute();
+    }
+
+    private String reserve(UUID owner,UUID request,UUID receipt,String model,int tokens) {
+        if (minuteIsFull(owner)) {
             return "CLOUD_RATE_LIMIT";
         }
         // Zero disables the local daily cap; usage accounting remains active.

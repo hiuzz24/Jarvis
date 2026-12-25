@@ -459,6 +459,13 @@ import static org.mockito.Mockito.*;
         assertNotEquals("COMPLETED",store.find(id).orElseThrow().state());
     }
 
+    @Test void aFullMinuteDelaysARunningTaskAndStopStillWorks()throws Exception {
+        UUID id=run();reply(call("first","uptime"));loop.process(id);verified(current(id));loop.reconcile();
+        jdbc.sql("INSERT INTO ai_usage(id,owner_id,model,reserved_tokens) SELECT gen_random_uuid(),?,'deepseek-flash',1 FROM generate_series(1,60)").param(OWNER).update();
+        try{loop.process(id);}finally{jdbc.sql("DELETE FROM ai_usage WHERE owner_id=? AND request_id IS NULL AND reserved_tokens=1").param(OWNER).update();}
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());verify(provider,times(1)).requestNative(anyList(),anySet());
+        loop.cancel(id);assertEquals("CANCELLED",store.find(id).orElseThrow().state());
+    }
     @Test void mediaReceiptReportsSentUnverifiedAndStopsFurtherCalls()throws Exception {
         UUID id=run();
         observeInputFixture(id,"draft-editor");

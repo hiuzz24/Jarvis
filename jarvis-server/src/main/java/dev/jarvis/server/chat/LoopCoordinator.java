@@ -267,6 +267,18 @@ import java.util.*;
         }
         return n;
     }
+    static final String NOT_OPEN_PATH = "$.app:not_open_reading_will_not_open_it_call_open_application_or_browser_open_in";
+    /** How often this app was already reported as not open since the last thing that could have opened it. */
+    static long readsWhileClosed(List<LoopStore.Call> calls,String app) {
+        long n=0;
+        for(int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);
+            if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())||LAUNCHES.contains(c.code()))break;
+            if("uia_snapshot".equals(c.code())&&c.result()!=null&&app.equalsIgnoreCase(c.arguments().path("app").asText())
+                    &&"WINDOW_NOT_FOUND".equals(c.result().path("data").path("reason").asText()))n++;
+        }
+        return n;
+    }
     enum VisionStage { CLEAN, REVALIDATE, DESCRIBE }
     /** Read-only vision failures that sent nothing to the desktop; the loop may observe the window again. */
     static final Set<String> RECOVERABLE_VISION_FAILURES = Set.of("INVALID_IMAGE", "VISION_REVALIDATION_UNAVAILABLE", "VISION_PROVIDER_FAILED");
@@ -301,6 +313,7 @@ import java.util.*;
             if (active == null || active.request() == null || !"window_vision_read".equals(active.code())) return null;
             var v = history.get(r.owner(), active.request());
             if (!awaitingVision(v)) return null;
+            if (usage.minuteIsFull(r.owner())) return null; // the next tick asks again; the picture keeps its own expiry
             var data = v.execution().output();
             String ref = data.path("payloadRef").asText();
             String question = active.arguments().path("question").asText();
@@ -477,6 +490,8 @@ import java.util.*;
         var r=locked(id);
         if(r==null||r.terminal()||!r.state().equals("QUEUED"))return null;
         if(!valid(r))return null;
+        // 1135 3722271: fast turns filled the minute and a run that was going well failed. It stays queued; Stop still works.
+        if(r.requests()>0&&usage.minuteIsFull(r.owner()))return null;
         var row=chats.find(id).orElseThrow();
         var allMessages=loops.messages(id);
         var messages=Optional.ofNullable(loops.modelMessages(id,allMessages)).filter(view->!view.isEmpty()).orElse(allMessages);
@@ -716,6 +731,15 @@ import java.util.*;
                     return;
                 }
                 if(invalid==null){invalid=c.id();invalidPath=EMPTY_WINDOW_PATH;repair=true;}
+                continue;
+            }
+            // 1135 3722271: Edge was not open and was read 42 times, in turn with the Taskbar.
+            if("uia_snapshot".equals(c.name())&&readsWhileClosed(old,c.arguments().path("app").asText())>=3) {
+                if(old.stream().anyMatch(p->p.result()!=null&&NOT_OPEN_PATH.equals(p.result().path("path").asText()))) {
+                    terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                    return;
+                }
+                if(invalid==null){invalid=c.id();invalidPath=NOT_OPEN_PATH;repair=true;}
                 continue;
             }
             // 1135 a96fae8: one line was selected and typed again 24 times because the window kept showing it wrong.
@@ -1639,7 +1663,7 @@ import java.util.*;
                     return failed;
                 }
                 var out=envelope("verified","AGENT_READBACK","uia_invoke".equals(v.toolCode()),false);
-                if("WINDOW_NOT_FOUND".equals(data.path("reason").asText()))out.put("nextStep","This app has no open window. Open it first; reading again will not open it.");
+                if("WINDOW_NOT_FOUND".equals(data.path("reason").asText()))out.put("nextStep","This app has no open window and reading again will not open it. Call open_application for an app, or browser_open_in with the address for a web page.");
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
                 out.set("data", data);
                 return out;
