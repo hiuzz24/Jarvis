@@ -92,6 +92,7 @@ public final class ToolCatalog {
     public static final int MAX_BROWSER_SNAPSHOT_BYTES = 3584;
     public static final int MAX_WEB_SEARCH_BYTES = 3584;
     public static final int MAX_UIA_SNAPSHOT_BYTES = 131072;
+    public static final int MAX_UIA_TEXTS = 24;
 
     /** Read-only or low-impact window/media tools that the Owner may leave trusted. */
     public static final java.util.Set<String> WINDOW_TOOLS =
@@ -825,13 +826,19 @@ public final class ToolCatalog {
         if ("uia_snapshot".equals(code)) {
             if (!Set.of("OK", "AMBIGUOUS", "NOT_FOUND", "UNAVAILABLE", "PAIRED_BROWSER", "PRIVATE", "UAC_SECURE_DESKTOP").contains(status)) return false;
             var required = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated");
-            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground");
+            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts");
             // On NOT_FOUND only: the window in front now, so the planner can observe it by name. Evidence, never a target.
             if(output.has("foreground")){
                 JsonNode fg=output.path("foreground");
                 if(!"NOT_FOUND".equals(output.path("status").asText())||!exactAllowedKeys(fg,Set.of("app","title"),Set.of("app","title","surfaceRole"))
                         ||!fg.path("app").isTextual()||!validSafeLabel(fg.path("app").asText(),60)||!fg.path("title").isTextual()||!validSafeLabel(fg.path("title").asText(),80)
                         ||(fg.has("surfaceRole")&&(!fg.path("surfaceRole").isTextual()||!Set.of("TASKBAR","DESKTOP","START_OR_SEARCH").contains(fg.path("surfaceRole").asText()))))return false;
+            }
+            // Visible static text on an OK snapshot; evidence only, never a target.
+            if(output.has("texts")){
+                JsonNode texts=output.path("texts");
+                if(!"OK".equals(status)||!texts.isArray()||texts.isEmpty()||texts.size()>MAX_UIA_TEXTS)return false;
+                for(JsonNode t:texts)if(!t.isTextual()||t.asText().isBlank()||!validSafeLabel(t.asText(),60))return false;
             }
             // Where live keyboard focus was when the tree was read; evidence only, never a permission.
             if(output.has("focus")&&(!output.path("focus").isTextual()||!Set.of("MATCHED","CONTAINED","OTHER_PROCESS","UNAVAILABLE","NONE").contains(output.path("focus").asText())))return false;

@@ -340,6 +340,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
         }
         String focusEvidence = liveUia.lastFocusEvidence;
+        var texts = liveUia.lastTexts;
         if (snapshot.state() != WindowsUiaInspector.SnapshotState.OK) {
             return emptyUiaResult(snapshot.state() == WindowsUiaInspector.SnapshotState.PRIVATE ? "PRIVATE" :
                     "UNAVAILABLE", snapshot.state().name());
@@ -370,6 +371,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         editableTargets.put(record, Map.copyOf(focusedEdits));
         controlTargets.put(record, Map.copyOf(runtimeIds));
         withFocusEvidence(packed.out(), focusEvidence);
+        withTexts(packed.out(), texts);
         System.out.println("NEXA uia snapshot focus=" + Objects.toString(focusEvidence, "ABSENT") + " focusedEditables=" + focusedEdits.size());
         return packed.out();
     }
@@ -744,6 +746,17 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         return selected;
     }
 
+    /** Visible static text, redacted and bounded like every other label. Evidence only: it is never a target. */
+    static void withTexts(ObjectNode out, List<String> texts) {
+        var row = WindowsTools.JSON.arrayNode();
+        for (String text : texts) {
+            String label = WindowsUiaInspector.safeTitle(text);
+            if (!label.isBlank() && row.size() < ToolCatalog.MAX_UIA_TEXTS) row.add(label);
+        }
+        if (row.isEmpty() || out.toString().length() + row.toString().length() + 32 > ToolCatalog.MAX_UIA_SNAPSHOT_BYTES / 2) return;
+        out.set("texts", row);
+    }
+
     /** Lets the Server tell the planner why no ref shows f=true (e.g. keyboard focus is in another process). */
     static void withFocusEvidence(ObjectNode out, String evidence) {
         if (evidence == null || !Set.of("MATCHED", "CONTAINED", "OTHER_PROCESS", "UNAVAILABLE", "NONE").contains(evidence)) return;
@@ -963,13 +976,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         // A person's click activates the window it lands on. The SDK click did not move keyboard focus in 1135
         // (Stop run e75d5531: two snapshots after a click on the editor showed no focused control), so a click on an
         // ordinary app window activates the bound window first, exactly as a hotkey already does. Shell surfaces
-        // (Taskbar, Start/Search, desktop) are never activated this way.
+        // (Taskbar, Start/Search, desktop) are never activated this way. Typing follows the same rule: refusing it cost
+        // two rejected attempts, a picture and a click (1135 09c29674). The focused editable is still verified below.
         boolean pointerClick = Set.of("click", "double_click", "right_click").contains(action);
-        if (liveWindows != null && ("hotkey".equals(action) || pointerClick) && liveWindows.foregroundHwnd() != rec.hwnd()) {
+        boolean typing = "type".equals(action) || "type_and_submit".equals(action);
+        if (liveWindows != null && ("hotkey".equals(action) || pointerClick || typing) && liveWindows.foregroundHwnd() != rec.hwnd()) {
             var live = liveWindows.findWindow(rec.hwnd()).orElse(null);
             boolean shell = live != null && (liveWindows.desktopShellRole(live) != WindowsUiaInspector.ShellRole.NONE
                     || liveWindows.desktopShellIdentity(live) != WindowsUiaInspector.ShellRole.NONE);
-            if (!(pointerClick && shell)) {
+            if (!((pointerClick || typing) && shell)) {
                 if (live == null || live.pid() != rec.pid() || live.processStartEpochMs() != rec.processStartEpochMs()
                         || !live.visible() || live.iconic() || live.elevated() || !processAllow.test(live)
                         || !activator.activate(live, () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean()))
@@ -981,7 +996,6 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 System.out.println("NEXA Cua activate before " + action + " ok=true hwnd=" + rec.hwnd());
             }
         }
-        boolean typing = "type".equals(action) || "type_and_submit".equals(action);
         var runtimeId = editableTargets.getOrDefault(rec, Map.of()).get(ref);
         if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
             return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,

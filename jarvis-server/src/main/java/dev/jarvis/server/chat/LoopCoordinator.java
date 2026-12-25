@@ -616,6 +616,7 @@ import java.util.*;
         chains.remove(r.id());
         var old=loops.calls(r.id());
         boolean chain=false;
+        String chainRefused=null;
         if (batch.size()>1 && batch.stream().anyMatch(c -> ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) || "surface_pointer".equals(c.name()))) {
             // EXECUTE_ONE is the contract. Only the G4 flag admits a short routine chain, checked step by step.
             String why=null;
@@ -624,11 +625,13 @@ import java.util.*;
                 if(why==null&&!LoopStore.fitsToolBudget(r.calls(),2*batch.size()-1))why="CHAIN_BUDGET";
                 LOG.info("NEXA multistep {} run={} steps={} reason={}",why==null?"accepted":"refused",r.id(),batch.size(),Objects.toString(why,"-"));
             }
-            if(!MultiStepPlan.enabled()||why!=null) {
+            if(!MultiStepPlan.enabled()||why!=null&&r.repairs().contains(CHAIN_REFUSED)) {
                 terminal(r,"FAILED","NATIVE_CALL_INVALID");
                 return;
             }
-            chain=true;
+            // Nothing of a refused chain is ever sent. Once per run the model is told why and may send a single step.
+            chainRefused=why;
+            chain=why==null;
         }
         var ids=new HashSet<String>();
         for(var c:old)ids.add(c.id());
@@ -666,7 +669,8 @@ import java.util.*;
             if(isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
                 // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
-                if(Set.of("uia_snapshot","window_vision_read").contains(c.name())&&!r.repairs().contains(fp)) {
+                if(Set.of("uia_snapshot","window_vision_read").contains(c.name())
+                        &&(old.isEmpty()||old.getLast().result()==null||!UNCHANGED_OBSERVATION_PATH.equals(old.getLast().result().path("path").asText()))) {
                     if(invalid==null){invalid=c.id();invalidPath=UNCHANGED_OBSERVATION_PATH;repair=true;}
                     continue;
                 }
@@ -709,6 +713,12 @@ import java.util.*;
                 }
             }
         }
+        if(chainRefused!=null&&(invalid==null||repair)) {
+            invalid=batch.getFirst().id();
+            invalidPath="$:one_action_only:"+chainRefused;
+            repair=true;
+            loops.repair(r.id(),CHAIN_REFUSED);
+        }
         // Assistant and complete batch are durable before the first request can become dispatchable.
         loops.append(r.id(),"assistant",reply.content(),json.valueToTree(reply.toolCalls()),null);
         // Gaps are allowed; a chain leaves one free ordinal before each later step for its self-check observation.
@@ -722,7 +732,7 @@ import java.util.*;
             String fp=fingerprint(offending.name(),offending.arguments(),r.device());
             boolean retry=repair&&r.requests()<MAX_MODEL_REQUESTS;
             for(var c:loops.calls(r.id()))if(c.state().equals("PENDING")) {
-                var result=envelope(c.id().equals(invalid)?"failed":"cancelled",c.id().equals(invalid)?(repair?"INVALID_ARGUMENTS":"PERMISSION_DENIED"):"NOT_EXECUTED",false,retry&&c.id().equals(invalid));
+                var result=envelope(c.id().equals(invalid)?"failed":"cancelled",c.id().equals(invalid)&&(chainRefused==null||!repair)?(repair?"INVALID_ARGUMENTS":"PERMISSION_DENIED"):"NOT_EXECUTED",false,retry&&c.id().equals(invalid));
                 if(repair&&c.id().equals(invalid)) {
                     result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
                     repairHint(result,invalidPath,old,c.arguments());
@@ -1216,6 +1226,7 @@ import java.util.*;
         chats.controlReply(row,text);
         chats.state(row,state.equals("COMPLETED")?ChatStore.State.SUCCEEDED:state.equals("CANCELLED")?ChatStore.State.CANCELLED:ChatStore.State.FAILED,code,row.tool());
     }
+    private static final String CHAIN_REFUSED="CHAIN_REFUSED";
     private static final String GENERIC_OUTCOME="Xem kết quả công cụ để biết trạng thái thực tế.";
     /** What the last fresh observation after the last effect showed; null when there is none. */
     static String observedOutcome(List<LoopStore.Call> calls) {
@@ -1972,6 +1983,26 @@ import java.util.*;
         }
         return current;
     }
+    /**
+     * After an input the window may still be changing, e.g. a page that is loading (1135 REAL-04 run 0c5e07f6: a repeat
+     * was answered "unchanged" without reading). Read once more, and again only while two reads in a row differ.
+     */
+    private static boolean stillSettling(List<LoopStore.Call> old,String fp) {
+        int from=old.size();
+        while(from>0&&old.get(from-1).fingerprint().equals(fp)&&old.get(from-1).result()!=null
+                &&"OK".equals(old.get(from-1).result().path("data").path("status").asText()))from--;
+        int reads=old.size()-from;
+        if(reads<1||reads>4)return false;
+        int before=from-1;
+        while(before>=0&&Set.of("uia_snapshot","window_vision_read").contains(old.get(before).code()))before--;
+        if(before<0||!ToolCatalog.WINDOW_INPUT_ACTION.equals(old.get(before).code()))return false;
+        return reads==1||!observedContent(old.get(old.size()-1)).equals(observedContent(old.get(old.size()-2)));
+    }
+    private static JsonNode observedContent(LoopStore.Call c) {
+        var data=(ObjectNode)c.result().path("data").deepCopy();
+        data.remove(List.of("bindingId","snapshotId"));
+        return data;
+    }
     static boolean isNoProgressDuplicate(List<LoopStore.Call> old, String code, String fp) {
         int lastIdx = -1;
         for (int i = 0; i < old.size(); i++) {
@@ -1988,6 +2019,7 @@ import java.util.*;
             String seen=old.get(lastIdx).result().path("data").path("status").asText("");
             long same=old.stream().filter(c->c.fingerprint().equals(fp)).count();
             if(Set.of("NOT_FOUND","AMBIGUOUS","UNAVAILABLE").contains(seen)&&same<2)return false;
+            if("uia_snapshot".equals(code)&&stillSettling(old,fp))return false;
         }
         if(!Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(code)&&Set.of("unknown","SENT_UNVERIFIED","UNKNOWN").contains(old.get(lastIdx).result().path("status").asText()))return true;
         for(int i=lastIdx+1;i<old.size();i++){

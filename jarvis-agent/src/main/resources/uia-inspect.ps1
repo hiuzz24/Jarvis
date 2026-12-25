@@ -334,8 +334,25 @@ public static class NexaUia3 {
                 }
                 if (!"MATCHED".Equals(focusEvidence) && containing != null) { containing["focused"] = true; focusEvidence = "CONTAINED"; }
                 if (!ValidRoot(root, hwnd, ownerId)) return 3;
+                // Visible static text (a result display, a heading) is not a control, so refs never showed it and the model
+                // had to look at a picture after every click (1135 f6342870). Reading only; skipped for focus checks.
+                var texts = new List<string>();
+                if (pageOffset == 0 && pageLimit <= 256) {
+                    try {
+                        IntPtr isText, seenNow; uia.CreatePropertyCondition(30003, 50020, out isText);
+                        uia.CreatePropertyCondition(30022, false, out seenNow); uia.CreateAndCondition(seenNow, isText, out isText);
+                        foreach (var el in Find(root, isText, scan)) {
+                            if (texts.Count >= 24) break;
+                            if (!owners.Contains(SeenInt(el, 30002)) || SeenBool(el, 30022) || SeenBool(el, 30019)) continue;
+                            string label = (Seen(el, 30005) as string ?? "").Trim();
+                            if (!System.Text.RegularExpressions.Regex.IsMatch(label, @"[\p{L}\p{N}]") || texts.Contains(label) || refs.Exists(r => label.Equals(r["name"]))) continue;
+                            texts.Add(label);
+                        }
+                    } catch { }
+                    if (!ValidRoot(root, hwnd, ownerId)) return 3;
+                }
                 Console.WriteLine(json.Serialize(new Dictionary<string, object> {
-                    { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }
+                    { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }
                 }));
                 return 0;
             }

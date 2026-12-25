@@ -30,6 +30,23 @@ class ReobserveAfterNotFoundTest {
         }
     }
 
+    /** 1135 REAL-04 run 0c5e07f6: the page was still loading when the model looked again. */
+    @Test
+    void afterAnInputTheWindowIsReadAgainWhileItKeepsChangingAndNoLonger() {
+        var calls = new ArrayList<LoopStore.Call>();
+        calls.add(read("window_input_action", "fp-click", "SENT_UNVERIFIED"));
+        for (String title : List.of("New tab", "Just a moment...", "Museum")) {
+            var c = read("uia_snapshot", "fp", "OK");
+            ((com.fasterxml.jackson.databind.node.ObjectNode) c.result().path("data")).put("title", title).put("snapshotId", "s" + n);
+            calls.add(c);
+            assertFalse(LoopCoordinator.isNoProgressDuplicate(calls, "uia_snapshot", "fp"), title);
+        }
+        var same = read("uia_snapshot", "fp", "OK");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) same.result().path("data")).put("title", "Museum").put("snapshotId", "s" + n);
+        calls.add(same);
+        assertTrue(LoopCoordinator.isNoProgressDuplicate(calls, "uia_snapshot", "fp"), "two equal reads in a row are no progress");
+    }
+
     @Test
     void anIdenticalReReadOfASuccessfulObservationIsStillNoProgress() {
         var calls = List.of(read("uia_snapshot", "fp-ok", "OK"));

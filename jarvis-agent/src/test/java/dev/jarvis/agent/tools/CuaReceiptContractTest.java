@@ -575,6 +575,35 @@ class CuaReceiptContractTest {
         backend.rememberObservationForTest(rec);
         backend.windowInputAction(click.get(), () -> true, () -> true);
         assertEquals(2, activations.get(), "already in front: no second activation");
+
+        // Typing follows the same rule (1135 09c29674), and still refuses without verified editable focus.
+        windows.fg = 1L;
+        sdk.calls.clear();
+        backend.rememberObservationForTest(rec);
+        var typed = click.get();
+        typed.put("action", "type");
+        typed.put("text", "abc");
+        var out = backend.windowInputAction(typed, () -> true, () -> true);
+        assertEquals(3, activations.get());
+        assertEquals("EDITABLE_FOCUS_NOT_VERIFIED", out.path("reason").asText(), out.toString());
+        assertFalse(sdk.calls.stream().anyMatch(c -> c.startsWith("type")), "nothing typed without focus evidence");
+    }
+
+    /** 1135 Calculator run f6342870: the result display was never in the snapshot. */
+    @Test
+    void visibleTextIsBoundedRedactedEvidenceOnAnOkSnapshotOnly() {
+        var out = WindowsTools.JSON.objectNode();
+        out.put("status", "OK").put("bindingId", "win_00000000000000e1").put("snapshotId", "uia_00000000000000e1")
+                .put("app", "Calculator").put("title", "Calculator").put("truncated", false);
+        out.putArray("refs"); out.putArray("candidates");
+        var many = new java.util.ArrayList<>(List.of("Display is 56", " ", "x".repeat(200)));
+        for (int i = 0; i < 40; i++) many.add("row " + i);
+        CuaDesktopBackend.withTexts(out, many);
+        assertEquals("Display is 56", out.path("texts").get(0).asText());
+        assertEquals(ToolCatalog.MAX_UIA_TEXTS, out.path("texts").size());
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
+        out.withArray("texts").add("one too many");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", out));
     }
 
     /** 1135 c950e2c Calculator run d3165d3b: a window found natively that the SDK cannot capture stopped the run. */

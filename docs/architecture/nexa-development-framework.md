@@ -768,3 +768,9 @@ Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực ti�
 
 - `AMBIGUOUS` trả nhãn riêng cho từng cửa sổ (`Notepad #526854`); model phải gửi lại đúng nhãn. Agent không tự chọn và không thay bằng cửa sổ khác khi nhãn hết hiệu lực.
 - Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 13.
+
+### Quan sát đủ một lần, đọc lại khi còn đổi — 2026-12-25 (`SOURCE`)
+
+- `uia_snapshot` kèm `texts` (chữ tĩnh đang hiện). Đây là bằng chứng để đọc, không phải đích thao tác.
+- Sau thao tác, đọc lại cùng cửa sổ là đọc thật chừng nào nội dung còn đổi.
+- G4 vẫn mặc định tắt; chỉ bản thử bật. Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 14.

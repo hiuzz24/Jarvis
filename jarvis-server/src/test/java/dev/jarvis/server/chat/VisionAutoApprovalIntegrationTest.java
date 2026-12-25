@@ -608,9 +608,18 @@ class VisionAutoApprovalIntegrationTest {
             UUID id = observedRun(uiaSnap(bid, sid, "button", "OK", "u1", "button", "OK", "u2", "button", "Next", "u3"));
             replyChain(clickArgs(bid, sid, "u3"), clickArgs(bid, sid, "u1"));
             loop.process(id);
-            assertTrue(store.find(id).orElseThrow().terminal(), "an ambiguous later ref fails closed");
-            assertEquals(1, store.calls(id).size(), "only the observation was stored");
-            record("G4_REFUSED ambiguous_ref=NATIVE_CALL_INVALID dispatch=0");
+            var refused = store.calls(id).stream().filter(c -> c.id().startsWith("step")).toList();
+            assertEquals(2, refused.size());
+            for (var c : refused) {
+                assertEquals("NOT_EXECUTED", c.result().path("code").asText(), c.result().toString());
+                assertNull(c.request(), "no step of a refused chain is ever proposed");
+            }
+            assertTrue(refused.getFirst().result().path("path").asText().startsWith("$:one_action_only:CHAIN_REF_NOT_UNIQUE"));
+            assertEquals("QUEUED", store.find(id).orElseThrow().state(), "the model may send one step instead");
+            replyChain(clickArgs(bid, sid, "u3"), clickArgs(bid, sid, "u2"));
+            loop.process(id);
+            assertTrue(store.find(id).orElseThrow().terminal(), "a second refused chain fails closed");
+            record("G4_REFUSED ambiguous_ref dispatch=0 second=NATIVE_CALL_INVALID");
         } finally {
             MultiStepPlan.overrideForTest(null);
         }

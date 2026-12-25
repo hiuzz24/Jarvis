@@ -1002,11 +1002,15 @@ final class WindowsUiaInspector {
             }
             // Always overwrite, so an older script's missing field never leaves the previous window's evidence behind.
             lastFocusEvidence = root.has("focus") ? root.path("focus").asText("NONE") : null;
+            var texts = new ArrayList<String>();
+            root.path("texts").forEach(t -> texts.add(t.asText("")));
+            lastTexts = List.copyOf(texts);
             return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean());
         }
 
         /** MATCHED, CONTAINED, OTHER_PROCESS, UNAVAILABLE or NONE from the last snapshot script; never content. */
         volatile String lastFocusEvidence = "NONE";
+        volatile List<String> lastTexts = List.of();
 
         @Override
         public InvokeState invoke(WindowCandidate target, String runtimeId, String pattern, BooleanSupplier permit) throws Exception {
