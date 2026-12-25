@@ -1039,16 +1039,23 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         boolean firstCharacterSent = false;
         CuaSdkTransport.InvokeResult res;
         if (cuaArgs.containsKey("delay_ms")) {
-            int first = text.offsetByCodePoints(0, 1);
-            cuaArgs.put("text", text.substring(0, first));
-            res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
-            firstCharacterSent = res.ok() && !res.resultJson().path("isError").asBoolean(false);
-            if (firstCharacterSent) {
-                if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
-                    return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OPERATION_CANCELLED");
-                }
-                cuaArgs.put("text", text.substring(first));
+            // Clicking Stop would bring the Orb to the front, and the SDK then ends the typing itself before the
+            // Stop can reach it (1135 5968430).
+            Runnable releaseOrb = orbHold.get();
+            try {
+                int first = text.offsetByCodePoints(0, 1);
+                cuaArgs.put("text", text.substring(0, first));
                 res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                firstCharacterSent = res.ok() && !res.resultJson().path("isError").asBoolean(false);
+                if (firstCharacterSent) {
+                    if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+                        return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OPERATION_CANCELLED");
+                    }
+                    cuaArgs.put("text", text.substring(first));
+                    res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                }
+            } finally {
+                releaseOrb.run();
             }
         } else {
             res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
@@ -1155,6 +1162,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     private volatile RefPointResolver resolvedRefPoint = this::resolveObservedClick;
 
+    private java.util.function.Supplier<Runnable> orbHold = () -> liveWindows == null ? () -> {} : liveWindows.keepOrbInactive();
+    void useOrbHoldForTest(java.util.function.Supplier<Runnable> hold) { this.orbHold = hold; }
     void useRefPointResolverForTest(RefPointResolver resolver) { this.resolvedRefPoint = resolver; }
 
     void rememberObservationForTest(WindowRecord record) { observations.put(obsKey(record.bindingId(), record.snapshotId()), record); }

@@ -117,6 +117,8 @@ final class WindowsUiaInspector {
         default long windowAtPoint(int x,int y){return 0;}
         default Optional<WindowLayout.Bounds> windowBounds(WindowCandidate window){return Optional.empty();}
         default Optional<WindowCandidate> desktopWindow(){return listTopLevelWindows().stream().filter(w->desktopShellIdentity(w)==ShellRole.DESKTOP).findFirst();}
+        /** Lets the Owner click the Orb without it taking the foreground, until the returned action runs. */
+        default Runnable keepOrbInactive(){return ()->{};}
         /** Executables of other processes that own visible child windows (a packaged app inside its frame host). */
         default List<String> hostedExePaths(WindowCandidate window){return List.of();}
     }
@@ -881,20 +883,31 @@ final class WindowsUiaInspector {
         @Override public Optional<WindowLayout.Bounds> windowBounds(WindowCandidate window){var box=new com.sun.jna.platform.win32.WinDef.RECT();return User32.INSTANCE.GetWindowRect(new HWND(Pointer.createConstant(window.hwnd())),box)?Optional.of(WindowLayout.Bounds.of(box)):Optional.empty();}
         @Override public Optional<WindowCandidate> desktopWindow(){var h=ShellNative.API.GetShellWindow();return h==null?Optional.empty():findWindow(Pointer.nativeValue(h.getPointer()));}
         @Override public long windowAtPoint(int x,int y){var point=new com.sun.jna.platform.win32.WinDef.POINT.ByValue();point.x=x;point.y=y;var h=ShellNative.API.WindowFromPoint(point);if(h==null)return 0;var root=User32.INSTANCE.GetAncestor(h,com.sun.jna.platform.win32.WinUser.GA_ROOT);return root==null?0:Pointer.nativeValue(root.getPointer());}
-        /** The one Taskbar NEXA works with: on the monitor that shows the Orb, else the primary one. */
-        static HWND activeTaskbar(){
-            var user=User32.INSTANCE;HWND primary=user.FindWindow("Shell_TrayWnd",null);
-            // The Orb hides itself for a moment around an action; its window still says which monitor it is on.
+        private static HWND orbWindow(){
+            var user=User32.INSTANCE;
             for(HWND orb=null;(orb=user.FindWindowEx(null,orb,"Tauri Window","NEXA"))!=null;){
                 var pid=new com.sun.jna.ptr.IntByReference();user.GetWindowThreadProcessId(orb,pid);
-                String exe=ProcessHandle.of(pid.getValue()).flatMap(p->p.info().command()).orElse("");
-                if(!NexaProcessIdentity.orb(exe))continue;
-                var monitor=user.MonitorFromWindow(orb,2);
-                for(HWND bar=null;(bar=user.FindWindowEx(null,bar,"Shell_SecondaryTrayWnd",null))!=null;)
-                    if(user.IsWindowVisible(bar)&&monitor.equals(user.MonitorFromWindow(bar,2)))return bar;
-                return primary;
+                if(NexaProcessIdentity.orb(ProcessHandle.of(pid.getValue()).flatMap(p->p.info().command()).orElse("")))return orb;
             }
+            return null;
+        }
+        /** The one Taskbar NEXA works with: on the monitor that shows the Orb, else the primary one. */
+        static HWND activeTaskbar(){
+            // The Orb hides itself for a moment around an action; its window still says which monitor it is on.
+            var user=User32.INSTANCE;HWND primary=user.FindWindow("Shell_TrayWnd",null);HWND orb=orbWindow();
+            if(orb==null)return primary;
+            var monitor=user.MonitorFromWindow(orb,2);
+            for(HWND bar=null;(bar=user.FindWindowEx(null,bar,"Shell_SecondaryTrayWnd",null))!=null;)
+                if(user.IsWindowVisible(bar)&&monitor.equals(user.MonitorFromWindow(bar,2)))return bar;
             return primary;
+        }
+        @Override public Runnable keepOrbInactive(){
+            HWND orb=orbWindow();if(orb==null)return ()->{};
+            noActivate(orb,true);return ()->noActivate(orb,false);
+        }
+        private static void noActivate(HWND window,boolean on){
+            long style=User32.INSTANCE.GetWindowLongPtr(window,-20).longValue(),bit=0x08000000L; // GWL_EXSTYLE, WS_EX_NOACTIVATE
+            User32.INSTANCE.SetWindowLongPtr(window,-20,Pointer.createConstant(on?style|bit:style&~bit));
         }
         @Override public ShellRole desktopShellIdentity(WindowCandidate candidate){
             HWND taskbar=activeTaskbar();HWND desktop=ShellNative.API.GetShellWindow();String root=System.getenv("SystemRoot");if(root==null||root.isBlank())return ShellRole.NONE;

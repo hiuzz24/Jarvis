@@ -657,6 +657,22 @@ class CuaReceiptContractTest {
         assertTrue(sdk.calls.isEmpty(), "nothing is sent");
     }
 
+    /** Pressing Stop on the Orb must not end long typing by taking the foreground; the Orb is released afterwards. */
+    @Test
+    void theOrbCannotTakeTheForegroundWhileLongTextIsTyped() throws Exception {
+        var order = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("type_text", a -> { order.add("type"); return new ScriptedSdk.Reply(0, "{}", ""); });
+        var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
+        backend.useOrbHoldForTest(() -> { order.add("hold"); return () -> order.add("release"); });
+        var rec = taskbarRecord();
+        backend.rememberObservationForTest(rec);
+        backend.windowInputAction(new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                "ref", "u1", "action", "type", "effect_class", "LOCAL_UI", "text", "x".repeat(300),
+                "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""))), () -> true, () -> true);
+        assertEquals(List.of("hold", "type", "type", "release"), order);
+    }
+
     /** With two monitors the Taskbar beside the Orb is the one with the TASKBAR role, primary or not. */
     @Test
     void theTaskbarOnTheOrbsMonitorIsTheDesktopShell() throws Exception {
