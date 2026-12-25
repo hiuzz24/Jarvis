@@ -451,4 +451,165 @@ class VisionAutoApprovalIntegrationTest {
         assertFalse(projection.goalVerified());
         record("NEGATIVE_COMMAND_STUB outcome=ANSWERED toolRequests=0 dispatch=0");
     }
+
+    // ---- G4: flag-gated short routine chains (default OFF) ----
+
+    private com.fasterxml.jackson.databind.node.ObjectNode uiaSnap(String bid, String sid, String... kindNameRef) {
+        var snap = json.createObjectNode().put("status", "OK").put("bindingId", bid).put("snapshotId", sid)
+                .put("app", "any-app").put("title", "Wizard").put("truncated", false);
+        snap.putArray("candidates");
+        var refs = snap.putArray("refs");
+        for (int i = 0; i < kindNameRef.length; i += 3)
+            refs.addObject().put("r", kindNameRef[i + 2]).put("k", kindNameRef[i]).put("n", kindNameRef[i + 1]).putArray("p").add("invoke");
+        return snap;
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode clickArgs(String bid, String sid, String ref) {
+        return json.createObjectNode().put("binding_id", bid).put("snapshot_id", sid).put("ref", ref)
+                .put("action", "click").put("effect_class", "LOCAL_UI").put("text", "");
+    }
+
+    private void answer(UUID req, com.fasterxml.jackson.databind.JsonNode out) throws Exception {
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(req)));
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(req, new ToolProtocol.Output(out), null)));
+        loop.reconcile();
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode clickVerified(com.fasterxml.jackson.databind.JsonNode args) {
+        return json.createObjectNode().put("status", "VERIFIED").put("bindingId", args.path("binding_id").asText())
+                .put("snapshotId", args.path("snapshot_id").asText()).put("ref", args.path("ref").asText())
+                .put("action", "click").put("effectClass", "LOCAL_UI").put("effectOccurred", "true")
+                .put("verification", "APP_STATE_CHANGED").putNull("reason");
+    }
+
+    private UUID observedRun(com.fasterxml.jackson.databind.JsonNode snap) throws Exception {
+        UUID id = run();
+        var obsArgs = json.createObjectNode().put("app", "any-app");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Obs", List.of(new NativeToolCall("obs1", "uia_snapshot", obsArgs.toString(), obsArgs, null)),
+                        new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        UUID obsReq = currentReq(id);
+        runDispatcherTick();
+        answer(obsReq, snap);
+        return id;
+    }
+
+    private void replyChain(com.fasterxml.jackson.databind.JsonNode... steps) throws Exception {
+        var calls = new ArrayList<NativeToolCall>();
+        for (int i = 0; i < steps.length; i++)
+            calls.add(new NativeToolCall("step" + (i + 1), "window_input_action", steps[i].toString(), steps[i], null));
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Chain", calls, new AiProvider.Usage(5, 5), "tool_calls"));
+    }
+
+    @Test
+    void multiStepFlagOffKeepsExecuteOne() throws Exception {
+        MultiStepPlan.overrideForTest(false);
+        try {
+            String bid = "win_00000000000000a1", sid = "uia_00000000000000a1";
+            UUID id = observedRun(uiaSnap(bid, sid, "button", "Next", "u1", "button", "Finish", "u2"));
+            replyChain(clickArgs(bid, sid, "u1"), clickArgs(bid, sid, "u2"));
+            loop.process(id);
+            var run = store.find(id).orElseThrow();
+            assertTrue(run.terminal());
+            assertEquals(1, store.calls(id).size(), "no chain step is stored when the flag is off");
+            record("G4_FLAG_OFF batch2=NATIVE_CALL_INVALID");
+        } finally {
+            MultiStepPlan.overrideForTest(null);
+        }
+    }
+
+    @Test
+    void multiStepChainSelfChecksEachStepAndKeepsModelMessagesPaired() throws Exception {
+        MultiStepPlan.overrideForTest(true);
+        try {
+            String bid = "win_00000000000000b1", sid = "uia_00000000000000b1";
+            UUID id = observedRun(uiaSnap(bid, sid, "button", "Next", "u1", "button", "Finish", "u2"));
+            replyChain(clickArgs(bid, sid, "u1"), clickArgs(bid, sid, "u2"));
+            loop.process(id);
+            UUID step1 = currentReq(id);
+            assertEquals("window_input_action", history.get(OWNER, step1).toolCode());
+            runDispatcherTick();
+            assertEquals(1, dispatched(step1).size());
+            answer(step1, clickVerified(history.get(OWNER, step1).arguments()));
+
+            // The coordinator observes the same window again before step 2.
+            UUID check = currentReq(id);
+            assertEquals("uia_snapshot", history.get(OWNER, check).toolCode());
+            assertEquals("any-app", history.get(OWNER, check).arguments().path("app").asText());
+            runDispatcherTick();
+            String bid2 = "win_00000000000000b2", sid2 = "uia_00000000000000b2";
+            // The page changed order: "Finish" is now u3, a new control sits in between.
+            answer(check, uiaSnap(bid2, sid2, "button", "Back", "u1", "link", "Step 2", "u2", "button", "Finish", "u3"));
+
+            UUID step2 = currentReq(id);
+            var a2 = history.get(OWNER, step2).arguments();
+            assertEquals("window_input_action", history.get(OWNER, step2).toolCode());
+            assertEquals(bid2, a2.path("binding_id").asText());
+            assertEquals(sid2, a2.path("snapshot_id").asText());
+            assertEquals("u3", a2.path("ref").asText(), "remapped by kind and name, not by index");
+            assertEquals("ROUTINE", a2.path("input_policy").asText());
+            assertTrue(a2.path("permit_id").asText().startsWith("inp_"), "every step gets its own permit");
+            runDispatcherTick();
+            assertEquals(1, dispatched(step2).size());
+            answer(step2, clickVerified(a2));
+
+            assertEquals("QUEUED", store.find(id).orElseThrow().state());
+            var msgs = store.messages(id);
+            var toolIds = msgs.stream().filter(m -> "tool".equals(m.role())).map(NativeMessage::toolCallId).toList();
+            assertEquals(List.of("obs1", "step1", "step2"), toolIds, "the hidden check gets no tool message");
+            assertTrue(store.calls(id).stream().anyMatch(c -> MultiStepPlan.isCheckId(c.id())));
+            loop.cancel(id);
+            record("G4_CHAIN steps=2 selfChecks=1 remap=u2->u3 permits=2 toolMessages=paired");
+        } finally {
+            MultiStepPlan.overrideForTest(null);
+        }
+    }
+
+    @Test
+    void multiStepChainStopsAndAsksTheModelWhenTheCheckDiverges() throws Exception {
+        MultiStepPlan.overrideForTest(true);
+        try {
+            String bid = "win_00000000000000c1", sid = "uia_00000000000000c1";
+            UUID id = observedRun(uiaSnap(bid, sid, "button", "Next", "u1", "button", "Finish", "u2"));
+            replyChain(clickArgs(bid, sid, "u1"), clickArgs(bid, sid, "u2"));
+            loop.process(id);
+            UUID step1 = currentReq(id);
+            runDispatcherTick();
+            answer(step1, clickVerified(history.get(OWNER, step1).arguments()));
+            UUID check = currentReq(id);
+            runDispatcherTick();
+            answer(check, uiaSnap("win_00000000000000c2", "uia_00000000000000c2", "button", "Close", "u1"));
+
+            var s2 = store.calls(id).stream().filter(c -> "step2".equals(c.id())).findFirst().orElseThrow();
+            assertEquals("MULTISTEP_DIVERGED", s2.result().path("code").asText(), s2.result().toString());
+            assertEquals("CHECK_REF_GONE", s2.result().path("detail").asText());
+            assertEquals("uia_snapshot", s2.result().path("nextObservation").asText());
+            assertNull(s2.request(), "a diverged step is never proposed");
+            var run = store.find(id).orElseThrow();
+            assertFalse(run.terminal());
+            assertEquals("QUEUED", run.state());
+            loop.cancel(id);
+            record("G4_DIVERGED step2=MULTISTEP_DIVERGED reason=CHECK_REF_GONE dispatch=0 model=asked_again");
+        } finally {
+            MultiStepPlan.overrideForTest(null);
+        }
+    }
+
+    @Test
+    void multiStepRefusesAChainWithAConsequentialOrAmbiguousStep() throws Exception {
+        MultiStepPlan.overrideForTest(true);
+        try {
+            String bid = "win_00000000000000d1", sid = "uia_00000000000000d1";
+            UUID id = observedRun(uiaSnap(bid, sid, "button", "OK", "u1", "button", "OK", "u2", "button", "Next", "u3"));
+            replyChain(clickArgs(bid, sid, "u3"), clickArgs(bid, sid, "u1"));
+            loop.process(id);
+            assertTrue(store.find(id).orElseThrow().terminal(), "an ambiguous later ref fails closed");
+            assertEquals(1, store.calls(id).size(), "only the observation was stored");
+            record("G4_REFUSED ambiguous_ref=NATIVE_CALL_INVALID dispatch=0");
+        } finally {
+            MultiStepPlan.overrideForTest(null);
+        }
+    }
 }

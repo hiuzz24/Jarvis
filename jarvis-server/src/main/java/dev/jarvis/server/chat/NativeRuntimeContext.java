@@ -8,7 +8,9 @@ final class NativeRuntimeContext {
         var out=new ArrayList<>(history);
         out.add(NativeMessage.user("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
                 +"{\"platform\":\"Windows\",\"executionMode\":\""+mode+"\",\"screenObservationInHistory\":"+observed
-                +",\"replyPresentation\":\"reply-v1\",\"permissions\":\"enforced independently by Policy and Agent\"}"));
+                +",\"replyPresentation\":\"reply-v1\",\"permissions\":\"enforced independently by Policy and Agent\""
+                +("DRIVE".equals(mode)&&MultiStepPlan.enabled()?",\"routineInputChain\":\"experimental: one batch may hold 2-3 window_input_action click, double_click or scroll steps on uniquely named refs of the same fresh uia_snapshot, LOCAL_UI, no coordinates or consequence; the Coordinator observes again before each later step and returns control on any change\"":"")
+                +"}"));
         return List.copyOf(out);
     }
     private NativeRuntimeContext(){}

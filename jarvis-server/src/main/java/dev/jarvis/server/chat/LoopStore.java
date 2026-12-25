@@ -150,7 +150,12 @@ import java.util.*;
     }
     void finish(UUID id,Call c,JsonNode result) {
         int changed=jdbc.sql("UPDATE loop_calls SET state='FINAL',result=CAST(? AS jsonb) WHERE request_id=? AND tool_call_id=? AND state<>'FINAL'").params(result.toString(),id,c.id()).update();
-        if(changed==1)append(id,"tool",result.toString(),null,c.id());
+        // A G4 self-check observation has no model tool_call, so it gets no tool message either.
+        if(changed==1&&!MultiStepPlan.isCheckId(c.id()))append(id,"tool",result.toString(),null,c.id());
+    }
+    boolean rebind(UUID id,String callId,JsonNode arguments,String fingerprint) {
+        return jdbc.sql("UPDATE loop_calls SET arguments=CAST(? AS jsonb),fingerprint=? WHERE request_id=? AND tool_call_id=? AND state='PENDING' AND tool_request_id IS NULL")
+                .params(arguments.toString(),fingerprint,id,callId).update()==1;
     }
     void pruneOldSnapshots(UUID id, String keepCallId) {
         var rows = jdbc.sql("SELECT m.tool_call_id, m.content FROM loop_messages m JOIN loop_calls c ON c.request_id=m.request_id AND c.tool_call_id=m.tool_call_id WHERE m.request_id=? AND m.role='tool' AND c.tool_code='browser_snapshot' AND m.tool_call_id<>?")

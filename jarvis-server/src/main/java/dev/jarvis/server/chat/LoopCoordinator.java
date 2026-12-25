@@ -35,6 +35,9 @@ import java.util.*;
     private ExecutionModeRegistry executionModes;
     private boolean streamingEnabled;
     private final LoopLatencyMetrics latencyMetrics = new LoopLatencyMetrics();
+    /** G4 chains in flight (flag-gated). Lost on restart: later steps then fail closed as stale and the model is asked again. */
+    private final java.util.concurrent.ConcurrentHashMap<UUID, Chain> chains = new java.util.concurrent.ConcurrentHashMap<>();
+    record Chain(List<String> steps, JsonNode observed) {}
     LoopLatencyMetrics.Snapshot latencySnapshot(UUID runId) { return latencyMetrics.snapshot(runId); }
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void payloadStore(LargePayloadStore payloads) { this.payloads = payloads; }
@@ -519,6 +522,7 @@ import java.util.*;
             LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
                     outcome.name(), stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
                     stageStats.dispatchMs(), stageStats.verificationMs());
+            runSummary(r.id(),outcome.name(),stageStats);
             switch(outcome) {
                 case COMPLETED_ACTION -> {
                     loops.transition(r,"COMPLETED",null,0);
@@ -558,11 +562,23 @@ import java.util.*;
             terminal(r,"FAILED","NATIVE_CALL_LIMIT");
             return;
         }
-        if (batch.size()>1 && batch.stream().anyMatch(c -> ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) || "surface_pointer".equals(c.name()))) {
-            terminal(r,"FAILED","NATIVE_CALL_INVALID");
-            return;
-        }
+        chains.remove(r.id());
         var old=loops.calls(r.id());
+        boolean chain=false;
+        if (batch.size()>1 && batch.stream().anyMatch(c -> ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) || "surface_pointer".equals(c.name()))) {
+            // EXECUTE_ONE is the contract. Only the G4 flag admits a short routine chain, checked step by step.
+            String why=null;
+            if(MultiStepPlan.enabled()) {
+                why=batch.stream().anyMatch(c->c.arguments()==null)?"CHAIN_INVALID_CALL":MultiStepPlan.rejection(batch,activeUiaData(old));
+                if(why==null&&!LoopStore.fitsToolBudget(r.calls(),2*batch.size()-1))why="CHAIN_BUDGET";
+                LOG.info("NEXA multistep {} run={} steps={} reason={}",why==null?"accepted":"refused",r.id(),batch.size(),Objects.toString(why,"-"));
+            }
+            if(!MultiStepPlan.enabled()||why!=null) {
+                terminal(r,"FAILED","NATIVE_CALL_INVALID");
+                return;
+            }
+            chain=true;
+        }
         var ids=new HashSet<String>();
         for(var c:old)ids.add(c.id());
         String invalid=null;
@@ -573,7 +589,7 @@ import java.util.*;
         var activeUia = latestVerifiedUiaSnapshot(old);
         for(int index=0;index<batch.size();index++) {
             var c=batch.get(index);
-            if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
+            if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||MultiStepPlan.isCheckId(c.id())||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
                 terminal(r,"FAILED","NATIVE_CALL_INVALID");
                 return;
             }
@@ -634,8 +650,10 @@ import java.util.*;
         }
         // Assistant and complete batch are durable before the first request can become dispatchable.
         loops.append(r.id(),"assistant",reply.content(),json.valueToTree(reply.toolCalls()),null);
-        int ordinal=old.size();
-        for(var c:batch)loops.add(r.id(),c,ordinal++,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));
+        // Gaps are allowed; a chain leaves one free ordinal before each later step for its self-check observation.
+        int ordinal=old.stream().mapToInt(LoopStore.Call::ordinal).max().orElse(-1)+1;
+        for(var c:batch){loops.add(r.id(),c,ordinal,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));ordinal+=chain?2:1;}
+        if(chain&&invalid==null)chains.put(r.id(),new Chain(batch.stream().map(NativeToolCall::id).toList(),activeUiaData(old)));
         r=loops.find(r.id()).orElseThrow();
         if(invalid!=null) {
             NativeToolCall offending=null;
@@ -668,6 +686,34 @@ import java.util.*;
             return;
         }
         var c=active.get();
+        if(c.request()==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
+            var chain=chains.get(id);
+            int step=chain==null?-1:chain.steps().indexOf(c.id());
+            if(step>0) {
+                String checkId=MultiStepPlan.checkId(id,c.id());
+                var check=calls.stream().filter(x->x.id().equals(checkId)).findFirst();
+                if(check.isEmpty()) {
+                    // Self-check: observe the same window again before the next step may be considered.
+                    if(!LoopStore.fitsToolBudget(r.calls(),1)){diverge(r,c,"CHECK_BUDGET");return;}
+                    var args=json.createObjectNode().put("app",chain.observed().path("app").asText());
+                    if(ToolCatalog.arguments("uia_snapshot",args)==null||NativeToolSchema.validationError("uia_snapshot",args)!=null){diverge(r,c,"CHECK_APP_UNUSABLE");return;}
+                    loops.add(id,new NativeToolCall(checkId,"uia_snapshot",args.toString(),args,null),c.ordinal()-1,fingerprint("uia_snapshot",args,r.device()),target(r.device(),"uia_snapshot"));
+                    LOG.info("NEXA multistep check run={} step={} of={}",id,step+1,chain.steps().size());
+                    advance(id);
+                    return;
+                }
+                var checked=check.get().result();
+                var fresh=checked!=null&&"verified".equals(checked.path("status").asText())?checked.path("data"):null;
+                var m=MultiStepPlan.remap(chain.observed(),fresh,c.arguments().path("ref").asText());
+                if(!m.ok()){diverge(r,c,m.reason());return;}
+                var rebound=MultiStepPlan.rebound(c.arguments(),fresh,m.ref());
+                if(!loops.rebind(id,c.id(),rebound,fingerprint(c.code(),rebound,r.device()))){diverge(r,c,"CHECK_REBIND_FAILED");return;}
+                LOG.info("NEXA multistep continue run={} step={} of={}",id,step+1,chain.steps().size());
+                if(step==chain.steps().size()-1)chains.remove(id);
+                calls=loops.calls(id);
+                c=calls.stream().filter(x->x.id().equals(active.get().id())).findFirst().orElseThrow();
+            }
+        }
         if(c.request()==null) {
             // Exact arguments are immutable; permissions, consent and deadline are checked again now.
             if("browser_click".equals(c.code())||"browser_type".equals(c.code())||"browser_media".equals(c.code())) {
@@ -845,12 +891,21 @@ import java.util.*;
         if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())&&"SENT_UNVERIFIED".equals(result.path("code").asText())){
             // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
             // the consumed observation/permit can never dispatch the same action again.
-            loops.finish(id,c,result);queue(loops.find(id).orElseThrow());return;
+            loops.finish(id,c,result);
+            chains.remove(id);
+            for(var other:loops.calls(id))if(!other.state().equals("FINAL"))loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
+            queue(loops.find(id).orElseThrow());return;
         }
         if(!result.path("status").asText().equals("verified")) {
             if("waiting_user".equals(result.path("status").asText())) {
                 String stopCode = result.path("code").asText("WAITING_USER");
                 handoffToUser(r, c, result, stopCode);
+                return;
+            }
+            if(MultiStepPlan.isCheckId(c.id())) {
+                // The next chain step sees an unverified check and returns control to the model.
+                loops.finish(id,c,result);
+                advance(id);
                 return;
             }
             if (result.path("retryable").asBoolean(false)
@@ -896,6 +951,43 @@ import java.util.*;
         loops.repair(r.id(),fingerprint(current.code(),current.arguments(),r.device()));
         queue(loops.find(r.id()).orElseThrow());
     }
+    /** One line per run for the G4 two-mode benchmark: model requests, tool calls and hidden checks. */
+    private void runSummary(UUID id,String state,LoopLatencyMetrics.Snapshot stage) {
+        var run=loops.find(id).orElse(null);
+        if(run==null)return;
+        long checks=loops.calls(id).stream().filter(c->MultiStepPlan.isCheckId(c.id())).count();
+        long stageMs=stage.observationMs()+stage.modelMs()+stage.validationApprovalMs()+stage.dispatchMs()+stage.verificationMs();
+        LOG.info("NEXA native run summary run={} mode={} state={} modelRequests={} toolCalls={} selfChecks={} modelMs={} stageMs={}",
+                id,MultiStepPlan.enabled()?"MULTISTEP":"ONE_STEP",state,run.requests(),run.calls(),checks,stage.modelMs(),stageMs);
+    }
+    /** A chain step no longer matches what the model planned: never guess, observe again and ask the model. */
+    private void diverge(LoopStore.Run r,LoopStore.Call step,String reason) {
+        chains.remove(r.id());
+        LOG.info("NEXA multistep diverged run={} step={} reason={}",r.id(),step.id(),reason);
+        if(r.requests()>=MAX_MODEL_REQUESTS) {
+            stopBatch(r,step,envelope("failed","MULTISTEP_DIVERGED",false,false),"NATIVE_BATCH_STOPPED");
+            return;
+        }
+        var result=envelope("failed","MULTISTEP_DIVERGED",false,true);
+        result.put("detail",reason);
+        result.put("nextObservation","uia_snapshot");
+        loops.finish(r.id(),step,result);
+        for(var other:loops.calls(r.id())) if(!other.state().equals("FINAL"))
+            loops.finish(r.id(),other,envelope("cancelled","NOT_EXECUTED",false,false));
+        queue(loops.find(r.id()).orElseThrow());
+    }
+    static JsonNode activeUiaData(List<LoopStore.Call> calls) {
+        var active=latestVerifiedUiaSnapshot(calls);
+        if(active==null)return null;
+        for(int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);
+            if("uia_snapshot".equals(c.code())&&c.result()!=null) {
+                var d=c.result().path("data");
+                if(active.matches(d.path("bindingId").asText(),d.path("snapshotId").asText()))return d;
+            }
+        }
+        return null;
+    }
     private void stopBatch(LoopStore.Run r,LoopStore.Call current,JsonNode result) {
         stopBatch(r,current,result,"NATIVE_BATCH_STOPPED");
     }
@@ -918,6 +1010,7 @@ import java.util.*;
         LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
                 "WAITING_USER", stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
                 stageStats.dispatchMs(), stageStats.verificationMs());
+            runSummary(r.id(),"WAITING_USER",stageStats);
         r=loops.find(r.id()).orElseThrow();
         loops.transition(r,"WAITING_USER",handoffCode,r.clarificationCount());
         var row=chats.find(r.id()).orElseThrow();
@@ -1010,6 +1103,7 @@ import java.util.*;
             requests.cancelObservationLease(r.owner(),c.request());
     }
     private void terminal(LoopStore.Run r,String state,String code) {
+        chains.remove(r.id());
         cancelObservationLeases(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);
@@ -1021,6 +1115,7 @@ import java.util.*;
         LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
                 state, stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
                 stageStats.dispatchMs(), stageStats.verificationMs());
+            runSummary(r.id(),state,stageStats);
         var row=chats.find(r.id()).orElseThrow();
         // This is server-rendered evidence, never mixed assistant filler or an unsupported completion claim.
         var completedCalls=loops.calls(r.id());

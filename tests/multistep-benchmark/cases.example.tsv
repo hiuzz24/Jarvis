@@ -1,0 +1,6 @@
+# case	command (Vietnamese, spoken or typed to the Orb)	done when (what the operator sees)
+settings-two-clicks	Mở mục Hệ thống trong Cài đặt rồi chọn Màn hình	Trang Màn hình đang mở
+explorer-scroll-open	Trong cửa sổ thư mục đang mở, cuộn xuống rồi mở thư mục Tải xuống	Thư mục Tải xuống đang mở
+calculator-three-keys	Trên Máy tính đang mở, bấm 7, bấm cộng, bấm 2	Màn hình Máy tính hiện 7 + 2
+dialog-next-next	Trong hộp thoại đang mở, bấm Tiếp hai lần	Hộp thoại sang bước thứ ba
+notepad-menu-format	Trong Notepad đang mở, mở menu Định dạng rồi chọn Phông chữ	Hộp thoại Phông chữ đang mở
