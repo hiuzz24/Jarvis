@@ -665,4 +665,52 @@ class VisionAutoApprovalIntegrationTest {
         loop.cancel(id);
         record("INVALID_IMAGE recoverable=true provider=0");
     }
+
+    /** 1135 c950e2c Calculator run d3165d3b: an older Agent's NATIVE_ERROR on a read-only capture stopped the batch. */
+    @Test
+    void nativeErrorOnAReadOnlyCaptureLetsTheLoopObserveAgain() throws Exception {
+        UUID id = run();
+        replyVision("vis_native_error", "SearchHost", "Read search results");
+        loop.process(id);
+        UUID req = currentReq(id);
+        runDispatcherTick();
+        assertTrue(results.receive(device, connection, new ToolProtocol.Accepted(req)));
+        assertTrue(results.receive(device, connection, new ToolProtocol.Result(req, null, ToolProtocol.Error.NATIVE_ERROR)));
+        loop.reconcile();
+        var call = store.calls(id).stream().filter(c -> "vis_native_error".equals(c.id())).findFirst().orElseThrow();
+        assertEquals("VISION_CAPTURE_REFUSED", call.result().path("code").asText(), call.result().toString());
+        assertEquals("NATIVE_ERROR", call.result().path("agentError").asText());
+        assertEquals("uia_snapshot", call.result().path("nextObservation").asText());
+        assertFalse(store.find(id).orElseThrow().terminal());
+        loop.cancel(id);
+        record("VISION_NATIVE_ERROR recoverable=true");
+    }
+
+    /** 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received. */
+    @Test
+    void anIdenticalRereadOfAGoodObservationIsAnsweredOnceThenStopsAsNoProgress() throws Exception {
+        String bid = "win_00000000000000d9", sid = "uia_00000000000000d9";
+        UUID id = observedRun(uiaSnap(bid, sid, "edit", "Address and search bar", "u1"));
+        var again = json.createObjectNode().put("app", "any-app");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Again", List.of(new NativeToolCall("obs2", "uia_snapshot", again.toString(), again, null)),
+                        new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        var repeat = store.calls(id).stream().filter(c -> "obs2".equals(c.id())).findFirst().orElseThrow();
+        assertEquals("INVALID_ARGUMENTS", repeat.result().path("code").asText(), repeat.result().toString());
+        assertEquals(LoopCoordinator.UNCHANGED_OBSERVATION_PATH, repeat.result().path("path").asText());
+        assertTrue(repeat.result().path("observationUnchanged").asBoolean());
+        assertEquals(bid, repeat.result().path("activeObservation").path("bindingId").asText());
+        assertNull(repeat.request(), "nothing is sent to the Agent for an unchanged re-read");
+        var run = store.find(id).orElseThrow();
+        assertFalse(run.terminal());
+        assertTrue(LoopCoordinator.latestVerifiedUiaSnapshot(store.calls(id)).matches(bid, sid), "the observation stays current");
+
+        when(provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply("Again", List.of(new NativeToolCall("obs3", "uia_snapshot", again.toString(), again, null)),
+                        new AiProvider.Usage(5, 5), "tool_calls"));
+        loop.process(id);
+        assertTrue(store.find(id).orElseThrow().terminal(), "a second identical re-read is no progress");
+        record("OBSERVATION_UNCHANGED once then NATIVE_NO_PROGRESS");
+    }
 }

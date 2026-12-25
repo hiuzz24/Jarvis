@@ -235,6 +235,7 @@ import java.util.*;
         return ex instanceof org.springframework.dao.DataAccessException || ex instanceof org.springframework.transaction.TransactionException
                 ? "NATIVE_DB_UNAVAILABLE" : "NATIVE_PROVIDER_FAILED";
     }
+    static final String UNCHANGED_OBSERVATION_PATH = "$:observation_unchanged_use_latest";
     enum VisionStage { CLEAN, REVALIDATE, DESCRIBE }
     /** Read-only vision failures that sent nothing to the desktop; the loop may observe the window again. */
     static final Set<String> RECOVERABLE_VISION_FAILURES = Set.of("INVALID_IMAGE", "VISION_REVALIDATION_UNAVAILABLE", "VISION_PROVIDER_FAILED");
@@ -386,6 +387,10 @@ import java.util.*;
             throw ex;
         }
         catch(AiProvider.Failure ex) {
+            if("PROVIDER_RESPONSE_TRUNCATED".equals(ex.code())) {
+                // 1135 c950e2c Notepad run 45e1b560: say whether the reply hit the output limit or the stream ended early.
+                LOG.warn("NEXA native model reply truncated run={} cause={}",id,Objects.toString(ex.diagnostic(),"-"));
+            }
             fail(id,ex.code());
             return;
         }
@@ -644,7 +649,17 @@ import java.util.*;
                 batch.set(index,c);
             }
             String fp=fingerprint(c.name(),c.arguments(),r.device());
-            if(!batchFingerprints.add(fp)||isNoProgressDuplicate(old,c.name(),fp)) {
+            if(!batchFingerprints.add(fp)) {
+                terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                return;
+            }
+            if(isNoProgressDuplicate(old,c.name(),fp)) {
+                // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
+                // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
+                if(Set.of("uia_snapshot","window_vision_read").contains(c.name())&&!r.repairs().contains(fp)) {
+                    if(invalid==null){invalid=c.id();invalidPath=UNCHANGED_OBSERVATION_PATH;repair=true;}
+                    continue;
+                }
                 terminal(r,"FAILED","NATIVE_NO_PROGRESS");
                 return;
             }
@@ -1595,7 +1610,7 @@ import java.util.*;
             return envelope("waiting_user", "UAC_SECURE_DESKTOP", false, false);
         }
         if (v.status() == ToolState.FAILED && "window_vision_read".equals(v.toolCode())
-                && Set.of("ACCESS_DENIED", "WINDOW_NOT_FOUND").contains(v.errorCode())) {
+                && Set.of("ACCESS_DENIED", "WINDOW_NOT_FOUND", "NATIVE_ERROR").contains(v.errorCode())) {
             // A read-only capture took no pixels and sent no input. Revoke the payload slot and let the loop
             // observe again through UIA instead of stopping the whole batch on one refused frame.
             if (payloads != null) payloads.revoke(v.arguments().path("payload_ref").asText(""));
@@ -1806,7 +1821,12 @@ import java.util.*;
      * repair uses the fresh binding or clicks and observes again instead of retrying the same arguments.
      */
     static void repairHint(ObjectNode result, String path, List<LoopStore.Call> calls, JsonNode args) {
-        if ("$.binding_id:stale_or_missing".equals(path)) {
+        if (UNCHANGED_OBSERVATION_PATH.equals(path)) {
+            // Nothing was read again; the newest observation in the history is still current.
+            var active = latestVerifiedUiaSnapshot(calls);
+            if (active != null) result.putObject("activeObservation").put("bindingId", active.bindingId()).put("snapshotId", active.snapshotId());
+            result.put("observationUnchanged", true);
+        } else if ("$.binding_id:stale_or_missing".equals(path)) {
             var active = latestVerifiedUiaSnapshot(calls);
             if (active != null) result.putObject("activeObservation").put("bindingId", active.bindingId()).put("snapshotId", active.snapshotId());
             result.put("nextObservation", "uia_snapshot");
@@ -1851,6 +1871,7 @@ import java.util.*;
             boolean verified = "verified".equals(c.result().path("status").asText());
             var data = c.result().path("data");
             if (Set.of("uia_snapshot","window_vision_read").contains(c.code())) {
+                if (c.request() == null && "INVALID_ARGUMENTS".equals(c.result().path("code").asText())) continue;
                 ActiveUiaSnapshot seen = null;
                 if (verified && Set.of("OK","VERIFIED").contains(data.path("status").asText())) {
                     String bid = data.path("bindingId").asText();

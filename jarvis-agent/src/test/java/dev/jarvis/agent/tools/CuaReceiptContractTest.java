@@ -481,4 +481,23 @@ class CuaReceiptContractTest {
         backend.windowInputAction(click.get(), () -> true, () -> true);
         assertEquals(2, activations.get(), "already in front: no second activation");
     }
+
+    /** 1135 c950e2c Calculator run d3165d3b: a window found natively that the SDK cannot capture stopped the run. */
+    @Test
+    void aWindowTheSdkCannotCaptureIsAnHonestOccludedReadNotAnAgentError() throws Exception {
+        var search = new WindowCandidate(0x70070L, 8100, 95L, "C:\\Windows\\SystemApps\\SearchHost.exe", "Search",
+                true, false, false, false, false);
+        var windows = new ManyWindows();
+        windows.extra.add(search);
+        for (var reply : List.of(new ScriptedSdk.Reply(6, "", "window not found"), new ScriptedSdk.Reply(0, "{}", ""))) {
+            var sdk = new ScriptedSdk();
+            sdk.replies.put("get_window_state", a -> reply);
+            var backend = backend(sdk, windows);
+            var out = backend.windowVisionRead("SearchHost", "pl_" + "a".repeat(32), 0, false, () -> true);
+            assertEquals("OCCLUDED", out.path("status").asText(), out.toString());
+            assertEquals("SDK_CAPTURE_UNAVAILABLE", out.path("reason").asText());
+            assertEquals("", out.path("payloadRef").asText(), "no pixels were taken");
+            assertTrue(ToolCatalog.validOutput("window_vision_read", out), out.toString());
+        }
+    }
 }

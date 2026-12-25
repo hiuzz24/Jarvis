@@ -704,13 +704,16 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 "include_screenshot", true,
                 "include_accessibility_tree", false
         )), 25_000L, false);
-        if (!res.ok()) {
-            throw new ToolFailure(res.cancelled() ? ToolProtocol.Error.CANCELLED : ToolProtocol.Error.NATIVE_ERROR);
-        }
-        JsonNode sc = structuredContent(res.resultJson());
-        String imgB64 = extractImageBase64(res.resultJson());
-        if (imgB64 == null || imgB64.isBlank()) {
-            throw new ToolFailure(ToolProtocol.Error.NATIVE_ERROR);
+        if (res.cancelled()) throw new ToolFailure(ToolProtocol.Error.CANCELLED);
+        JsonNode sc = res.ok() ? structuredContent(res.resultJson()) : null;
+        String imgB64 = res.ok() ? extractImageBase64(res.resultJson()) : null;
+        if (!res.ok() || imgB64 == null || imgB64.isBlank()) {
+            // The window was found (often through the native list) but the SDK cannot capture it, e.g. a shell
+            // surface it never enumerates. That is a read that took no pixels, not an Agent fault (1135 c950e2c
+            // Calculator run d3165d3b stopped on NATIVE_ERROR here). Say so; the loop observes again through UIA.
+            System.out.println("NEXA Cua vision capture unavailable sdkOk=" + res.ok() + " code=" + Objects.toString(res.errorCode(), "-")
+                    + " hwnd=" + hwnd);
+            return visionFailure("OCCLUDED", appName, title, "SDK_CAPTURE_UNAVAILABLE", List.of());
         }
         byte[] rawBytes = Base64.getDecoder().decode(imgB64);
         byte[] jpeg;
