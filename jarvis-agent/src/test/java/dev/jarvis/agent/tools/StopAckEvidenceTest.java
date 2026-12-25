@@ -100,4 +100,23 @@ class StopAckEvidenceTest {
         assertEquals("NOT_EXERCISED", WindowsTools.stopVerdict(outcome(false, true, List.of(), "NO_ACTIVE_OPERATION"), true, true, 0, List.of()));
         assertEquals("NOT_EXERCISED", WindowsTools.stopVerdict(outcome(false, true, List.of(), "ACTION_COMPLETED_BEFORE_CANCEL"), true, true, 0, List.of()));
     }
+
+    @Test
+    void lateStopStillMeasuresTheDrainAndFailsOnLaterInput() {
+        var noOp = outcome(false, true, List.of(), "NO_ACTIVE_OPERATION");
+        assertEquals("NOT_EXERCISED", WindowsTools.stopVerdict(noOp, true, true, 0, List.of()));
+        assertEquals("FAIL", WindowsTools.stopVerdict(noOp, true, true, 2, List.of()));
+        assertEquals("FAIL", WindowsTools.stopVerdict(noOp, true, true, 0, List.of("VK_0x10")));
+
+        var sdk = new OneOpSdk();
+        var transport = new CuaSdkTransport(sdk, List::of);
+        var count = new AtomicLong(42);
+        transport.observeInputDrain(() -> System.nanoTime() - TimeUnit.SECONDS.toNanos(1), () -> true, count::get, now -> 0);
+        var cancel = transport.cancelActive(500);
+        assertEquals("NO_ACTIVE_OPERATION", cancel.refusalCode());
+        assertFalse(cancel.ackValid(), "a Stop that found nothing running is not an ACK");
+        assertNotNull(cancel.quiescentNanos(), "but the drain point is recorded for the monitor");
+        assertEquals(42L, transport.lastQuiescentInjectedCount());
+        transport.close();
+    }
 }

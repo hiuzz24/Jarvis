@@ -194,7 +194,7 @@ final class WindowsTools implements AutoCloseable {
                     + " state=" + outcome.stopState() + " acked=" + outcome.cancelAcked()
                     + " quiescent=" + outcome.quiescent() + " opAlive=" + outcome.operationStillAlive()
                     + " held=" + outcome.heldInputsAfter());
-            observeStopAck(outcome);
+            observeStopAck(outcome, requestId.toString());
             return outcome;
         }
         return null;
@@ -220,17 +220,18 @@ final class WindowsTools implements AutoCloseable {
                 + " state=" + outcome.stopState() + " acked=" + outcome.cancelAcked()
                 + " quiescent=" + outcome.quiescent() + " opAlive=" + outcome.operationStillAlive()
                 + " held=" + outcome.heldInputsAfter());
-        observeStopAck(outcome);
+        observeStopAck(outcome, "EMERGENCY:" + (reason == null ? "EMERGENCY_STOP" : reason));
         return outcome;
     }
 
-    private void observeStopAck(DesktopControlBackend.StopOutcome outcome) {
+    private void observeStopAck(DesktopControlBackend.StopOutcome outcome, String request) {
         if (!(backend instanceof CuaDesktopBackend cua)) return;
         final long started = System.nanoTime();
         // Count from the instant the drain was declared quiet, not from when this method runs.
         final Long ackCount = outcome.injectedCountAtAck();
+        // Before this line nothing printed for an Orb Stop that arrived after the SDK had already ended the action.
         final long fallbackCount = emergencyStop.injectedEventCount();
-        System.out.println("NEXA STOP_ACK acked=" + outcome.cancelAcked() + " quiescent=" + outcome.quiescent()
+        System.out.println("NEXA STOP_ACK request=" + request + " acked=" + outcome.cancelAcked() + " quiescent=" + outcome.quiescent()
                 + " ackNs=" + outcome.cancelAckNanos() + " injectedCountAtAck=" + ackCount + " code=" + outcome.errorCode());
         Thread.startVirtualThread(() -> {
             try { Thread.sleep(STOP_MONITOR_MS); }
@@ -239,7 +240,7 @@ final class WindowsTools implements AutoCloseable {
             long after = now - (ackCount == null ? fallbackCount : ackCount);
             var heldLater = cua.heldInputsNow();
             boolean hook = inputGuardActive();
-            System.out.println("NEXA STOP_MONITOR ackNs=" + outcome.cancelAckNanos() + " injectedEventsAfterAck=" + after
+            System.out.println("NEXA STOP_MONITOR request=" + request + " ackNs=" + outcome.cancelAckNanos() + " injectedEventsAfterAck=" + after
                     + " countBase=" + (ackCount == null ? "LATE_SNAPSHOT" : "ACK_INSTANT")
                     + " heldAfterMonitor=" + heldLater + " windowMs=" + ((System.nanoTime() - started) / 1_000_000)
                     + " hookActive=" + hook + " verdict=" + stopVerdict(outcome, hook, ackCount != null, after, heldLater));
@@ -256,8 +257,9 @@ final class WindowsTools implements AutoCloseable {
     static String stopVerdict(DesktopControlBackend.StopOutcome outcome, boolean hookActive, boolean exactBase,
             long injectedAfterAck, java.util.List<String> heldLater) {
         if (!outcome.cancelAcked()) {
+            // The action ended before the Stop reached it: no overlap to grade, but input after it is still a failure.
             return java.util.Set.of("NO_ACTIVE_OPERATION", "ACTION_COMPLETED_BEFORE_CANCEL").contains(outcome.errorCode())
-                    && outcome.quiescent() ? "NOT_EXERCISED" : "FAIL";
+                    && outcome.quiescent() && injectedAfterAck <= 0 && heldLater.isEmpty() ? "NOT_EXERCISED" : "FAIL";
         }
         if (!outcome.quiescent() || outcome.operationStillAlive() || !outcome.heldInputsAfter().isEmpty()) return "FAIL";
         if (injectedAfterAck > 0 || !heldLater.isEmpty()) return "FAIL";

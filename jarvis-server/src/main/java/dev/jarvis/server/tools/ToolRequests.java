@@ -161,9 +161,16 @@ public class ToolRequests {
         return cancel(owner, id, true);
     }
 
+    private static final org.slf4j.Logger STOP_LOG = org.slf4j.LoggerFactory.getLogger("dev.jarvis.server.stop");
+
     private boolean cancel(UUID owner, UUID id, boolean nativeRun) {
         store.lockOwner(owner);
         var row = store.lock(id).filter(item -> owner.equals(item.owner())).orElseThrow();
+        boolean dispatched = row.view().execution() != null && row.view().execution().dispatchedAt() != null;
+        STOP_LOG.info("NEXA STOP_CANCEL request={} tool={} status={} dispatched={} nativeRun={} cancelFrame={}",
+                id, row.view().toolCode(), row.view().status(), dispatched, nativeRun,
+                row.view().status() == ToolState.RUNNING && dispatched && nativeRun ? "AFTER_COMMIT"
+                        : "NOT_SENT_" + row.view().status());
         switch (row.view().status()) {
             case PENDING_APPROVAL -> store.decide(row, ApprovalDecision.DENIED, store.now());
             case QUEUED -> store.stopQueued(row, ToolState.CANCELLED, "TASK_CANCELLED");
@@ -222,10 +229,13 @@ public class ToolRequests {
     private void cancelAfterCommit(ToolRequestStore.Row row) {
         Runnable send = () -> {
             try {
-                if (agents != null) agents.sendTool(row.view().deviceId(), row.connection(),
+                boolean sent = agents != null && agents.sendTool(row.view().deviceId(), row.connection(),
                         new dev.jarvis.shared.protocol.ToolProtocol.Cancel(row.view().id()));
+                STOP_LOG.info("NEXA STOP_CANCEL_SENT request={} sent={}{}", row.view().id(), sent,
+                        sent ? "" : " reason=CONNECTION_NOT_CURRENT");
             } catch (java.io.IOException disconnected) {
                 // The durable uncertain outcome is already committed; no blind retry.
+                STOP_LOG.warn("NEXA STOP_CANCEL_SENT request={} sent=false reason=SOCKET_CLOSED", row.view().id());
             }
         };
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {

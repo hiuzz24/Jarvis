@@ -957,7 +957,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.clear();
         editableTargets.clear();
         controlTargets.clear();
-        Long countAtAck = cr.ackValid() ? transport.lastQuiescentInjectedCount() : null;
+        Long countAtAck = cr.ackValid() || cr.quiescentNanos() != null ? transport.lastQuiescentInjectedCount() : null;
         if (cr.quiescent() && !cr.operationStillAlive()) {
             rotateSessionIfClean();
             // refusalCode stays visible (e.g. NO_ACTIVE_OPERATION means the Stop never overlapped input).

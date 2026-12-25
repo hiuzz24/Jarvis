@@ -656,9 +656,12 @@ final class CuaSdkTransport implements AutoCloseable {
             }
         }
         if (op == null) {
+            // Nothing to cancel (e.g. the SDK already ended the action when the Orb took the foreground).
+            // Still measure the drain so the Stop report can show events after this point, but never call it an ACK.
+            Long drained = inputProbeAvailable.getAsBoolean() ? awaitInputDrain() : null;
             var held = safeHeldInputs();
             boolean active = hasLiveOperations();
-            return new CancelResult(false, false, !active && held.isEmpty(), active, stopState(), held, null, null, -1, "NO_ACTIVE_OPERATION");
+            return new CancelResult(false, false, !active && held.isEmpty(), active, stopState(), held, null, drained, -1, "NO_ACTIVE_OPERATION");
         }
         boolean alreadyDone;
         synchronized (op.lock) {
