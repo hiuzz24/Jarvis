@@ -310,6 +310,37 @@ class CuaReceiptContractTest {
     }
 
     @Test
+    void aClickThatBroughtAnotherWindowForwardIsSentAndOtherClickErrorsStayUnknown() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(TASKBAR), ""));
+        String png = frame(1920, 40);
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0, png, ""));
+        var error = new java.util.concurrent.atomic.AtomicReference<>("");
+        sdk.replies.put("click", a -> new ScriptedSdk.Reply(0,
+                JSON.createObjectNode().put("isError", true).set("content", JSON.createArrayNode()
+                        .add(JSON.createObjectNode().put("type", "text").put("text", error.get()))).toString(), ""));
+        var backend = backend(sdk, new FakeWindows());
+        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{960, 1060});
+
+        // 1135 ef82d8d: a Search result that opened Edge/Notepad ended the run as a fault although the click went out.
+        error.set("foreground_unavailable: exact target HWND 0x101d8 or a verified same-process post-action window "
+                + "was not foreground after the click (actual foreground HWND 0x1015a)");
+        var moved = clickTaskbar(backend);
+        assertEquals("SENT_UNVERIFIED", moved.path("status").asText(), moved.toString());
+        assertEquals("UNVERIFIED", moved.path("verification").asText());
+        assertEquals("CLICK_CHANGED_FOREGROUND", moved.path("reason").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action", moved), moved.toString());
+        assertEquals(1, sdk.calls.stream().filter(c -> c.startsWith("click")).count(), "never replayed");
+
+        for (String other : List.of("foreground_unavailable: target was not foreground before the click", "click failed")) {
+            error.set(other);
+            var failed = clickTaskbar(backend);
+            assertEquals("UNKNOWN", failed.path("status").asText(), failed.toString());
+            assertEquals("CUA_ACTION_FAILED", failed.path("reason").asText());
+        }
+    }
+
+    @Test
     void taskbarTheSdkNeverListsGetsOneProtectedNativeClickAndAnHonestReceipt() throws Exception {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(0x20020L), ""));

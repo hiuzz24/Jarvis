@@ -230,9 +230,10 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.40",NativePrompt.VERSION);
+        assertEquals("native-v1.41",NativePrompt.VERSION);
         // 1135 790d6f8: 21 model turns clicking buttons one by one where one typed entry would do.
         assertTrue(NativePrompt.SYSTEM.contains("Prefer the keyboard when it can express the step"));
+        assertTrue(NativePrompt.SYSTEM.contains("send entry and Enter together with type_and_submit"));
         assertTrue(NativePrompt.SYSTEM.contains("instead of clicking on-screen buttons, keys or characters one by one"));
         assertTrue(NativePrompt.SYSTEM.contains("one dependent action at a time, observe afterwards, and the focus rules still apply"));
         for(String rule:List.of(NativePrompt.VERSION,"currently observed user-interface controls","Owner takeover is not by itself proof","before/after values","one or two short Vietnamese sentences","exact fresh binding_id", "physical mouse/keyboard", "fresh read-only observation", "WAITING_USER", "UAC/secure desktop", "PAIRED_BROWSER", "server permit", "Approval Dock", "Do not relabel a high-risk effect", "EXTERNAL_DISCLOSURE", "Only claim a permission is missing or denied", "Never replay cancelled prior HIGH actions", "Hướng dẫn tổng quát:", "window_vision_read", "screen_annotate"))

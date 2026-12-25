@@ -331,6 +331,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return emptyUiaResult("PRIVATE", "PRIVATE_SURFACE");
         }
         var snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+        if ("NONE".equals(liveUia.lastFocusEvidence) && liveWindows.foregroundHwnd() == target.hwnd()
+                && snapshot.state() == WindowsUiaInspector.SnapshotState.OK
+                && snapshot.refs().stream().anyMatch(r -> editableKind(r.kind()))) {
+            // A surface that just opened (Search) takes a moment to focus its box; one more read here saves the model
+            // a rejected type, a click and another observation.
+            Thread.sleep(300);
+            snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+        }
         String focusEvidence = liveUia.lastFocusEvidence;
         if (snapshot.state() != WindowsUiaInspector.SnapshotState.OK) {
             return emptyUiaResult(snapshot.state() == WindowsUiaInspector.SnapshotState.PRIVATE ? "PRIVATE" :
@@ -1037,6 +1045,12 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         }
         if (!res.ok() || res.resultJson().path("isError").asBoolean(false)) {
             var failure = cuaFailure(res, text);
+            if (clickMovedForeground(action, failure)) {
+                System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action
+                        + " receipt=SENT_UNVERIFIED reason=CLICK_CHANGED_FOREGROUND rawCuaError=" + failure);
+                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
+                        "unknown", "UNVERIFIED", "CLICK_CHANGED_FOREGROUND").set("errorDetail", failure);
+            }
             System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action
                     + " receipt=UNKNOWN rawCuaError=" + failure);
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass,
@@ -1070,6 +1084,17 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         // Honest receipt: SDK accepted input, NEVER claims goal VERIFIED without independent observation!
         System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED");
         return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
+    }
+
+    /**
+     * The SDK reports foreground_unavailable "after the click" when the click was delivered and another window then came
+     * to the front, e.g. a Search result that launched its app (1135 ef82d8d). That is a sent click whose outcome must
+     * be observed, not a fault; the same code for a click that never went out keeps failing.
+     */
+    private static boolean clickMovedForeground(String action, JsonNode failure) {
+        String evidence = failure == null ? "" : failure.toString();
+        return Set.of("click", "double_click", "right_click").contains(action)
+                && evidence.contains("foreground_unavailable") && evidence.contains("after the click");
     }
 
     /** Verified desktop point of a UIA ref, mapped into a frame the SDK read in this session. */
