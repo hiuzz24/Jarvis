@@ -223,6 +223,9 @@ class VisionAutoApprovalIntegrationTest {
 
             when(provider.describeImage(eq("What is shown?"), any(byte[].class)))
                     .thenReturn(new DeepSeekCloudProvider.Description("Synthetic UI observed.", new AiProvider.Usage(50, 10)));
+            // 1135 0e7c805: the capture landed after the vision step of a tick, just before its advance step.
+            tx.executeWithoutResult(s -> loop.advance(id));
+            assertFalse(store.find(id).orElseThrow().terminal(), "a capture waiting for its description is not a failure");
             loop.reconcile();
             verify(provider, times(1)).describeImage(eq("What is shown?"), any(byte[].class));
             assertFalse(payloads.visionAuthorizedFor(OWNER, device, view.arguments()));

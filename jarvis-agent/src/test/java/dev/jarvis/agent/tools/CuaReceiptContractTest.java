@@ -643,6 +643,28 @@ class CuaReceiptContractTest {
         assertEquals(start, found.getFirst().path("window_id").asLong());
     }
 
+    /** With two monitors the Taskbar beside the Orb is the one with the TASKBAR role, primary or not. */
+    @Test
+    void theTaskbarOnTheOrbsMonitorIsTheDesktopShell() throws Exception {
+        long second = 0x10020L;
+        String explorer = java.nio.file.Path.of(System.getenv("SystemRoot"), "explorer.exe").toString();
+        var active = new java.util.concurrent.atomic.AtomicLong(second);
+        var windows = new ManyWindows() {
+            @Override public List<WindowCandidate> listTopLevelWindows() {
+                return List.of(new WindowCandidate(TASKBAR, (int) EXPLORER_PID, 77L, explorer, "", true, false, true, false, false),
+                        new WindowCandidate(second, (int) EXPLORER_PID, 77L, explorer, "", true, false, true, false, false));
+            }
+            @Override public WindowsUiaInspector.ShellRole desktopShellRole(WindowCandidate c) {
+                return c.hwnd() == active.get() ? WindowsUiaInspector.ShellRole.TASKBAR : WindowsUiaInspector.ShellRole.NONE;
+            }
+        };
+        var backend = backend(new ScriptedSdk(), windows);
+        for (long bar : new long[]{second, TASKBAR}) {
+            active.set(bar);
+            assertEquals(bar, backend.resolveWindows("DESKTOP_SHELL", () -> true).getFirst().path("window_id").asLong());
+        }
+    }
+
     @Test
     void shellSurfacesThatEnumerationOmitsAreAddedOnce() {
         var app = new BrowserWindowActivator.WindowInfo(1, 10, true, false, false, false, "a.exe", "A");

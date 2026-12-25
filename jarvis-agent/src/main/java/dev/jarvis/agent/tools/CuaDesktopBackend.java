@@ -1275,10 +1275,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var search = visible.stream().filter(w -> w.hwnd() == foreground
                 && liveWindows.desktopShellRole(w) == WindowsUiaInspector.ShellRole.START_OR_SEARCH).findFirst();
         return search.orElseGet(() -> visible.stream().filter(w ->
-                Set.of("Shell_TrayWnd", "Shell_SecondaryTrayWnd").contains(shellWindowClass(w.hwnd()))
+                Set.of("Shell_TrayWnd", "Shell_SecondaryTrayWnd").contains(safeWindowClass(w.hwnd()))
                 && Path.of(w.exePath()).normalize().toString().equalsIgnoreCase(
                         Path.of(System.getenv("SystemRoot"), "explorer.exe").toString()))
-                .min(java.util.Comparator.comparingInt(w -> "Shell_TrayWnd".equals(shellWindowClass(w.hwnd())) ? 0 : 1))
+                .min(java.util.Comparator.comparingInt(w -> liveWindows.desktopShellRole(w) == WindowsUiaInspector.ShellRole.TASKBAR ? 0 : 1))
                 .orElse(null));
     }
 

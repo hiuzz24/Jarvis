@@ -10,8 +10,7 @@ final class NexaProcessIdentity {
    Path exe=Path.of(w.exePath()).toAbsolutePath().normalize();String windows=System.getenv("SystemRoot");
    if(windows!=null&&exe.startsWith(Path.of(windows).toAbsolutePath().normalize())&&Set.of("dwm","winlogon","csrss","lsass","services","svchost","credentialuibroker","logonui").contains(WindowsUiaInspector.appStem(w.exePath())))return true;
    Path root=Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
-   // The installed Orb and any isolated candidate Orb both live under the working root.
-   if(exe.startsWith(root)&&exe.getFileName().toString().equalsIgnoreCase("JARVIS.exe"))return true;
+   if(orb(w.exePath()))return true;
    var info=ProcessHandle.of(w.pid()).map(ProcessHandle::info).orElse(null);if(info==null)return false;
    var args=info.arguments().orElse(new String[0]);
    for(int i=0;i+1<args.length;i++)if("-jar".equals(args[i])){
@@ -20,6 +19,14 @@ final class NexaProcessIdentity {
    }
   }catch(RuntimeException unavailable){return false;}
   return false;
+ }
+ /** The installed Orb and any isolated candidate Orb both live under the working root. */
+ static boolean orb(String exePath){
+  try{
+   Path exe=Path.of(exePath).toAbsolutePath().normalize();
+   return exe.getFileName()!=null&&exe.getFileName().toString().equalsIgnoreCase("JARVIS.exe")
+     &&exe.startsWith(Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize());
+  }catch(RuntimeException invalid){return false;}
  }
  private NexaProcessIdentity(){}
 }

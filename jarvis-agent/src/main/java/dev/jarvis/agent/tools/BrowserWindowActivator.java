@@ -329,7 +329,7 @@ final class BrowserWindowActivator {
                 return true;
             }, null);
             return withUnlisted(windows,readWindowInfo(User32.INSTANCE.GetForegroundWindow()),
-                    readWindowInfo(User32.INSTANCE.FindWindow("Shell_TrayWnd",null)));
+                    readWindowInfo(WindowsUiaInspector.Win32WindowSource.activeTaskbar()));
         }
 
         /** While Start/Search is open, EnumWindows omits both that surface and the Taskbar; both stay reachable directly. */

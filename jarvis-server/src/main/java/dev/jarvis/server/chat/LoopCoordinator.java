@@ -252,6 +252,15 @@ import java.util.*;
             UUID runId, long revision, long epoch, String callId, String app, String title,
             String question, UUID receipt, byte[] rawJpeg, UUID executionId, JsonNode observation) {}
 
+    /** A captured image that resolvePendingVision still has to describe. */
+    private boolean awaitingVision(ToolHistory.View v) {
+        if (payloads == null || v == null || !"window_vision_read".equals(v.toolCode()) || v.status() != ToolState.SUCCEEDED
+                || !ChatText.verified(v) || v.execution() == null || v.execution().output() == null) return false;
+        var data = v.execution().output();
+        return ToolCatalog.validOutput("window_vision_read", data) && "CAPTURED".equals(data.path("status").asText())
+                && data.path("payloadRef").asText().equals(v.arguments().path("payload_ref").asText());
+    }
+
     private void resolvePendingVision(UUID id) {
         if (payloads == null) return;
         PendingVisionWork work = tx.execute(s -> {
@@ -260,13 +269,9 @@ import java.util.*;
             var active = loops.calls(id).stream().filter(c -> !c.state().equals("FINAL")).findFirst().orElse(null);
             if (active == null || active.request() == null || !"window_vision_read".equals(active.code())) return null;
             var v = history.get(r.owner(), active.request());
-            if (v == null || v.status() != ToolState.SUCCEEDED || !ChatText.verified(v) || v.execution() == null
-                    || v.execution().output() == null) return null;
+            if (!awaitingVision(v)) return null;
             var data = v.execution().output();
-            if (!ToolCatalog.validOutput("window_vision_read", data)
-                    || !"CAPTURED".equals(data.path("status").asText())) return null;
             String ref = data.path("payloadRef").asText();
-            if (!ref.equals(v.arguments().path("payload_ref").asText())) return null;
             String question = active.arguments().path("question").asText();
             LargePayloadStore.StoredPayload stored;
             try {
@@ -735,7 +740,7 @@ import java.util.*;
         r=loops.transition(r,"EXECUTING");
         advance(r.id());
     }
-    private void advance(UUID id) {
+    void advance(UUID id) {
         var r=locked(id);
         if(r==null||r.terminal()||!valid(r))return;
         var calls=loops.calls(id);
@@ -935,6 +940,9 @@ import java.util.*;
             if(!next.equals(r.state()))loops.transition(r,next);
             return;
         }
+        // The capture can arrive between resolvePendingVision and this step of the same tick; judging it here ended the
+        // run as VISION_UNRESOLVED (1135 0e7c805). The next tick describes it.
+        if(awaitingVision(v))return;
         long verifyStart = System.nanoTime();
         JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
         long verifyMs = Math.max(0L, (System.nanoTime() - verifyStart) / 1_000_000L);
