@@ -88,7 +88,11 @@ final class WindowsUiaInspector {
             boolean owned,
             boolean elevated) {}
 
-    record RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId) {
+    record RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
+                  Double horizontalScrollPercent, Double verticalScrollPercent) {
+        RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId) {
+            this(runtimeId,kind,name,patterns,focused,consequence,containerId,null,null);
+        }
         RawRef(String runtimeId,String kind,String name,List<String> patterns){this(runtimeId,kind,name,patterns,false,"","");}
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused){this(runtimeId,kind,name,patterns,focused,"","");}
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence){this(runtimeId,kind,name,patterns,focused,consequence,"");}
@@ -406,6 +410,12 @@ final class WindowsUiaInspector {
             }
             ArrayNode pats = item.putArray("p");
             validPatterns.forEach(pats::add);
+            if (validPatterns.contains("scroll")
+                    && (ref.horizontalScrollPercent() != null || ref.verticalScrollPercent() != null)) {
+                var scroll = item.putObject("scroll");
+                if (ref.horizontalScrollPercent() != null) scroll.put("horizontalPercent", ref.horizontalScrollPercent());
+                if (ref.verticalScrollPercent() != null) scroll.put("verticalPercent", ref.verticalScrollPercent());
+            }
 
             packedRefs.add(item);
             if (jsonBytes(out) > ToolCatalog.MAX_UIA_SNAPSHOT_BYTES-256) {
@@ -878,6 +888,12 @@ final class WindowsUiaInspector {
         SnapshotResult readManagedSnapshot(WindowCandidate target,int offset,int limit,BooleanSupplier permit)throws Exception {
             return parseSnapshot(runUiaResource(target,"snapshot",null,null,offset+","+limit,null,permit,8,"/uia-snapshot-managed.ps1"));
         }
+        private static Double scrollPercent(JsonNode value) {
+            if (!value.isNumber()) return null;
+            double number = value.asDouble();
+            return number >= 0 && number <= 100 ? number : null;
+        }
+
         private SnapshotResult parseSnapshot(ScriptOutput res)throws Exception {
             if (res.exitCode == 5) return new SnapshotResult(SnapshotState.ELEVATED, List.of(), false);
             if (res.exitCode == 3) return new SnapshotResult(SnapshotState.STALE, List.of(), false);
@@ -898,7 +914,9 @@ final class WindowsUiaInspector {
                             item.path("runtimeId").asText(""),
                             item.path("kind").asText(""),
                             item.path("name").asText(""),
-                            pats,item.path("focused").asBoolean(false)));
+                            pats, item.path("focused").asBoolean(false), "", "",
+                            scrollPercent(item.path("scroll").path("horizontalPercent")),
+                            scrollPercent(item.path("scroll").path("verticalPercent"))));
                 }
             }
             if (root.has("focus")) lastFocusEvidence = root.path("focus").asText("NONE");

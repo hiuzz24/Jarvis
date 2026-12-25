@@ -103,6 +103,13 @@ public static class NexaUia3 {
     private static string StrProp(INexaUIAutomationElement el, int id) {
         try { object v; el.GetCurrentPropertyValue(id, out v); return v as string ?? ""; } catch { return ""; }
     }
+    private static void AddScrollPercent(INexaUIAutomationElement el, int id, string axis, Dictionary<string, object> scroll) {
+        try {
+            object value;
+            el.GetCurrentPropertyValue(id, out value);
+            if (value is double && (double)value >= 0 && (double)value <= 100) scroll.Add(axis, value);
+        } catch (COMException) { }
+    }
     private static double[] RectProp(INexaUIAutomationElement el) {
         try { object v; el.GetCurrentPropertyValue(30001, out v); return v as double[]; } catch { return null; }
     }
@@ -254,6 +261,12 @@ public static class NexaUia3 {
                     var entry = new Dictionary<string, object> {
                         { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", hasFocus }
                     };
+                    if (pats.Contains("scroll")) {
+                        var scroll = new Dictionary<string, object>();
+                        AddScrollPercent(el, 30053, "horizontalPercent", scroll);
+                        AddScrollPercent(el, 30055, "verticalPercent", scroll);
+                        if (scroll.Count > 0) entry.Add("scroll", scroll);
+                    }
                     refs.Add(entry);
                     if (focusRect != null && focusRect.Length >= 4 && ("edit".Equals(kind) || "combo".Equals(kind))) {
                         var r = RectProp(el);

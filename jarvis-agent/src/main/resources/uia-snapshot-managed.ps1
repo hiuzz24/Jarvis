@@ -44,7 +44,22 @@ try {
   if(-not$pats.Count){continue};$rid=(($e.GetRuntimeId()|ForEach-Object {$_.ToString([Globalization.CultureInfo]::InvariantCulture)}) -join ',');if(-not$rid){continue}
   if($seen++-lt$pageOffset){continue};if($refs.Count-ge$pageLimit){$truncated=$true;break}
   $hasFocus=$c.HasKeyboardFocus-or($focusRid-and$rid-eq$focusRid);if($hasFocus){$focusEvidence='MATCHED'}
-  $refs.Add(@{runtimeId=$rid;kind=$kind;name=$c.Name;patterns=$pats;focused=[bool]$hasFocus})
+  $entry=@{runtimeId=$rid;kind=$kind;name=$c.Name;patterns=$pats;focused=[bool]$hasFocus}
+  if($pats -contains 'scroll'){
+   try {
+    $pattern=$null
+    if($e.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$pattern)){
+     $current=$pattern.Current
+     $scroll=@{}
+     $horizontal=$current.HorizontalScrollPercent
+     $vertical=$current.VerticalScrollPercent
+     if($horizontal -ge 0 -and $horizontal -le 100){$scroll.horizontalPercent=$horizontal}
+     if($vertical -ge 0 -and $vertical -le 100){$scroll.verticalPercent=$vertical}
+     if($scroll.Count){$entry.scroll=$scroll}
+    }
+   }catch [Windows.Automation.ElementNotAvailableException]{}
+  }
+  $refs.Add($entry)
  }
  if(-not(ValidRoot $root)){exit 3}
  @{private=$false;truncated=$truncated;refs=@($refs.ToArray());focus=$focusEvidence}|ConvertTo-Json -Depth 6 -Compress

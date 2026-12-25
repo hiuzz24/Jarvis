@@ -1,6 +1,7 @@
 package dev.jarvis.agent.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.agent.tools.WindowsUiaInspector.InvokeState;
 import dev.jarvis.agent.tools.WindowsUiaInspector.RawRef;
 import dev.jarvis.agent.tools.WindowsUiaInspector.SnapshotResult;
@@ -27,6 +28,44 @@ import static org.junit.jupiter.api.Assertions.*;
 class WindowsUiaInspectorTest {
 
     private static final BooleanSupplier PERMIT = () -> true;
+
+    @Test
+    void packsAndValidatesOptionalScrollPercentagesOnlyForScrollRefs() throws Exception {
+        var source = new FakeWindowSource();
+        source.windows.add(win(208L, 5010, 1000L, "reader.exe", "Document"));
+        source.fg.set(208L);
+        var refs = List.of(
+                new RawRef("42,101", "document", "Content", List.of("scroll"), false, "", "", 0.0, 37.5),
+                new RawRef("42,102", "document", "Overview", List.of("scroll")),
+                new RawRef("42,103", "edit", "Find", List.of("value"), true, "", "", null, 100.0));
+        var inspector = new WindowsUiaInspector(source, okBackend(refs, new AtomicReference<>()),
+                () -> true, List::of, new MutableClock(Instant.parse("2026-12-16T09:00:00Z")), 9999L);
+
+        JsonNode snapshot = inspector.snapshot("reader", PERMIT);
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", snapshot));
+        var packed = snapshot.path("refs");
+        var scrollable = (ObjectNode) packed.get(0);
+        var scroll = (ObjectNode) scrollable.get("scroll");
+        assertEquals(0.0, scroll.path("horizontalPercent").asDouble());
+        assertEquals(37.5, scroll.path("verticalPercent").asDouble());
+        assertFalse(packed.get(1).has("scroll"));
+        assertFalse(packed.get(2).has("scroll"));
+
+        scroll.remove("horizontalPercent");
+        scroll.put("verticalPercent", 100);
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", snapshot));
+        scroll.put("verticalPercent", -1);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", snapshot));
+        scroll.put("verticalPercent", "37.5");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", snapshot));
+        scroll.removeAll();
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", snapshot));
+        scroll.put("depthPercent", 5);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", snapshot));
+        scrollable.remove("scroll");
+        ((ObjectNode) packed.get(2)).putObject("scroll").put("verticalPercent", 25);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", snapshot));
+    }
 
     private static final class MutableClock extends Clock {
         private Instant now;

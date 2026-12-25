@@ -796,6 +796,20 @@ public final class ToolCatalog {
         return true;
     }
 
+    private static boolean validUiaScrollPercentages(JsonNode scroll) {
+        if (!scroll.isObject() || scroll.isEmpty()) return false;
+        var axes = scroll.fields();
+        while (axes.hasNext()) {
+            var axis = axes.next();
+            if (!"horizontalPercent".equals(axis.getKey()) && !"verticalPercent".equals(axis.getKey())) return false;
+            JsonNode value = axis.getValue();
+            if (!value.isNumber()) return false;
+            double percent = value.asDouble();
+            if (!(percent >= 0 && percent <= 100)) return false;
+        }
+        return true;
+    }
+
     private static boolean validUiaOutput(String code, JsonNode output) {
         if (output == null || !output.isObject()) return false;
         int maxBytes = "uia_snapshot".equals(code) ? MAX_UIA_SNAPSHOT_BYTES : 1024;
@@ -827,7 +841,7 @@ public final class ToolCatalog {
             if (!refs.isArray() || refs.size() > 4096 || (!ok && !refs.isEmpty())) return false;
             var seenRefs = new java.util.HashSet<String>();
             for (JsonNode ref : refs) {
-                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence"))||(ref.has("f")&&!ref.path("f").isBoolean())||(ref.has("consequence")&&(!ref.path("consequence").isTextual()||!Set.of("NONE","DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","SENSITIVE_TRANSFER","DANGEROUS_SYSTEM").contains(ref.path("consequence").asText()))))return false;
+                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll"))||(ref.has("f")&&!ref.path("f").isBoolean())||(ref.has("consequence")&&(!ref.path("consequence").isTextual()||!Set.of("NONE","DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","SENSITIVE_TRANSFER","DANGEROUS_SYSTEM").contains(ref.path("consequence").asText()))))return false;
                 String r = ref.path("r").asText();
                 String k = ref.path("k").asText();
                 JsonNode n = ref.path("n");
@@ -839,6 +853,7 @@ public final class ToolCatalog {
                 for (JsonNode pat : p) {
                     if (!pat.isTextual() || !UIA_PATTERNS.contains(pat.asText()) || !seenP.add(pat.asText())) return false;
                 }
+                if (ref.has("scroll") && (!seenP.contains("scroll") || !validUiaScrollPercentages(ref.get("scroll")))) return false;
             }
             JsonNode candidates = output.path("candidates");
             if (!candidates.isArray() || candidates.size() > 6) return false;
