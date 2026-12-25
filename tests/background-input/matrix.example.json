@@ -1,0 +1,11 @@
+{
+  "repetitions": 5,
+  "settleMs": 300,
+  "methods": ["uia_invoke_or_toggle", "uia_setvalue_same", "uia_scroll", "msaa_default_action", "postmessage_click", "sendinput_click"],
+  "kinds": [
+    {"kind": "win32_classic", "windowTitle": "^Untitled - Notepad$", "control": {"name": "Text editor", "controlType": "Document"}},
+    {"kind": "winui", "windowTitle": "^Calculator$", "control": {"automationId": "clearButton", "controlType": "Button"}},
+    {"kind": "chromium", "windowTitle": "Microsoft.Edge$|Microsoft\u200b Edge$", "control": {"controlType": "Document"}},
+    {"kind": "electron", "windowTitle": "Visual Studio Code$", "control": {"controlType": "Document"}}
+  ]
+}
