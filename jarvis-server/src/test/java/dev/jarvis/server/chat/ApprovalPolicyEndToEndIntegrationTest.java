@@ -101,9 +101,9 @@ class ApprovalPolicyEndToEndIntegrationTest {
     void seed() throws Exception {
         tx = new TransactionTemplate(tm);
         realDispatcher = app.getBean("toolDispatcher");
-        // Opening "ready" for a test tick would also let the 250 ms background tick in, so unschedule that one.
+        // Background ticks would take requests from a test tick, and call the mocks while a test is stubbing them.
         app.getBean(org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor.class)
-                .postProcessBeforeDestruction(realDispatcher, "toolDispatcher");
+                .getScheduledTasks().forEach(org.springframework.scheduling.config.ScheduledTask::cancel);
         // Keep background @Scheduled ticks paused so each test drives deterministic dispatcher ticks.
         ReflectionTestUtils.setField(realDispatcher, "ready", false);
         dispatchedByRequest.clear();
