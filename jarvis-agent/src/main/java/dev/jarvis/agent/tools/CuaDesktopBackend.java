@@ -1009,8 +1009,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("text", text);
                 // At full speed the SDK writes a paragraph at once, so a Stop could only arrive after the last key
                 // (1135 097410b). Pacing sends one key at a time (~9 ms each), which a Stop interrupts mid-text.
-                // shortcut: texts over 2,000 characters stay unpaced to fit the 45 s limit; split them when that matters.
-                if (text.length() > 100 && text.length() <= 2_000) cuaArgs.put("delay_ms", 5);
+                // shortcut: texts over 700 characters stay unpaced to fit the tool's 15 s limit; split them when that matters.
+                if (text.length() > 100 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
             }
             case "hotkey" -> {
                 String[] parts = text.split("\\+");

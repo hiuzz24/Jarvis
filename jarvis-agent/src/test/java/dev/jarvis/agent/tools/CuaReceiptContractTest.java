@@ -315,7 +315,7 @@ class CuaReceiptContractTest {
         var typed = new java.util.concurrent.CopyOnWriteArrayList<JsonNode>();
         sdk.replies.put("type_text", a -> { typed.add(a); return new ScriptedSdk.Reply(0, "{}", ""); });
         var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
-        for (int length : new int[]{100, 101, 2_000, 2_001}) {
+        for (int length : new int[]{100, 101, 700, 701}) {
             var rec = taskbarRecord();
             backend.rememberObservationForTest(rec);
             var sent = backend.windowInputAction(new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
