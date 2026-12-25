@@ -33,4 +33,12 @@ class VisionFailureCodeTest {
                 "CLOUD_TOKEN_BUDGET", "CLOUD_RATE_LIMIT", "SENSITIVE_CONTENT"))
             assertFalse(LoopCoordinator.RECOVERABLE_VISION_FAILURES.contains(stop), stop);
     }
+
+    /** 1135 Stop run e75d5531 ended NATIVE_PROVIDER_FAILED next to two Hikari timeouts. */
+    @Test
+    void aDatabaseFaultAroundTheModelCallIsNotReportedAsAProviderFault() {
+        assertEquals("NATIVE_DB_UNAVAILABLE", LoopCoordinator.modelCallFailureCode(new CannotGetJdbcConnectionException("x",
+                new SQLTransientConnectionException("HikariPool-1 - Connection is not available"))));
+        assertEquals("NATIVE_PROVIDER_FAILED", LoopCoordinator.modelCallFailureCode(new IllegalStateException("bad json")));
+    }
 }

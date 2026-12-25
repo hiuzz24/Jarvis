@@ -231,6 +231,10 @@ import java.util.*;
             fail(id,"NATIVE_RECONCILE_FAILED");
         }
     }
+    static String modelCallFailureCode(RuntimeException ex) {
+        return ex instanceof org.springframework.dao.DataAccessException || ex instanceof org.springframework.transaction.TransactionException
+                ? "NATIVE_DB_UNAVAILABLE" : "NATIVE_PROVIDER_FAILED";
+    }
     enum VisionStage { CLEAN, REVALIDATE, DESCRIBE }
     /** Read-only vision failures that sent nothing to the desktop; the loop may observe the window again. */
     static final Set<String> RECOVERABLE_VISION_FAILURES = Set.of("INVALID_IMAGE", "VISION_REVALIDATION_UNAVAILABLE", "VISION_PROVIDER_FAILED");
@@ -386,7 +390,10 @@ import java.util.*;
             return;
         }
         catch(RuntimeException ex) {
-            fail(id,"NATIVE_PROVIDER_FAILED");
+            // 1135 Stop run e75d5531 ended NATIVE_PROVIDER_FAILED next to Hikari pool timeouts: a DB fault is not a model fault.
+            String code=modelCallFailureCode(ex);
+            LOG.warn("NEXA native model call failed run={} code={} cause={}",id,code,ex.getClass().getSimpleName());
+            fail(id,code);
             return;
         }
         long latencyMs = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
