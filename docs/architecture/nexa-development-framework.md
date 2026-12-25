@@ -763,3 +763,8 @@ Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực ti�
 - Đây không phải chuột độc lập cho mọi cửa sổ: cửa sổ đích vẫn được đưa lên trước; gõ phím, phím tắt, kéo và rê vẫn dùng input của hệ thống. Mode `BACKGROUND` vẫn không có thao tác.
 - Ghi chú trả lời mở cạnh Orb trên cùng màn hình, kéo được và nhớ vị trí.
 - Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 11.
+
+### Chọn cửa sổ khi nhiều cửa sổ trùng tên — 2026-12-25 (`SOURCE`)
+
+- `AMBIGUOUS` trả nhãn riêng cho từng cửa sổ (`Notepad #526854`); model phải gửi lại đúng nhãn. Agent không tự chọn và không thay bằng cửa sổ khác khi nhãn hết hiệu lực.
+- Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 13.

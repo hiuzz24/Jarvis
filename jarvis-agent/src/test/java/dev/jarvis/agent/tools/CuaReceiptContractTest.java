@@ -463,6 +463,29 @@ class CuaReceiptContractTest {
         assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
     }
 
+    /** 1135 Stop run bf33422a: two "Untitled - Notepad" windows left the model no name that picks one. */
+    @Test
+    void aCandidateLabelPicksOneOfTwoWindowsWithTheSameTitleAndNeverAnother() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var windows = new ManyWindows();
+        for (long hwnd : new long[]{526854L, 328864L})
+            windows.extra.add(new WindowCandidate(hwnd, 7628, 91L, "C:\\Apps\\Notepad.exe", "Untitled - Notepad", true, false, false, false, false));
+        var backend = backend(sdk, windows);
+        backend.useWindowSettleForTest(1);
+        var out = backend.uiaSnapshot("Untitled - Notepad", 0, 64, () -> true);
+        assertEquals("AMBIGUOUS", out.path("status").asText());
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
+        String label = out.path("candidates").get(1).path("app").asText();
+        assertTrue(label.endsWith(" #328864"), label);
+        assertTrue(ToolCatalog.valid("uia_snapshot", Map.of("app", label)), label);
+        var picked = backend.resolveWindows(label, () -> true);
+        assertEquals(1, picked.size());
+        assertEquals(328864L, picked.getFirst().path("window_id").asLong());
+        assertTrue(backend.resolveWindows("Notepad #999999", () -> true).isEmpty(), "a closed window is not replaced");
+        assertTrue(backend.resolveWindows("msedge #328864", () -> true).isEmpty(), "the number cannot reach another app");
+    }
+
     @Test
     void anUnknownNameStillFallsBackToTheSdkListing() throws Exception {
         var sdk = new ScriptedSdk();

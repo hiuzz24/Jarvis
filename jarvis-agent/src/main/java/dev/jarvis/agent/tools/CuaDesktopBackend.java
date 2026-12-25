@@ -662,9 +662,24 @@ final class CuaDesktopBackend implements DesktopControlBackend {
      * opened from the Taskbar or Search was reported WINDOW_NOT_FOUND. Resolve names the same way the native inspector
      * does (exact executable, then title, then a hosted app's executable) over the live window list.
      */
+    private static final java.util.regex.Pattern WINDOW_CHOICE = java.util.regex.Pattern.compile("(.+) #(\\d{1,19})");
+
+    /** Names one window among several that match, even when their titles are identical (1135 bf33422a). */
+    private static String windowChoice(JsonNode match) {
+        String app = WindowsUiaInspector.safeApp(match.path("app_name").asText(""));
+        return app.isBlank() ? "" : app.substring(0, Math.min(38, app.length())) + " #" + match.path("window_id").asText();
+    }
+
     private List<JsonNode> nativeMatches(String appSelector) {
         if (liveWindows == null || appSelector == null || appSelector.isBlank()
                 || "DESKTOP_SHELL".equalsIgnoreCase(appSelector.strip())) return List.of();
+        var exact = WINDOW_CHOICE.matcher(appSelector.strip());
+        if (exact.matches()) {
+            // The number only narrows a name that already matches; every eligibility check below still applies.
+            var chosen = nativeMatches(exact.group(1)).stream()
+                    .filter(m -> exact.group(2).equals(m.path("window_id").asText())).toList();
+            if (!chosen.isEmpty()) return chosen;
+        }
         var eligible = liveWindows.listTopLevelWindows().stream()
                 .filter(w -> w.visible() && !w.iconic() && processAllow.test(w) && !nexaOwned(w)
                         && !WindowsUiaInspector.appStem(w.exePath()).isEmpty()).toList();
@@ -742,7 +757,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         ArrayNode cands = (ArrayNode) out.get("candidates");
         for (JsonNode m : matches) {
             if (cands.size() >= 6) break;
-            String app = WindowsUiaInspector.safeApp(m.path("app_name").asText(""));
+            String app = windowChoice(m);
             if (app.isBlank()) continue;
             cands.addObject().put("app", app).put("title", WindowsUiaInspector.safeTitle(m.path("title").asText("")));
         }
@@ -1588,7 +1603,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if ("AMBIGUOUS".equals(status) && matches != null) {
             for (JsonNode m : matches) {
                 if (cands.size() >= 6) break;
-                String ca = WindowsUiaInspector.safeApp(m.path("app_name").asText("window"));
+                String ca = windowChoice(m);
                 String ct = WindowsUiaInspector.safeTitle(m.path("title").asText(""));
                 if (ca.isBlank()) ca = "window";
                 cands.addObject().put("app", ca).put("title", ct);

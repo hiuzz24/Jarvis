@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.35";
+    static final String VERSION = "native-tools-v1.36";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -73,7 +73,7 @@ final class NativeToolSchema {
             props.putObject("query").put("type", "string").put("description", "Concise public web search query without personal data or secrets.");
             props.putObject("limit").put("type", "integer").put("minimum", 1).put("maximum", 5).put("description", "Maximum public results to return (1 to 5).");
         } else if ("uia_snapshot".equals(name)) {
-            props.putObject("app").put("type", "string").put("description", "Desktop application name, executable stem, or observed window title to inspect including browsers and dialogs. DESKTOP_SHELL requests the guarded Windows Start/taskbar surface; it is not a terminal or launch API. AMBIGUOUS requires a uniquely identifying observed title or a concise user question; do not repeat the same query. NOT_FOUND is not evidence that an app was opened.");
+            props.putObject("app").put("type", "string").put("description", "Desktop application name, executable stem, or observed window title to inspect including browsers and dialogs. DESKTOP_SHELL requests the guarded Windows Start/taskbar surface; it is not a terminal or launch API. AMBIGUOUS lists candidates, frontmost first: pass one candidate's exact app value, such as \"Notepad #1234\", to observe that window, and use what it shows to tell whether it is the intended one; when that stays unclear, ask a concise user question. Do not repeat the same query. NOT_FOUND is not evidence that an app was opened.");
             for(String key:List.of("offset","limit"))props.set(key,original.at("/properties/"+key).deepCopy());
         } else if ("uia_invoke".equals(name)) {
             props.putObject("binding_id").put("type", "string").put("description", "Exact bindingId from the latest verified uia_snapshot.");
@@ -81,7 +81,7 @@ final class NativeToolSchema {
             props.putObject("ref").put("type", "string").put("description", "Control ref id (e.g. u1) from that uia_snapshot.");
             props.set("pattern", original.at("/properties/pattern").deepCopy());
         } else if ("window_vision_read".equals(name)) {
-            props.putObject("app").put("type", "string").put("description", "Application/window to read visually, including browsers. DESKTOP captures the authorized physical desktop scope for taskbar, Start and popup context. Returned bindingId/snapshotId authorize only fresh scoped coordinates; UIA is optional.");
+            props.putObject("app").put("type", "string").put("description", "Application/window to read visually, including browsers. DESKTOP captures the authorized physical desktop scope for taskbar, Start and popup context. Returned bindingId/snapshotId authorize only fresh scoped coordinates; UIA is optional. When AMBIGUOUS, pass one candidate's exact app value.");
             props.putObject("question").put("type", "string").put("description", "Concise read-only visual question about the visible window (no secrets).");
             props.set("observe_ms",original.at("/properties/observe_ms").deepCopy());
             ((ObjectNode)props.get("observe_ms")).put("description","0 = one-shot. Positive value requests an explicitly approved local-only DXGI observation lease, at most 5000 ms; never uploads extra frames or grants input.");
