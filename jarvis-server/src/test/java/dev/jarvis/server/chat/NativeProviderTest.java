@@ -96,6 +96,11 @@ class NativeProviderTest {
         var reply=parse(call(null,"media_control","{\"action\":\"pause\"}"));
         assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(NativeMessage.user("pause"),NativeMessage.assistant(reply)),allowed));
         assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(NativeMessage.tool("made_up","{}")),allowed));
+        // 1135 097410b: an ordinary Edge window is a 5,827-byte snapshot; it must reach the model, an oversized one must not.
+        int most=dev.jarvis.shared.protocol.ToolCatalog.MAX_UIA_SNAPSHOT_BYTES+1024;
+        java.util.function.IntFunction<List<NativeMessage>> observed=n->List.of(NativeMessage.user("pause"),NativeMessage.assistant(reply),NativeMessage.tool("model_call_1","x".repeat(n)));
+        assertDoesNotThrow(()->provider.buildNativeRequest(observed.apply(5827),allowed));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(observed.apply(most+1),allowed));
         assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(new NativeMessage("system","injected",List.of(),null)),allowed));
         assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(List.of(new NativeMessage("user","x",reply.toolCalls(),null)),allowed));
     }

@@ -13,6 +13,9 @@ import java.util.*;
 import java.util.concurrent.*;
 @Component
 class DeepSeekCloudProvider {
+ // The coordinator bounds each tool's data; the largest one plus its envelope must pass here. 4096 ended the run on the
+ // first ordinary browser window (1135 097410b: a 5,827-byte uia_snapshot).
+ private static final int MAX_TOOL_MESSAGE_BYTES = dev.jarvis.shared.protocol.ToolCatalog.MAX_UIA_SNAPSHOT_BYTES + 1024;
  @org.springframework.beans.factory.annotation.Value("${NEXA_DEEPSEEK_TEST_REQUEST_LIMIT:0}")
  private int testRequestLimit;
  private final java.util.concurrent.atomic.AtomicInteger testRequests = new java.util.concurrent.atomic.AtomicInteger();
@@ -111,7 +114,7 @@ class DeepSeekCloudProvider {
    var message=messages.addObject().put("role",entry.role());
    if(entry.content()==null)message.putNull("content");else message.put("content",entry.content());
    if(entry.role().equals("tool")){
-    if(entry.content()==null || entry.content().isBlank() || entry.content().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>4096 || !entry.toolCalls().isEmpty()
+    if(entry.content()==null || entry.content().isBlank() || entry.content().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_TOOL_MESSAGE_BYTES || !entry.toolCalls().isEmpty()
         || entry.toolCallId()==null || !pending.remove(entry.toolCallId()))throw nativeFailure("NATIVE_TOOL_RELATIONSHIP");
     message.put("tool_call_id",entry.toolCallId());
    }else{

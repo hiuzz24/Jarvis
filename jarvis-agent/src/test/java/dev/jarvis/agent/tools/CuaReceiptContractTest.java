@@ -310,6 +310,23 @@ class CuaReceiptContractTest {
     }
 
     @Test
+    void onlyLongTextIsPacedSoAStopCanInterruptIt() throws Exception {
+        var sdk = new ScriptedSdk();
+        var typed = new java.util.concurrent.CopyOnWriteArrayList<JsonNode>();
+        sdk.replies.put("type_text", a -> { typed.add(a); return new ScriptedSdk.Reply(0, "{}", ""); });
+        var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
+        for (int length : new int[]{100, 101, 2_000, 2_001}) {
+            var rec = taskbarRecord();
+            backend.rememberObservationForTest(rec);
+            var sent = backend.windowInputAction(new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                    "ref", "u1", "action", "type", "effect_class", "LOCAL_UI", "text", "x".repeat(length),
+                    "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""))), () -> true, () -> true);
+            assertEquals("SENT_UNVERIFIED", sent.path("status").asText(), sent.toString());
+        }
+        assertEquals(List.of(false, true, true, false), typed.stream().map(a -> a.path("delay_ms").asInt() > 0).toList());
+    }
+
+    @Test
     void aClickThatBroughtAnotherWindowForwardIsSentAndOtherClickErrorsStayUnknown() throws Exception {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(TASKBAR), ""));
