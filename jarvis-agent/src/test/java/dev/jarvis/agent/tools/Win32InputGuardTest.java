@@ -4,7 +4,8 @@ import dev.jarvis.agent.system.Platform;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,16 +30,16 @@ class Win32InputGuardTest {
     }
 
     @Test
-    void windowsToolsStartsGuardAndTriggersEmergencyStopCallbackOnDoubleEscape() {
+    void windowsToolsStartsGuardAndTriggersEmergencyStopCallbackOnDoubleEscape() throws Exception {
         Assumptions.assumeTrue("Windows".equals(Platform.current()));
-        var triggered = new AtomicReference<String>();
-        try (var tools = new WindowsTools(triggered::set)) {
+        var triggered = new CompletableFuture<String>();
+        try (var tools = new WindowsTools(triggered::complete)) {
             assertTrue(tools.inputGuardActive());
             var arbiter = tools.emergencyStopArbiter();
             arbiter.onKeyEvent(EmergencyStopArbiter.VK_ESCAPE, true, 0L, false, 1000L);
             arbiter.onKeyEvent(EmergencyStopArbiter.VK_ESCAPE, false, 0L, false, 1050L);
             arbiter.onKeyEvent(EmergencyStopArbiter.VK_ESCAPE, true, 0L, false, 1200L);
-            assertEquals("DOUBLE_ESCAPE_EMERGENCY_STOP", triggered.get());
+            assertEquals("DOUBLE_ESCAPE_EMERGENCY_STOP", triggered.get(1, TimeUnit.SECONDS));
             assertTrue(arbiter.isStopped());
             tools.prepareForApprovedRequest(new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(java.util.UUID.randomUUID(),java.time.Instant.now().toString()));
             assertFalse(arbiter.isStopped());

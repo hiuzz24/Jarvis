@@ -38,33 +38,43 @@ final class ContinuousWindowCapture implements AutoCloseable {
         try {
             if(!valid(epoch,deadline,permitted,surfaceValid))throw new CancellationException();
             try(var source=factory.get()) {
-                while(valid(epoch,deadline,permitted,surfaceValid)) {
-                    var frame=source.next();
-                    try {
-                        if(!valid(epoch,deadline,permitted,surfaceValid))break;
-                        synchronized(this) {
-                            if(generation!=epoch || !active)break;
-                            if(frame!=null) {
-                                if(frame.jpeg()==null || frame.jpeg().length==0 || frame.jpeg().length>WindowsVisionCapture.MAX_JPEG_BYTES
-                                        || frame.width()<1 || frame.height()<1 || frame.width()>1280 || frame.height()>1280)
-                                    throw new IllegalStateException("CAPTURE_FRAME_INVALID");
-                                localFrames++;
-                                if(latest==null || !Arrays.equals(latest.jpeg(),frame.jpeg())) {
-                                    clearLatest();latest=new WindowsVisionCapture.CapturedFrame(frame.jpeg().clone(),frame.width(),frame.height(),frame.mapping(),false,frame.changedRect());
+                try {
+                    while(valid(epoch,deadline,permitted,surfaceValid)) {
+                        var frame=source.next();
+                        try {
+                            if(!valid(epoch,deadline,permitted,surfaceValid))break;
+                            synchronized(this) {
+                                if(generation!=epoch || !active)break;
+                                if(frame!=null) {
+                                    if(frame.jpeg()==null || frame.jpeg().length==0 || frame.jpeg().length>WindowsVisionCapture.MAX_JPEG_BYTES
+                                            || frame.width()<1 || frame.height()<1 || frame.width()>1280 || frame.height()>1280)
+                                        throw new IllegalStateException("CAPTURE_FRAME_INVALID");
+                                    localFrames++;
+                                    if(latest==null || !Arrays.equals(latest.jpeg(),frame.jpeg())) {
+                                        clearLatest();latest=new WindowsVisionCapture.CapturedFrame(frame.jpeg().clone(),frame.width(),frame.height(),frame.mapping(),false,frame.changedRect());
+                                    }
                                 }
+                                if(latest!=null){verifiedNanos=System.nanoTime();health="READY";ready.complete(null);}
                             }
-                            if(latest!=null){verifiedNanos=System.nanoTime();health="READY";ready.complete(null);}
-                        }
-                    } finally {if(frame!=null && frame.jpeg()!=null)Arrays.fill(frame.jpeg(),(byte)0);}
-                    // AcquireNextFrame is event-driven; cap local work even when unrelated desktop animation is busy.
-                    Thread.sleep(frame==null?250:100);
+                        } finally {if(frame!=null && frame.jpeg()!=null)Arrays.fill(frame.jpeg(),(byte)0);}
+                        // AcquireNextFrame is event-driven; cap local work even when unrelated desktop animation is busy.
+                        Thread.sleep(frame==null?250:100);
+                    }
+                } finally {
+                    endObservation(epoch);
                 }
             }
         } catch(Exception | LinkageError failed) {ready.completeExceptionally(failed);}
         finally {
-            synchronized(this){if(generation==epoch){active=false;health="STOPPED";clearLatest();}}
+            endObservation(epoch);
             ready.completeExceptionally(new CancellationException("Observation ended without a usable frame"));
         }
+    }
+    private synchronized void endObservation(long epoch) {
+        if (generation != epoch) return;
+        active = false;
+        health = "STOPPED";
+        clearLatest();
     }
     private boolean valid(long epoch,long deadline,BooleanSupplier permitted,BooleanSupplier surfaceValid) {
         synchronized(this){if(!active||generation!=epoch)return false;}

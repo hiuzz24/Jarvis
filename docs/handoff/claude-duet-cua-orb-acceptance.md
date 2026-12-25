@@ -64,3 +64,58 @@ Ten commits on top of `2705c9d` (nine changes and this document), same branch. T
 
 `.local/runtime/server-20261225-103723-043.log` and the Agent log of the same time (run `070c3a47`, SearchHost `ACCESS_DENIED`), and the Agent log around the failed Orb Stop. Only lines starting with `NEXA` and the receipt lines are needed; do not send keys or tokens.
 
+## Nghiệm thu trên Windows sau 2705c9d
+
+Ref có `p` chứa `scroll` có thể trả đối tượng `scroll` gồm `horizontalPercent`, `verticalPercent` hoặc cả hai. Chỉ chấp nhận số hữu hạn từ 0 đến 100. `NoScroll` của Windows và trục không được provider công bố đều được bỏ qua. ToolCatalog kiểm cùng hợp đồng ở Agent và Server. Hai script UIA cho Windows thu số đo trước khi ref được đóng gói theo binding hiện hành.
+
+Đối chiếu `32700e2` và candidate trên PostgreSQL kiểm thử riêng. Lượt đầu phát hiện test Double Escape đọc kết quả trước callback bất đồng bộ. Một lượt chạy cũng bắt được thời điểm nguồn capture đã đóng nhưng cache chưa xóa. Candidate chờ callback trong test, xóa cache trước khi nguồn đóng và kiểm đúng migration V57 trong DB thử. Hai PowerShell script đã qua parser Windows và thực thi đến kiểm tra từ chối HWND không hợp lệ.
+
+E2E dùng Windows Calculator và Edge/Wikipedia với profile cô lập. Stub chỉ quyết định từ các quan sát mới. Driver gửi mục tiêu và kích hoạt nút Dừng của Orb. Kiểm Calculator bằng cửa sổ và tiến trình thật, kiểm Edge bằng đúng PID/HWND/thời điểm khởi chạy, URL thực tế và phần trăm cuộn từ UIA độc lập. Stop cần gõ dở quan sát được trên Edge, ACK và monitor hợp lệ cùng worker đã drain. Thiếu overlap ghi `NOT_EXERCISED`.
+
+Bằng chứng Windows đặt tại [thư mục nghiệm thu](../../.local/nexa-duet-acceptance-2705c9d/). Lượt có chuột/phím thật chỉ bắt đầu sau khi Owner xác nhận khoảng máy yên mới.
+
+### Kết quả Windows và lượt Orb đầu
+
+- Maven trên Windows đạt `999/1062`, bỏ qua 63, không lỗi. Baseline đạt `979/1044`, hai lỗi, bỏ qua 63. So theo XML, `drift=[]`. Cơ sở dữ liệu của hai lượt đã DROP.
+- Search → Calculator **FAIL** với `SDK_WINDOW_NOT_ENUMERATED` và `unfilteredContainsHwnd=false`. Không có input click. Khi tiếp tục, thử đường native được bảo vệ cho vai trò Taskbar của DESKTOP_SHELL, chỉ trước dispatch và khi binding được xác minh.
+- Edge/Wikipedia **UNVERIFIED** ở lượt đầu. Sau Alt+D, ref edit chưa được xác nhận focus nên chưa nhập URL. Harness cho đọc lại từ observation mới khi focus đến muộn.
+- Stop qua Orb **UNVERIFIED** dù đã chứng minh đang gõ và projection chuyển `STOPPED`. SDK dừng giữa chuỗi khi foreground chuyển sang Orb. Chưa có `STOP_ACK`, `STOP_MONITOR` hay `STOP_WORKER` theo cùng request. Cần nối bằng chứng gửi/nhận Cancel với terminal receipt để xác định điểm mất ACK. Chưa chọn Cua cho production.
+- [Báo cáo, log gốc và oracle](../../.local/nexa-duet-acceptance-2705c9d/REPORT.md). Ledger `255/268` không đổi, 0 cloud call.
+
+
+Lượt riêng Edge với stub đã đọc lại UIA hai lần sau Alt+D mà vẫn chưa xác minh được focus. Lượt dừng `UNKNOWN / NATIVE_NO_PROGRESS` trước khi gõ URL, không có 1008. [Oracle lượt hai](../../.local/nexa-duet-acceptance-2705c9d/orb-edge-20261225-033136460/orb-candidate-e2e-20261225-033155108.json).
+
+## Handoff cho Claude Duet — lỗi cần xử lý sau lượt DeepSeek thật
+
+Làm việc tại `D:/jarvis` trên nhánh `duet/cua-receipts-stop-20261224`, mốc `2705c9d` với baseline `32700e2`. Kiểm tra `git status` trước khi sửa. Các thay đổi Windows và ScrollPattern đã có trong working tree; giữ chúng khi tiếp tục. NEXA là trợ lý Windows điều phối từ Orb qua Server đến Agent; backend native là mặc định, Cua SDK là candidate. Giữ vòng quan sát → quyết định → một thao tác GUI → xác minh → quan sát lại khi cần.
+
+### P0 — SearchHost trên bản cài 1134/DB56 dùng DeepSeek thật
+
+Owner tự gửi yêu cầu qua Orb vào 03:37:50 UTC ngày 25/12/2026. Run `070c3a47-23aa-4644-9be4-11bce59dd3e5` đã nhận 6 phản hồi từ `deepseek-flash` thật. Ledger từ `255/268` lên `261/268`. Không có thao tác app do driver phát trong lượt này.
+
+1. `uia_snapshot(DESKTOP_SHELL)` trả `TASKBAR`. Cú bấm Search được xác minh bằng `DESKTOP_NAVIGATION_OBSERVED`.
+2. Snapshot tiếp theo có `app=SearchHost`, `surfaceRole=START_OR_SEARCH`. Agent gõ truy vấn tìm Edge, rồi đọc lại SearchHost.
+3. `window_vision_read(DESKTOP_SHELL)` đã dispatch và Agent nhận, sau đó trả `ACCESS_DENIED`. Envelope là `EXECUTION_FAILED`, run kết thúc `FAILED / NATIVE_BATCH_STOPPED`. Chưa có bước mở Edge, nhập URL Wikipedia hoặc cuộn History.
+
+Đối chiếu log Server cục bộ `.local/runtime/server-20261225-103723-043.log` và receipt của run. Truy dấu mã `ACCESS_DENIED` qua resolve scope → HWND/PID/process-start → kiểm quyền/surface → capture → upload. Xác định chính xác SearchHost có bị phân giải thành full-desktop hay mã này đến từ nhánh khác. Tách rõ mã từ chối theo lớp và thêm bằng chứng đã che phù hợp. Ưu tiên ảnh crop đúng cửa sổ SearchHost được phép và xác minh trước/sau capture. Nếu capture không được phép nhưng UIA vẫn đủ, cho vòng lặp quan sát lại kết quả Search để tiếp tục theo quyền hiện có. Nếu cả hai thiếu, trả lý do cụ thể trước khi phát thêm input. Kiểm hồi quy cục bộ trước khi dùng thêm DeepSeek.
+
+### P0 — Stop qua Orb khi Agent đang gõ trên candidate Cua
+
+Đã thấy gõ thật trên Edge. Oracle thấy 48 ký tự khi ghi nhận overlap, sau Stop đọc hai lần đều thấy 360 ký tự. Orb chuyển `STOPPED`. Cua trả `foreign window holds the foreground: NEXA (jarvis.exe)` và cho biết mới đọc 368/1013 đơn vị văn bản. Không có phím hoặc nút chuột kẹt. Chưa có `STOP_ACK`, `STOP_MONITOR` hoặc `STOP_WORKER` tương ứng. Chưa xác định Server bỏ qua Cancel, gửi không thành công, Agent chưa nhận hay input đã trả receipt trước khi Cancel tới.
+
+Gắn cùng request ID qua Orb → Server tạo/gửi Cancel → Agent nhận → Cua ngừng phát input → drain → ACK → worker trả receipt. Log việc gửi được, gửi thất bại và hủy không còn operation. Kiểm lại trên app thật bằng nút Stop của Orb. Chỉ đạt khi có overlap, `acked=true`, `countBase=ACK_INSTANT`, `injectedEventsAfterAck=0`, `heldAfterMonitor=[]`, `hookActive=true` và `STOP_WORKER drained=true` cùng request. Ghi riêng kết quả UI và ACK của Agent.
+
+### P1 — Taskbar và focus Edge trên candidate Cua
+
+- **Search → Calculator.** `SDK_WINDOW_NOT_ENUMERATED`, `unfilteredContainsHwnd=false`, `abiStatus=0` cho `Shell_TrayWnd`. Cua bỏ HWND đích khỏi cả danh sách theo PID lẫn danh sách đầy đủ. Agent đã từ chối trước khi phát input; không có Calculator mới. Kiểm đường native cho vai trò Taskbar của DESKTOP_SHELL nếu Cua không hỗ trợ đúng HWND, chỉ khi chứng minh chưa dispatch và vẫn giữ binding, hit-test và permit. Sau một cú bấm, phải thấy SearchHost có ref edit đang focus, rồi kiểm độc lập cửa sổ Calculator. Không replay khi receipt không rõ.
+- **Edge → Wikipedia → History.** Hai lượt loopback qua Orb đã gửi Alt+D nhưng chưa xác minh được focus bằng observation mới. Lượt thứ hai đọc lại UIA hai lần rồi kết thúc `UNKNOWN / NATIVE_NO_PROGRESS` trước khi gõ URL. Edge vẫn đo 0% và không có WS 1008. Sửa luồng xác minh focus dùng dữ liệu mới trên đúng HWND/PID/process-start, phân biệt thiếu bằng chứng focus với lỗi phím. Sau đó chỉ gửi URL khi đủ focus, xác minh host/path và so phần trăm cuộn của cùng tài liệu. Trong ca này phải xác nhận mục History xuất hiện trong vùng nhìn. Giữ điều tra WS 1008 là vấn đề lịch sử, chỉ mở lại khi tái hiện cùng dòng receipt bị từ chối.
+- **ScrollPattern.** Cả COM và managed UIA đã đưa phần trăm cuộn vào ref có pattern `scroll`, và ToolCatalog chung kiểm phạm vi 0–100. Hồi quy trên Windows đạt 999 bài, 63 skip, không lỗi mới. Chưa có bằng chứng E2E phần trăm tăng sau một cú cuộn tới Wikipedia. Giữ hợp đồng hiện có và xác minh trước/sau với cửa sổ Edge thật.
+
+### Ràng buộc và bàn giao
+
+Giữ Cloud Consent, Approval theo hệ quả, quyền owner/device, guard UAC/secure desktop/ô mật khẩu, HWND+PID+process-start+epoch, permit/receipt, chống replay, fence và Stop/takeover. Mọi tệp và bằng chứng ở `D:/jarvis`. Không thay bản đang cài cho đến khi nghiệm thu; tránh lẫn kết quả candidate với production. Bản DeepSeek thật vừa dùng 6 request; còn 7 đến trần 268. Không tự dùng thêm quota nếu Owner chưa duyệt lượt mới.
+
+Khi kiểm lại, Owner gửi mỗi yêu cầu bằng lời qua Orb. NEXA tự nhìn, tìm, bấm, gõ và cuộn trên ứng dụng thật. Dùng log hoặc oracle chỉ đọc để xác minh. Báo riêng từng ca, số request, mã lỗi đầu tiên, thao tác thực tế và mục tiêu đã quan sát được.
+
+- [Báo cáo Windows và oracle các lượt candidate](../../.local/nexa-duet-acceptance-2705c9d/REPORT.md)
+- [Log lượt DeepSeek thật trên production 1134](../../.local/runtime/server-20261225-103723-043.log)

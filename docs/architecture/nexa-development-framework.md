@@ -737,3 +737,15 @@ Nhánh local `duet/cua-receipts-stop-20261224`, 10 commit trên `2705c9d` (9 tha
 - **G4 (`f002bf0`, IMPLEMENTED sau cờ, mặc định OFF):** xem ngoại lệ trong AGENTS.md. `MultiStepPlan` nhận chuỗi 2–3 bước ROUTINE, Coordinator chèn `uia_snapshot` ẩn trước mỗi bước sau, remap ref theo (loại, tên) duy nhất, lệch thì `MULTISTEP_DIVERGED` và hỏi lại model. Bước kiểm ẩn không có tool message nên cặp tool_call/tool của model giữ nguyên. Log `NEXA native run summary ... mode=ONE_STEP|MULTISTEP modelRequests= ... stageMs=`; bộ đo hai chế độ `tests/multistep-benchmark/` (PREPARED, NOT RUN).
 - **G5 offline (`b34ded5`, PREPARED):** `node scripts/candidate-preflight.mjs --expect-migration 57` kiểm chỉ-đọc trước khi đóng gói 1135 (tree sạch, migration, cờ thử nghiệm tắt, AGENTS.md, tổng test surefire, không có khóa). Đóng gói/cài vẫn chờ Owner.
 - **Kiểm thử Linux (PostgreSQL 16, có integration):** shared `10/10`; agent `501` chạy, `21` lỗi chỉ-Windows như baseline, `60` skip; server `575` chạy, `5` fail (`4` `VisionLoopbackUploadIntegrationTest` cần Agent Windows thật; `1` `LoopPersistenceTest` mong V56 trong khi `32700e2` đã thêm V57 — có từ trước, chưa sửa), `17` skip. Node: orb `4`, negative-commands `2`, background-input `2`, multistep-benchmark `2`, candidate-preflight `4`; `tsc` web PASS.
+
+### Nghiệm thu Windows nhánh Duet 2705c9d
+
+- Ref `uia_snapshot` có pattern `scroll` có thể kèm `scroll.verticalPercent` hoặc `scroll.horizontalPercent`. Mỗi trục nằm trong khoảng `0–100`. Trục không có dữ liệu từ UI Automation được bỏ qua. Cua và driver native dùng cùng bộ đóng gói. Agent và Server kiểm payload qua cùng `ToolCatalog`.
+- Để xác minh cuộn, so sánh hai quan sát mới của cùng control và cửa sổ trước/sau input. Đổi `snapshotId` sau mỗi lần đọc là bình thường. Nếu thiếu số đo, cần thêm bằng chứng trước khi khẳng định mục tiêu đã đạt.
+- Bộ kiểm Orb dùng model loopback, ứng dụng và trang thật, cùng oracle chỉ đọc. Các tiêu chí nhận Calculator, URL/vị trí cuộn Edge và Stop có trong [handoff](../handoff/claude-duet-cua-orb-acceptance.md). Quota giữ `255/268` và production giữ `1134/DB56`.
+
+- Hồi quy Maven trên Windows đạt 999 bài, bỏ qua 63, không có lỗi mới so với `32700e2`. Trong lượt Orb đầu, Cua không liệt kê HWND Taskbar nên Calculator thất bại trước dispatch. Stop được kích hoạt lúc Edge đang nhận chữ, projection đã dừng nhưng thiếu bằng chứng ACK/quiescence ở Agent. [Báo cáo và log](../../.local/nexa-duet-acceptance-2705c9d/REPORT.md).
+
+### Gộp kiểm trên Windows
+
+Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực tiếp. Cả COM và managed UIA giữ thông tin focus đồng thời trả phần trăm cuộn khi provider hỗ trợ. Driver native vẫn là mặc định. Candidate giữ G4 tắt và dùng migration V57. Kết quả hồi quy và cổng nghiệm thu nằm ở D:/jarvis/.local/duet-20261225; ghi riêng với bằng chứng của bản đang cài 1134/DB56.
