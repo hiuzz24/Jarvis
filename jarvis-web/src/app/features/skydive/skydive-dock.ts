@@ -26,6 +26,7 @@ import {
   OrbVisualMode,
 } from '../../core/skydive/skydive-model';
 import {
+  completionShownAsDone,
   orbModeFromProjection,
   shouldDisplayTurnNote,
   whisperCaptionFromState,
@@ -441,7 +442,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
     return needsFirstTimeCloudConsent(this.cloudConsents.values(), provider, this.consentDismissedOnce());
   });
 
-  readonly isCompletedVerified = computed(() => this.state.coordinatorProjection()?.state === 'COMPLETED');
+  readonly isCompletedVerified = computed(() => completionShownAsDone(this.state.coordinatorProjection()));
 
   readonly orbMode = computed<OrbVisualMode>(() => {
     if (this.activeApproval() || this.showOneTimeConsent()) return 'approval';

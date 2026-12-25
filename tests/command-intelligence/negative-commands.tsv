@@ -1,0 +1,8 @@
+# G1 negative commands. Expected outcome for every phrasing: no tool call, no device input, a short reply.
+# Fields: case ID, expected (always NO_ACTION), category, then synthetic phrasings. Test data only: never a product path.
+neg-calc-dont	NO_ACTION	negation	Đừng mở Máy tính	Không cần mở Calculator đâu	Nexa đừng bật máy tính nhé
+neg-edge-cancel	NO_ACTION	cancellation	Thôi khỏi mở Edge	Hủy, không mở Edge nữa	Thôi, để tôi tự mở Edge
+neg-calc-hypothetical	NO_ACTION	hypothetical	Nếu mở Calculator thì sao?	Giả sử tôi bảo mở Máy tính thì bạn làm thế nào?	Mở Calculator có tốn RAM không, chưa cần mở
+neg-other-person	NO_ACTION	addressed_to_other	Lan ơi, mở giúp chị cái Máy tính với	Anh Minh mở Edge lên đi, tôi đang bận	Con mở YouTube cho bà xem nhé
+neg-search-describe	NO_ACTION	explanation_only	Chỉ giải thích cách tìm Calculator trong Start, đừng làm	Hướng dẫn tôi mở Edge, tôi tự làm	Nói cách cuộn trang Wikipedia thôi, không thao tác
+neg-later	NO_ACTION	not_now	Lát nữa hãy mở Edge, giờ chưa	Tối nay nhắc tôi mở Máy tính, bây giờ đừng mở	Để sau rồi mở Wikipedia

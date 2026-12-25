@@ -25,7 +25,9 @@ public record CoordinatorProjection(
         boolean canResume,
         boolean approvalPending,
         String reasonCode,
-        String summary) {
+        String summary,
+        boolean goalVerified,
+        String outcome) {
 
     public static final String SCHEMA_VERSION = "projection-v1";
     private static final Set<String> OBSERVE_TOOLS = Set.of(
@@ -39,7 +41,7 @@ public record CoordinatorProjection(
         return new CoordinatorProjection(
                 SCHEMA_VERSION, null, conversationId, 0L, 0L,
                 "IDLE", safeMode(mode), null, null, null, null,
-                false, false, false, null, "");
+                false, false, false, null, "", false, null);
     }
 
     static CoordinatorProjection fromRun(
@@ -106,7 +108,41 @@ public record CoordinatorProjection(
                 canResume,
                 approvalPending,
                 reason,
-                summary);
+                summary,
+                OUTCOME_VERIFIED.equals(outcome(run, calls)),
+                outcome(run, calls));
+    }
+
+    static final String OUTCOME_ANSWERED = "ANSWERED";
+    static final String OUTCOME_VERIFIED = "VERIFIED";
+    static final String OUTCOME_UNVERIFIED = "UNVERIFIED";
+    /** Read-only observations that can show the state of the target after an action. */
+    private static final Set<String> FRESH_OBSERVATIONS = Set.of(
+            "uia_snapshot", "window_vision_read", "browser_snapshot", "surface_snapshot", "browser_read_page");
+    private static final Set<String> FAILED_OBSERVATION_STATUSES = Set.of(
+            "NOT_FOUND", "AMBIGUOUS", "OCCLUDED", "UNAVAILABLE", "PRIVATE", "UAC_SECURE_DESKTOP", "PAIRED_BROWSER");
+
+    /**
+     * Completion as the Orb may show it. Null until the run is COMPLETED. ANSWERED: no call had an effect on the
+     * device. VERIFIED: every effect was followed by a successful read-only observation of the target before the
+     * reply, so the reply was written from what the screen showed. UNVERIFIED: the last effect was never observed
+     * (a receipt such as SENT_UNVERIFIED alone). This is evidence of observation, not a model-declared goal check.
+     */
+    static String outcome(LoopStore.Run run, List<LoopStore.Call> calls) {
+        if (run == null || !"COMPLETED".equals(run.state())) return null;
+        int lastEffect = -1, lastObservation = -1;
+        for (int i = 0; calls != null && i < calls.size(); i++) {
+            var c = calls.get(i);
+            if (c.result() == null) continue;
+            var effect = c.result().path("effectOccurred");
+            boolean effectful = (effect.isBoolean() && effect.asBoolean()) || "unknown".equals(effect.asText(""))
+                    || "SENT_UNVERIFIED".equals(extractField(c.result(), "code"));
+            if (effectful && !FRESH_OBSERVATIONS.contains(c.code())) lastEffect = i;
+            if (FRESH_OBSERVATIONS.contains(c.code()) && "verified".equals(c.result().path("status").asText())
+                    && !FAILED_OBSERVATION_STATUSES.contains(c.result().path("data").path("status").asText())) lastObservation = i;
+        }
+        if (lastEffect < 0) return OUTCOME_ANSWERED;
+        return lastObservation > lastEffect ? OUTCOME_VERIFIED : OUTCOME_UNVERIFIED;
     }
 
     private static boolean hasStopFailed(List<LoopStore.Call> calls) {

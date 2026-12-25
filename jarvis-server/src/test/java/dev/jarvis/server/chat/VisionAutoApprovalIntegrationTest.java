@@ -432,4 +432,23 @@ class VisionAutoApprovalIntegrationTest {
         if (!store.find(id).orElseThrow().terminal()) loop.cancel(id);
         record("VISION_CAPTURE_REFUSED recoverable=true payloadRevoked=true cloudSend=0");
     }
+
+    /** G1 offline: a negative command answered by a no-tool stub reply ends ANSWERED with no tool request. */
+    @Test
+    void negativeCommandStubReplyFinishesAsAnswerWithNoToolRequest() throws Exception {
+        UUID id = run();
+        when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply(
+                "{\"schemaVersion\":\"reply-v1\",\"brief\":\"Mình sẽ không mở Máy tính.\",\"details\":\"\"}",
+                List.of(), new AiProvider.Usage(10, 5), "stop"));
+        loop.process(id);
+        runDispatcherTick();
+        var run = store.find(id).orElseThrow();
+        assertEquals("COMPLETED", run.state());
+        assertTrue(store.calls(id).isEmpty());
+        assertTrue(dispatchedByRequest.isEmpty());
+        var projection = loop.projection(OWNER, conversation);
+        assertEquals("ANSWERED", projection.outcome());
+        assertFalse(projection.goalVerified());
+        record("NEGATIVE_COMMAND_STUB outcome=ANSWERED toolRequests=0 dispatch=0");
+    }
 }

@@ -34,6 +34,15 @@ export interface CoordinatorProjection {
   readonly approvalPending: boolean;
   readonly reasonCode: string | null;
   readonly summary: string;
+  /** Server evidence that every effect was observed before the reply. Absent on older servers. */
+  readonly goalVerified?: boolean;
+  readonly outcome?: 'ANSWERED' | 'VERIFIED' | 'UNVERIFIED' | null;
+}
+
+/** The Orb shows "done" only for an answer with no device effect or an effect observed afterwards. */
+export function completionShownAsDone(projection: CoordinatorProjection | null): boolean {
+  if (!projection || projection.state !== 'COMPLETED') return false;
+  return projection.goalVerified === true || projection.outcome === 'ANSWERED';
 }
 
 export interface ProjectionReduceResult {
@@ -124,6 +133,8 @@ export function whisperCaptionFromState(
       return 'Kết quả chưa được xác minh.';
     case 'PARTIAL':
       return 'Đã hoàn tất một phần.';
+    case 'COMPLETED':
+      return completionShownAsDone(projection) ? '' : 'Đã làm, chưa xác minh được.';
     default:
       return '';
   }
