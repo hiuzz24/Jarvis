@@ -52,6 +52,7 @@ class SteeringOverlapConcurrencyTest {
     }
 
     @Autowired JdbcClient jdbc;
+    @Autowired org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor scheduled;
     @Autowired LoopStore store;
     @Autowired LoopCoordinator loop;
     @Autowired ChatStore chats;
@@ -74,6 +75,8 @@ class SteeringOverlapConcurrencyTest {
     @BeforeAll
     void initTimeline() throws Exception {
         Files.createDirectories(TIMELINE_LOG.getParent());
+        // A background tick that calls a mock while a test stubs it breaks the stubbing.
+        scheduled.getScheduledTasks().forEach(org.springframework.scheduling.config.ScheduledTask::cancel);
         TIMELINE.clear();
         log("SUITE_START schema=" + SCHEMA);
     }

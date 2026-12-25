@@ -134,7 +134,7 @@ class MediaNowPlayingLoopTest {
     @Test
     void audioScopeInstructionsNeverSubstituteGlobalMuteForYoutubeMute() {
         assertTrue(NativePrompt.SYSTEM.contains("target, exclusions"));
-        assertTrue(NativePrompt.SYSTEM.contains("currently observed user-interface controls"));
+        assertTrue(NativePrompt.SYSTEM.contains("generic observed UI controls"));
         assertTrue(NativeToolSchema.tools(Set.of("set_system_mute","browser_media","media_control")).isEmpty());
         assertFalse(NativeToolSchema.tools(Set.of("set_system_mute")).toString().contains("browser_click"));
     }
