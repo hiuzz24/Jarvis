@@ -884,8 +884,8 @@ final class WindowsUiaInspector {
         /** The one Taskbar NEXA works with: on the monitor that shows the Orb, else the primary one. */
         static HWND activeTaskbar(){
             var user=User32.INSTANCE;HWND primary=user.FindWindow("Shell_TrayWnd",null);
-            for(HWND orb=null;(orb=user.FindWindowEx(null,orb,"Tauri Window",null))!=null;){
-                if(!user.IsWindowVisible(orb))continue;
+            // The Orb hides itself for a moment around an action; its window still says which monitor it is on.
+            for(HWND orb=null;(orb=user.FindWindowEx(null,orb,"Tauri Window","NEXA"))!=null;){
                 var pid=new com.sun.jna.ptr.IntByReference();user.GetWindowThreadProcessId(orb,pid);
                 String exe=ProcessHandle.of(pid.getValue()).flatMap(p->p.info().command()).orElse("");
                 if(!NexaProcessIdentity.orb(exe))continue;

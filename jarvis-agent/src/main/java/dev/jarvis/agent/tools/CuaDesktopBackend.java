@@ -1009,6 +1009,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("text", text);
                 // At full speed the SDK writes a paragraph at once, so a Stop could only arrive after the last key
                 // (1135 097410b). Pacing sends one key at a time (~9 ms each), which a Stop interrupts mid-text.
+                // An empty document is still filled in one write whatever the pace (1135 ab3735e), so the first
+                // character goes alone below.
                 // shortcut: texts over 700 characters stay unpaced to fit the tool's 15 s limit; split them when that matters.
                 if (text.length() > 100 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
             }
@@ -1034,14 +1036,35 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.remove(obsKey(bindingId, snapshotId));
         editableTargets.remove(rec);
         controlTargets.remove(rec);
-        CuaSdkTransport.InvokeResult res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+        boolean firstCharacterSent = false;
+        CuaSdkTransport.InvokeResult res;
+        if (cuaArgs.containsKey("delay_ms")) {
+            int first = text.offsetByCodePoints(0, 1);
+            cuaArgs.put("text", text.substring(0, first));
+            res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+            firstCharacterSent = res.ok() && !res.resultJson().path("isError").asBoolean(false);
+            if (firstCharacterSent) {
+                if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+                    return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OPERATION_CANCELLED");
+                }
+                cuaArgs.put("text", text.substring(first));
+                res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+            }
+        } else {
+            res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+        }
+        if (res.refusedOverlap() && firstCharacterSent) {
+            return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", res.errorCode());
+        }
         if (res.refusedOverlap()) {
             System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=REFUSED code=" + res.errorCode() + " goalVerification=NOT_CHECKED");
             return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", res.errorCode());
         }
         if (res.cancelled()) {
             System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=CANCELLED goalVerification=NOT_CHECKED");
-            return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OPERATION_CANCELLED");
+            // A Stop in the middle of typing leaves part of the text behind.
+            return typing ? wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OPERATION_CANCELLED")
+                    : wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OPERATION_CANCELLED");
         }
         if (res.timedOut() || res.operationStillAlive()) {
             System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=UNKNOWN code=" + res.errorCode() + " goalVerification=NOT_CHECKED");
@@ -1103,7 +1126,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     /** Verified desktop point of a UIA ref, mapped into a frame the SDK read in this session. */
     private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
-        var desktopPoint = resolvedRefPoint.resolve(rec, ref, permitted);
+        int[] desktopPoint = null;
+        try {
+            desktopPoint = resolvedRefPoint.resolve(rec, ref, permitted);
+        } catch (ToolFailure slow) {
+            // Only a read ran out of time and nothing was sent, so the model may observe again (1135 ab3735e).
+            if (slow.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw slow;
+            WindowsTools.check(permitted);
+        }
         if (desktopPoint == null) {
             System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
             return ClickFrame.failed("UIA_REF_POINT_UNVERIFIED", null);

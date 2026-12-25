@@ -323,7 +323,9 @@ class CuaReceiptContractTest {
                     "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""))), () -> true, () -> true);
             assertEquals("SENT_UNVERIFIED", sent.path("status").asText(), sent.toString());
         }
-        assertEquals(List.of(false, true, true, false), typed.stream().map(a -> a.path("delay_ms").asInt() > 0).toList());
+        // The first character of a paced text goes alone: the SDK fills an empty document in one write otherwise.
+        assertEquals(List.of(100, 1, 100, 1, 699, 701), typed.stream().map(a -> a.path("text").asText().length()).toList());
+        assertEquals(List.of(false, true, true, true, true, false), typed.stream().map(a -> a.path("delay_ms").asInt() > 0).toList());
     }
 
     @Test
@@ -641,6 +643,18 @@ class CuaReceiptContractTest {
         windows.fg = start;
         var found = backend(new ScriptedSdk(), windows).resolveWindows("DESKTOP_SHELL", () -> true);
         assertEquals(start, found.getFirst().path("window_id").asLong());
+    }
+
+    @Test
+    void aSlowTargetLookupIsAPreInputRefusalNotAnUnknownEffect() throws Exception {
+        var sdk = new ScriptedSdk();
+        var backend = backend(sdk, new FakeWindows());
+        backend.useRefPointResolverForTest((rec, ref, permit) -> { throw new ToolFailure(dev.jarvis.shared.protocol.ToolProtocol.Error.DEADLINE_EXCEEDED); });
+        var out = clickTaskbar(backend);
+        assertEquals("STALE_TARGET", out.path("status").asText(), out.toString());
+        assertEquals("false", out.path("effectOccurred").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action", out));
+        assertTrue(sdk.calls.isEmpty(), "nothing is sent");
     }
 
     /** With two monitors the Taskbar beside the Orb is the one with the TASKBAR role, primary or not. */

@@ -20,8 +20,13 @@ public interface INexaUIAutomation {
     void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
     void CreateTreeWalker(); void get_ControlViewWalker(); void get_ContentViewWalker(); void get_RawViewWalker();
     void get_RawViewCondition(); void get_ControlViewCondition(); void get_ContentViewCondition();
-    void CreateCacheRequest();
-    void CreateTrueCondition(out IntPtr newCondition);
+    void CreateCacheRequest(out INexaCacheRequest request);
+    void CreateTrueCondition(); void CreateFalseCondition();
+    void CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IntPtr condition);
+    void CreatePropertyConditionEx();
+    void CreateAndCondition(IntPtr first, IntPtr second, out IntPtr condition);
+    void CreateAndConditionFromArray(); void CreateAndConditionFromNativeArray();
+    void CreateOrCondition(IntPtr first, IntPtr second, out IntPtr condition);
 }
 
 [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -30,12 +35,17 @@ public interface INexaUIAutomationElement {
     void GetRuntimeId([MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)] out int[] runtimeId);
     void FindFirst();
     void FindAll(int scope, IntPtr condition, out INexaUIAutomationElementArray found);
-    void FindFirstBuildCache(); void FindAllBuildCache(); void BuildUpdatedCache();
+    void FindFirstBuildCache();
+    void FindAllBuildCache(int scope, IntPtr condition, INexaCacheRequest request, out INexaUIAutomationElementArray found);
+    void BuildUpdatedCache();
     void GetCurrentPropertyValue(int propertyId, out object retVal);
-    void GetCurrentPropertyValueEx(); void GetCachedPropertyValue(); void GetCachedPropertyValueEx();
+    void GetCurrentPropertyValueEx(); void GetCachedPropertyValue(int propertyId, out object retVal); void GetCachedPropertyValueEx();
     void GetCurrentPatternAs(); void GetCachedPatternAs();
     void GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObject);
 }
+
+[ComImport, Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaCacheRequest { void AddProperty(int propertyId); }
 
 [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface INexaUIAutomationElementArray {
@@ -91,6 +101,15 @@ public static class NexaUia3 {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    // One cross-process call fetches these for the whole tree; reading them one element at a time took over 8 s on a
+    // long web page. Scans use the cache; the element that is acted on is always checked again with current values.
+    private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30037, 30041, 30043 };
+    private static readonly int[] RefKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50019, 50024, 50030 };
+    private static object Seen(INexaUIAutomationElement el, int id) {
+        try { object v; el.GetCachedPropertyValue(id, out v); return v; } catch { return null; }
+    }
+    private static bool SeenBool(INexaUIAutomationElement el, int id) { object v = Seen(el, id); return v is bool && (bool)v; }
+    private static int SeenInt(INexaUIAutomationElement el, int id) { object v = Seen(el, id); return v is int ? (int)v : 0; }
     private static bool BoolProp(INexaUIAutomationElement el, int id) {
         try { object v; el.GetCurrentPropertyValue(id, out v); return v is bool && (bool)v; } catch { return false; }
     }
@@ -125,7 +144,7 @@ public static class NexaUia3 {
         }
     }
     private static bool IsChrome(INexaUIAutomationElement el, string kind, string name) {
-        string aid = StrProp(el, 30011);
+        string aid = Seen(el, 30011) as string ?? "";
         if ("button".Equals(kind) && ("Minimize".Equals(aid) || "Maximize".Equals(aid) || "Close".Equals(aid))) return true;
         if ("menuitem".Equals(kind) && "System".Equals(name)) return true;
         return false;
@@ -191,6 +210,15 @@ public static class NexaUia3 {
             return ((uint)packed&65535).ToString()+":"+(((uint)packed>>16)&65535).ToString();
         } catch { return ""; }
     }
+    private static List<INexaUIAutomationElement> Find(INexaUIAutomationElement root, IntPtr condition, INexaCacheRequest scan) {
+        INexaUIAutomationElementArray arr; root.FindAllBuildCache(4, condition, scan, out arr);
+        int total = 0; if (arr != null) arr.get_Length(out total);
+        var all = new List<INexaUIAutomationElement>(total);
+        for (int i = 0; i < total; i++) {
+            try { INexaUIAutomationElement e; arr.GetElement(i, out e); if (e != null) all.Add(e); } catch {}
+        }
+        return all;
+    }
     private static bool ValidRoot(INexaUIAutomationElement root, long hwnd, int ownerId) {
         return IntProp(root, 30002) == ownerId && !BoolProp(root, 30022) && BoolProp(root, 30010) && LongProp(root, 30020) == hwnd;
     }
@@ -209,18 +237,23 @@ public static class NexaUia3 {
             if (root == null || !ValidRoot(root, hwnd, ownerId)) return 3;
             var owners = Owners(hwnd, ownerId);
 
-            IntPtr trueCond; uia.CreateTrueCondition(out trueCond);
-            INexaUIAutomationElementArray arr; root.FindAll(4, trueCond, out arr);
-            int total = 0; if (arr != null) arr.get_Length(out total);
-            int limit = total;
-            bool truncated = false;
-            var all = new List<INexaUIAutomationElement>(limit);
-            for (int i = 0; i < limit; i++) {
-                try { INexaUIAutomationElement e; arr.GetElement(i, out e); if (e != null) all.Add(e); } catch {}
+            // Only password fields and the kinds that can become refs matter; a long web page has thousands of others.
+            IntPtr wanted; uia.CreatePropertyCondition(30019, true, out wanted);
+            foreach (int kind in RefKinds) {
+                IntPtr one; uia.CreatePropertyCondition(30003, kind, out one);
+                uia.CreateOrCondition(wanted, one, out wanted);
             }
+            IntPtr shown; uia.CreatePropertyCondition(30022, false, out shown);
+            uia.CreateAndCondition(shown, wanted, out shown);
+            INexaCacheRequest scan; uia.CreateCacheRequest(out scan);
+            foreach (int id in ScanProps) scan.AddProperty(id);
+            bool truncated = false;
+            var all = Find(root, shown, scan);
+            // A target that scrolled out of view is still found, only slower.
+            if (action != "snapshot" && !string.IsNullOrEmpty(targetRid) && !all.Exists(e => Rid(e) == targetRid)) all = Find(root, wanted, scan);
 
             foreach (var el in all) {
-                if (owners.Contains(IntProp(el, 30002)) && !BoolProp(el, 30022) && BoolProp(el, 30010) && BoolProp(el, 30019)) {
+                if (owners.Contains(SeenInt(el, 30002)) && !SeenBool(el, 30022) && SeenBool(el, 30010) && SeenBool(el, 30019)) {
                     if (action == "probe_control" || action == "probe_box") Console.WriteLine("PRIVATE");
                     else Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                         { "private", true }, { "truncated", false }, { "refs", new object[0] }
@@ -257,23 +290,23 @@ public static class NexaUia3 {
                 int pageOffset=0,pageLimit=256,eligible=0;var page=(val??"0,256").Split(',');
                 if(page.Length!=2||!int.TryParse(page[0],out pageOffset)||!int.TryParse(page[1],out pageLimit)||pageOffset<0||pageLimit<1||pageLimit>4096)return 3;
                 foreach (var el in all) {
-                    if (!owners.Contains(IntProp(el, 30002)) || BoolProp(el, 30022) || !BoolProp(el, 30010) || BoolProp(el, 30019)) continue;
-                    string kind = KindOf(IntProp(el, 30003));
+                    if (!owners.Contains(SeenInt(el, 30002)) || SeenBool(el, 30022) || !SeenBool(el, 30010) || SeenBool(el, 30019)) continue;
+                    string kind = KindOf(SeenInt(el, 30003));
                     if (kind == null) continue;
-                    string name = StrProp(el, 30005);
+                    string name = Seen(el, 30005) as string ?? "";
                     if (IsChrome(el, kind, name)) continue;
                     var pats = new List<string>();
-                    if (BoolProp(el, 30031)) pats.Add("invoke");
-                    if (BoolProp(el, 30036)) pats.Add("select");
-                    if (BoolProp(el, 30041)) pats.Add("toggle");
-                    if (BoolProp(el, 30043)) pats.Add("value");
-                    if (BoolProp(el, 30037)) pats.Add("scroll");
+                    if (SeenBool(el, 30031)) pats.Add("invoke");
+                    if (SeenBool(el, 30036)) pats.Add("select");
+                    if (SeenBool(el, 30041)) pats.Add("toggle");
+                    if (SeenBool(el, 30043)) pats.Add("value");
+                    if (SeenBool(el, 30037)) pats.Add("scroll");
                     if (pats.Count == 0) continue;
                     string rid = Rid(el);
                     if (string.IsNullOrEmpty(rid)) continue;
                     if(eligible++<pageOffset)continue;
                     if(refs.Count>=pageLimit){truncated=true;break;}
-                    bool hasFocus = BoolProp(el,30008) || (focusRid.Length > 0 && focusRid == rid);
+                    bool hasFocus = SeenBool(el,30008) || (focusRid.Length > 0 && focusRid == rid);
                     if (hasFocus) focusEvidence = "MATCHED";
                     var entry = new Dictionary<string, object> {
                         { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", hasFocus }
