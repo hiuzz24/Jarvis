@@ -200,8 +200,8 @@ public static class NexaUia3 {
         var parts = new List<string>(); var seen = new HashSet<string>();
         object raw; page.GetCurrentPattern(10014, out raw); var pattern = raw as INexaTextPattern; if (pattern == null) return parts;
         var clock = System.Diagnostics.Stopwatch.StartNew(); string part = "";
-        foreach (double column in new[] { 0.15, 0.5, 0.85 }) {
-            for (double y = box[1] + 8; y < box[1] + box[3] - 4 && parts.Count < 24 && clock.ElapsedMilliseconds < 700; y += 18) {
+        for (double y = box[1] + 8; y < box[1] + box[3] - 4 && parts.Count < 24 && clock.ElapsedMilliseconds < 700; y += 18) {
+            foreach (double column in new[] { 0.15, 0.5, 0.85 }) {
                 string text;
                 try {
                     INexaTextRange range; pattern.RangeFromPoint(new NexaTextPoint { X = (int)(box[0] + box[2] * column), Y = (int)y }, out range);
@@ -217,6 +217,26 @@ public static class NexaUia3 {
         }
         if (part.Length > 0) parts.Add(part);
         return parts.Count > 24 ? parts.GetRange(0, 24) : parts;
+    }
+    // Where the page's main headings are, in wheel notches (100 px, as the scroll below) from the view. Without it the model scrolled two screens at a
+    // time past the heading it wanted and then searched backwards (1135 Edge run 687e175f, 37 turns).
+    private static List<string> Headings(INexaUIAutomation uia, INexaUIAutomationElement page, double[] box, INexaCacheRequest scan) {
+        IntPtr level, one; uia.CreatePropertyCondition(30173, 80051, out level);
+        foreach (int next in new[] { 80052, 80053 }) { uia.CreatePropertyCondition(30173, next, out one); uia.CreateOrCondition(level, one, out level); }
+        var parts = new List<string>(); string part = "";
+        foreach (var el in Find(page, level, scan)) {
+            string name = System.Text.RegularExpressions.Regex.Replace(Seen(el, 30005) as string ?? "", @"[\uFFFC\s]+", " ").Trim();
+            var r = RectProp(el);
+            if (name.Length == 0 || r == null || r.Length < 4 || r[3] <= 0) continue;
+            if (name.Length > 60) name = name.Substring(0, 60);
+            // Aim a little below the top edge, where a fixed page header would not cover it.
+            double from = r[1] - box[1]; int steps = (int)Math.Round((from - box[3] * 0.25) / 100);
+            string at = from >= 0 && r[1] + r[3] <= box[1] + box[3] ? " (on screen)" : steps > 0 ? " (down " + steps + ")" : " (up " + Math.Max(1, -steps) + ")";
+            if (part.Length + name.Length + at.Length + 3 > 240) { parts.Add(part); part = ""; if (parts.Count == 5) return parts; }
+            part += (part.Length > 0 ? " | " : parts.Count == 0 ? "Headings: " : "") + name + at;
+        }
+        if (part.Length > 0) parts.Add(part);
+        return parts;
     }
     private static string LegacyEditSelection(INexaUIAutomationElement el, long rootHwnd, int ownerId) {
         try {
@@ -372,7 +392,12 @@ public static class NexaUia3 {
                             var r = RectProp(el);
                             if (r != null && r.Length >= 4 && r[2] * r[3] > pageArea) { webPage = el; pageBox = r; pageArea = r[2] * r[3]; }
                         }
-                        if (webPage != null) texts = VisiblePage(webPage, pageBox);
+                        if (webPage != null) {
+                            texts = VisiblePage(webPage, pageBox);
+                            var headings = Headings(uia, webPage, pageBox, scan);
+                            if (texts.Count + headings.Count > 24) texts.RemoveRange(24 - headings.Count, texts.Count + headings.Count - 24);
+                            texts.AddRange(headings);
+                        }
                     } catch { }
                     if (texts.Count == 0) try {
                         IntPtr isText, seenNow; uia.CreatePropertyCondition(30003, 50020, out isText);
