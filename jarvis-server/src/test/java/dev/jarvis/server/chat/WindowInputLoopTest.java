@@ -382,6 +382,11 @@ class WindowInputLoopTest {
                 .put("effectOccurred", "unknown").put("verification", "UNVERIFIED").put("reason", "NO_UIA_STATE_CHANGE");
         h1.completeActive(ToolState.SUCCEEDED, sentOut);
         h1.coordinator.reconcile();
+        assertEquals("uia_snapshot", h1.calls.getLast().code(), "only a read follows");
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (h1.calls.getLast().request() == null && System.nanoTime() < end) { Thread.sleep(50); h1.coordinator.reconcile(); }
+        h1.completeActive(ToolState.SUCCEEDED, (ObjectNode) json.readTree("{\"status\":\"NOT_FOUND\",\"reason\":\"WINDOW_NOT_FOUND\",\"app\":\"\",\"title\":\"\",\"bindingId\":\"\",\"snapshotId\":\"\",\"truncated\":false,\"refs\":[],\"candidates\":[]}"));
+        h1.coordinator.reconcile();
         assertEquals("QUEUED", h1.runRef.get().state());
         assertFalse(h1.runRef.get().stop());
         assertNull(LoopCoordinator.latestVerifiedUiaSnapshot(h1.calls));

@@ -747,7 +747,9 @@ class VisionAutoApprovalIntegrationTest {
         UUID req = currentReq(id);
         runDispatcherTick();
         answer(req, clickSentUnverified(history.get(OWNER, req).arguments()));
-        assertEquals("QUEUED", store.find(id).orElseThrow().state());
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (store.calls(id).getLast().request() == null && System.nanoTime() < end) { Thread.sleep(50); loop.reconcile(); }
+        assertEquals("uia_snapshot", store.calls(id).getLast().code(), "the server looks at the window by itself");
         return id;
     }
 
@@ -762,10 +764,6 @@ class VisionAutoApprovalIntegrationTest {
     @Test
     void anUnverifiedClickFollowedByAFreshObservationCompletesAndIsShownAsDone() throws Exception {
         UUID id = clickedWithCua("win_00000000000000e5", "uia_00000000000000e5");
-        var obs = json.createObjectNode().put("app", "any-app");
-        when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply("Look",
-                List.of(new NativeToolCall("obs_after", "uia_snapshot", obs.toString(), obs, null)), new AiProvider.Usage(5, 5), "tool_calls"));
-        loop.process(id);
         UUID look = currentReq(id);
         runDispatcherTick();
         answer(look, uiaSnap("win_00000000000000e6", "uia_00000000000000e6", "button", "Equals", "u1"));
@@ -782,6 +780,9 @@ class VisionAutoApprovalIntegrationTest {
     @Test
     void anUnverifiedClickWithNoObservationAfterItStillEndsUnverified() throws Exception {
         UUID id = clickedWithCua("win_00000000000000e7", "uia_00000000000000e7");
+        UUID look = currentReq(id);
+        runDispatcherTick();
+        answer(look, json.readTree("{\"status\":\"NOT_FOUND\",\"reason\":\"WINDOW_NOT_FOUND\",\"app\":\"\",\"title\":\"\",\"bindingId\":\"\",\"snapshotId\":\"\",\"truncated\":false,\"refs\":[],\"candidates\":[]}"));
         finalClaim();
         loop.process(id);
         var run = store.find(id).orElseThrow();

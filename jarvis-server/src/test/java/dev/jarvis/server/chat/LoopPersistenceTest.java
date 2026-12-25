@@ -478,15 +478,24 @@ import static org.mockito.Mockito.*;
                 .put("verification","UNVERIFIED");
         assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(sent),null)));
         loop.reconcile();
+        // The only new request is the server's own look at the window.
+        long end=System.nanoTime()+5_000_000_000L;
+        while(store.calls(id).getLast().request()==null&&System.nanoTime()<end){Thread.sleep(50);loop.reconcile();}
+        assertEquals("uia_snapshot",store.calls(id).getLast().code());
+        assertEquals("SENT_UNVERIFIED",store.calls(id).get(1).result().path("code").asText());
+        var after=json.createObjectNode().put("status","OK").put("bindingId","win_00000000000000aa").put("snapshotId","uia_00000000000000aa")
+                .put("app","draft-editor").put("title","Synthetic input fixture").put("truncated",false);
+        after.putArray("candidates");after.putArray("refs").addObject().put("r","u1").put("k","edit").put("n","Draft").putArray("p").add("value");
+        receiveOutput(current(id),after);loop.reconcile();
         assertEquals("QUEUED",store.find(id).orElseThrow().state());
-        assertEquals(2,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        assertEquals(3,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
         loop.reconcile();
         loop.process(id); // Same consumed action is rejected, not dispatched a second time.
         assertEquals("FAILED",store.find(id).orElseThrow().state());
-        assertEquals("unknown",store.calls(id).getLast().result().path("status").asText());
-        assertEquals("SENT_UNVERIFIED",store.calls(id).getLast().result().path("code").asText());
+        assertEquals("unknown",store.calls(id).get(1).result().path("status").asText());
+        assertEquals("SENT_UNVERIFIED",store.calls(id).get(1).result().path("code").asText());
         assertEquals("NATIVE_CALL_INVALID",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
-        assertEquals(2,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        assertEquals(3,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
         verify(provider,times(3)).requestNative(anyList(),anySet());
     }
     @Test void twelveCallBudgetIncludesInvalidBatchAndBlocksRepairDispatch()throws Exception {

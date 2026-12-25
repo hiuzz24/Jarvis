@@ -656,6 +656,7 @@ import java.util.*;
             return;
         }
         chains.remove(r.id());
+        lookAfter.remove(r.id());
         var old=loops.calls(r.id());
         boolean chain=false;
         String chainRefused=null;
@@ -685,7 +686,7 @@ import java.util.*;
         var activeUia = latestVerifiedUiaSnapshot(old);
         for(int index=0;index<batch.size();index++) {
             var c=batch.get(index);
-            if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||MultiStepPlan.isCheckId(c.id())||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
+            if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||MultiStepPlan.isCheckId(c.id())||c.id().startsWith(LOOK_PREFIX)||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
                 terminal(r,"FAILED","NATIVE_CALL_INVALID");
                 return;
             }
@@ -810,6 +811,44 @@ import java.util.*;
         r=loops.transition(r,"EXECUTING");
         advance(r.id());
     }
+    static final String LOOK_PREFIX="nxlook_";
+    /** When the window may be read after an action; a restart only loses the short wait. */
+    private final Map<UUID,Long> lookAfter=new java.util.concurrent.ConcurrentHashMap<>();
+    /** The window an action went to, as the selector that reads it again; null when only a picture named it. */
+    static String actedOn(LoopStore.Call acted,List<LoopStore.Call> calls) {
+        if("open_application".equals(acted.code()))return acted.result().path("data").path("name").asText(null);
+        if("browser_open_in".equals(acted.code())) {
+            String family=acted.arguments().path("browser").asText();
+            return "edge".equals(family)?"msedge":family;
+        }
+        for(var c:calls)if("uia_snapshot".equals(c.code())&&c.result()!=null
+                &&acted.arguments().path("binding_id").asText("-").equals(c.result().path("data").path("bindingId").asText()))
+            return c.arguments().path("app").asText(null);
+        return null;
+    }
+    /**
+     * The model has to look after every action anyway, and asking for that cost a whole model turn each time
+     * (1135 e733588: 7 of the 15 turns for "37 + 85"). Read the window for it, as an ordinary recorded call.
+     */
+    private boolean lookAgain(LoopStore.Run r,LoopStore.Call acted,List<LoopStore.Call> before) {
+        var calls=loops.calls(r.id());
+        var done=calls.stream().filter(c->c.id().equals(acted.id())&&c.result()!=null).findFirst().orElse(null);
+        String app=done==null||r.stop()||!r.tools().contains("uia_snapshot")||!LoopStore.fitsToolBudget(calls.size(),1)?null:actedOn(done,before);
+        if(app==null||app.isBlank())return false;
+        var args=json.createObjectNode().put("app",app);
+        if(ToolCatalog.arguments("uia_snapshot",args)==null||NativeToolSchema.validationError("uia_snapshot",args)!=null)return false;
+        var look=new NativeToolCall(LOOK_PREFIX+UUID.nameUUIDFromBytes((r.id()+":"+acted.id()).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().replace("-",""),
+                "uia_snapshot",args.toString(),args,null);
+        loops.append(r.id(),"assistant",null,json.valueToTree(List.of(look)),null);
+        loops.add(r.id(),look,calls.stream().mapToInt(LoopStore.Call::ordinal).max().orElse(-1)+1,fingerprint("uia_snapshot",args,r.device()),target(r.device(),"uia_snapshot"));
+        lookAfter.put(r.id(),System.nanoTime()+settleMillis(acted)*1_000_000L);
+        return true;
+    }
+    /** How long a window is given to show the effect before it is read. */
+    static long settleMillis(LoopStore.Call acted) {
+        if("browser_open_in".equals(acted.code()))return 1500;
+        return LAUNCHES.contains(acted.code())?800:"type_and_submit".equals(acted.arguments().path("action").asText())?1200:400;
+    }
     void advance(UUID id) {
         var r=locked(id);
         if(r==null||r.terminal()||!valid(r))return;
@@ -820,6 +859,11 @@ import java.util.*;
             return;
         }
         var c=active.get();
+        if(c.request()==null && c.id().startsWith(LOOK_PREFIX)) {
+            var from=lookAfter.get(id);
+            if(from!=null&&System.nanoTime()-from<0)return;
+            lookAfter.remove(id);
+        }
         if(c.request()==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
             var chain=chains.get(id);
             int step=chain==null?-1:chain.steps().indexOf(c.id());
@@ -1031,6 +1075,7 @@ import java.util.*;
             loops.finish(id,c,result);
             chains.remove(id);
             for(var other:loops.calls(id))if(!other.state().equals("FINAL"))loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
+            if(lookAgain(r,c,calls)){advance(id);return;}
             queue(loops.find(id).orElseThrow());return;
         }
         if(!result.path("status").asText().equals("verified")) {
@@ -1116,6 +1161,7 @@ import java.util.*;
     /** A chain step no longer matches what the model planned: never guess, observe again and ask the model. */
     private void diverge(LoopStore.Run r,LoopStore.Call step,String reason) {
         chains.remove(r.id());
+        lookAfter.remove(r.id());
         LOG.info("NEXA multistep diverged run={} step={} reason={}",r.id(),step.id(),reason);
         if(r.requests()>=MAX_MODEL_REQUESTS) {
             stopBatch(r,step,envelope("failed","MULTISTEP_DIVERGED",false,false),"NATIVE_BATCH_STOPPED");
@@ -1257,6 +1303,7 @@ import java.util.*;
     }
     private void terminal(LoopStore.Run r,String state,String code) {
         chains.remove(r.id());
+        lookAfter.remove(r.id());
         cancelObservationLeases(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);

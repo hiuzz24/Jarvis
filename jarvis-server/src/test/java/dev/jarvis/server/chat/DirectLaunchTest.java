@@ -41,7 +41,28 @@ class DirectLaunchTest {
   model("open_application","appKey","Calculator");
   s.finishActive(ToolState.SUCCEEDED,s.json.createObjectNode().put("applicationId",ID).put("name","Calculator").put("started",true).put("processId",7).put("windowVerified",false));
   s.coordinator.reconcile();
-  assertEquals("SENT_UNVERIFIED",s.calls.getFirst().result().path("code").asText());assertEquals("QUEUED",s.runRef.get().state());
+  assertEquals("SENT_UNVERIFIED",s.calls.getFirst().result().path("code").asText());assertLooksAgainAt("Calculator");
+ }
+ /** The server reads the window by itself, after a short wait, before the model is asked again. */
+ private void assertLooksAgainAt(String app)throws Exception {
+  var look=s.calls.getLast();
+  assertEquals("uia_snapshot",look.code());assertEquals(app,look.arguments().path("app").asText());assertNull(look.request(),"the window gets time to show the effect");
+  long end=System.nanoTime()+5_000_000_000L;
+  while(s.calls.getLast().request()==null&&System.nanoTime()<end){Thread.sleep(50);s.coordinator.reconcile();}
+  var out=s.json.createObjectNode().put("status","OK").put("bindingId","win_0123456789abcdef").put("snapshotId","uia_0123456789abcdef").put("app",app).put("title","T").put("truncated",false);
+  out.putArray("refs").addObject().put("r","u1").put("k","button").put("n","A").putArray("p").add("invoke");out.putArray("candidates");
+  s.finishActive(ToolState.SUCCEEDED,out);s.coordinator.reconcile();
+  assertEquals("QUEUED",s.runRef.get().state());verify(s.provider,times(1)).requestNative(anyList(),anySet());
+  assertTrue(CoordinatorProjection.lastEffectObserved(s.calls));
+  // Every tool result still answers a tool call of the message before it.
+  assertEquals(look.id(),s.messages.getLast().toolCallId());assertEquals(look.id(),s.messages.get(s.messages.size()-2).toolCalls().getFirst().id());
+ }
+ @Test void onlyAWindowThatWasReadIsReadAgain()throws Exception {
+  var args=s.json.createObjectNode().put("action","click").put("binding_id","win_a");
+  var click=new LoopStore.Call("c",1,"window_input_action",args,"","","FINAL",null,s.json.createObjectNode());
+  var snap=new LoopStore.Call("s",0,"uia_snapshot",s.json.createObjectNode().put("app","Notepad"),"","","FINAL",null,s.json.readTree("{\"data\":{\"bindingId\":\"win_a\"}}"));
+  var seen=new LoopStore.Call("v",0,"window_vision_read",s.json.createObjectNode().put("app","Notepad"),"","","FINAL",null,s.json.readTree("{\"data\":{\"bindingId\":\"win_a\"}}"));
+  assertEquals("Notepad",LoopCoordinator.actedOn(click,List.of(snap)));assertNull(LoopCoordinator.actedOn(click,List.of(seen)));assertNull(LoopCoordinator.actedOn(click,List.of()));
  }
  @Test void anUnknownNameStartsNothingAndLetsTheModelTryAgain()throws Exception {
   model("open_application","appKey","May tinh");
@@ -59,7 +80,7 @@ class DirectLaunchTest {
   assertEquals("edge",s.calls.getFirst().arguments().path("browser").asText());assertEquals("normal",s.calls.getFirst().arguments().path("mode").asText());
   s.finishActive(ToolState.SUCCEEDED,s.json.createObjectNode().put("url","https://www.youtube.com/").put("applicationId",ID).put("browser","edge").put("launchPid",7));
   s.coordinator.reconcile();
-  assertEquals("SENT_UNVERIFIED",s.calls.getFirst().result().path("code").asText());assertEquals("QUEUED",s.runRef.get().state());
+  assertEquals("SENT_UNVERIFIED",s.calls.getFirst().result().path("code").asText());assertLooksAgainAt("msedge");
  }
  @Test void aMissingDeviceProgramIsRecoverable()throws Exception {
   when(catalog.resolveInstalled(s.owner,s.device,"Calculator")).thenReturn(app());
