@@ -230,7 +230,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.38",NativePrompt.VERSION);
+        assertEquals("native-v1.39",NativePrompt.VERSION);
         for(String rule:List.of(NativePrompt.VERSION,"currently observed user-interface controls","Owner takeover is not by itself proof","before/after values","one or two short Vietnamese sentences","exact fresh binding_id", "physical mouse/keyboard", "fresh read-only observation", "WAITING_USER", "UAC/secure desktop", "PAIRED_BROWSER", "server permit", "Approval Dock", "Do not relabel a high-risk effect", "EXTERNAL_DISCLOSURE", "Only claim a permission is missing or denied", "Never replay cancelled prior HIGH actions", "Hướng dẫn tổng quát:", "window_vision_read", "screen_annotate"))
             assertTrue(NativePrompt.SYSTEM.contains(rule),"Missing generic/safety rule: "+rule);
         assertTrue(NativeToolSchema.function("window_input_action").toString().contains("BACKGROUND cannot change UI"));

@@ -99,6 +99,7 @@ class CuaReceiptContractTest {
     private static CuaDesktopBackend backend(ScriptedSdk sdk, FakeWindows windows) {
         var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
         backend.useWindowSourceForTest(windows, hwnd -> "Shell_TrayWnd");
+        backend.useWindowSettleForTest(0);
         return backend;
     }
 
@@ -499,5 +500,82 @@ class CuaReceiptContractTest {
             assertEquals("", out.path("payloadRef").asText(), "no pixels were taken");
             assertTrue(ToolCatalog.validOutput("window_vision_read", out), out.toString());
         }
+    }
+
+    /** 1135 790d6f8: the Edge and Notepad windows a Taskbar click had just launched were not up yet when NEXA looked. */
+    static class LateWindows extends ManyWindows {
+        int listings;
+        int appearAfter = 3;
+        WindowCandidate late;
+        @Override public List<WindowCandidate> listTopLevelWindows() {
+            listings++;
+            var all = new java.util.ArrayList<>(super.listTopLevelWindows());
+            if (late != null && listings > appearAfter) all.add(late);
+            return all;
+        }
+    }
+
+    @Test
+    void aWindowThatAppearsShortlyAfterTheLaunchIsFoundWithoutAnotherModelTurn() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var windows = new LateWindows();
+        windows.late = new WindowCandidate(0x50050L, 6160, 93L, "C:\\Windows\\System32\\notepad.exe", "Untitled - Notepad", true, false, false, false, false);
+        var backend = backend(sdk, windows);
+        backend.useWindowSettleForTest(1_500);
+        var found = backend.resolveWindows("notepad", () -> true);
+        assertEquals(1, found.size());
+        assertEquals(0x50050L, found.getFirst().path("window_id").asLong());
+        assertEquals(6160, found.getFirst().path("pid").asInt());
+    }
+
+    @Test
+    void theSettleWaitStopsAtOnceWhenStopIsPressed() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var backend = backend(sdk, new LateWindows());
+        backend.useWindowSettleForTest(5_000);
+        var permitted = new java.util.concurrent.atomic.AtomicBoolean(true);
+        long started = System.nanoTime();
+        var stopper = new Thread(() -> { try { Thread.sleep(300); } catch (InterruptedException ignored) {} permitted.set(false); });
+        stopper.start();
+        assertThrows(Exception.class, () -> backend.resolveWindows("notepad", permitted::get));
+        stopper.join();
+        assertTrue((System.nanoTime() - started) / 1_000_000L < 2_000, "Stop must end the wait, not run it out");
+    }
+
+    @Test
+    void theShellIsNeverWaitedForAndAMissingNameReportsTheWindowInFront() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var windows = new ManyWindows();
+        windows.extra.add(new WindowCandidate(0x40040L, 5150, 91L, "C:\\Program Files\\Edge\\msedge.exe", "New tab - Microsoft Edge", true, false, false, false, false));
+        windows.fg = 0x40040L;
+        var backend = backend(sdk, windows);
+        var out = backend.uiaSnapshot("notepad", 0, 64, () -> true);
+        assertEquals("NOT_FOUND", out.path("status").asText());
+        assertEquals("msedge", out.path("foreground").path("app").asText());
+        assertFalse(out.path("foreground").path("title").asText().isEmpty());
+        assertEquals("", out.path("bindingId").asText(), "a hint is evidence, never a binding");
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
+        var bad = (com.fasterxml.jackson.databind.node.ObjectNode) out.deepCopy();
+        bad.put("status", "OK");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", bad), "foreground is allowed only with NOT_FOUND");
+        var fake = out.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) fake.path("foreground")).put("pid", 1);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", fake));
+    }
+
+    @Test
+    void anElevatedOrPrivateWindowInFrontIsNeverNamedInTheHint() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
+        var windows = new ManyWindows();
+        windows.extra.add(new WindowCandidate(0x60060L, 7170, 95L, "C:\\Windows\\System32\\mmc.exe", "Admin console", true, false, false, false, true));
+        windows.fg = 0x60060L;
+        var backend = backend(sdk, windows);
+        var out = backend.uiaSnapshot("notepad", 0, 64, () -> true);
+        assertEquals("NOT_FOUND", out.path("status").asText());
+        assertFalse(out.has("foreground"), out.toString());
     }
 }

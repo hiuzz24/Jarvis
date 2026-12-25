@@ -315,7 +315,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if ("DESKTOP_SHELL".equalsIgnoreCase(app.strip())) {
             target = selectDesktopShell();
         } else {
-            var matches = findMatchingWindows(app);
+            var matches = resolveWindows(app, permitted);
             if (matches.size() > 1) return ambiguousUiaResult(matches);
             target = matches.isEmpty() ? null : liveWindows
                     .findWindow(matches.get(0).path("window_id").asLong()).orElse(null);
@@ -323,7 +323,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 return emptyUiaResult("NOT_FOUND", "WINDOW_IDENTITY_CHANGED");
             }
         }
-        if (target == null || !target.visible() || target.iconic() || !processAllow.test(target)) {
+        if (target == null) return withForeground(emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND"));
+        if (!target.visible() || target.iconic() || !processAllow.test(target)) {
             return emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND");
         }
         if (target.elevated() || PrivateSurfacePolicy.isPrivate(target.exePath(), target.title())) {
@@ -613,6 +614,65 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         }
     }
 
+    /**
+     * The SDK listing omits shell surfaces (1135: the Taskbar HWND was in neither listing), so a window that just
+     * opened from the Taskbar or Search was reported WINDOW_NOT_FOUND. Resolve names the same way the native inspector
+     * does (exact executable, then title, then a hosted app's executable) over the live window list.
+     */
+    private List<JsonNode> nativeMatches(String appSelector) {
+        if (liveWindows == null || appSelector == null || appSelector.isBlank()
+                || "DESKTOP_SHELL".equalsIgnoreCase(appSelector.strip())) return List.of();
+        var eligible = liveWindows.listTopLevelWindows().stream()
+                .filter(w -> w.visible() && !w.iconic() && processAllow.test(w)
+                        && !WindowsUiaInspector.appStem(w.exePath()).isEmpty()).toList();
+        String needle = appSelector.strip().toLowerCase(Locale.ROOT);
+        var found = WindowsUiaInspector.matchByExecutable(eligible, needle);
+        if (found.isEmpty()) found = WindowsUiaInspector.matchByTitle(eligible, needle);
+        if (found.isEmpty()) found = WindowsUiaInspector.matchByHostedExecutable(liveWindows, eligible, needle);
+        return found.stream().map(this::nativeRow).toList();
+    }
+
+    private volatile long windowSettleMs = 2_000;
+    void useWindowSettleForTest(long ms) { this.windowSettleMs = ms; }
+
+    /**
+     * A window that a click or Enter just launched can take a moment to appear (1135 790d6f8: Edge and Notepad runs
+     * spent their model turns on WINDOW_NOT_FOUND). Before answering "not found", watch the live window list briefly
+     * for the same name; this reads only and spends no model turn.
+     */
+    List<JsonNode> resolveWindows(String app, BooleanSupplier permitted) throws Exception {
+        var found = findMatchingWindows(app);
+        if (!found.isEmpty() || liveWindows == null || app == null || "DESKTOP_SHELL".equalsIgnoreCase(app.strip())) return found;
+        long started = System.nanoTime(), deadline = started + windowSettleMs * 1_000_000L;
+        while (System.nanoTime() < deadline) {
+            Thread.sleep(Math.min(250, Math.max(1, windowSettleMs)));
+            WindowsTools.check(permitted);
+            var later = nativeMatches(app);
+            if (!later.isEmpty()) {
+                System.out.println("NEXA Cua window appeared after settle waitedMs=" + (System.nanoTime() - started) / 1_000_000L
+                        + " count=" + later.size());
+                return later;
+            }
+        }
+        return found;
+    }
+
+    /** What is in front now, so a NOT_FOUND tells the planner which window it can observe instead. */
+    private ObjectNode withForeground(ObjectNode out) {
+        if (liveWindows == null) return out;
+        var front = liveWindows.findWindow(liveWindows.foregroundHwnd()).orElse(null);
+        if (front == null || !front.visible() || front.elevated() || !processAllow.test(front)
+                || PrivateSurfacePolicy.isPrivate(front.exePath(), front.title())) return out;
+        var role = liveWindows.desktopShellRole(front);
+        var hint = out.putObject("foreground");
+        if (role != WindowsUiaInspector.ShellRole.NONE) {
+            hint.put("app", "DESKTOP_SHELL").put("title", "").put("surfaceRole", role.name());
+        } else {
+            hint.put("app", WindowsUiaInspector.safeApp(front.exePath())).put("title", WindowsUiaInspector.safeTitle(front.title()));
+        }
+        return out;
+    }
+
     private JsonNode nativeRow(WindowsUiaInspector.WindowCandidate target) {
         var selected = WindowsTools.JSON.objectNode().put("window_id", target.hwnd()).put("pid", target.pid())
                 .put("title", target.title()).put("app_name", WindowTools.appName(target.exePath()) + ".exe");
@@ -685,7 +745,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (!unlockedProbe.getAsBoolean()) {
             return visionFailure("UAC_SECURE_DESKTOP", app, "", "DESKTOP_LOCKED_OR_UAC", List.of());
         }
-        List<JsonNode> matches = findMatchingWindows(app);
+        List<JsonNode> matches = resolveWindows(app, permitted);
         if (matches.isEmpty()) return visionFailure("NOT_FOUND", app, "", "WINDOW_NOT_FOUND", List.of());
         if (matches.size() > 1) return visionFailure("AMBIGUOUS", app, "", "MULTIPLE_WINDOWS_MATCH", matches);
 
@@ -1195,21 +1255,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             if (target == null) return List.of();
             return List.of(nativeRow(target));
         }
-        if (liveWindows != null && appSelector != null && !appSelector.isBlank()) {
-            // The SDK listing omits shell surfaces (1135: the Taskbar HWND was in neither listing), so a window that
-            // just opened from the Taskbar or Search was reported WINDOW_NOT_FOUND. Resolve names the same way the
-            // native inspector does (exact executable, then title) over the live window list; the SDK list stays the fallback.
-            var eligible = liveWindows.listTopLevelWindows().stream()
-                    .filter(w -> w.visible() && !w.iconic() && processAllow.test(w)
-                            && !WindowsUiaInspector.appStem(w.exePath()).isEmpty()).toList();
-            String needle = appSelector.strip().toLowerCase(Locale.ROOT);
-            var found = WindowsUiaInspector.matchByExecutable(eligible, needle);
-            if (found.isEmpty()) found = WindowsUiaInspector.matchByTitle(eligible, needle);
-            if (found.isEmpty()) found = WindowsUiaInspector.matchByHostedExecutable(liveWindows, eligible, needle);
-            if (!found.isEmpty()) {
-                System.out.println("NEXA Cua window match source=NATIVE count=" + found.size());
-                return found.stream().map(this::nativeRow).toList();
-            }
+        var nativeFound = nativeMatches(appSelector);
+        if (!nativeFound.isEmpty()) {
+            System.out.println("NEXA Cua window match source=NATIVE count=" + nativeFound.size());
+            return nativeFound;
         }
         CuaSdkTransport.InvokeResult res = transport.invoke("list_windows", withSession(Map.of("on_screen_only", false)), 15_000L, false);
         if (!res.ok()) return List.of();
