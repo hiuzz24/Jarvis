@@ -175,7 +175,7 @@ import java.util.*;
             for(var probe:probes.entrySet())
                 if(requests.validateProposal(row.owner(),row.device(),probe.getKey(),probe.getValue())==null)tools.add(probe.getKey());
             for(String launch:LAUNCHES)if(applicationCatalog!=null&&requests.permitted(row.owner(),row.device(),launch))tools.add(launch);
-            if(tools.contains("open_application"))applicationCatalog.warm(row.owner(),row.device());
+            if(tools.contains("open_application"))applicationCatalog.warm(row.device());
         }
         String initialUser = row.input();
         String handoffReason = null;
@@ -240,6 +240,10 @@ import java.util.*;
     static final String UNCHANGED_OBSERVATION_PATH = "$:observation_unchanged_use_latest";
     static final String EMPTY_WINDOW_PATH = "$:window_shows_nothing_press_escape_or_open_it_another_way";
     static final int MAX_BLANK_READS = 4;
+    private static final String DRAFT_NOTE="[Unverified draft";
+    private static final String REWRITE_NOTE="Rewrite the preceding unverified draft";
+    private static final String NOTHING_DONE_NOTE="No tool has been called for this request yet";
+    static final String INTERNAL_NOTES="^("+DRAFT_NOTE.replace("[","\\[")+"|"+REWRITE_NOTE+"|"+NOTHING_DONE_NOTE+")";
     static final String REPEATED_TEXT_PATH = "$.text:already_typed_four_times_report_what_the_window_shows";
     /** How often this exact text was already sent to the desktop in this run. */
     static long timesTyped(List<LoopStore.Call> calls,JsonNode args) {
@@ -562,15 +566,16 @@ import java.util.*;
                 }
                 String goal = loops.messages(r.id()).stream().filter(m -> "user".equals(m.role())).map(NativeMessage::content)
                         .filter(Objects::nonNull).reduce((a, b) -> b).orElse("");
-                loops.append(r.id(), "assistant", "[Unverified draft; nothing was done]\n" + text, null, null);
-                loops.append(r.id(), "user", "No tool has been called for this request yet, so nothing has happened. Call the next tool now, or say plainly what prevents it. The request is still:\n" + goal, null, null);
+                loops.append(r.id(), "assistant", DRAFT_NOTE+"; nothing was done]\n" + text, null, null);
+                loops.append(r.id(), "user", NOTHING_DONE_NOTE+", so nothing has happened. Call the next tool now, or say plainly what prevents it. The request is still:\n" + goal, null, null);
                 loops.repair(r.id(), ANNOUNCED_ONLY);
                 queue(r);
                 return;
             }
-            if (!r.stop() && allResultsVerified && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
-                loops.append(r.id(), "assistant", "[Unverified draft for rewrite only; not evidence]\n" + text, null, null);
-                loops.append(r.id(), "user", "Rewrite the preceding unverified draft, preserving useful non-action information. Do not assert or promise device actions. Do not call tools; verified execution evidence will be appended by the server.", null, null);
+            // Opened windows need no second wording: the server already states exactly what was opened.
+            if (!r.stop() && allResultsVerified && openedOnly(runCalls)==null && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
+                loops.append(r.id(), "assistant", DRAFT_NOTE+" for rewrite only; not evidence]\n" + text, null, null);
+                loops.append(r.id(), "user", REWRITE_NOTE+", preserving useful non-action information. Do not assert or promise device actions. Do not call tools; verified execution evidence will be appended by the server.", null, null);
                 loops.repair(r.id(), "FINAL_REPLY_REWRITE");
                 queue(r);
                 return;
@@ -1272,10 +1277,10 @@ import java.util.*;
             String effect=mediaEffect(completedCalls);
             if(effect!=null) text=effect;
         }
-        if(state.equals("COMPLETED"))loops.append(r.id(),"assistant",text,null,null);
-        // The Owner sees what was observed. The loop history above keeps the generic line, because an observation can
+        // The Owner sees what was observed. The loop history only says that it was looked at, because an observation can
         // quote page text and must not come back as the assistant's own words.
         String observed="COMPLETED".equals(state)&&code==null&&text.endsWith(GENERIC_OUTCOME)?observedOutcome(completedCalls):null;
+        if(state.equals("COMPLETED"))loops.append(r.id(),"assistant",observed!=null?"Đã quan sát lại sau thao tác cuối; kết quả nằm trong lần đọc đó.":text,null,null);
         if(observed!=null&&!sensitive(observed))text=observed;
         chats.taskSummary(r.id(),row.conversation(),text);
         chats.controlReply(row,text);
@@ -1334,22 +1339,23 @@ import java.util.*;
             default -> null;
         };
     }
+    /** The applications a run opened when it did nothing else and every window was seen; otherwise null. */
+    static String openedOnly(List<LoopStore.Call> calls) {
+        var names=new ArrayList<String>();
+        for(var c:calls) {
+            var data=c.result()==null?null:c.result().path("data");
+            if(data==null || !"open_application".equals(c.code()) || !"verified".equals(c.result().path("status").asText())
+                    || !data.path("windowVerified").asBoolean(false) || !NativeToolSchema.validDisplayName(data.path("name").asText("")))return null;
+            names.add(data.path("name").asText());
+        }
+        return names.isEmpty()?null:String.join(", ",names);
+    }
     static String summary(List<LoopStore.Call> calls,String code) {
         long verified=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("verified")).count();
         long sent=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("sent")&&c.result().path("code").asText().equals("MEDIA_KEY_SENT")).count();
-        if(code==null && verified==1 && calls.size()==1 && "browser_open_in".equals(calls.getFirst().code())){
-            var data=calls.getFirst().result().path("data");
-            String site=messengerTarget(data.path("url").asText())?"Messenger":"YouTube";
-            return ("OPENED".equals(data.path("tab").asText())?"Đã mở ":"Đã dùng lại tab ")+site+" trên Brave.";
-        }
         if ("APPLICATION_NOT_RESOLVED".equals(code))
             return "Không xác định được duy nhất một ứng dụng đã cài theo tên đó. Bạn cho mình tên đầy đủ như trong Start nhé.";
-        if (code==null && verified==1 && calls.size()==1 && "open_application".equals(calls.getFirst().code())) {
-            var observed=calls.getFirst().result().path("data");
-            String name=observed.path("name").asText("");
-            if (observed.path("windowVerified").asBoolean(false) && NativeToolSchema.validDisplayName(name))
-                return "Đã mở "+name+" và xác nhận cửa sổ đang hiển thị.";
-        }
+        if (code==null && openedOnly(calls)!=null) return "Đã mở "+openedOnly(calls)+" và xác nhận cửa sổ đang hiển thị.";
         String evidence=""; // Authenticated receipts are not completed task steps.
         if(calls.stream().anyMatch(c -> c.result()!=null && "MEDIA_STATE_UNVERIFIED".equals(c.result().path("code").asText())))
             return evidence+"Đã yêu cầu điều khiển phiên media nhưng chưa xác minh được trạng thái phát. NEXA đã dừng và không tự gửi lại lệnh.";
@@ -1586,6 +1592,7 @@ import java.util.*;
                     return failed;
                 }
                 var out=envelope("verified","AGENT_READBACK","uia_invoke".equals(v.toolCode()),false);
+                if("WINDOW_NOT_FOUND".equals(data.path("reason").asText()))out.put("nextStep","This app has no open window. Open it first; reading again will not open it.");
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
                 out.set("data", data);
                 return out;
@@ -2063,7 +2070,7 @@ import java.util.*;
         if(reads<1||reads>4)return false;
         int before=from-1;
         while(before>=0&&Set.of("uia_snapshot","window_vision_read").contains(old.get(before).code()))before--;
-        if(before<0||!ToolCatalog.WINDOW_INPUT_ACTION.equals(old.get(before).code()))return false;
+        if(before<0||!ToolCatalog.WINDOW_INPUT_ACTION.equals(old.get(before).code())&&!LAUNCHES.contains(old.get(before).code()))return false;
         return reads==1||!observedContent(old.get(old.size()-1)).equals(observedContent(old.get(old.size()-2)));
     }
     private static JsonNode observedContent(LoopStore.Call c) {

@@ -116,12 +116,15 @@ public class ApplicationCatalog {
         return null;
     }
 
-    /** Start reading the installed applications before one is asked for; the first read is slow. Never waits. */
-    public void warm(UUID owner,UUID device) {
+    @org.springframework.context.event.EventListener
+    void connected(AgentConnections.Connected agent) { warm(agent.device()); }
+
+    /** Start reading the installed applications before one is asked for; the first read takes about 20 s. Never waits. */
+    public void warm(UUID device) {
         var connection=agents.toolConnection(device,ApplicationProtocol.CAPABILITY);
         var state=connection==null?null:ApplicationSnapshots.get(device,connection);
         if(connection==null || state!=null && state.error()==null && clock.millis()-state.started()<1_800_000)return;
-        try { snapshot(owner,device,false,null); }
+        try { snapshot(device,false,null,false); }
         catch(ResponseStatusException unavailable) { /* the launch itself reports this */ }
     }
 

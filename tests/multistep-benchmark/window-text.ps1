@@ -21,9 +21,10 @@ $out=foreach($w in $A::RootElement.FindAll('Children',$any)){
   }
   $heads=@()
   if($Heading -and $n -eq 'msedge'){
-    # A heading counts only when it is inside the window, not when it is merely somewhere on the page. Links (the table of contents) do not count.
+    # A heading counts only when it is inside the window, not when it is merely somewhere on the page. Anything inside a link (the table of contents) does not count.
     foreach($e in $w.FindAll('Descendants',[Windows.Automation.PropertyCondition]::new($A::NameProperty,$Heading))){$x=$e.Current;$b=$x.BoundingRectangle
-      if($x.ControlType -ne [Windows.Automation.ControlType]::Hyperlink -and -not $x.IsOffscreen -and $b.Height -gt 0 -and $b.Top -ge $r.Top -and $b.Bottom -le $r.Bottom -and $b.Left -gt $r.Left+$r.Width*0.2){$heads+=$Heading}}
+      $up=$e;$link=$false;foreach($i in 0..3){if($up){if($up.Current.ControlType -in [Windows.Automation.ControlType]::Hyperlink,[Windows.Automation.ControlType]::ListItem,[Windows.Automation.ControlType]::Edit){$link=$true};$up=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($up)}}
+      if(-not $link -and -not $x.IsOffscreen -and $b.Height -gt 0 -and $b.Top -ge $r.Top -and $b.Bottom -le $r.Bottom){$heads+=$Heading}}
   }
   [ordered]@{hwnd=$h;process=$n;title=$c.Name;x=if($r.IsEmpty){-1}else{[int]$r.X};text=($text -join "`n");onscreen=($heads -join "`n")}
 }

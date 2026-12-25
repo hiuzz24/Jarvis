@@ -181,6 +181,7 @@ public class AgentConnections extends TextWebSocketHandler {
         Connection connection;
         CloseStatus rejection = null;
         HeartbeatAck acknowledgement = null;
+        boolean connected = false;
         synchronized (connections) {
             connection = connections.get(identity.id());
             if (connection == null || !connection.socket.getId().equals(session.getId())) {
@@ -193,6 +194,7 @@ public class AgentConnections extends TextWebSocketHandler {
                     connection.haltSession = sessions.size() == 1 ? sessions.get(0) : null;
                     connection.lastSeen = System.nanoTime();
                     connection.hello = true;
+                    connected = true;
                 } else {
                     rejection = REVOKED;
                 }
@@ -210,6 +212,7 @@ public class AgentConnections extends TextWebSocketHandler {
                 rejection = CloseStatus.POLICY_VIOLATION;
             }
         }
+        if (connected) events.publishEvent(new Connected(identity.id()));
         if (rejection != null) {
             close(connection.socket, rejection);
         } else if (acknowledgement != null) {
@@ -302,6 +305,8 @@ public class AgentConnections extends TextWebSocketHandler {
         return connection != null && connection.hello && !connection.expired(System.nanoTime())
                 && connection.socket.isOpen();
     }
+
+    public record Connected(UUID device) {}
 
     public record Disconnected(UUID connectionId) {
     }

@@ -166,13 +166,17 @@ import static org.mockito.Mockito.*;
     @Test void durableHistoryRetainsActualExchangeAndExcludesAnotherDevice() throws Exception {
         UUID id=run();
         reply(call("history1","uptime"));loop.process(id);
-        verified(current(id));loop.reconcile();finishText(id);
+        verified(current(id));loop.reconcile();
+        store.append(id,"assistant","[Unverified draft for rewrite only; not evidence]\nx",null,null);
+        store.append(id,"user","Rewrite the preceding unverified draft, preserving useful non-action information.",null,null);
+        finishText(id);
         UUID next=run();
         var row=chats.find(next).orElseThrow();
         var prior=chats.nativeHistory(row,null,24);
         assertEquals(1,prior.size());
         var messages=NativeConversationContext.assemble(null,prior,"Next",null).messages();
         assertTrue(messages.stream().anyMatch(m->"tool".equals(m.role()) && "history1".equals(m.toolCallId())));
+        assertTrue(messages.stream().noneMatch(m->Objects.toString(m.content(),"").contains("nverified draft")),"server notes are not the Owner's words");
         assertTrue(NativeConversationContext.completeExchange(prior.getFirst().exchanges()));
         jdbc.sql("UPDATE ai_requests SET device_id=NULL WHERE id=?").param(id).update();
         assertTrue(chats.nativeHistory(row,null,24).isEmpty());

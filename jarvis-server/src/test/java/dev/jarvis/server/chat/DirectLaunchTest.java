@@ -31,6 +31,10 @@ class DirectLaunchTest {
   s.finishActive(ToolState.SUCCEEDED,s.json.createObjectNode().put("applicationId",ID).put("name","Calculator").put("started",true).put("processId",7).put("windowVerified",true));
   s.coordinator.reconcile();
   assertEquals("verified",s.calls.getFirst().result().path("status").asText());assertEquals("QUEUED",s.runRef.get().state());
+  when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Đã mở Máy tính.",List.of(),null,"stop"));
+  s.coordinator.process(s.runId);
+  assertEquals("COMPLETED",s.runRef.get().state());verify(s.provider,times(2)).requestNative(anyList(),anySet());
+  assertEquals("Đã mở Calculator và xác nhận cửa sổ đang hiển thị.",LoopCoordinator.summary(s.calls,null));
  }
  @Test void aLaunchWithoutAWindowIsNeverReportedAsOpen()throws Exception {
   when(catalog.resolveInstalled(s.owner,s.device,"Calculator")).thenReturn(app());

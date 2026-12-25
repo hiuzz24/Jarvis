@@ -267,11 +267,13 @@ class ChatStore {
         var mapper = dev.jarvis.shared.protocol.AgentProtocol.mapper();
         return jdbc.sql("""
                 SELECT role,content,tool_calls::text,tool_call_id FROM loop_messages
-                WHERE request_id=?
-                  AND ordinal >= COALESCE((SELECT max(ordinal) FROM loop_messages WHERE request_id=? AND role='user'), 0)
+                WHERE request_id=:id AND COALESCE(content,'') !~ :internal
+                  AND ordinal >= COALESCE((SELECT max(ordinal) FROM loop_messages
+                      WHERE request_id=:id AND role='user' AND COALESCE(content,'') !~ :internal), 0)
                 ORDER BY ordinal
                 """)
-            .params(request, request).query((rs,n) -> {
+            // The server's own notes to the model are not what the Owner said (1135 e733588: "mở máy tính" was replaced by one).
+            .param("id", request).param("internal", LoopCoordinator.INTERNAL_NOTES).query((rs,n) -> {
                 try {
                     String raw = rs.getString("tool_calls");
                     List<NativeToolCall> calls = raw == null ? List.of() : List.of(mapper.readValue(raw, NativeToolCall[].class));

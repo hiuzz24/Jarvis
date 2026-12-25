@@ -5,7 +5,7 @@
     "Notepad": {"process": "Notepad", "title": "Notepad", "laptop": true},
     "Edge": {"process": "msedge", "title": ".", "laptop": true},
     "Settings": {"process": "ApplicationFrameHost|SystemSettings", "title": "Settings|Cài đặt", "laptop": false},
-    "Paint": {"process": "mspaint", "title": "Paint", "laptop": false},
+    "Paint": {"process": "mspaint", "title": "Paint", "laptop": true},
     "Clock": {"process": "ApplicationFrameHost|Time", "title": "Clock|Đồng hồ", "laptop": false},
     "Files": {"process": "explorer", "title": ".", "laptop": false},
     "Maps": {"process": "ApplicationFrameHost|Maps", "title": "Maps|Bản đồ", "laptop": false},
