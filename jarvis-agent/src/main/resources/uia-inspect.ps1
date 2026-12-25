@@ -87,13 +87,14 @@ public interface INexaScrollPattern {
     void get_CurrentVerticallyScrollable(out int retVal);
 }
 
+[StructLayout(LayoutKind.Sequential)] public struct NexaTextPoint {public int X,Y;}
 [ComImport,Guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface INexaTextPattern {void RangeFromPoint();void RangeFromChild();void GetSelection(out INexaTextRanges ranges);void GetVisibleRanges(out INexaTextRanges ranges);}
+public interface INexaTextPattern {void RangeFromPoint(NexaTextPoint point,out INexaTextRange range);void RangeFromChild();void GetSelection(out INexaTextRanges ranges);}
 [ComImport,Guid("ce4ae76a-e717-4c98-81ea-47371d028eb6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface INexaTextRanges {void get_Length(out int length);void GetElement(int index,out INexaTextRange range);}
 [ComImport,Guid("a543cc6a-f4ae-494b-8239-c814481187a8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface INexaTextRange {
- void Clone(out INexaTextRange range);void Compare();void CompareEndpoints();void ExpandToEnclosingUnit();void FindAttribute();void FindText();void GetAttributeValue();void GetBoundingRectangles();void GetEnclosingElement();void GetText(int maxLength,[MarshalAs(UnmanagedType.BStr)] out string text);void Move();
+ void Clone(out INexaTextRange range);void Compare();void CompareEndpoints();void ExpandToEnclosingUnit(int unit);void FindAttribute();void FindText();void GetAttributeValue();void GetBoundingRectangles();void GetEnclosingElement();void GetText(int maxLength,[MarshalAs(UnmanagedType.BStr)] out string text);void Move();
  void MoveEndpointByUnit(int endpoint,int unit,int count,out int moved);
 }
 public static class NexaUia3 {
@@ -192,23 +193,27 @@ public static class NexaUia3 {
             return "text:"+(-start).ToString()+":"+(-end).ToString();
         }catch{return "";}
     }
-    // The part of a read-only page that is on screen, in reading order with its links. As separate labels a sentence came
-    // back in pieces and without its links, so the model took a picture to read it (1135 REAL-04 c84f2df6).
-    private static List<string> VisiblePage(INexaUIAutomationElement page) {
-        var parts = new List<string>();
+    // The paragraphs of a read-only page that are on screen, whole and with their links. As separate labels a sentence came
+    // back in pieces, so the model took a picture to read it (1135 REAL-04 c84f2df6). Points are probed because
+    // GetVisibleRanges took 16 s on a long article (1135 Edge a253c560); the time limit holds on any page.
+    private static List<string> VisiblePage(INexaUIAutomationElement page, double[] box) {
+        var parts = new List<string>(); var seen = new HashSet<string>();
         object raw; page.GetCurrentPattern(10014, out raw); var pattern = raw as INexaTextPattern; if (pattern == null) return parts;
-        INexaTextRanges ranges; pattern.GetVisibleRanges(out ranges); int count; ranges.get_Length(out count);
-        var text = new System.Text.StringBuilder();
-        for (int i = 0; i < count && i < 200 && text.Length < 6000; i++) {
-            INexaTextRange range; string piece; ranges.GetElement(i, out range); range.GetText(2000, out piece); text.Append(piece).Append('\n');
-        }
-        string part = "";
-        foreach (string row in text.ToString().Replace('\uFFFC', ' ').Split('\r', '\n')) {
-            string line = System.Text.RegularExpressions.Regex.Replace(row, @"\s+", " ").Trim();
-            if (line.Length == 0) continue;
-            if (part.Length > 0 && part.Length + 1 + line.Length > 240) { parts.Add(part); part = ""; }
-            part = part.Length > 0 ? part + " " + line : line;
-            while (part.Length > 240) { parts.Add(part.Substring(0, 240)); part = part.Substring(240); }
+        var clock = System.Diagnostics.Stopwatch.StartNew(); string part = "";
+        foreach (double column in new[] { 0.15, 0.5, 0.85 }) {
+            for (double y = box[1] + 8; y < box[1] + box[3] - 4 && parts.Count < 24 && clock.ElapsedMilliseconds < 700; y += 18) {
+                string text;
+                try {
+                    INexaTextRange range; pattern.RangeFromPoint(new NexaTextPoint { X = (int)(box[0] + box[2] * column), Y = (int)y }, out range);
+                    if (range == null) continue;
+                    range.ExpandToEnclosingUnit(4); range.GetText(1000, out text);
+                } catch { continue; }
+                text = System.Text.RegularExpressions.Regex.Replace(text ?? "", @"[\uFFFC\s]+", " ").Trim();
+                if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"[\p{L}\p{N}]") || !seen.Add(text)) continue;
+                if (part.Length > 0 && part.Length + 3 + text.Length > 240) { parts.Add(part); part = ""; }
+                part = part.Length > 0 ? part + " | " + text : text;
+                while (part.Length > 240) { int cut = part.LastIndexOf(' ', 240); if (cut < 1) cut = 240; parts.Add(part.Substring(0, cut)); part = part.Substring(cut).Trim(); }
+            }
         }
         if (part.Length > 0) parts.Add(part);
         return parts.Count > 24 ? parts.GetRange(0, 24) : parts;
@@ -360,14 +365,14 @@ public static class NexaUia3 {
                 var texts = new List<string>();
                 if (pageOffset == 0 && pageLimit <= 256) {
                     try {
-                        INexaUIAutomationElement webPage = null; double pageArea = 0;
+                        INexaUIAutomationElement webPage = null; double[] pageBox = null; double pageArea = 0;
                         foreach (var el in all) {
                             if (SeenBool(el, 30019)) { webPage = null; break; }
                             if (SeenInt(el, 30003) != 50030 || SeenBool(el, 30022) || !owners.Contains(SeenInt(el, 30002)) || !BoolProp(el, 30046)) continue;
                             var r = RectProp(el);
-                            if (r != null && r.Length >= 4 && r[2] * r[3] > pageArea) { webPage = el; pageArea = r[2] * r[3]; }
+                            if (r != null && r.Length >= 4 && r[2] * r[3] > pageArea) { webPage = el; pageBox = r; pageArea = r[2] * r[3]; }
                         }
-                        if (webPage != null) texts = VisiblePage(webPage);
+                        if (webPage != null) texts = VisiblePage(webPage, pageBox);
                     } catch { }
                     if (texts.Count == 0) try {
                         IntPtr isText, seenNow; uia.CreatePropertyCondition(30003, 50020, out isText);
