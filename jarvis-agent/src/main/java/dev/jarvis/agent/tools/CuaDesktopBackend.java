@@ -394,8 +394,60 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     /** Outcome of preparing the SDK frame for a UIA-ref click: a point, or the exact reason and SDK evidence. */
-    record ClickFrame(int[] point, String reason, ObjectNode detail) {
-        static ClickFrame failed(String reason, ObjectNode detail) { return new ClickFrame(null, reason, detail); }
+    record ClickFrame(int[] point, String reason, ObjectNode detail, int[] desktopPoint) {
+        ClickFrame(int[] point, String reason, ObjectNode detail) { this(point, reason, detail, null); }
+        static ClickFrame failed(String reason, ObjectNode detail) { return new ClickFrame(null, reason, detail, null); }
+        ClickFrame at(int[] desktop) { return new ClickFrame(point, reason, detail, desktop); }
+    }
+
+    /** Native single left click for the shell Taskbar when the SDK registry never holds its HWND. */
+    interface ShellClicker {
+        void clickAt(int physicalX, int physicalY);
+    }
+
+    private volatile ShellClicker shellClicker = (x, y) -> new WindowInputController.Win32InputSender().clickAt(x, y);
+
+    void useShellClickerForTest(ShellClicker clicker) { this.shellClicker = clicker; }
+
+    /**
+     * Protected native path for one case only: a UIA-ref left click on the Windows Taskbar (verified
+     * Shell_TrayWnd/Shell_SecondaryTrayWnd of the system explorer.exe, ShellRole TASKBAR) that the SDK refused
+     * with SDK_WINDOW_NOT_ENUMERATED, which proves no SDK input was sent. Binding, permit (already single-use),
+     * identity, visibility and hit-test are re-checked right before one tagged SendInput click. The receipt is
+     * SENT_UNVERIFIED: the next observation must show SearchHost before anything is typed.
+     */
+    private ObjectNode nativeShellClick(WindowRecord rec, ClickFrame refused, Map<String, String> args,
+            BooleanSupplier permitted, BooleanSupplier sessionActive) {
+        String bindingId = args.getOrDefault("binding_id", ""), snapshotId = args.getOrDefault("snapshot_id", "");
+        String ref = args.getOrDefault("ref", ""), action = args.getOrDefault("action", ""), effectClass = args.getOrDefault("effect_class", "");
+        int[] p = refused.desktopPoint();
+        var live = liveWindows == null ? null : liveWindows.findWindow(rec.hwnd()).orElse(null);
+        String cls = safeWindowClass(rec.hwnd());
+        boolean taskbar = live != null && Set.of("Shell_TrayWnd", "Shell_SecondaryTrayWnd").contains(cls)
+                && liveWindows.desktopShellRole(live) == WindowsUiaInspector.ShellRole.TASKBAR
+                && liveWindows.desktopShellIdentity(live) == WindowsUiaInspector.ShellRole.TASKBAR;
+        if (p == null || !taskbar || live.pid() != rec.pid() || live.processStartEpochMs() != rec.processStartEpochMs()
+                || !live.visible() || live.iconic() || live.elevated() || !processAllow.test(live)
+                || liveWindows.windowAtPoint(p[0], p[1]) != rec.hwnd()) {
+            System.out.println("NEXA Cua click frame fallback=NONE reason=" + refused.reason() + " class=" + cls + " taskbar=" + taskbar);
+            return refusedFrame(refused, bindingId, snapshotId, ref, action, effectClass);
+        }
+        if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+            return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
+        }
+        observations.remove(obsKey(bindingId, snapshotId));
+        editableTargets.remove(rec);
+        controlTargets.remove(rec);
+        System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK sdkReason=" + refused.reason()
+                + " hwnd=" + rec.hwnd() + " pid=" + rec.pid() + " class=" + cls + " point=" + p[0] + "," + p[1]);
+        try {
+            shellClicker.clickAt(p[0], p[1]);
+        } catch (RuntimeException failed) {
+            System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK receipt=UNKNOWN error=" + failed.getClass().getSimpleName());
+            return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "NATIVE_SHELL_CLICK_FAILED");
+        }
+        return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED",
+                "NATIVE_SHELL_CLICK_NEEDS_OBSERVATION");
     }
 
     /**
@@ -759,6 +811,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     mapped = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                 } else {
                     var frame = refFrame(rec, ref, permitted);
+                    if (frame.point() == null && "click".equals(action) && "SDK_WINDOW_NOT_ENUMERATED".equals(frame.reason())) {
+                        return nativeShellClick(rec, frame, args, permitted, sessionActive);
+                    }
                     if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
                     mapped = frame.point();
                 }
@@ -891,7 +946,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
             return ClickFrame.failed("UIA_REF_POINT_UNVERIFIED", null);
         }
-        return prepareCuaClickFrame(rec, desktopPoint, permitted);
+        return prepareCuaClickFrame(rec, desktopPoint, permitted).at(desktopPoint);
     }
 
     /** Nothing was sent: the receipt keeps the exact SDK reason and payload, never a replay. */

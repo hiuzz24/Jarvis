@@ -73,6 +73,8 @@ class CuaReceiptContractTest {
         @Override public Optional<WindowCandidate> findWindow(long hwnd) { return hwnd == TASKBAR ? Optional.of(taskbar) : Optional.empty(); }
         @Override public long foregroundHwnd() { return TASKBAR; }
         @Override public long windowAtPoint(int x, int y) { return hit; }
+        WindowsUiaInspector.ShellRole role = WindowsUiaInspector.ShellRole.TASKBAR;
+        @Override public WindowsUiaInspector.ShellRole desktopShellRole(WindowCandidate c) { return c.hwnd() == TASKBAR ? role : WindowsUiaInspector.ShellRole.NONE; }
     }
 
     private static String rows(long... hwnds) {
@@ -296,5 +298,41 @@ class CuaReceiptContractTest {
         assertEquals(5, scrolls.get(0).path("amount").asInt());
         assertEquals(960, scrolls.get(0).path("x").asInt());
         assertEquals(20, scrolls.get(0).path("y").asInt());
+    }
+
+    private static JsonNode clickTaskbar(CuaDesktopBackend backend) throws Exception {
+        var rec = taskbarRecord();
+        backend.rememberObservationForTest(rec);
+        return backend.windowInputAction(new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                "ref", "u1", "action", "click", "effect_class", "LOCAL_UI", "text", "",
+                "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""))), () -> true, () -> true);
+    }
+
+    @Test
+    void taskbarTheSdkNeverListsGetsOneProtectedNativeClickAndAnHonestReceipt() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(0x20020L), ""));
+        var windows = new FakeWindows();
+        var backend = backend(sdk, windows);
+        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{30, 1060});
+        var clicks = new java.util.concurrent.CopyOnWriteArrayList<int[]>();
+        backend.useShellClickerForTest((x, y) -> clicks.add(new int[]{x, y}));
+
+        var sent = clickTaskbar(backend);
+        assertEquals("SENT_UNVERIFIED", sent.path("status").asText(), sent.toString());
+        assertEquals("NATIVE_SHELL_CLICK_NEEDS_OBSERVATION", sent.path("reason").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action", sent));
+        assertEquals(1, clicks.size());
+        assertArrayEquals(new int[]{30, 1060}, clicks.get(0));
+        assertFalse(sdk.calls.stream().anyMatch(c -> c.startsWith("click")), "the SDK never got the click");
+
+        windows.hit = 0x30030L;  // something else now covers the point
+        var covered = clickTaskbar(backend);
+        assertEquals("SDK_WINDOW_NOT_ENUMERATED", covered.path("reason").asText());
+        windows.hit = TASKBAR;
+        windows.role = WindowsUiaInspector.ShellRole.NONE;  // not the shell Taskbar: no fallback
+        var other = clickTaskbar(backend);
+        assertEquals("STALE_TARGET", other.path("status").asText());
+        assertEquals(1, clicks.size(), "no second click on refusal");
     }
 }
