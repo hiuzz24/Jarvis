@@ -235,7 +235,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.44",NativePrompt.VERSION);
+        assertEquals("native-v1.45",NativePrompt.VERSION);
         // 1135 790d6f8: 21 model turns clicking buttons one by one where one typed entry would do.
         assertTrue(NativePrompt.SYSTEM.contains("Prefer the keyboard when it can express the step"));
         assertTrue(NativePrompt.SYSTEM.contains("send entry and Enter together with type_and_submit"));
