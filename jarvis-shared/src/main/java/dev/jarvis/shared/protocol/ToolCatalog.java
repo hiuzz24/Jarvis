@@ -93,6 +93,7 @@ public final class ToolCatalog {
     public static final int MAX_WEB_SEARCH_BYTES = 3584;
     public static final int MAX_UIA_SNAPSHOT_BYTES = 131072;
     public static final int MAX_UIA_TEXTS = 24;
+    public static final int MAX_UIA_TEXT_CHARS = 240;
 
     /** Read-only or low-impact window/media tools that the Owner may leave trusted. */
     public static final java.util.Set<String> WINDOW_TOOLS =
@@ -464,10 +465,12 @@ public final class ToolCatalog {
     /** Masks secret-looking text so that useful output is not rejected as a whole by {@link #validOutput}. */
     public static String redact(String value) { return SENSITIVE.matcher(value).replaceAll("[đã ẩn]"); }
 
-    public static String shortPrivateLabel(String value) {
+    public static String shortPrivateLabel(String value) { return privateText(value, 60); }
+
+    public static String privateText(String value, int max) {
         String clean = redact(value.replaceAll("[\\p{Cc}\\p{Cf}]", " "))
                 .replaceAll("(?i)\\b(?:https?://|file:/)\\S+|\\b[A-Za-z0-9_-]{32,}\\b", "[đã ẩn]").strip();
-        int end = Math.min(60, clean.length());
+        int end = Math.min(max, clean.length());
         if (end > 0 && Character.isHighSurrogate(clean.charAt(end - 1))) end--;
         return clean.substring(0, end).stripTrailing();
     }
@@ -838,7 +841,7 @@ public final class ToolCatalog {
             if(output.has("texts")){
                 JsonNode texts=output.path("texts");
                 if(!"OK".equals(status)||!texts.isArray()||texts.isEmpty()||texts.size()>MAX_UIA_TEXTS)return false;
-                for(JsonNode t:texts)if(!t.isTextual()||t.asText().isBlank()||!validSafeLabel(t.asText(),60))return false;
+                for(JsonNode t:texts)if(!t.isTextual()||t.asText().isBlank()||!validSafeLabel(t.asText(),MAX_UIA_TEXT_CHARS))return false;
             }
             // Where live keyboard focus was when the tree was read; evidence only, never a permission.
             if(output.has("focus")&&(!output.path("focus").isTextual()||!Set.of("MATCHED","CONTAINED","OTHER_PROCESS","UNAVAILABLE","NONE").contains(output.path("focus").asText())))return false;

@@ -750,7 +750,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     static void withTexts(ObjectNode out, List<String> texts) {
         var row = WindowsTools.JSON.arrayNode();
         for (String text : texts) {
-            String label = WindowsUiaInspector.safeTitle(text);
+            String label = ToolCatalog.privateText(text, ToolCatalog.MAX_UIA_TEXT_CHARS);
             if (!label.isBlank() && row.size() < ToolCatalog.MAX_UIA_TEXTS) row.add(label);
         }
         if (row.isEmpty() || out.toString().length() + row.toString().length() + 32 > ToolCatalog.MAX_UIA_SNAPSHOT_BYTES / 2) return;

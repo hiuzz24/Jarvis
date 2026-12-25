@@ -596,11 +596,13 @@ class CuaReceiptContractTest {
         out.put("status", "OK").put("bindingId", "win_00000000000000e1").put("snapshotId", "uia_00000000000000e1")
                 .put("app", "Calculator").put("title", "Calculator").put("truncated", false);
         out.putArray("refs"); out.putArray("candidates");
-        var many = new java.util.ArrayList<>(List.of("Display is 56", " ", "x".repeat(200)));
+        var many = new java.util.ArrayList<>(List.of("Display is 56", " ", "Giá vé người lớn ".repeat(30), "see https://example.org/private?x=1"));
         for (int i = 0; i < 40; i++) many.add("row " + i);
         CuaDesktopBackend.withTexts(out, many);
         assertEquals("Display is 56", out.path("texts").get(0).asText());
         assertEquals(ToolCatalog.MAX_UIA_TEXTS, out.path("texts").size());
+        assertEquals("Giá vé người lớn ".repeat(30).substring(0, 240).strip(), out.path("texts").get(1).asText(), "a whole paragraph, bounded");
+        assertEquals("see [đã ẩn]", out.path("texts").get(2).asText());
         assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
         out.withArray("texts").add("one too many");
         assertFalse(ToolCatalog.validOutput("uia_snapshot", out));
