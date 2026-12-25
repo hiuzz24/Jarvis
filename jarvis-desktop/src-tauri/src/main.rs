@@ -382,6 +382,14 @@ fn main() {
                 spawn_startup_check(app.handle().clone(), resources, online, status_item);
             }
 
+            // An isolated test host starts on the monitor it was given, so it never appears on the Owner's working screen.
+            if let Some((x, y)) = std::env::var("JARVIS_DESKTOP_START_AT")
+                .ok()
+                .and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))))
+            {
+                let _ = main_window.set_position(tauri::PhysicalPosition::new(x, y));
+            }
+
             // Show Pure Orb at Top-Center on startup.
             let _ = main_window.show();
             orb_window::ensure_top_dock(&main_window);
