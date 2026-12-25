@@ -614,13 +614,32 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     private boolean focusedEditMatches(WindowRecord bound, String runtimeId, BooleanSupplier permitted) throws Exception {
-        if (runtimeId == null || liveWindows.foregroundHwnd() != bound.hwnd()) return false;
+        String why = focusGap(bound, runtimeId, permitted);
+        if (why != null) {
+            // Missing focus evidence, not a key failure: nothing is typed and the loop observes again.
+            System.out.println("NEXA focus evidence verified=false reason=" + why + " hwnd=" + bound.hwnd()
+                    + " uiaFocus=" + liveUia.lastFocusEvidence);
+        }
+        return why == null;
+    }
+
+    /** Null when the bound editable ref holds keyboard focus now; otherwise which check failed. */
+    String focusGap(WindowRecord bound, String runtimeId, BooleanSupplier permitted) throws Exception {
+        if (runtimeId == null) return "REF_NOT_FOCUSED_WHEN_OBSERVED";
+        if (liveWindows.foregroundHwnd() != bound.hwnd()) return "FOREGROUND_NOT_BOUND_WINDOW";
         var window = liveWindows.findWindow(bound.hwnd()).orElse(null);
         if (window == null || window.pid() != bound.pid() || window.processStartEpochMs() != bound.processStartEpochMs()
-                || !window.visible() || window.iconic() || window.elevated() || !processAllow.test(window)) return false;
+                || !window.visible() || window.iconic() || window.elevated() || !processAllow.test(window)) return "WINDOW_IDENTITY_CHANGED";
         var state = readScopedUia(window, 0, 4096, permitted);
-        return state.state() == WindowsUiaInspector.SnapshotState.OK && liveWindows.foregroundHwnd() == bound.hwnd()
-                && state.refs().stream().anyMatch(r -> r.focused() && editableKind(r.kind()) && runtimeId.equals(r.runtimeId()));
+        if (state.state() != WindowsUiaInspector.SnapshotState.OK) return "UIA_" + state.state().name();
+        if (liveWindows.foregroundHwnd() != bound.hwnd()) return "FOREGROUND_CHANGED_DURING_READ";
+        boolean focusedEditable = false;
+        for (var r : state.refs()) {
+            if (!r.focused() || !editableKind(r.kind())) continue;
+            if (runtimeId.equals(r.runtimeId())) return null;
+            focusedEditable = true;
+        }
+        return focusedEditable ? "FOCUS_ON_OTHER_EDITABLE" : "NO_FOCUSED_EDITABLE";
     }
 
     @Override

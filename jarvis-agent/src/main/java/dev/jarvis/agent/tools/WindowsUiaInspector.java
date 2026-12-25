@@ -901,8 +901,12 @@ final class WindowsUiaInspector {
                             pats,item.path("focused").asBoolean(false)));
                 }
             }
+            if (root.has("focus")) lastFocusEvidence = root.path("focus").asText("NONE");
             return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean());
         }
+
+        /** MATCHED, CONTAINED, OTHER_PROCESS, UNAVAILABLE or NONE from the last snapshot script; never content. */
+        volatile String lastFocusEvidence = "NONE";
 
         @Override
         public InvokeState invoke(WindowCandidate target, String runtimeId, String pattern, BooleanSupplier permit) throws Exception {

@@ -31,6 +31,8 @@ try {
  foreach($e in $all){$c=$e.Current;if($c.ProcessId-eq$expected-and$c.IsEnabled-and-not$c.IsOffscreen-and$c.IsPassword){'{"private":true,"truncated":false,"refs":[]}';exit 0}}
  $kinds=@{50000='button';50002='checkbox';50003='combo';50004='edit';50005='link';50007='listitem';50011='menuitem';50013='radio';50019='tab';50024='treeitem';50030='document'}
  $patterns=@{10000='invoke';10010='select';10015='toggle';10002='value';10004='scroll'}
+ $focusRid='';$focusEvidence='NONE'
+ try{$f=[Windows.Automation.AutomationElement]::FocusedElement;if($null-ne$f){if($f.Current.ProcessId-ne$expected){$focusEvidence='OTHER_PROCESS'}elseif(-not$f.Current.IsPassword){$focusRid=(($f.GetRuntimeId()|ForEach-Object {$_.ToString([Globalization.CultureInfo]::InvariantCulture)}) -join ',')}}}catch{$focusEvidence='UNAVAILABLE'}
  $refs=New-Object 'Collections.Generic.List[object]';$truncated=$false;$seen=0;$pageOffset=0;$pageLimit=256
  if($env:NEXA_UIA_VALUE){$page=$env:NEXA_UIA_VALUE.Split(',');$pageOffset=[int]$page[0];$pageLimit=[int]$page[1]}
  foreach($e in $all){
@@ -41,9 +43,10 @@ try {
   $pats=@($e.GetSupportedPatterns()|ForEach-Object {if($patterns.ContainsKey($_.Id)){$patterns[$_.Id]}})
   if(-not$pats.Count){continue};$rid=(($e.GetRuntimeId()|ForEach-Object {$_.ToString([Globalization.CultureInfo]::InvariantCulture)}) -join ',');if(-not$rid){continue}
   if($seen++-lt$pageOffset){continue};if($refs.Count-ge$pageLimit){$truncated=$true;break}
-  $refs.Add(@{runtimeId=$rid;kind=$kind;name=$c.Name;patterns=$pats;focused=$c.HasKeyboardFocus})
+  $hasFocus=$c.HasKeyboardFocus-or($focusRid-and$rid-eq$focusRid);if($hasFocus){$focusEvidence='MATCHED'}
+  $refs.Add(@{runtimeId=$rid;kind=$kind;name=$c.Name;patterns=$pats;focused=[bool]$hasFocus})
  }
  if(-not(ValidRoot $root)){exit 3}
- @{private=$false;truncated=$truncated;refs=@($refs.ToArray())}|ConvertTo-Json -Depth 6 -Compress
+ @{private=$false;truncated=$truncated;refs=@($refs.ToArray());focus=$focusEvidence}|ConvertTo-Json -Depth 6 -Compress
  exit 0
 }catch{exit 3}

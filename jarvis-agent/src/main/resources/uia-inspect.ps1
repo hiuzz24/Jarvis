@@ -16,7 +16,7 @@ public class NexaCUIAutomation {}
 public interface INexaUIAutomation {
     void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
     void ElementFromHandle(IntPtr hwnd, out INexaUIAutomationElement element);
-    void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache();
+    void ElementFromPoint(); void GetFocusedElement(out INexaUIAutomationElement element); void GetRootElementBuildCache();
     void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
     void CreateTreeWalker(); void get_ControlViewWalker(); void get_ContentViewWalker(); void get_RawViewWalker();
     void get_RawViewCondition(); void get_ControlViewCondition(); void get_ContentViewCondition();
@@ -219,6 +219,17 @@ public static class NexaUia3 {
             }
             if (action == "snapshot") {
                 var refs = new List<Dictionary<string, object>>();
+                // Live keyboard focus. Chromium can report HasKeyboardFocus=false on the omnibox edit or put focus
+                // on an inner node without patterns; match by RuntimeId, else by the smallest editable ref containing it.
+                string focusRid = ""; double[] focusRect = null; string focusEvidence = "NONE";
+                try {
+                    INexaUIAutomationElement focusedEl; uia.GetFocusedElement(out focusedEl);
+                    if (focusedEl != null) {
+                        if (IntProp(focusedEl, 30002) != ownerId) focusEvidence = "OTHER_PROCESS";
+                        else if (!BoolProp(focusedEl, 30019)) { focusRid = Rid(focusedEl); focusRect = RectProp(focusedEl); }
+                    }
+                } catch { focusEvidence = "UNAVAILABLE"; }
+                Dictionary<string, object> containing = null; double containingArea = double.MaxValue;
                 int pageOffset=0,pageLimit=256,eligible=0;var page=(val??"0,256").Split(',');
                 if(page.Length!=2||!int.TryParse(page[0],out pageOffset)||!int.TryParse(page[1],out pageLimit)||pageOffset<0||pageLimit<1||pageLimit>4096)return 3;
                 foreach (var el in all) {
@@ -238,13 +249,23 @@ public static class NexaUia3 {
                     if (string.IsNullOrEmpty(rid)) continue;
                     if(eligible++<pageOffset)continue;
                     if(refs.Count>=pageLimit){truncated=true;break;}
-                    refs.Add(new Dictionary<string, object> {
-                        { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", BoolProp(el,30008) }
-                    });
+                    bool hasFocus = BoolProp(el,30008) || (focusRid.Length > 0 && focusRid == rid);
+                    if (hasFocus) focusEvidence = "MATCHED";
+                    var entry = new Dictionary<string, object> {
+                        { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", hasFocus }
+                    };
+                    refs.Add(entry);
+                    if (focusRect != null && focusRect.Length >= 4 && ("edit".Equals(kind) || "combo".Equals(kind))) {
+                        var r = RectProp(el);
+                        if (r != null && r.Length >= 4 && r[2] > 0 && r[3] > 0 && focusRect[0] >= r[0] && focusRect[1] >= r[1]
+                                && focusRect[0] + focusRect[2] <= r[0] + r[2] && focusRect[1] + focusRect[3] <= r[1] + r[3]
+                                && r[2] * r[3] < containingArea) { containing = entry; containingArea = r[2] * r[3]; }
+                    }
                 }
+                if (!"MATCHED".Equals(focusEvidence) && containing != null) { containing["focused"] = true; focusEvidence = "CONTAINED"; }
                 if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 Console.WriteLine(json.Serialize(new Dictionary<string, object> {
-                    { "private", false }, { "truncated", truncated }, { "refs", refs }
+                    { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }
                 }));
                 return 0;
             }

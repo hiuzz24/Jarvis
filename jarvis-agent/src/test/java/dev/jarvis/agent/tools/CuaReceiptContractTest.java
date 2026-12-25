@@ -335,4 +335,15 @@ class CuaReceiptContractTest {
         assertEquals("STALE_TARGET", other.path("status").asText());
         assertEquals(1, clicks.size(), "no second click on refusal");
     }
+
+    @Test
+    void typingFocusGapNamesTheMissingEvidenceBeforeAnyUiaRead() throws Exception {
+        var windows = new FakeWindows();
+        var backend = backend(new ScriptedSdk(), windows);
+        var rec = taskbarRecord();
+        assertEquals("REF_NOT_FOCUSED_WHEN_OBSERVED", backend.focusGap(rec, null, () -> true));
+        var other = new CuaDesktopBackend.WindowRecord(0x40040L, EXPLORER_PID, 77L, "msedge.exe", "", rec.windowBounds(), 1.0,
+                1, 1, 1, 1, rec.bindingId(), rec.snapshotId(), "UIA_REF", "", Instant.now(), List.of("u1"));
+        assertEquals("FOREGROUND_NOT_BOUND_WINDOW", backend.focusGap(other, "1,2,3", () -> true));
+    }
 }
