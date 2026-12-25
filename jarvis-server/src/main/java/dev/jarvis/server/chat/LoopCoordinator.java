@@ -1208,9 +1208,25 @@ import java.util.*;
             if(effect!=null) text=effect;
         }
         if(state.equals("COMPLETED"))loops.append(r.id(),"assistant",text,null,null);
+        // The Owner sees what was observed. The loop history above keeps the generic line, because an observation can
+        // quote page text and must not come back as the assistant's own words.
+        String observed="COMPLETED".equals(state)&&code==null&&text.endsWith(GENERIC_OUTCOME)?observedOutcome(completedCalls):null;
+        if(observed!=null&&!sensitive(observed))text=observed;
         chats.taskSummary(r.id(),row.conversation(),text);
         chats.controlReply(row,text);
         chats.state(row,state.equals("COMPLETED")?ChatStore.State.SUCCEEDED:state.equals("CANCELLED")?ChatStore.State.CANCELLED:ChatStore.State.FAILED,code,row.tool());
+    }
+    private static final String GENERIC_OUTCOME="Xem kết quả công cụ để biết trạng thái thực tế.";
+    /** What the last fresh observation after the last effect showed; null when there is none. */
+    static String observedOutcome(List<LoopStore.Call> calls) {
+        if(!CoordinatorProjection.lastEffectObserved(calls))return null;
+        var data=calls.getLast().result()==null?null:calls.getLast().result().path("data");
+        if(data==null)return null;
+        String seen=data.path("description").asText("").replace("**","").strip();
+        String title=data.path("title").asText("").strip();
+        if(seen.isEmpty()||title.isEmpty())return null;
+        int cut=seen.offsetByCodePoints(0,Math.min(400,seen.codePointCount(0,seen.length())));
+        return "Quan sát sau thao tác cuối, cửa sổ \""+title+"\": "+seen.substring(0,cut)+(cut<seen.length()?"…":"");
     }
     // Keep complete tool receipts in loop_calls. Suppress only generic duplicate success text.
     static boolean needsVisibleEvidence(List<LoopStore.Call> calls,String reply) {

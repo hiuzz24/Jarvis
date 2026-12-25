@@ -286,6 +286,12 @@ public static class NexaUia3 {
                         if (!owners.Contains(IntProp(focusedEl, 30002))) focusEvidence = "OTHER_PROCESS";
                         else if (!BoolProp(focusedEl, 30019)) { focusRid = Rid(focusedEl); focusRect = RectProp(focusedEl); }
                     }
+                    // After a new tab opens, focus can stay in the previous tab's editor, which has the same place on screen
+                    // but is no longer in this window's tree. Typing there would change the wrong document (1135 33cd062f).
+                    string focusKind = focusRect == null ? null : KindOf(IntProp(focusedEl, 30003));
+                    if (("edit".Equals(focusKind) || "combo".Equals(focusKind) || "document".Equals(focusKind)) && !all.Exists(e => Rid(e) == focusRid)) {
+                        focusRid = ""; focusRect = null; focusEvidence = "NONE";
+                    }
                 } catch { focusEvidence = "UNAVAILABLE"; }
                 Dictionary<string, object> containing = null; double containingArea = double.MaxValue;
                 int pageOffset=0,pageLimit=256,eligible=0;var page=(val??"0,256").Split(',');

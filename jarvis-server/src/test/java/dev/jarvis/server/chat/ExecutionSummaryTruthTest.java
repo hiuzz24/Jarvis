@@ -30,6 +30,19 @@ class ExecutionSummaryTruthTest {
         assertTrue(text.contains("tránh thao tác nhầm"));
         assertFalse(text.contains("2/2"));
     }
+    /** 1135 Edge run f072b1f8 reached the goal but only answered "no evidence yet". */
+    @Test void theOwnerSeesWhatWasObservedAfterTheLastEffectAndNothingWithoutIt() {
+        var json=AgentProtocol.mapper();
+        var click=json.createObjectNode().put("status","unknown").put("code","SENT_UNVERIFIED").put("effectOccurred","unknown");
+        var effect=new LoopStore.Call("e",0,"window_input_action",json.createObjectNode(),"","","FINAL",null,click);
+        var seen=json.createObjectNode().put("status","verified").put("effectOccurred",false);
+        seen.putObject("data").put("status","VERIFIED").put("title","Vietnam - Wikipedia").put("description","Có, tiêu đề **History** hiển thị.");
+        var look=new LoopStore.Call("l",1,"window_vision_read",json.createObjectNode(),"","","FINAL",null,seen);
+        assertEquals("Quan sát sau thao tác cuối, cửa sổ \"Vietnam - Wikipedia\": Có, tiêu đề History hiển thị.",
+                LoopCoordinator.observedOutcome(List.of(effect,look)));
+        assertNull(LoopCoordinator.observedOutcome(List.of(look,effect)));
+        assertNull(LoopCoordinator.observedOutcome(List.of(look)));
+    }
     @Test void readOnlySuccessIsNotGoalCompletionAndUnknownIsNotRetried() {
         var calls=List.of(read("a","uia_snapshot","OK"));
         assertTrue(LoopCoordinator.summary(calls,null).contains("Chưa có bằng chứng"));
