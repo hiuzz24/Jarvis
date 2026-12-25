@@ -140,6 +140,11 @@ export function whisperCaptionFromState(
   }
 }
 
+/** Captions of a finished run fade; a Stop the server has not confirmed and requests to the Owner stay. */
+export function captionFades(projection: CoordinatorProjection | null, connected: boolean, unconfirmed: boolean): boolean {
+  return connected && !unconfirmed && !!projection && ['STOPPED', 'COMPLETED', 'PARTIAL', 'UNKNOWN'].includes(projection.state);
+}
+
 export function shouldDisplayTurnNote(
   turnId: string | null | undefined,
   initialHydratedTurnId: string | null,

@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   Injector,
@@ -29,6 +30,7 @@ import {
   completionShownAsDone,
   orbModeFromProjection,
   shouldDisplayTurnNote,
+  captionFades,
   whisperCaptionFromState,
 } from '../../core/skydive/skydive-projection';
 import { StopCoordinatorModel, StopSource } from '../../core/skydive/stop-controller';
@@ -54,6 +56,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
 @Component({
   selector: 'nexa-skydive-dock',
   imports: [
+    NgTemplateOutlet,
     NexaOrbCanvasComponent,
     SkydiveApprovalCardComponent,
     UniversalOverlayComponent,
@@ -68,7 +71,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
       <div
         class="skydive-stage"
         [class.is-orb-mode]="!textMode()"
-        [class.controls-open]="hoverControlsOpen()"
+        [class.controls-open]="hoverControlsOpen() || working()"
         (mouseenter)="onStageEnter()"
         (mouseleave)="onStageLeave()">
         <div
@@ -107,10 +110,11 @@ import { UniversalOverlayComponent } from './universal-overlay';
               (input)="draft.set($any($event.target).value)"
               (keydown)="onInputKeyDown($event)"
               (blur)="onInputBlur()"
-              placeholder="Nhập lệnh cho NEXA rồi nhấn Enter…"
+              [placeholder]="working() ? 'Bổ sung hoặc đổi yêu cầu…' : 'Nhập lệnh cho NEXA rồi nhấn Enter…'"
               autocomplete="off"
               spellcheck="false" />
 
+            @if (working()) { <ng-container [ngTemplateOutlet]="stopButton" /> }
             <button
               type="button"
               class="mic-btn"
@@ -127,19 +131,8 @@ import { UniversalOverlayComponent } from './universal-overlay';
         </div>
 
         @if (!textMode()) {
-          <!-- Stop keeps page focus where it is on mousedown: a focus change ends the SDK's typing before Stop arrives. -->
           <div class="orb-hover-controls" (mouseenter)="onStageEnter()" (mouseleave)="onStageLeave()">
-            <button
-              type="button"
-              class="micro-glass-btn stop-btn"
-              title="Dừng khẩn cấp (Esc × 2)"
-              aria-label="Dừng khẩn cấp"
-              (mousedown)="$event.preventDefault()"
-              (click)="emergencyStop('ui', $event)">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
-                <rect x="4" y="4" width="16" height="16" rx="3" />
-              </svg>
-            </button>
+            <ng-container [ngTemplateOutlet]="stopButton" />
             <button
               type="button"
               class="micro-glass-btn type-btn"
@@ -155,7 +148,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
         }
       </div>
 
-      @if (!activeApproval() && !showOneTimeConsent() && whisperCaption(); as caption) {
+      @if (!activeApproval() && !showOneTimeConsent() && shownCaption(); as caption) {
         <div class="whisper-caption" role="status" aria-live="polite">{{ caption }}</div>
       }
 
@@ -176,6 +169,21 @@ import { UniversalOverlayComponent } from './universal-overlay';
           (deny)="dismissFirstTimeConsent()" />
       }
     </div>
+
+    <!-- Stop keeps page focus where it is on mousedown: a focus change ends the SDK's typing before Stop arrives. -->
+    <ng-template #stopButton>
+      <button
+        type="button"
+        class="micro-glass-btn stop-btn"
+        title="Dừng khẩn cấp (Esc × 2)"
+        aria-label="Dừng khẩn cấp"
+        (mousedown)="$event.preventDefault()"
+        (click)="emergencyStop('ui', $event)">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
+          <rect x="4" y="4" width="16" height="16" rx="3" />
+        </svg>
+      </button>
+    </ng-template>
 
     <!-- Isolated non-native preview overlay only (no fake browser tray). -->
     @if (!state.isDesktopShell()) {
@@ -318,6 +326,11 @@ import { UniversalOverlayComponent } from './universal-overlay';
       right: calc(100% + 8px);
       transform: translateY(-50%) translateX(4px);
     }
+    /* The window is centred on the orb, so the two buttons sit on either side of it. */
+    .dock-anchor.snap-center .type-btn {
+      position: absolute;
+      right: calc(100% + 64px);
+    }
     .orb-hover-controls::before {
       content: '';
       position: absolute;
@@ -334,16 +347,16 @@ import { UniversalOverlayComponent } from './universal-overlay';
       transform: translateY(-50%) translateX(0);
     }
     .whisper-caption {
+      width: max-content;
       max-width: 240px;
       padding: 2px 9px;
-      border-radius: 999px;
+      border-radius: 10px;
       background: rgba(15, 23, 42, 0.78);
       color: #f8fafc;
-      font-size: 10.5px;
+      font-size: 11.5px;
       line-height: 1.35;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      text-align: center;
+      text-wrap: balance;
       pointer-events: none;
     }
     .micro-glass-btn {
@@ -466,7 +479,29 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
     ),
   );
 
+  readonly working = computed(() => this.orbMode() === 'executing' || this.orbMode() === 'approval');
+
+  private readonly captionFades = computed(() => captionFades(
+    this.state.coordinatorProjection(),
+    this.feed.connected(),
+    !!this.stopStatusMessage() && this.stopModel.snapshot().status !== 'stopped_acked',
+  ));
+  private readonly fadedCaption = signal('');
+  readonly shownCaption = computed(() => {
+    const caption = this.whisperCaption();
+    return caption === this.fadedCaption() ? '' : caption;
+  });
+
   constructor() {
+    // A finished caption goes away; the window it needs would keep covering the app below.
+    effect((onCleanup) => {
+      const caption = this.whisperCaption();
+      this.fadedCaption.set('');
+      if (!caption || !this.captionFades()) return;
+      const timer = setTimeout(() => this.fadedCaption.set(caption), 8000);
+      onCleanup(() => clearTimeout(timer));
+    });
+
     // Refresh Coordinator projection on every chat update / reconnect.
     effect(() => {
       this.feed.chatChange();
@@ -502,8 +537,9 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       this.dragSettledRevision();
       const text = this.textMode();
       const hasCard = !!this.activeApproval() || this.showOneTimeConsent();
-      const w = hasCard ? 420 : text ? 420 : 128;
-      const h = hasCard ? 320 : this.whisperCaption() ? 94 : 72;
+      const caption = this.shownCaption();
+      const w = hasCard || text ? 420 : caption ? 264 : this.state.dockPosition() === 'center' ? 128 : 144;
+      const h = hasCard ? 320 : caption.length > 38 ? 110 : caption ? 94 : 72; // over 38 characters wraps to a second line
       this.state.resizeDockWindow(w, h, this.state.dockPosition());
     });
   }
@@ -745,7 +781,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
 
   onPillPointerDown(event: PointerEvent): void {
     const target = event.target as HTMLElement | null;
-    if (event.button !== 0 || target?.closest('input, .mic-btn, .orb-hover-controls')) return;
+    if (event.button !== 0 || target?.closest('input, .mic-btn, .stop-btn, .orb-hover-controls')) return;
     event.preventDefault(); // Preserve input focus while its orb is used as the drag handle.
     this.dragPointerId = event.pointerId;
     this.isDragging.set(false);

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   applyProjection,
   type CoordinatorProjection,
+  captionFades,
   orbModeFromProjection,
   shouldDisplayTurnNote,
   whisperCaptionFromState,
@@ -68,4 +69,11 @@ test('distinguishes STOPPING, STOPPED, and FAILED stop projection states cleanly
   assert.equal(whisperCaptionFromState(proj({ state: 'STOPPED' }), true, ''), 'Đã dừng an toàn.');
   assert.notEqual(orbModeFromProjection(proj({ state: 'FAILED' }), false, false), 'executing');
   assert.equal(whisperCaptionFromState(proj({ state: 'FAILED' }), true, ''), 'Dừng chưa hoàn tất — kiểm tra thao tác đang chạy.');
+});
+
+test('only captions of a finished run fade; an unconfirmed Stop and Owner prompts stay', () => {
+  for (const state of ['STOPPED', 'COMPLETED', 'PARTIAL', 'UNKNOWN'] as const) assert.equal(captionFades(proj({ state }), true, false), true);
+  for (const state of ['EXECUTING', 'WAIT_APPROVAL', 'WAIT_USER', 'STOPPING', 'FAILED', 'BLOCKED'] as const) assert.equal(captionFades(proj({ state }), true, false), false);
+  assert.equal(captionFades(proj({ state: 'STOPPED' }), true, true), false);
+  assert.equal(captionFades(proj({ state: 'STOPPED' }), false, false), false);
 });

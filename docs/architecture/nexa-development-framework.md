@@ -749,3 +749,10 @@ Nhánh local `duet/cua-receipts-stop-20261224`, 10 commit trên `2705c9d` (9 tha
 ### Gộp kiểm trên Windows
 
 Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực tiếp. Cả COM và managed UIA giữ thông tin focus đồng thời trả phần trăm cuộn khi provider hỗ trợ. Driver native vẫn là mặc định. Candidate giữ G4 tắt và dùng migration V57. Kết quả hồi quy và cổng nghiệm thu nằm ở D:/jarvis/.local/duet-20261225; ghi riêng với bằng chứng của bản đang cài 1134/DB56.
+
+### Stop khi đang gõ và Orb — 2026-12-25 (`SOURCE`, đã kiểm trên candidate cô lập)
+
+- SDK Cua ngừng gõ khi có sự kiện focus ở bất kỳ cửa sổ nào. Vì vậy, trong lúc gõ dài, Agent giữ Orb không kích hoạt và cho trang Orb giữ sẵn focus nội bộ, để cú bấm Stop đi tới Agent thay vì làm đứt lệnh gõ. Cơ chế này không phụ thuộc ứng dụng đích.
+- Cùng một bước bị từ chối ba lần liên tiếp thì lượt dừng `NATIVE_NO_PROGRESS`.
+- Orb hiện sẵn Stop và ô bổ sung chỉ dẫn khi đang làm. Trạng thái đã xong tự ẩn; lỗi và Stop chưa xác nhận thì giữ lại.
+- Bằng chứng: [FIXES-20261225](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md), mục 9 và 10.
