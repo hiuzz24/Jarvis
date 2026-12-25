@@ -39,10 +39,9 @@ export interface CoordinatorProjection {
   readonly outcome?: 'ANSWERED' | 'VERIFIED' | 'UNVERIFIED' | null;
 }
 
-/** The Orb shows "done" only for an answer with no device effect or an effect observed afterwards. */
+/** The Orb shows "done" only for an effect observed afterwards: an answer such as "Chưa làm được" did nothing (1135 3722271). */
 export function completionShownAsDone(projection: CoordinatorProjection | null): boolean {
-  if (!projection || projection.state !== 'COMPLETED') return false;
-  return projection.goalVerified === true || projection.outcome === 'ANSWERED';
+  return projection?.state === 'COMPLETED' && projection.goalVerified === true;
 }
 
 export interface ProjectionReduceResult {
@@ -134,7 +133,7 @@ export function whisperCaptionFromState(
     case 'PARTIAL':
       return 'Đã hoàn tất một phần.';
     case 'COMPLETED':
-      return completionShownAsDone(projection) ? '' : 'Đã làm, chưa xác minh được.';
+      return completionShownAsDone(projection) || projection.outcome === 'ANSWERED' ? '' : 'Đã làm, chưa xác minh được.';
     default:
       return '';
   }
