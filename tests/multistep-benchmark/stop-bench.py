@@ -118,8 +118,8 @@ def grade(events, agent, status, request=None):
     ack, mon, job, stop = acks[0], monitors[0], worker[0], cancel[0]
     if not ack.get('ackNs','').isdigit() or mon.get('ackNs') != ack['ackNs']:
         return {**row, 'error': 'ACK_TIME_UNCONFIRMED'}
-    # Backend duration, not the click-to-ack wall time.
-    row['backendAckMs'] = int(ack['ackNs']) / 1e6
+    # CuaSdkTransport.awaitInputDrain returns a System.nanoTime timestamp, not a duration.
+    # Keep it for correlation in ACK and MONITOR. Only subtract timestamps on the same clock.
     # Same Windows UTC clock as the probe and the Orb click. This includes the trip to the Agent.
     if not ack.get('ackObservedAtMs','').isdigit():
         return {**row, 'error': 'ACK_OBSERVATION_MISSING'}
@@ -182,7 +182,7 @@ def run(live, runs, out):
     good = [r for r in rows if r['ok']]
     print(f"{len(good)}/{len(rows)} verified", flush=True)
     if good and good == rows and len(good) == runs:
-        for metric in ('lastKeyAfterPressMs','backendAckMs','pressToAckObservedMs'):
+        for metric in ('lastKeyAfterPressMs','pressToAckObservedMs'):
             values = sorted(r[metric] for r in rows)
             print(metric, 'p50', statistics.median(values), 'p95', values[(95 * len(values) - 1) // 100])
     else:
@@ -207,7 +207,11 @@ def selftest():
            'NEXA STOP_MONITOR request=1 ackNs=30000000 injectedEventsAfterAck=0 countBase=ACK_INSTANT '
            'heldAfterMonitor=[] windowMs=502 hookActive=true verdict=PASS')
     r = grade(ev, log, 'CANCELLED', '1')
-    assert ok(r) and r['lastKeyAfterPressMs'] == 40 and r['backendAckMs'] == 30
+    assert ok(r) and r['lastKeyAfterPressMs'] == 40 and 'backendAckMs' not in r
+    # A different origin of the monotonic clock must never change the measured latency.
+    shifted = grade(ev, log.replace('ackNs=30000000', 'ackNs=756030000000'), 'CANCELLED', '1')
+    assert ok(shifted) and shifted['pressToAckObservedMs'] == 50 and 'backendAckMs' not in shifted
+    assert not ok(grade(ev, log.replace('ackNs=30000000', 'ackNs=76000000', 1), 'CANCELLED', '1'))
     assert r['pressToAckObservedMs'] == 50
     for old, new in [('ackObservedAtMs=1050','ackObservedAtMs=1010'), ('AfterAck=0','AfterAck=2'), ('AfterAck=0','AfterAck=-1'), ('verdict=PASS','verdict=UNVERIFIED'),
                      ('STOP_MONITOR','missing'),('MONITOR request=1','MONITOR request=2'),('drained=true','drained=false'),
