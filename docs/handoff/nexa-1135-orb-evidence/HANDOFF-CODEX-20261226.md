@@ -107,7 +107,7 @@ Trạng thái mã:
 - CHƯA BIẾT: độ trễ thật của mọi đường Stop và của việc nhường chuột qua Orb thật.
 
 Làm lần lượt:
-1. Chạy `stop-bench.py`, đường nút Orb. Nó dùng model giả trên máy (không tốn request), mở `stop-page.html` ở laptop, cho NEXA gõ 640 ký tự, bấm Stop khi chữ đầu tiên hiện ra, rồi chấm bằng thời điểm ký tự cuối do chính trang web ghi. Lần đầu có thể phải sửa bộ đo: nó chưa từng chạy thật. Bộ đo bấm Orb bằng chuột thật (đóng vai người dùng) rồi trả chuột về chỗ cũ; báo người dùng trước vì chuột sẽ nhảy.
+1. Chạy `stop-bench.py`, đường nút Orb. Nó dùng model giả trên máy (không tốn request), mở một cửa sổ riêng (`stop-probe.cs`) đặt ở laptop từ lúc tạo, cho NEXA gõ 640 ký tự, bấm Stop khi chữ đầu tiên hiện ra, rồi chấm bằng thời điểm ký tự cuối do chính cửa sổ đó ghi. Lần đầu có thể phải sửa bộ đo: nó chưa từng chạy thật. Bộ đo bấm Orb bằng chuột thật (đóng vai người dùng) rồi trả chuột về chỗ cũ; báo người dùng trước vì chuột sẽ nhảy.
 2. Thêm hai đường cùng kiểu: Esc hai lần, và di chuột lúc NEXA đang gõ. Lưu ý arbiter phân biệt phím thật với phím mô phỏng; đọc `EmergencyStopArbiter` và `EmergencyStopArbiterTest` trước. Không nới bộ lọc đó để bộ đo chạy được; nếu không mô phỏng được thì nhờ người dùng tự bấm.
 3. Sửa chỗ không đạt, thêm test hồi quy, đo lại đủ 20 lần mỗi đường.
 4. Làm Pause/Resume: nút trên Orb, giữ bản nháp trong ô gõ, và tự làm tiếp theo đúng quyết định ở mục 3. Tiếp tục luôn phải quan sát lại màn hình trước; không phát lại thao tác cũ.

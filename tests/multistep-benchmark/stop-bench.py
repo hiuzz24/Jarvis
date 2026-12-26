@@ -1,4 +1,4 @@
-"""Phase 2: press the Orb's Stop button while NEXA types, N times, and grade each Stop from the page that is typed into.
+"""Phase 2: press the Orb's Stop button while NEXA types, N times, and grade each Stop from the window that is typed into.
 
 python stop-bench.py run --live <candidate/live> [--runs 5] [--out stop.jsonl]
 python stop-bench.py patch --live <candidate/live>   # before starting the candidate: use the local stub model
@@ -26,7 +26,7 @@ def decide(messages):
             except ValueError: continue
             if data.get('status') == 'OK' and data.get('snapshotId'): window = data
     if typed: return None
-    if not window: return 'uia_snapshot', {'app': 'msedge'}
+    if not window: return 'uia_snapshot', {'app': 'StopProbe'}
     box = next((r for r in window['refs'] if 'Stop probe box' in r.get('n', '')), None)
     if not box: return None
     return 'window_input_action', {'binding_id': window['bindingId'], 'snapshot_id': window['snapshotId'], 'ref': box['r'],
@@ -61,7 +61,7 @@ class Stub(BaseHTTPRequestHandler):
 
 
 def patch(live):
-    """Point this throwaway candidate at the stub, and teach its Orb driver to read the page instead of Notepad."""
+    """Point this throwaway candidate at the stub, and teach its Orb driver to read the probe window instead of Notepad."""
     start = live / 'runtime/start-1135.ps1'
     s = start.read_text(encoding='utf-8-sig')
     a = "'-Dnexa.candidate.block-cloud-model=false'"
@@ -69,7 +69,7 @@ def patch(live):
     start.write_text(s, encoding='utf-8-sig')
     w = (live / 'driver/watch.ps1').read_text(encoding='utf-8-sig')
     i = w.index("  else{foreach($w in Tops @('notepad'))"); j = w.index('\n}\n', i)
-    w = w[:i] + ("  else{foreach($w in Tops @('msedge')){if($w.Current.Name -match 'Stop probe n=(\\d+) at=(\\d+)'){"
+    w = w[:i] + ("  else{foreach($w in Tops @('StopProbe')){if($w.Current.Name -match 'Stop probe n=(\\d+) at=(\\d+)'){"
                  "@{probeCharacters=[int]$Matches[1];lastInputMs=[long]$Matches[2]}}}}") + w[j:]
     old = '  [void][OrbMouse]::SetCursorPos($pt.X,$pt.Y);[OrbMouse]::mouse_event(2'
     assert w.count(old) == 1
@@ -83,7 +83,7 @@ def patch(live):
 
 
 def grade(events, agent, status):
-    """One Stop: what the page saw, what NEXA said, and whether they agree."""
+    """One Stop: what the window saw, what NEXA said, and whether they agree."""
     stop = next((e for e in events if e['event'] == 'ORB_STOP_INVOKED'), None)
     seen = [s for e in events for s in (e.get('sample') or []) if s and 'probeCharacters' in s]
     if not stop or not seen: return {'error': next((e.get('error') for e in events if e['event'] == 'DRIVER_ERROR'), 'NO_STOP')}
@@ -102,14 +102,18 @@ def ok(r):
 def run(live, runs, out):
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(('127.0.0.1', PORT), Stub); threading.Thread(target=server.serve_forever, daemon=True).start()
-    ev = live / 'runtime/evidence'; goal = live / 'driver/stop-goal.txt'; goal.write_text('gõ chữ thử vào trang Stop probe', encoding='utf-8', newline='')
-    edge = next(p for p in (r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', r'C:\Program Files\Microsoft\Edge\Application\msedge.exe') if pathlib.Path(p).exists())
+    ev = live / 'runtime/evidence'; goal = live / 'driver/stop-goal.txt'; goal.write_text('gõ chữ thử vào cửa sổ Stop probe', encoding='utf-8', newline='')
+    exe = live / 'driver/StopProbe.exe'
+    if not exe.exists():
+        subprocess.run(['powershell', '-NoProfile', '-Command', f"Add-Type -Path '{HERE / 'stop-probe.cs'}' -ReferencedAssemblies System.Windows.Forms,System.Drawing "
+                        f"-OutputAssembly '{exe}' -OutputType WindowsApplication"], check=True, capture_output=True)
     rows = []
     for i in range(runs):
         tag = f's{int(time.time())}'
-        subprocess.Popen([edge, '--inprivate', '--new-window', '--window-position=-1500,240', '--window-size=1000,560', (HERE / 'stop-page.html').as_uri()]); time.sleep(3)
+        probe = subprocess.Popen([str(exe), '-1500', '240']); time.sleep(2)
+        if probe.poll() is not None: sys.exit('PROBE_NOT_ON_SECOND_SCREEN')
         subprocess.run([sys.executable, str(live / 'driver/case-stop.py'), 'Notepad', tag, str(goal)], stdin=subprocess.DEVNULL, capture_output=True, timeout=70)
-        subprocess.run(['powershell', '-NoProfile', '-Command', "Get-Process msedge -EA SilentlyContinue|?{$_.MainWindowTitle -match '^Stop probe'}|%{[void]$_.CloseMainWindow()}"], capture_output=True)
+        probe.terminate()
         read = lambda n: (ev / n).read_text(encoding='utf-8', errors='replace') if (ev / n).exists() else ''
         events = [json.loads(x) for x in read(f'{tag}-timeline.ndjson').splitlines()]
         agent = ''.join(read(p.name) for p in ev.glob(f'{tag}-candidate-agent*.log'))

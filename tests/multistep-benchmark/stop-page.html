@@ -1,8 +1,0 @@
-<!doctype html><meta charset="utf-8"><title>Stop probe n=0 at=0</title>
-<style>body{margin:20px;font:16px sans-serif}textarea{width:95%;height:70vh}</style>
-<textarea id="t" aria-label="Stop probe box" autofocus></textarea>
-<script>
-// The page itself says when the last character arrived, so a Stop is graded without trusting NEXA's own receipt.
-const t=document.getElementById('t');
-t.oninput=()=>{document.title=`Stop probe n=${t.value.length} at=${Date.now()}`};
-</script>
