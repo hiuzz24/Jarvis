@@ -68,3 +68,14 @@ Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và 
 - Trạng thái FAILED với PROVIDER_RESPONSE_INVALID. Log có mã con REPLY_SENTENCE_LIMIT. Câu trả lời giao đến UI là thông báo lỗi, không có link. Không nghiệm thu kết quả tra cứu, chưa chạy video trong đợt này. Không có tín hiệu chạm máy, đã đối chiếu 0 tiến trình và 0 DB thử, khôi phục đúng bố cục. Bằng chứng ở 1135-fixes/8585e98/live/runtime/evidence/w1-info-* và codex/web/trial1.
 
 **Chưa biết.** Không lưu nội dung model bị từ chối, nên không biết nó thực sự viết bao nhiêu câu, dấu câu nào gây tách, hai nguồn có được trích đúng hay không. Không suy nguyên nhân của các lần lỗi trước từ mã lần này.
+
+## So sánh hai nguồn, DESKTOP_GUI, gói ccbb4bd ngày 27/12/2026
+
+**Đã kiểm.** Gói thử 1135 dựng 267 giây, đúng SHA nguồn và 98/98 tệp. Windows Maven đạt 1.117, bỏ qua 63, không lỗi trong 1.180 ca. Node đạt 99/99, giao diện 141/141, Rust 17/17 và G5 đạt. G4 tắt mặc định, bật trong runtime thử. Đã đẩy lên nhánh duet. Máy chính giữ 1134 và V56.
+
+- 00:22:10–00:25:28 giờ Việt Nam. Lệnh w1-info gửi một lần qua Orb, Edge InPrivate ban đầu trống, dùng DeepSeek thật. Bản ghi tiến độ cuối của a669a8d6 có 85 bước gồm 43 đọc UIA, 4 lần đọc ảnh và 38 đề xuất input. Có bước bị từ chối trước khi phát input. Không coi số bước là số thao tác đã thành công.
+- Đã tới trang nhiệm vụ, bài tổng quan và bài lịch sử trên NASA cùng bài Apollo 11 trên Wikipedia. Lúc 00:24:47 Server ghi historyEpoch=2, sourceMessages=131, modelMessages=4. Ở 39 và 69 nhập cùng địa chỉ, ở 53 và 75 nhập cùng truy vấn, cả bốn đều COMPLETE và SENT. Trình duyệt trở lại cùng bài Wikipedia rồi kết quả tìm kiếm và cùng bài lịch sử NASA. Tỷ lệ cuộn của bài lịch sử lần lượt 27,22% và 38,11%, lặp lại ở lượt sau.
+- **Dừng phép đo do lặp.** Không phải ca kiểm nút Dừng. Checkpoint cuối là WAITING_TOOL, không có biên nhận hoàn tất hay câu trả lời. Chưa tới nhánh viết lại và không chạy tiếp YouTube. 50 lượt điều phối có thống kê 1.446.102 token vào và 10.475 token ra. Ledger tăng 54 request, 3215 → 3269/6000. Có 4 lần đọc ảnh ngoài 50 lượt điều phối. Ledger chỉ ghi nhãn vận chuyển chung, không nhận diện riêng từng cuộc gọi ảnh.
+- Không ghi nhận chuột phím vật lý. Kiểm lại sau khi kết thúc có 0 tiến trình thử và 0 DB của ca thử, paths/modes khớp hai màn trước khi chạy. Bằng chứng cục bộ trong 1135-fixes/ccbb4bd, các tệp live/runtime/evidence/w1-info-progress.json, w1-info-timeline.ndjson, live/runtime/logs/server.out.log và codex/web/trial1.
+
+**Suy ra và chưa biết.** Mất phần chữ trong các quan sát trước khi rút gọn là một nguyên nhân có thể gây đọc lặp. Test offline tái hiện được mất dữ kiện. Không lưu thô nội dung model và các trang nên không kết luận nó đã đọc đúng giờ hoặc nguyên nhân duy nhất là rút gọn. Không dùng số liệu này để coi nhánh viết lại, kết quả nghiên cứu hay video là đạt.

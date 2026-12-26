@@ -11,7 +11,7 @@ final class NativeRunContext {
         // Reserve two complete tool exchanges before hitting either hard provider limit.
         return view.size()>Math.max(4,maxMessages-4)||ChatText.bytes(write(json,view))>maxBytes*3/4;
     }
-    static List<NativeMessage> compact(List<NativeMessage> all,List<LoopStore.Call> calls,int epoch,ObjectMapper json){
+    static List<NativeMessage> compact(List<NativeMessage> all,List<LoopStore.Call> calls,int epoch,ObjectMapper json,AiSettings.Limits limits){
         int user=-1,lastGroup=-1;var pending=new HashSet<String>();
         for(int i=0;i<all.size();i++){
             var m=all.get(i);
@@ -43,6 +43,12 @@ final class NativeRunContext {
         var out=new ArrayList<NativeMessage>();out.add(NativeMessage.user("[Durable task checkpoint]\n"+checkpoint));
         out.add(all.get(user));
         if(lastGroup>user)out.addAll(all.subList(lastGroup,all.size()));
+        // Keep the latest complete exchange and the durable action ledger intact. Spend only spare
+        // context on earlier readings, leaving room for runtime facts and the next two exchanges.
+        int slots = limits.maxContextMessages() - out.size() - 5;
+        int room = limits.maxContextBytes() * 3 / 4 - ChatText.bytes(write(json, out)) - 4096;
+        var readings = NativeReadingHistory.select(all, user, lastGroup, calls, slots, Math.min(48 * 1024, room), json);
+        out.addAll(2, readings);
         return List.copyOf(out);
     }
     private static ObjectNode receipt(JsonNode result,ObjectMapper json){

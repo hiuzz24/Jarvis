@@ -547,13 +547,16 @@ import java.util.*;
         var allMessages=loops.messages(id);
         var messages=Optional.ofNullable(loops.modelMessages(id,allMessages)).filter(view->!view.isEmpty()).orElse(allMessages);
         if(NativeRunContext.due(messages,limits.maxContextMessages(),limits.maxContextBytes(),json)) {
-            var projected=NativeRunContext.compact(allMessages,loops.calls(id),r.historyEpoch()+1,json);
+            var projected=NativeRunContext.compact(allMessages,loops.calls(id),r.historyEpoch()+1,json,limits);
             if(projected.size()>=limits.maxContextMessages() || ChatText.bytes(loops.write(projected))>limits.maxContextBytes()) {
                 terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;
             }
             loops.checkpointContext(id,allMessages.size(),projected);
             r=loops.find(id).orElseThrow();messages=projected;
-            LOG.info("Native context checkpoint historyEpoch={} sourceMessages={} modelMessages={}",r.historyEpoch(),allMessages.size(),messages.size());
+            long readings = messages.stream().filter(m -> "tool".equals(m.role()) && m.content() != null
+                    && m.content().startsWith("{\"historicalObservation\":true,")).count();
+            LOG.info("Native context checkpoint historyEpoch={} sourceMessages={} modelMessages={} historicalReadings={} bytes={}",
+                    r.historyEpoch(), allMessages.size(), messages.size(), readings, ChatText.bytes(loops.write(messages)));
         }
         // Conversation history can include results belonging to past requests. Inspect the original and
         // projected tail before appending runtime facts. A repair, tool response or resume cannot reset this gate.
