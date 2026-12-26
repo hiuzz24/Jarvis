@@ -89,7 +89,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private WindowsUiaInspector.WindowSource liveWindows;
     private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
     private final Map<WindowRecord, Map<String, String>> controlTargets = new ConcurrentHashMap<>();
-    private final Map<WindowRecord, Map<String, String>> editableTargets = new ConcurrentHashMap<>();
+    private record ObservedEdit(String id, boolean focused) {}
+    private final Map<WindowRecord, Map<String, ObservedEdit>> editableTargets = new ConcurrentHashMap<>();
     private final ScreenAnnotator annotator;
     private final BooleanSupplier unlockedProbe;
     private final Supplier<String> defaultSessionPrefix;
@@ -364,23 +365,23 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 WindowsUiaInspector.safeTitle(target.title()), liveWindows.desktopShellRole(target),
                 snapshot, offset, ref -> true);
         var runtimeIds = new LinkedHashMap<String, String>();
-        var focusedEdits = new LinkedHashMap<String, String>();
+        var edits = new LinkedHashMap<String, ObservedEdit>();
         packed.refTargets().forEach((ref, t) -> runtimeIds.put(ref, t.runtimeId()));
         for (var row : packed.out().path("refs")) {
             var ref = row.path("r").asText();
-            if (row.path("f").asBoolean(false) && editableKind(row.path("k").asText()) && runtimeIds.containsKey(ref)) {
-                focusedEdits.put(ref, runtimeIds.get(ref));
+            if (editableKind(row.path("k").asText()) && runtimeIds.containsKey(ref)) {
+                edits.put(ref, new ObservedEdit(runtimeIds.get(ref), row.path("f").asBoolean(false)));
             }
         }
         var record = new WindowRecord(target.hwnd(), target.pid(), target.processStartEpochMs(),
                 target.exePath(), target.title(), bounds, 1.0, bounds.width(), bounds.height(), bounds.width(), bounds.height(), bid, sid,
                 "UIA_REF", "", Instant.now(), List.copyOf(runtimeIds.keySet()));
         observations.put(obsKey(bid, sid), record);
-        editableTargets.put(record, Map.copyOf(focusedEdits));
+        editableTargets.put(record, Map.copyOf(edits));
         controlTargets.put(record, Map.copyOf(runtimeIds));
         withFocusEvidence(packed.out(), focusEvidence);
         withTexts(packed.out(), texts);
-        System.out.println("NEXA uia snapshot focus=" + Objects.toString(focusEvidence, "ABSENT") + " focusedEditables=" + focusedEdits.size());
+        System.out.println("NEXA uia snapshot focus=" + Objects.toString(focusEvidence, "ABSENT") + " focusedEditables=" + edits.values().stream().filter(ObservedEdit::focused).count());
         return packed.out();
     }
 
@@ -794,6 +795,43 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         return Set.of("edit", "combo", "document").contains(kind);
     }
 
+    interface EntryReader {
+        java.util.Optional<WindowInputController.ControlProbe> read(WindowsUiaInspector.WindowCandidate window,
+                String runtimeId, BooleanSupplier active) throws Exception;
+    }
+
+    private EntryReader entryReader = WindowInputController::readControl;
+
+    void useEntryReaderForTest(WindowRecord record, String ref, String runtimeId, boolean focused, EntryReader reader) {
+        editableTargets.put(record, Map.of(ref, new ObservedEdit(runtimeId, focused)));
+        entryReader = reader;
+    }
+
+    // The control probe checks the live UIA runtime id in this window, not a second focused edit or the page title.
+    // Selection and value stay local. A missing value is different from an empty field.
+    private String entryGap(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter) {
+        if (id == null || liveWindows == null) return "ENTRY_UIA_REQUIRED";
+        if (!active.getAsBoolean()) return "ENTRY_CANCELLED";
+        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
+        var window = liveTarget(rec);
+        if (window == null || liveWindows.foregroundHwnd() != rec.hwnd()) return "ENTRY_TARGET_CHANGED";
+        WindowInputController.ControlProbe state;
+        try {
+            state = entryReader.read(window, id, active).orElse(null);
+        } catch (Exception failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            return "ENTRY_READ_FAILED";
+        }
+        if (state == null) return "ENTRY_READ_FAILED";
+        if (state.passwordSurface()) return "PASSWORD_FIELD_VISIBLE";
+        if (!state.enabled() || !state.focused()) return "EDITABLE_FOCUS_NOT_VERIFIED";
+        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
+        if (liveTarget(rec) == null || liveWindows.foregroundHwnd() != rec.hwnd()) return "ENTRY_TARGET_CHANGED";
+        if (!active.getAsBoolean()) return "ENTRY_CANCELLED";
+        if (text == null) return null; // separately permitted Ctrl+A on the observed focused edit
+        return beforeEnter ? state.submitRefusal(text) : state.entryRefusal(text);
+    }
+
     private boolean focusedEditMatches(WindowRecord bound, String runtimeId, BooleanSupplier permitted) throws Exception {
         String why = focusGap(bound, runtimeId, permitted);
         if (why != null) {
@@ -1013,8 +1051,28 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             var refused = WindowsUiaInspector.domainRefusal(args, liveTarget(rec) == null ? null : page);
             if (refused != null) return refused;
         }
-        var runtimeId = editableTargets.getOrDefault(rec, Map.of()).get(ref);
-        if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
+        var edit = editableTargets.getOrDefault(rec, Map.of()).get(ref);
+        String runtimeId = edit != null && edit.focused() ? edit.id() : null;
+        boolean entry = "type_and_submit".equals(action);
+        boolean selectInEditor = edit != null && "hotkey".equals(action)
+                && dev.jarvis.shared.protocol.KeyboardChord.isSelectAll(text);
+        BooleanSupplier entryActive = () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean());
+        if (entry || selectInEditor) {
+            String reason = entryGap(rec, runtimeId, entryActive, entry ? text : null, false);
+            if (reason != null) {
+                String status = switch (reason) {
+                    case "ENTRY_CANCELLED" -> "CANCELLED";
+                    case "PASSWORD_FIELD_VISIBLE" -> "PRIVATE";
+                    case "DESKTOP_LOCKED_OR_UAC" -> "UAC_SECURE_DESKTOP";
+                    case "EDITABLE_FOCUS_NOT_VERIFIED", "ENTRY_TARGET_CHANGED" -> "FOCUS_CHANGED";
+                    default -> "TARGET_MISMATCH";
+                };
+                System.out.println("NEXA entry preflight refused reason=" + reason);
+                var refusal = wireResult(status, bindingId, snapshotId, ref, action, effectClass, "false", "NONE", reason);
+                if (entry) refusal.put("typedStatus", "NOT_SENT").put("submitStatus", "NOT_SENT");
+                return refusal;
+            }
+        } else if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
             return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
                     "false", "NONE", "EDITABLE_FOCUS_NOT_VERIFIED");
         }
@@ -1234,18 +1292,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     "unknown", "NONE", "CUA_ACTION_FAILED").set("errorDetail", failure);
         }
 
-        // Handle optional submit Enter strictly after type completes and still permitted
-        if ("type_and_submit".equals(action)) {
-            if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
-                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CANCELLED_BEFORE_ENTER");
-            }
-            if (liveWindows != null && !focusedEditMatches(rec, runtimeId, permitted)) {
-                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
-                        "unknown", "UNVERIFIED", "FOCUS_CHANGED_BEFORE_ENTER");
-            }
-            if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
-                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
-                        "unknown", "UNVERIFIED", "CANCELLED_BEFORE_ENTER");
+        // A type has already happened. Uncertain content must stop the run and must never be replayed.
+        if (entry) {
+            String refusal = entryGap(rec, runtimeId, entryActive, text, true);
+            if (refusal == null && !entryActive.getAsBoolean()) refusal = "ENTRY_CANCELLED";
+            if (refusal != null) {
+                System.out.println("NEXA entry submit=NOT_SENT reason=" + refusal);
+                return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", refusal)
+                        .put("typedStatus", "COMPLETE").put("submitStatus", "NOT_SENT");
             }
             CuaSdkTransport.InvokeResult enterRes = transport.invoke("press_key", withSession(Map.of(
                     "pid", rec.pid(), "window_id", rec.hwnd(), "delivery_mode", "foreground", "key", "enter"
@@ -1253,14 +1307,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             if (!enterRes.ok() || enterRes.resultJson().path("isError").asBoolean(false)) {
                 var failure = cuaFailure(enterRes, text);
                 System.out.println("NEXA backend=cua_sdk action=submit receipt=UNKNOWN rawCuaError=" + failure);
-                return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
-                        "unknown", "UNVERIFIED", "ENTER_UNVERIFIED").set("errorDetail", failure);
+                return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass,
+                        "unknown", "NONE", "ENTER_UNVERIFIED").put("typedStatus", "COMPLETE")
+                        .put("submitStatus", "UNKNOWN").set("errorDetail", failure);
             }
         }
 
         // Honest receipt: SDK accepted input, NEVER claims goal VERIFIED without independent observation!
         System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action + " receipt=SENT_UNVERIFIED goalVerification=NOT_CHECKED");
-        return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
+        var receipt = wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
+                "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
+        if (entry) receipt.put("typedStatus", "COMPLETE").put("submitStatus", "SENT");
+        return receipt;
     }
 
     /**

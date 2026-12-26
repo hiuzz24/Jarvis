@@ -20,6 +20,12 @@ public final class KeyboardChord {
         Map.entry("add",0x6B),Map.entry("subtract",0x6D),Map.entry("multiply",0x6A),Map.entry("divide",0x6F),Map.entry("decimal",0x6E));
     private static boolean modifier(int vk){return Set.of(0x10,0x11,0x12,0x5B,0x5C,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5).contains(vk);}
     public static boolean valid(String chord){try{parse(chord);return true;}catch(IllegalArgumentException invalid){return false;}}
+    public static boolean isSelectAll(String chord) {
+        try {
+            int[] keys = parse(chord);
+            return keys.length == 2 && (keys[0] == 0x11 || keys[0] == 0xA2 || keys[0] == 0xA3) && keys[1] == 0x41;
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
     public static int[] parse(String chord){
         if(chord==null||chord.isBlank()||chord.length()>200)throw invalid();
         String[] tokens=chord.strip().toLowerCase(Locale.ROOT).split("\\+",-1);

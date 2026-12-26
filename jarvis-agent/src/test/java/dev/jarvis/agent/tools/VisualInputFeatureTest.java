@@ -19,6 +19,16 @@ class VisualInputFeatureTest {
   }
   Map<String,String>args(String action,String text){return new HashMap<>(Map.of("binding_id",bid,"snapshot_id",sid,"ref","u1","action",action,"effect_class","LOCAL_UI","text",text,"x","10","y","10","permit_id","inp_11111111111111111111111111111111"));}
  }
+ @Test void submitRequiresReadableControlBeforeTypingButADraftStillTypes()throws Exception{
+  var f=new Fixture();
+  var receipt=f.input.execute(f.args("type_and_submit","query"),f.allowed::get);
+  assertEquals("ENTRY_UIA_REQUIRED",receipt.path("reason").asText());
+  assertTrue(f.events.isEmpty());
+  var draft=new Fixture();
+  draft.input.execute(draft.args("type","note"),draft.allowed::get);
+  assertTrue(draft.events.contains("note"));
+  assertFalse(draft.events.contains("enter"));
+ }
  @Test void allPointerActionsUseVisualObservationWithoutUia()throws Exception{
   for(String action:List.of("click","double_click","right_click","hover","scroll")){
    var f=new Fixture();var args=f.args(action,"scroll".equals(action)?"right":"");args.put("steps","3");var out=f.input.execute(args,f.allowed::get);assertEquals("SENT_UNVERIFIED",out.path("status").asText(),action);assertFalse(f.events.isEmpty());assertTrue(f.uia.visualTarget(f.bid,f.sid,10,10).isEmpty());

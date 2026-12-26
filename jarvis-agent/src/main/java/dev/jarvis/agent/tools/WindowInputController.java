@@ -58,7 +58,26 @@ final class WindowInputController {
             boolean enabled,
             boolean passwordSurface,
             String stateFingerprint,
-            String textValue, boolean focused) {
+            String textValue, boolean focused, boolean allSelected) {
+        ControlProbe(Bounds physicalBox, Bounds clientBox, boolean enabled, boolean passwordSurface,
+                String stateFingerprint, String textValue, boolean focused) {
+            this(physicalBox, clientBox, enabled, passwordSurface, stateFingerprint, textValue, focused, false);
+        }
+
+        // A full entry is a single line. A return or tab in the payload could submit or move focus before readback.
+        String entryRefusal(String text) {
+            if (text == null || text.isEmpty() || text.codePoints().anyMatch(Character::isISOControl)) return "SINGLE_LINE_ENTRY_REQUIRED";
+            if (textValue == null) return "ENTRY_VALUE_UNAVAILABLE";
+            if (!textValue.isEmpty() && !allSelected) return "ENTRY_NOT_SELECTED";
+            return null;
+        }
+
+        String submitRefusal(String expected) {
+            if (!enabled || passwordSurface || !focused) return "CONTROL_LOST_FOCUS_BEFORE_SUBMIT";
+            if (textValue == null) return "ENTRY_VALUE_UNAVAILABLE";
+            return textValue.equals(expected) ? null : "ENTRY_VALUE_MISMATCH";
+        }
+
         ControlProbe(Bounds physicalBox, Bounds clientBox, boolean enabled, boolean passwordSurface,
                 String stateFingerprint, String textValue) {
             this(physicalBox, clientBox, enabled, passwordSurface, stateFingerprint, textValue, true);
@@ -250,7 +269,9 @@ final class WindowInputController {
 
         // A pointer click is targeted by fresh UIA bounds and the unobscured hit-test below.
         // It may itself activate the target; keyboard/scroll actions retain the focus gate.
-        final boolean requiresForeground = Set.of("type","type_and_submit").contains(action);
+        final boolean selectInEditor = "hotkey".equals(action) && EDITABLE_KINDS.contains(control.kind())
+                && dev.jarvis.shared.protocol.KeyboardChord.isSelectAll(text);
+        final boolean requiresForeground = selectInEditor || Set.of("type","type_and_submit").contains(action);
 
         // An explicit, one-use DRIVE approval may return focus from our verified
         // native approval host, never from another application. All ordinary
@@ -295,7 +316,7 @@ final class WindowInputController {
             initialCursor = probe.cursorPos();
         }
 
-        if (("type".equals(action) || "type_and_submit".equals(action)) && !pre.focused()) {
+        if (requiresForeground && !pre.focused()) {
             return result("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CONTROL_NOT_FOCUSED");
         }
         final boolean keyboardAction = Set.of("type", "type_and_submit", "hotkey").contains(action);
@@ -421,9 +442,15 @@ final class WindowInputController {
             return new WindowDragController(resolver,probe,sender,sleeper,arbiter).execute(bindingId,snapshotId,ref,text,effectClass,window,control,pre,permit,dispatchOwnerEpoch,initialInputTick,initialCursor);
         }
         if ("type_and_submit".equals(action)) {
+            if (!sameEditable(control, recheck)) return result("STALE_TARGET", bindingId, snapshotId, ref, action,
+                    effectClass, "false", "NONE", "ENTRY_TARGET_CHANGED");
+            String refusal = pre.entryRefusal(text);
+            if (refusal != null) return withSubmitReceipt(
+                    result("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", refusal),
+                    "NOT_SENT", "NOT_SENT");
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
-                    window, control, pre, permit, dispatchOwnerEpoch, initialCursor);
+                    window, control, permit, dispatchOwnerEpoch, initialCursor);
         }
         arbiter.beginSession(ExecutionMode.DRIVE, initialCursor);
         arbiter.beginInjection();
@@ -534,10 +561,20 @@ final class WindowInputController {
         return false;
     }
 
+    private static boolean sameEditable(ResolvedControl expected, ResolveResult result) {
+        if (result == null || result.status() != ResolveStatus.OK || result.control() == null) return false;
+        var current = result.control();
+        return expected.window().hwnd() == current.window().hwnd()
+                && expected.window().pid() == current.window().pid()
+                && expected.window().processStartEpochMs() == current.window().processStartEpochMs()
+                && expected.runtimeId().equals(current.runtimeId()) && expected.kind().equals(current.kind());
+    }
+
     private JsonNode executeTypeAndSubmit(
             String bindingId, String snapshotId, String ref, String action, String effectClass, String text,
-            WindowCandidate window, ResolvedControl control, ControlProbe pre,
+            WindowCandidate window, ResolvedControl control,
             BooleanSupplier permit, long dispatchOwnerEpoch, Point initialCursor) {
+        ControlProbe beforeEnter;
         String typedStatus = "NOT_SENT";
         String submitStatus = "NOT_SENT";
         int[] chunksEmitted = {0};
@@ -590,7 +627,7 @@ final class WindowInputController {
                         typedStatus, "NOT_SENT");
             }
             ResolveResult preEnterResolve = resolver.resolve(bindingId, snapshotId, ref);
-            if (preEnterResolve == null || preEnterResolve.status() != ResolveStatus.OK) {
+            if (!sameEditable(control, preEnterResolve)) {
                 return withSubmitReceipt(
                         result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_CHANGED_BEFORE_SUBMIT"),
                         typedStatus, "NOT_SENT");
@@ -603,14 +640,20 @@ final class WindowInputController {
                         result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "PRE_SUBMIT_PROBE_FAILED"),
                         typedStatus, "NOT_SENT");
             }
-            if (preEnterControl.isEmpty() || preEnterControl.get().passwordSurface()
-                    || !preEnterControl.get().enabled() || !preEnterControl.get().focused()) {
+            String refusal = preEnterControl.isEmpty() ? "PRE_SUBMIT_PROBE_FAILED" : preEnterControl.get().submitRefusal(text);
+            // A UIA read can outlast the permit or an Owner intervention. Never release Enter on stale evidence.
+            if (refusal == null && !sameEditable(control, resolver.resolve(bindingId, snapshotId, ref))) {
+                refusal = "TARGET_CHANGED_BEFORE_SUBMIT";
+            }
+            if (refusal == null && !keepGoing.getAsBoolean()) refusal = "CANCELLED_BEFORE_SUBMIT";
+            if (refusal != null) {
                 return withSubmitReceipt(
-                        result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "CONTROL_LOST_FOCUS_BEFORE_SUBMIT"),
+                        result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", refusal),
                         typedStatus, "NOT_SENT");
             }
 
             try {
+                beforeEnter = preEnterControl.orElseThrow();
                 sender.sendHotkey("enter");
                 submitStatus = "SENT";
             } catch (RuntimeException submitErr) {
@@ -669,9 +712,10 @@ final class WindowInputController {
                             typedStatus, submitStatus);
                 }
                 ControlProbe post = postOpt.get();
-                String beforeFp = pre.stateFingerprint() == null ? "" : pre.stateFingerprint();
+                // A change from the original value proves typing only. Check for a change after Enter.
+                String beforeFp = beforeEnter.stateFingerprint() == null ? "" : beforeEnter.stateFingerprint();
                 String afterFp = post.stateFingerprint() == null ? "" : post.stateFingerprint();
-                String beforeText = pre.textValue() == null ? "" : pre.textValue();
+                String beforeText = beforeEnter.textValue() == null ? "" : beforeEnter.textValue();
                 String afterText = post.textValue() == null ? "" : post.textValue();
                 if ((!afterFp.isEmpty() && !afterFp.equals(beforeFp)) || !afterText.equals(beforeText)) {
                     return withSubmitReceipt(
@@ -991,22 +1035,27 @@ final class WindowInputController {
 
         @Override
         public Optional<ControlProbe> inspectControl(WindowCandidate target, String runtimeId, BooleanSupplier permit) throws Exception {
-            var res = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
-                    target, "probe_control", runtimeId, null, null, null, permit, 5);
-            if (res.exitCode() != 0 || res.stdout().isBlank()) return Optional.empty();
-            String out = res.stdout();
-            if ("PRIVATE".equals(out)) {
-                return Optional.of(new ControlProbe(new Bounds(0, 0, 0, 0), new Bounds(0, 0, 0, 0), false, true, "", ""));
-            }
-            try {
-                JsonNode node = dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(out);
-                Bounds box = new Bounds(node.path("l").asInt(), node.path("t").asInt(), node.path("w").asInt(), node.path("h").asInt());
-                Bounds client = new Bounds(node.path("cl").asInt(), node.path("ct").asInt(), node.path("cw").asInt(), node.path("ch").asInt());
-                return Optional.of(new ControlProbe(box, client, node.path("enabled").asBoolean(),
-                        node.path("pw").asBoolean(), node.path("fp").asText(""), node.path("val").asText(""), node.path("focused").asBoolean(false)));
-            } catch (IOException io) {
-                return Optional.empty();
-            }
+            return readControl(target, runtimeId, permit);
+        }
+    }
+
+    static Optional<ControlProbe> readControl(WindowCandidate target, String runtimeId, BooleanSupplier permit) throws Exception {
+        var res = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
+                target, "probe_control", runtimeId, null, null, null, permit, 5);
+        if (res.exitCode() != 0 || res.stdout().isBlank()) return Optional.empty();
+        String out = res.stdout();
+        if ("PRIVATE".equals(out)) {
+            return Optional.of(new ControlProbe(new Bounds(0, 0, 0, 0), new Bounds(0, 0, 0, 0), false, true, "", ""));
+        }
+        try {
+            JsonNode node = dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(out);
+            Bounds box = new Bounds(node.path("l").asInt(), node.path("t").asInt(), node.path("w").asInt(), node.path("h").asInt());
+            Bounds client = new Bounds(node.path("cl").asInt(), node.path("ct").asInt(), node.path("cw").asInt(), node.path("ch").asInt());
+            return Optional.of(new ControlProbe(box, client, node.path("enabled").asBoolean(),
+                    node.path("pw").asBoolean(), node.path("fp").asText(""), node.path("val").textValue(),
+                    node.path("focused").asBoolean(false), node.path("allSelected").asBoolean(false)));
+        } catch (IOException io) {
+            return Optional.empty();
         }
     }
 

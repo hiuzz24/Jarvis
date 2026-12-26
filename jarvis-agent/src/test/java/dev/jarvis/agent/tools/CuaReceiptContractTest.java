@@ -805,6 +805,114 @@ class CuaReceiptContractTest {
         assertEquals(1, realClicks.get());
     }
 
+    private static final String NEW_ENTRY = "https://example.org/new";
+
+    private JsonNode checkEntry(String oldValue, boolean selected, String typed, String readback, String change,
+            List<String> calls) throws Exception {
+        var sdk = new ScriptedSdk();
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var permit = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var windows = new FakeWindows() {
+            @Override public long foregroundHwnd() {
+                return "foreground".equals(change) && !sdk.calls.isEmpty() ? 9999 : TASKBAR;
+            }
+        };
+        var backend = backend(sdk, windows);
+        backend.useOrbHoldForTest(() -> () -> {});
+        var rec = taskbarRecord();
+        backend.rememberObservationForTest(rec);
+        backend.useEntryReaderForTest(rec, "u1", "42,7", !"stale".equals(change), (window, id, allowed) -> {
+            assertEquals("42,7", id);
+            assertEquals(TASKBAR, window.hwnd());
+            boolean after = !sdk.calls.isEmpty();
+            if (after && "stop".equals(change)) active.set(false);
+            if (after && "permit".equals(change)) permit.set(false);
+            if (after && "read".equals(change)) throw new java.io.IOException("never log this");
+            var box = new Bounds(0, 0, 120, 25);
+            return Optional.of(new WindowInputController.ControlProbe(box, box, true, "password".equals(change),
+                    "local", after ? readback : oldValue, !(after && "focus".equals(change)), !after && selected));
+        });
+        if ("enter".equals(change)) sdk.replies.put("press_key", args -> new ScriptedSdk.Reply(5, "{}", ""));
+        var args = new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                "ref", "u1", "action", "type_and_submit", "effect_class", "LOCAL_UI", "text", typed,
+                "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", "")));
+        var out = backend.windowInputAction(args, permit::get, active::get);
+        assertTrue(ToolCatalog.validOutput("window_input_action", out), out.toString());
+        assertFalse(out.toString().contains(NEW_ENTRY));
+        assertFalse(out.toString().contains("never log this"));
+        calls.addAll(sdk.calls);
+        assertEquals("PERMIT_REPLAYED", backend.windowInputAction(args, () -> true, () -> true).path("reason").asText());
+        assertEquals(calls, sdk.calls);
+        return out;
+    }
+
+    @Test void fullEntryRequiresEmptyOrFullySelectedValueBeforeTheFirstKey() throws Exception {
+        var calls = new ArrayList<String>();
+        var refused = checkEntry("previous address", false, NEW_ENTRY, NEW_ENTRY, "", calls);
+        assertEquals("ENTRY_NOT_SELECTED", refused.path("reason").asText());
+        assertEquals("NOT_SENT", refused.path("typedStatus").asText());
+        assertEquals("ENTRY_VALUE_UNAVAILABLE", checkEntry(null, false, NEW_ENTRY, NEW_ENTRY, "", calls).path("reason").asText());
+        for (String change : List.of("stale", "password"))
+            assertEquals("NOT_SENT", checkEntry("", false, NEW_ENTRY, NEW_ENTRY, change, calls).path("submitStatus").asText());
+        for (String payload : List.of("query\nmore", "a\tb", "b\r"))
+            assertEquals("SINGLE_LINE_ENTRY_REQUIRED", checkEntry("", false, payload, payload, "", calls).path("reason").asText());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void noEnterAfterConcatenationAutocompleteMissingEvidenceOrIntervention() throws Exception {
+        for (String value : java.util.Arrays.asList("https://example.net/old" + NEW_ENTRY, NEW_ENTRY + "/",
+                " " + NEW_ENTRY, NEW_ENTRY.toUpperCase(java.util.Locale.ROOT), "", null)) {
+            var calls = new ArrayList<String>();
+            var receipt = checkEntry("prior", true, NEW_ENTRY, value, "", calls);
+            assertEquals(value == null ? "ENTRY_VALUE_UNAVAILABLE" : "ENTRY_VALUE_MISMATCH", receipt.path("reason").asText());
+            assertEquals("COMPLETE", receipt.path("typedStatus").asText());
+            assertEquals("NOT_SENT", receipt.path("submitStatus").asText());
+            assertEquals("UNKNOWN", receipt.path("status").asText());
+            assertEquals(List.of("type_text(pid)", "type_text(pid)"), calls);
+        }
+        for (String change : List.of("focus", "foreground", "permit", "stop", "read")) {
+            var calls = new ArrayList<String>();
+            var receipt = checkEntry("", false, NEW_ENTRY, NEW_ENTRY, change, calls);
+            assertEquals("UNKNOWN", receipt.path("status").asText(), change);
+            assertEquals("NOT_SENT", receipt.path("submitStatus").asText(), change);
+            assertEquals(List.of("type_text(pid)", "type_text(pid)"), calls);
+        }
+    }
+
+    @Test void fullEntrySendsEnterOnceAfterExactReadbackButDoesNotClaimGoal() throws Exception {
+        for (String typed : List.of(NEW_ENTRY, "tìm thông tin tiếng Việt", "🛰️ observatory")) {
+            var calls = new ArrayList<String>();
+            var receipt = checkEntry("previous", true, typed, typed, "", calls);
+            assertEquals("SENT_UNVERIFIED", receipt.path("status").asText(), receipt.toString());
+            assertEquals("SENT", receipt.path("submitStatus").asText());
+            assertEquals(List.of("type_text(pid)", "type_text(pid)", "press_key(pid)"), calls);
+        }
+        var calls = new ArrayList<String>();
+        var unknown = checkEntry("", false, NEW_ENTRY, NEW_ENTRY, "enter", calls);
+        assertEquals("UNKNOWN", unknown.path("submitStatus").asText());
+        assertEquals("UNKNOWN", unknown.path("status").asText());
+        assertEquals(List.of("type_text(pid)", "type_text(pid)", "press_key(pid)"), calls);
+    }
+
+    @Test void selectAllIsAnIndependentPermitBoundToTheObservedFocusedEditor() throws Exception {
+        for (boolean focused : List.of(true, false)) {
+            var sdk = new ScriptedSdk();
+            var backend = backend(sdk, new FakeWindows());
+            var rec = taskbarRecord();
+            backend.rememberObservationForTest(rec);
+            backend.useEntryReaderForTest(rec, "u1", "edit", true, (window, id, allowed) -> {
+                var box = new Bounds(0, 0, 120, 25);
+                return Optional.of(new WindowInputController.ControlProbe(box, box, true, false, "", "prior", focused));
+            });
+            var args = Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                    "ref", "u1", "action", "hotkey", "effect_class", "LOCAL_UI", "text", "ctrl+a",
+                    "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""));
+            var out = backend.windowInputAction(args, () -> true, () -> true);
+            assertEquals(focused ? "SENT_UNVERIFIED" : "FOCUS_CHANGED", out.path("status").asText());
+            assertEquals(focused ? List.of("hotkey(pid)") : List.of(), sdk.calls);
+        }
+    }
+
     /** Pressing Stop on the Orb must not end long typing by taking the foreground; the Orb is released afterwards. */
     @Test
     void theOrbCannotTakeTheForegroundWhileLongTextIsTyped() throws Exception {

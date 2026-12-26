@@ -58,6 +58,7 @@ class TypeAndSubmitAndSliderTest {
             @Override public void invalidate(String b) {}
         };
         AtomicBoolean sent = new AtomicBoolean(false);
+        var field = new StringBuilder();
         AtomicBoolean focused = new AtomicBoolean(false);
         SurfaceProbe probe = new SurfaceProbe() {
             @Override public boolean desktopUnlocked() { return true; }
@@ -65,13 +66,13 @@ class TypeAndSubmitAndSliderTest {
             @Override public Point cursorPos() { return new Point(10, 10); }
             @Override public long lastInputTickMs() { return 100L; }
             @Override public Optional<ControlProbe> inspectControl(WindowCandidate t, String rid, BooleanSupplier p) {
-                return Optional.of(new ControlProbe(BOX, CLIENT, true, false, "fp0", "", focused.get()));
+                return Optional.of(new ControlProbe(BOX, CLIENT, true, false, "fp0", field.toString(), focused.get()));
             }
             @Override public long windowAtPoint(int x, int y) { return 42L; }
         };
         InputSender sender = new InputSender() {
             @Override public void clickAt(int x, int y) { sent.set(true); }
-            @Override public void typeUnicode(String text) { sent.set(true); }
+            @Override public void typeUnicode(String text) { field.append(text); sent.set(true); }
             @Override public void sendHotkey(String chord) { sent.set(true); }
         };
         var ctrl = new WindowInputController(resolver, probe, sender, ms -> {});
@@ -115,6 +116,9 @@ class TypeAndSubmitAndSliderTest {
         Bounds outOfClientBox = new Bounds(950, 700, 120, 30);
         AtomicBoolean focused = new AtomicBoolean(true);
         AtomicInteger hitCalls = new AtomicInteger();
+        // Simulate no visible change in the first draft. The next entry starts with an already selected value.
+        var entryValue = new java.util.concurrent.atomic.AtomicReference<>("");
+        AtomicBoolean selected = new AtomicBoolean();
         List<String> events = new ArrayList<>();
         SurfaceProbe probe = new SurfaceProbe() {
             @Override public boolean desktopUnlocked() { return true; }
@@ -122,7 +126,8 @@ class TypeAndSubmitAndSliderTest {
             @Override public Point cursorPos() { return new Point(10, 10); }
             @Override public long lastInputTickMs() { return 100L; }
             @Override public Optional<ControlProbe> inspectControl(WindowCandidate t, String rid, BooleanSupplier p) {
-                return Optional.of(new ControlProbe(outOfClientBox, CLIENT, true, false, "fp1", "", focused.get()));
+                return Optional.of(new ControlProbe(outOfClientBox, CLIENT, true, false, "fp1",
+                        entryValue.get(), focused.get(), selected.get()));
             }
             @Override public long windowAtPoint(int x, int y) {
                 hitCalls.incrementAndGet();
@@ -133,6 +138,7 @@ class TypeAndSubmitAndSliderTest {
             @Override public void clickAt(int x, int y) { events.add("CLICK"); }
             @Override public void typeUnicode(String text) { events.add("TYPE:" + text); }
             @Override public void typeUnicodeInterruptibly(String text, BooleanSupplier keepGoing) {
+                if (selected.getAndSet(false)) entryValue.set(text);
                 events.add("TYPE:" + text);
             }
             @Override public void sendHotkey(String chord) { events.add("KEY:" + chord); }
@@ -143,6 +149,8 @@ class TypeAndSubmitAndSliderTest {
         assertEquals("SENT_UNVERIFIED", typed.path("status").asText());
         assertEquals(0, hitCalls.get(), "type must not invoke mouse hit-test");
 
+        entryValue.set("old query");
+        selected.set(true);
         Map<String, String> tas = args("type_and_submit", "LOCAL_UI", "search");
         tas.put("permit_id", "inp_22222222222222222222222222222222");
         JsonNode submitted = ctrl.execute(tas, () -> true);
@@ -204,6 +212,55 @@ class TypeAndSubmitAndSliderTest {
         assertEquals("unknown", out.path("effectOccurred").asText());
         assertTrue(events.stream().noneMatch(e -> e.startsWith("KEY:")));
         assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, out));
+    }
+
+    @Test
+    void changedValuePermitOrStopDuringReadbackNeverReleasesEnter() throws Exception {
+        for (String change : List.of("prefix", "permit", "stop", "stale", "unselected")) {
+            var arbiter = new EmergencyStopArbiter();
+            var permitted = new AtomicBoolean(true);
+            var invalidated = new AtomicBoolean();
+            var events = new ArrayList<String>();
+            TargetResolver resolver = new TargetResolver() {
+                @Override public ResolveResult resolve(String b, String s, String r) {
+                    return invalidated.get() ? null : new ResolveResult(ResolveStatus.OK, EDIT, null);
+                }
+                @Override public void invalidate(String b) { invalidated.set(true); }
+            };
+            SurfaceProbe probe = new SurfaceProbe() {
+                @Override public boolean desktopUnlocked() { return true; }
+                @Override public long foregroundHwnd() { return 42L; }
+                @Override public Point cursorPos() { return new Point(10, 10); }
+                @Override public long lastInputTickMs() { return 100L; }
+                @Override public long windowAtPoint(int x, int y) { return 42L; }
+                @Override public Optional<ControlProbe> inspectControl(WindowCandidate t, String rid, BooleanSupplier permit) {
+                    if (events.isEmpty()) return Optional.of(new ControlProbe(BOX, CLIENT, true, false, "fp",
+                            "previous", true, !"unselected".equals(change)));
+                    switch (change) {
+                        case "permit" -> permitted.set(false);
+                        case "stop" -> {
+                            arbiter.onKeyEvent(0x1B, true, 0L, false, 100L);
+                            arbiter.onKeyEvent(0x1B, true, 0L, false, 300L);
+                        }
+                        case "stale" -> invalidated.set(true);
+                    }
+                    return Optional.of(new ControlProbe(BOX, CLIENT, true, false, "fp",
+                            "prefix".equals(change) ? "previousnew" : "new", true));
+                }
+            };
+            InputSender sender = new InputSender() {
+                @Override public void clickAt(int x, int y) { fail(); }
+                @Override public void typeUnicode(String text) { events.add(text); }
+                @Override public void sendHotkey(String chord) { fail("no keys after " + change); }
+            };
+            var ctrl = new WindowInputController(resolver, probe, sender, ms -> {}, () -> {}, arbiter);
+            var out = ctrl.execute(args("type_and_submit", "LOCAL_UI", "new"), permitted::get);
+            boolean before = "unselected".equals(change);
+            assertEquals(before ? List.of() : List.of("new"), events, change);
+            assertEquals(before ? "TARGET_MISMATCH" : "UNKNOWN", out.path("status").asText(), change);
+            assertEquals("NOT_SENT", out.path("submitStatus").asText(), change);
+            assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, out));
+        }
     }
 
     @Test

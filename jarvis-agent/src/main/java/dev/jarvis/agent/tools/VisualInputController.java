@@ -31,7 +31,9 @@ final class VisualInputController {
   };
   if(!live.getAsBoolean())return out(args,"CANCELLED",false,"AUTHORITY_OR_TARGET_CHANGED");
   if(probe.passwordSurface(first.window(),permit)||probe.passwordSurface(last.window(),permit))return out(args,"PRIVATE",false,"PASSWORD_FIELD_VISIBLE");
-  if(Set.of("type","type_and_submit").contains(action)&&!probe.textFocusConfirmed(first.window()))return out(args,"FOCUS_CHANGED",false,"TEXT_FOCUS_REQUIRED");
+  // A pixel and a caret cannot prove which edit owns a value. Re-observe a UIA ref before sending any text.
+  if("type_and_submit".equals(action))return out(args,"TARGET_MISMATCH",false,"ENTRY_UIA_REQUIRED");
+  if("type".equals(action)&&!probe.textFocusConfirmed(first.window()))return out(args,"FOCUS_CHANGED",false,"TEXT_FOCUS_REQUIRED");
   clear.run();boolean sent=false;arbiter.beginSession(ExecutionMode.DRIVE,probe.cursorPos());arbiter.beginInjection();
   try{
    if(!live.getAsBoolean())return out(args,"CANCELLED",false,"AUTHORITY_OR_TARGET_CHANGED");
@@ -43,10 +45,9 @@ final class VisualInputController {
     case "hover" -> sender.movePointer(point.x,point.y);
     case "scroll" -> {for(int i=0;i<Integer.parseInt(args.getOrDefault("steps","1"));i++){check(live);sender.scrollAt(point.x,point.y,text);}}
     case "hotkey" -> sender.sendHotkey(text);
-    case "type","type_and_submit" -> {
+    case "type" -> {
      BooleanSupplier typing=()->live.getAsBoolean()&&probe.textFocusConfirmed(first.window());
      sender.typeUnicodeInterruptibly(text,typing);
-     if("type_and_submit".equals(action)){check(typing);if(probe.passwordSurface(first.window(),permit))throw new IllegalStateException("PASSWORD_FIELD_VISIBLE");sender.sendHotkey("enter");}
     }
     case "drag" -> {
      sender.movePointer(point.x,point.y);check(live);sender.pressLeft();

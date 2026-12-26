@@ -73,4 +73,19 @@ class BindingAfterVisionReadTest {
         assertEquals("OTHER_PROCESS", focus.path("focusEvidence").asText());
         assertFalse(focus.path("focusedRefObserved").asBoolean(true));
     }
+
+    @Test void selectAllOfAnEditNeedsItsOwnFreshFocusAndSubmitNeedsReadableRef() {
+        for (String chord : List.of("ctrl+a", "Control + A", "vk_0x11+vk_0x41")) {
+            var all = type("z").put("action", "hotkey").put("text", chord);
+            assertTrue(LoopCoordinator.observedFocusMissing(List.of(uia("z", false, null)), all));
+            assertFalse(LoopCoordinator.observedFocusMissing(List.of(uia("z", true, "MATCHED")), all));
+            assertTrue(LoopCoordinator.observedFocusMissing(List.of(uia("z", true, "MATCHED")), all.put("ref", "u2")));
+        }
+        var image = type("z").put("x", 20).put("y", 10);
+        assertFalse(LoopCoordinator.observedFocusMissing(List.of(vision("z")), image));
+        assertTrue(LoopCoordinator.observedFocusMissing(List.of(vision("z")), image.put("action", "type_and_submit")));
+        var list = uia("z", false, null);
+        ((com.fasterxml.jackson.databind.node.ObjectNode)list.result().at("/data/refs/0")).put("k", "list");
+        assertFalse(LoopCoordinator.observedFocusMissing(List.of(list), type("z").put("action", "hotkey").put("text", "ctrl+a")));
+    }
 }

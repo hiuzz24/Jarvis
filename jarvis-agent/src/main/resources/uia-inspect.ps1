@@ -151,8 +151,24 @@ public static class NexaUia3 {
         return false;
     }
     private static string ValueText(INexaUIAutomationElement el) {
-        try { object o; el.GetCurrentPattern(10002, out o); var p = o as INexaValuePattern; if (p != null) { string s; p.get_CurrentValue(out s); return s ?? ""; } } catch {}
-        return "";
+        try { object o; el.GetCurrentPattern(10002, out o); var p = o as INexaValuePattern; if (p != null) { string s; p.get_CurrentValue(out s); return s; } } catch {}
+        return null;
+    }
+    // Compare the selected text, as UIA character offsets need not be UTF-16 indices.
+    private static bool EntireValueSelected(INexaUIAutomationElement el, string value, string positions) {
+        if (BoolProp(el, 30019) || string.IsNullOrEmpty(value) || value.Length > 262144) return false;
+        if (positions == "0:" + value.Length.ToString()) return true; // native edit, EM_GETSEL
+        try {
+            object raw; el.GetCurrentPattern(10014, out raw);
+            var pattern = raw as INexaTextPattern;
+            if (pattern == null) return false;
+            INexaTextRanges ranges; pattern.GetSelection(out ranges);
+            int count; ranges.get_Length(out count);
+            if (count != 1) return false;
+            INexaTextRange range; ranges.GetElement(0, out range);
+            string selected; range.GetText(value.Length + 1, out selected);
+            return string.Equals(value, selected, StringComparison.Ordinal);
+        } catch { return false; }
     }
     private static string ToggleText(INexaUIAutomationElement el) {
         try { object o; el.GetCurrentPattern(10015, out o); var p = o as INexaTogglePattern; if (p != null) { int s; p.get_CurrentToggleState(out s); return s.ToString(); } } catch {}
@@ -484,18 +500,24 @@ public static class NexaUia3 {
             if (action == "probe_control") {
                 var b = RectProp(target); var rb = RectProp(root);
                 if (b == null || rb == null || b.Length < 4 || rb.Length < 4) return 3;
+                if (!owners.Contains(IntProp(target, 30002)) || BoolProp(target, 30022) || !ValidRoot(root, hwnd, ownerId)) return 3;
+                if (BoolProp(target, 30019)) { Console.WriteLine("PRIVATE"); return 0; }
                 string name = StrProp(target, 30005);
                 string v = ValueText(target);
                 string tog = ToggleText(target);
                 string sel = SelectedText(target);
+                string positions = EditSelection(target,hwnd,ownerId);
+                bool allSelected = EntireValueSelected(target, v, positions);
                 bool foc = BoolProp(target, 30008);
                 bool en = BoolProp(target, 30010);
                 bool pw = BoolProp(target, 30019);
-                string fp = name + "|" + v + "|" + tog + "|" + sel + "|" + foc + "|" + en + "|sel=" + EditSelection(target,hwnd,ownerId);
+                if (pw) { Console.WriteLine("PRIVATE"); return 0; }
+                if (!ValidRoot(root, hwnd, ownerId)) return 3;
+                string fp = name + "|" + v + "|" + tog + "|" + sel + "|" + foc + "|" + en + "|sel=" + positions;
                 Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                     { "l", (int)Math.Round(b[0]) }, { "t", (int)Math.Round(b[1]) }, { "w", (int)Math.Round(b[2]) }, { "h", (int)Math.Round(b[3]) },
                     { "cl", (int)Math.Round(rb[0]) }, { "ct", (int)Math.Round(rb[1]) }, { "cw", (int)Math.Round(rb[2]) }, { "ch", (int)Math.Round(rb[3]) },
-                    { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }
+                    { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }, { "allSelected", allSelected }
                 }));
                 return 0;
             }

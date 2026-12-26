@@ -2033,7 +2033,8 @@ import java.util.*;
         return false;
     }
     private static boolean isSelectAll(JsonNode args){
-        return "hotkey".equals(args.path("action").asText()) && "ctrl+a".equalsIgnoreCase(args.path("text").asText());
+        return "hotkey".equals(args.path("action").asText())
+                && dev.jarvis.shared.protocol.KeyboardChord.isSelectAll(args.path("text").asText());
     }
     private static String ownedEditor(List<LoopStore.Call> calls,JsonNode args){
         for(int i=calls.size()-1;i>=0;i--){
@@ -2090,10 +2091,18 @@ import java.util.*;
     }
     // A snapshot identifies a control; it does not itself activate or focus it.
     static boolean observedFocusMissing(List<LoopStore.Call> calls, JsonNode args) {
-        if(args.hasNonNull("x")||!Set.of("type","type_and_submit").contains(args.path("action").asText()))return false;
-        var data=observedUiaData(calls,args);
-        if(data==null)return true;
-        for(var ref:data.path("refs"))if(args.path("ref").asText().equals(ref.path("r").asText()))return !ref.path("f").asBoolean(false);
+        String action = args.path("action").asText();
+        if (args.hasNonNull("x")) return "type_and_submit".equals(action);
+        boolean selectAll = isSelectAll(args);
+        if (!selectAll && !Set.of("type", "type_and_submit").contains(action)) return false;
+        var data = observedUiaData(calls, args);
+        if (data == null) return true;
+        for (var ref : data.path("refs")) {
+            if (!args.path("ref").asText().equals(ref.path("r").asText())) continue;
+            // Select all in a file list is not a text replacement. Keep non-editor shortcuts unchanged.
+            if (selectAll && !Set.of("edit", "combo", "document").contains(ref.path("k").asText())) return false;
+            return !ref.path("f").asBoolean(false);
+        }
         return true;
     }
     /**
