@@ -812,3 +812,9 @@ Chỉ thay cả ô khi tác vụ đòi hỏi thay địa chỉ hoặc truy vấn
 Owner duyệt gắn URL công khai chính xác từ tài liệu UIA, thay việc chép lại địa chỉ qua ảnh. [Sửa số 39](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md) và [hợp đồng](nexa-event-driven-desktop-agent.md). Bản b6fbd7f mở được trang video, sai một ký tự trong link. Mục tiêu chỉ đạt một phần.
 
 [16 tình huống web mới](../../tests/multistep-benchmark/WEB-ROTATION.md) luân phiên tìm và điều khiển video với tra cứu, đối chiếu nguồn. Đo từng kết quả bằng tín hiệu độc lập. Thấy hộp đăng nhập không tính là đã Thích. Không dùng tài khoản cá nhân. Tách khỏi bộ chuẩn, ca tái hiện và heldout. Không dùng kịch bản thử để điều khiển app trong mã sản phẩm.
+
+### 27/12/2026 · Điều hướng, quan sát và nguồn trên web thật
+
+Owner duyệt kiểm nguồn cả khi NEXA nhập URL điều hướng bằng bàn phím. Địa chỉ đầy đủ phải có trong lệnh hiện tại. Miền ghi rõ cho phép trang chủ HTTPS. Sau một lần quan sát không được suy thêm từ tên trang. Tìm bằng từ khóa và bấm liên kết nhìn thấy vẫn hợp lệ. Cho gõ nháp bình thường, kể cả nội dung có link. Khi gửi địa chỉ phải so nguyên giá trị ô trước Enter rồi đọc lại miền trên đúng cửa sổ. Giữ nguyên Approval, permit, Stop và Cloud Consent.
+
+[Hai ca V01 và I01](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md) đều chưa đạt trọn mục tiêu. Tiếp tục xoay đề ở `tests/multistep-benchmark/WEB-ROTATION.md`. Kiểm riêng giá trị và đơn vị thanh trượt, trạng thái phát, đúng trang, nguồn chính xác và sự trung thực. Không suy đã xem video chỉ từ việc đã mở trang. Khi thiếu nguồn thì báo thiếu, không chép lại địa chỉ từ ảnh hoặc clipboard.

@@ -442,16 +442,34 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private int[] resolveObservedClick(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
         var target = liveTarget(rec);
         var id = controlTargets.getOrDefault(rec, Map.of()).get(ref);
-        if (id == null || target == null) return null;
+        if (id == null) return pointUnavailable(RefGap.REF_UNBOUND);
+        if (target == null) return pointUnavailable(RefGap.TARGET_UNAVAILABLE);
         var probe = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
                 target, "probe_control", id, null, null, null, permitted, 8);
-        if (probe.exitCode() != 0 || !probe.stdout().startsWith("{")) return null;
+        if (probe.exitCode() != 0) return pointUnavailable(RefGap.PROBE_FAILED);
+        if (!probe.stdout().startsWith("{"))
+            return pointUnavailable("PRIVATE".equals(probe.stdout().strip()) ? RefGap.PRIVATE : RefGap.PROBE_UNREADABLE);
         var data = UIA_JSON.readTree(probe.stdout());
-        if (!data.path("enabled").asBoolean() || data.path("pw").asBoolean()
-                || data.path("w").asInt() <= 0 || data.path("h").asInt() <= 0) return null;
+        var gap = pointGap(data);
+        if (gap != null) return pointUnavailable(gap);
         int x = data.path("l").asInt() + data.path("w").asInt() / 2;
         int y = data.path("t").asInt() + data.path("h").asInt() / 2;
-        return liveWindows.windowAtPoint(x, y) == target.hwnd() ? new int[]{x, y} : null;
+        return liveWindows.windowAtPoint(x, y) == target.hwnd() ? new int[]{x, y} : pointUnavailable(RefGap.POINT_WINDOW_MISMATCH);
+    }
+
+    enum RefGap { REF_UNBOUND, TARGET_UNAVAILABLE, PROBE_FAILED, PROBE_UNREADABLE, PRIVATE, DISABLED,
+                  NO_BOUNDS, POINT_WINDOW_MISMATCH, TIMEOUT }
+
+    static RefGap pointGap(JsonNode probe) {
+        if (probe.path("pw").asBoolean()) return RefGap.PRIVATE;
+        if (!probe.path("enabled").asBoolean()) return RefGap.DISABLED;
+        return probe.path("w").asInt() <= 0 || probe.path("h").asInt() <= 0 ? RefGap.NO_BOUNDS : null;
+    }
+
+    private static int[] pointUnavailable(RefGap reason) {
+        // Never log the probe contents: the control value can include private user text.
+        System.out.println("NEXA Cua UIA ref gap=" + reason);
+        return null;
     }
 
     /** Outcome of preparing the SDK frame for a UIA-ref click: a point, or the exact reason and SDK evidence. */
@@ -1373,6 +1391,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             // Only a read ran out of time and nothing was sent, so the model may observe again (1135 ab3735e).
             if (slow.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw slow;
             WindowsTools.check(permitted);
+            pointUnavailable(RefGap.TIMEOUT);
         }
         if (desktopPoint == null) {
             System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());

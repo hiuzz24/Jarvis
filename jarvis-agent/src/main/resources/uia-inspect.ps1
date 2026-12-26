@@ -105,7 +105,8 @@ public static class NexaUia3 {
     // One cross-process call fetches these for the whole tree; reading them one element at a time took over 8 s on a
     // long web page. Scans use the cache; the element that is acted on is always checked again with current values.
     private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30034, 30041, 30043 };
-    private static readonly int[] RefKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50019, 50024, 50030 };
+    // A Slider (50015) contributes read-only range evidence. It deliberately has no KindOf / input ref.
+    private static readonly int[] ScanKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50030 };
     private static object Seen(INexaUIAutomationElement el, int id) {
         try { object v; el.GetCachedPropertyValue(id, out v); return v; } catch { return null; }
     }
@@ -129,6 +130,22 @@ public static class NexaUia3 {
             el.GetCurrentPropertyValue(id, out value);
             if (value is double && (double)value >= 0 && (double)value <= 100) scroll.Add(axis, value);
         } catch (COMException) { }
+    }
+    private static void AddSlider(INexaUIAutomationElement el, List<Dictionary<string, object>> readings) {
+        try {
+            if (!BoolProp(el, 30033)) return; // IsRangeValuePatternAvailable
+            object lo, hi, v;
+            el.GetCurrentPropertyValue(30049, out lo);
+            el.GetCurrentPropertyValue(30050, out hi);
+            el.GetCurrentPropertyValue(30047, out v);
+            if (!(lo is double && hi is double && v is double)) return;
+            double min = (double)lo, max = (double)hi, value = (double)v;
+            if (Double.IsInfinity(min) || Double.IsInfinity(max) || !(min < max && min <= value && value <= max)) return;
+            string name = Seen(el, 30005) as string ?? "";
+            readings.Add(new Dictionary<string, object> {
+                { "name", name.Length <= 120 ? name : "" }, { "min", min }, { "max", max }, { "value", value }
+            });
+        } catch (COMException) { } // Unavailable range is missing evidence, never a zero position.
     }
     private static double[] RectProp(INexaUIAutomationElement el) {
         try { object v; el.GetCurrentPropertyValue(30001, out v); return v as double[]; } catch { return null; }
@@ -300,9 +317,9 @@ public static class NexaUia3 {
             if (root == null || !ValidRoot(root, hwnd, ownerId)) return 3;
             var owners = Owners(hwnd, ownerId);
 
-            // Only password fields and the kinds that can become refs matter; a long web page has thousands of others.
+            // Only password fields, ref candidates and read-only sliders matter; a long web page has thousands of others.
             IntPtr wanted; uia.CreatePropertyCondition(30019, true, out wanted);
-            foreach (int kind in RefKinds) {
+            foreach (int kind in ScanKinds) {
                 IntPtr one; uia.CreatePropertyCondition(30003, kind, out one);
                 uia.CreateOrCondition(wanted, one, out wanted);
             }
@@ -356,6 +373,14 @@ public static class NexaUia3 {
                         }
                     }
                     break;
+                }
+                var sliders = new List<Dictionary<string, object>>();
+                // Read independently from the paged refs. Never emit coordinates or a control handle.
+                foreach (var el in all) {
+                    if (SeenInt(el, 30003) != 50015 || !owners.Contains(SeenInt(el, 30002))
+                        || SeenBool(el, 30022) || !SeenBool(el, 30010) || SeenBool(el, 30019)) continue;
+                    AddSlider(el, sliders);
+                    if (sliders.Count == 8) break;
                 }
                 var refs = new List<Dictionary<string, object>>();
                 // Live keyboard focus. Chromium can report HasKeyboardFocus=false on the omnibox edit or put focus
@@ -450,6 +475,7 @@ public static class NexaUia3 {
                 var reply = new Dictionary<string, object> {
                     { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }, { "documentHost", documentHost }
                 };
+                if (sliders.Count > 0) reply["sliders"] = sliders;
                 // Read the outer document again, after the text scan. A changed tab, page or
                 // private surface must never inherit the URL captured at the beginning.
                 if (citationRid.Length > 0 && GetForegroundWindow().ToInt64() == hwnd && ValidRoot(root, hwnd, ownerId)) {

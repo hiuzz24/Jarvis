@@ -92,4 +92,36 @@ class OwnerWebLaunchTest {
         assertNull(infer("Mở Wikipedia ở wikipedia.org","wikipedia.com"));
         assertNull(infer("Mở Wikipedia ở https://wikipedia.org/wiki/Test","wikipedia.org"));
     }
+
+    @Test void aSingleSubmittedAddressNeedsTheExactCurrentOwnerAddress() {
+        String url = "https://docs.example.com/Intro?a=2#Read";
+        assertEquals("docs.example.com", OwnerWebLaunch.entrySource("Đọc "+url,url).host());
+        assertNotNull(OwnerWebLaunch.entrySource("Mở DOCS.EXAMPLE.COM", "https://docs.example.com/"));
+        assertNotNull(OwnerWebLaunch.entrySource("Mở docs.example.com", "docs.example.com"));
+        assertNotNull(OwnerWebLaunch.entrySource("Mở docs.example.com/Foo", "docs.example.com/Foo"));
+        assertNotNull(OwnerWebLaunch.entrySource("Đọc http://docs.example.com", "http://docs.example.com"));
+        for (String other : List.of("https://docs.example.com/intro?a=2#Read","https://docs.example.com/Intro?a=2",
+                "https://docs.example.com","docs.example.com/Intro?a=2#Read","https://docs.example.com.evil.org",
+                "https://docs.example.com/Intro?a=2#Read-more","https://docs.example.com/Intro?a=2#Read/extra"))
+            assertNull(OwnerWebLaunch.entrySource("Đọc "+url,other),other);
+        for (String cmd : List.of("Mở Docs","Đọc tài liệu đang hiển thị","Dùng link vừa thấy trong kết quả",
+                "https://other.org/?url="+url, "Mở foo"+url, "Mở "+url+"&next=1"))
+            assertNull(OwnerWebLaunch.entrySource(cmd,url),cmd);
+        for (String address : List.of("http://127.0.0.1","http://localhost","https://x.internal/","localhost:9090",
+                "10.0.0.1","file:///d:/a","//example.com","https://admin@docs.example.com","http://[::1]","https://docs.example.com:9000"))
+            assertNull(OwnerWebLaunch.entrySource("Mở "+address,address),address);
+    }
+
+    @Test void queriesAndDraftsDoNotBecomeNavigations() {
+        var input=JsonNodeFactory.instance.objectNode().put("action","type_and_submit");
+        for (String text : List.of("tìm https://example.com/ và so sánh", "https://example.com/ release notes", "site:docs.example.com",
+                "release notes", "notes.txt", "8.9", "3.13.1", "name@example.com", "tài liệu", "docs.example.com hours"))
+            assertNull(OwnerWebLaunch.submittedToken(input.put("text",text)),text);
+        for (String text : List.of("https://example.com/","HTTPS://example.com/Case?q=1", "example.org/topic",
+                "www.example.com", "http://127.0.0.1", "example.org?a=two", "//example.org", "file:///d:/a")) {
+            assertEquals(text,OwnerWebLaunch.submittedToken(input.put("action","type_and_submit").put("text","   "+text+" ")));
+            assertNull(OwnerWebLaunch.submittedToken(input.put("action","type")));
+        }
+        assertNull(OwnerWebLaunch.addressToken("a.".repeat(10000)+"1"));
+    }
 }

@@ -51,6 +51,15 @@ import static org.mockito.Mockito.*;
     @MockitoBean(name="toolDispatcher") Object dispatcher;
     private UUID device,conversation,connection;
     private TransactionTemplate tx;
+    // The temporary schema allows one Owner. Do not let a completed synthetic conversation
+    // consume another test's minute. Never change limits or clear another conversation's rows.
+    @org.junit.jupiter.api.AfterEach void discardSyntheticUsage() {
+        assertEquals(SCHEMA, jdbc.sql("SELECT current_schema()").query(String.class).single());
+        jdbc.sql("""
+                DELETE FROM ai_usage u USING ai_requests r
+                WHERE u.request_id = r.id AND r.conversation_id = ? AND r.device_id = ? AND u.owner_id = ?
+                """).params(conversation,device,OWNER).update();
+    }
     @BeforeEach void seed()throws Exception {
         tx=new TransactionTemplate(tm);
         device=UUID.randomUUID();
@@ -84,9 +93,10 @@ import static org.mockito.Mockito.*;
         UUID id=run();reply(call("one","uptime"));loop.process(id);UUID tool=current(id);
         var context=loop.executionTask(tool).orElseThrow();assertEquals(id,context.id());assertEquals(chats.find(id).orElseThrow().createdAt().toInstant().toString(),context.startedAt());
     }
-    private UUID run() {
+    private UUID run() { return run("Synthetic request"); }
+    private UUID run(String command) {
         return tx.execute(s-> {
-            chats.lockOwner(OWNER);UUID id=chats.enqueue(conversation,UUID.randomUUID(),"deepseek",DeepSeekCloudProvider.MODEL,device,"Synthetic request",true,null);consents.bind(id,consents.get(OWNER,"deepseek").revision());loop.create(chats.find(id).orElseThrow());return id;
+            chats.lockOwner(OWNER);UUID id=chats.enqueue(conversation,UUID.randomUUID(),"deepseek",DeepSeekCloudProvider.MODEL,device,command,true,null);consents.bind(id,consents.get(OWNER,"deepseek").revision());loop.create(chats.find(id).orElseThrow());return id;
         });
     }
     private NativeToolCall call(String id,String action) {
@@ -479,6 +489,60 @@ import static org.mockito.Mockito.*;
         return json.createObjectNode().put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef")
                 .put("ref","u1").put("action",action).put("effect_class","LOCAL_UI").put("text",text);
     }
+    @Test void unauthorizedAddressCannotCreateAToolRequestEvenWithAFocusedEdit() throws Exception {
+        UUID id=run("Visit https://docs.example.org/ and compare two sources");
+        observeInputFixture(id,"reader");
+        reply(toolCall("url","window_input_action",inputArgs("type_and_submit","https://docs.example.org/page-from-result")));
+        loop.process(id);
+        var denied=store.calls(id).getLast();
+        assertNull(denied.request());
+        assertEquals(OwnerWebLaunch.ENTRY_REFUSAL,denied.result().path("path").asText());
+        assertFalse(denied.result().path("effectOccurred").asBoolean(true));
+        assertTrue(denied.result().path("nextStep").asText().contains("search words"));
+        loop.cancel(id);
+    }
+
+    @Test void ownerAddressNeedsFreshHostEvenForARealInputReceipt() throws Exception {
+        String url="https://docs.example.org/one";
+        UUID id=run("Visit "+url);
+        observeInputFixture(id,"reader");
+        reply(toolCall("url","window_input_action",inputArgs("type_and_submit",url)));
+        loop.process(id);
+        var action=history.get(OWNER,current(id));
+        assertEquals(ToolState.QUEUED,action.status());
+        var sent=json.createObjectNode().put("status","SENT_UNVERIFIED").put("bindingId","win_0123456789abcdef")
+                .put("snapshotId","uia_0123456789abcdef").put("ref","u1").put("action","type_and_submit")
+                .put("effectClass","LOCAL_UI").put("effectOccurred","unknown").put("verification","UNVERIFIED")
+                .put("typedStatus","COMPLETE").put("submitStatus","SENT");
+        receiveOutput(current(id),sent);
+        loop.reconcile();
+        assertEquals("uia_snapshot",store.calls(id).getLast().code());
+        var data=json.createObjectNode().put("status","OK").put("bindingId","win_1111456789abcdef")
+                .put("snapshotId","uia_1111456789abcdef").put("app","reader").put("title","Untrusted redirected page")
+                .put("pageHostHash",BrowserDestination.hostDigest("other.org")).put("truncated",false);
+        data.putArray("refs");data.putArray("candidates");
+        long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while(store.calls(id).getLast().request()==null && System.nanoTime()<until) {
+            Thread.sleep(50);loop.reconcile();
+        }
+        receiveOutput(current(id),data);loop.reconcile();
+        var result=store.calls(id).getLast().result();
+        assertEquals(OwnerWebLaunch.REDIRECT,result.path("code").asText());
+        assertFalse(result.toString().contains("Untrusted redirected page"));
+        assertTrue(store.find(id).orElseThrow().terminal());
+    }
+
+    @Test void normalQueriesAndTypingADraftWithALinkStillUseTheNormalPath() throws Exception {
+        for (String action : List.of("type","type_and_submit")) {
+            UUID id=run();observeInputFixture(id,"reader");
+            String text="type".equals(action) ? "https://docs.example.org/keep-this-in-the-draft" : "find references to https://example.org";
+            reply(toolCall("text","window_input_action",inputArgs(action,text)));
+            loop.process(id);
+            assertEquals(ToolState.QUEUED,history.get(OWNER,current(id)).status());
+            loop.cancel(id);
+        }
+    }
+
     @Test void routineInputQueuesButEnterRequiresApprovalAndShellNeverDispatches() throws Exception {
         UUID id=run();observeInputFixture(id,"draft-editor");
         reply(toolCall("draft","window_input_action",inputArgs("type","N1081 draft")));loop.process(id);
@@ -543,7 +607,6 @@ import static org.mockito.Mockito.*;
         assertTrue(store.calls(dead).isEmpty());
         UUID refused=run();loop.process(refused);assertEquals("FAILED",store.find(refused).orElseThrow().state());
         verify(provider,times(6)).requestNative(anyList(),anySet());
-        jdbc.sql("DELETE FROM ai_usage WHERE owner_id=?").param(OWNER).update(); // the tests share one Owner and its minute
     }
     @Test void aFullMinuteDelaysARunningTaskAndStopStillWorks()throws Exception {
         UUID id=run();reply(call("first","uptime"));loop.process(id);verified(current(id));loop.reconcile();

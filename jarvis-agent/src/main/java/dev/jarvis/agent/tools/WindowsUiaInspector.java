@@ -108,8 +108,28 @@ final class WindowsUiaInspector {
         @Override public String toString() { return "[local citation]"; }
     }
 
+    record Slider(String name, double min, double max, double value) {
+        @Override public String toString() { return "[slider reading]"; }
+    }
+
+    static List<Slider> sliderReadings(JsonNode root) {
+        if (root.path("private").asBoolean() || !root.path("sliders").isArray()) return List.of();
+        var readings = new ArrayList<Slider>();
+        for (JsonNode row : root.path("sliders")) {
+            if (!ToolCatalog.validSliderRange(row)) continue;
+            String label = ToolCatalog.shortPrivateLabel(row.path("name").asText(""));
+            readings.add(new Slider(label, row.path("min").asDouble(),row.path("max").asDouble(),row.path("value").asDouble()));
+            if (readings.size() == 8) break;
+        }
+        return List.copyOf(readings);
+    }
+
     record SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence,
-                          String pageHostHash, LocalCitation citation) {
+                          String pageHostHash, LocalCitation citation, List<Slider> sliders) {
+        SnapshotResult { sliders = List.copyOf(sliders); }
+        SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence, String pageHostHash, LocalCitation citation) {
+            this(state, refs, truncated, consequence, pageHostHash, citation, List.of());
+        }
         SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence, String pageHostHash) {
             this(state, refs, truncated, consequence, pageHostHash, null);
         }
@@ -175,7 +195,7 @@ final class WindowsUiaInspector {
         default SnapshotResult readSnapshotPage(WindowCandidate target,int offset,int limit,BooleanSupplier permit)throws Exception{
             var all=readSnapshot(target,permit);if(all==null||all.refs()==null)return all;
             int begin=Math.min(offset,all.refs().size()),end=Math.min(all.refs().size(),begin+limit);
-            return new SnapshotResult(all.state(),List.copyOf(all.refs().subList(begin,end)),all.truncated()||end<all.refs().size(),all.consequence(),all.pageHostHash());
+            return new SnapshotResult(all.state(),List.copyOf(all.refs().subList(begin,end)),all.truncated()||end<all.refs().size(),all.consequence(),all.pageHostHash(),null,all.sliders());
         }
         SnapshotResult readSnapshot(WindowCandidate target, BooleanSupplier permit) throws Exception;
         InvokeState invoke(WindowCandidate target, String runtimeId, String pattern, BooleanSupplier permit) throws Exception;
@@ -401,6 +421,11 @@ final class WindowsUiaInspector {
         out.put("snapshotId", snapshotId);
         out.put("app", appLabel);
         if (raw.pageHostHash() != null) out.put("pageHostHash", raw.pageHostHash());
+        if (raw.state() == SnapshotState.OK && !raw.sliders().isEmpty()) {
+            var ranges = out.putArray("sliders");
+            for (var slider : raw.sliders()) ranges.addObject().put("name", slider.name()).put("min",slider.min())
+                    .put("max",slider.max()).put("value",slider.value());
+        }
         out.put("title", titleLabel);
         if(shellRole!=null&&shellRole!=ShellRole.NONE)out.put("surfaceRole",shellRole.name());
         out.set("refs", packedRefs);
@@ -1061,7 +1086,7 @@ final class WindowsUiaInspector {
             String address = root.path("localCitation").asText(null);
             var citation = dev.jarvis.shared.protocol.BrowserDestination.publicCitation(address, hostHash)
                     ? new LocalCitation(address) : null;
-            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "", hostHash, citation);
+            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "", hostHash, citation, sliderReadings(root));
         }
 
         /** MATCHED, CONTAINED, OTHER_PROCESS, UNAVAILABLE or NONE from the last snapshot script; never content. */

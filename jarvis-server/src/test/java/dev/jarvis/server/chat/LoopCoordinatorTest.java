@@ -73,6 +73,47 @@ class LoopCoordinatorTest {
         return entries;
     }
 
+
+    @Test void separateEnterCannotSkipTheSourceAndLocalReadbackChecks() {
+        String url="https://example.org/a";
+        var path = navigation("type:"+url,"hotkey:enter");
+        var enter=(com.fasterxml.jackson.databind.node.ObjectNode)path.removeLast().arguments();
+        for (String key : List.of("Enter","Return","vk_0x0d","alt+enter","ctrl+enter"))
+            assertEquals(url,OwnerWebLaunch.pendingAddress(path,enter.put("text",key)));
+        assertNull(OwnerWebLaunch.pendingAddress(path,enter.put("text","ctrl+a")));
+        enter.put("text","enter");
+        var read=(com.fasterxml.jackson.databind.node.ObjectNode)path.getLast().result().path("data");
+        read.put("app","different");
+        assertNull(OwnerWebLaunch.pendingAddress(path,enter));
+        read.put("app","Reader");
+        read.putArray("refs").addObject().put("k","document").put("f",true);
+        assertNull(OwnerWebLaunch.pendingAddress(path,enter));
+        assertNull(OwnerWebLaunch.pendingAddress(navigation("type:query with "+url),enter));
+        assertNull(OwnerWebLaunch.pendingAddress(navigation("type:"+url,"click"),enter));
+    }
+
+    @Test void addressReceiptRequiresTheBoundBrowserAndFreshHostBeforeExposingContent() {
+        var path=navigation("type_and_submit:https://example.org/A","click");
+        var read=path.get(2);
+        var before=(com.fasterxml.jackson.databind.node.ObjectNode)path.getFirst().arguments();
+        before.put("app","Selector #11");
+        var observed=(com.fasterxml.jackson.databind.node.ObjectNode)read.result().path("data");
+        var hash=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("www.example.org");
+        assertEquals(OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.checkReadback(path,read,read.result()));
+        observed.put("pageHostHash",hash);
+        assertNull(OwnerWebLaunch.checkReadback(path,read,read.result()));
+        assertEquals(hash,OwnerWebLaunch.expectedHost(path,observed));
+        observed.put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("other.org"));
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,read,read.result()));
+        observed.put("app","other");
+        assertEquals(OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.checkReadback(path,read,read.result()));
+        assertNull(OwnerWebLaunch.expectedHost(path,observed));
+        assertNull(OwnerWebLaunch.expectedHost(navigation("type_and_submit:a search"),observed.put("app","Reader")));
+        var refused=(com.fasterxml.jackson.databind.node.ObjectNode)path.get(1).result();
+        refused.put("code","FOCUS_CHANGED").put("status","failed").put("effectOccurred",false);
+        assertNull(OwnerWebLaunch.expectedHost(path,observed));
+    }
+
     @Test void repeatedNavigationWarnsOnNextModelTurnWithoutBlockingToolsOrSpendingAnotherRequest() throws Exception {
         var h=new FakeLoopHarness();
         var path=navigation("scroll","click","click","hotkey:ctrl+a","type_and_submit:Exact private query",
@@ -124,6 +165,27 @@ class LoopCoordinatorTest {
             assertFalse(facts.contains(hidden));
             assertFalse(cycle.toString().contains(hidden));
         }
+    }
+
+    @Test void repeatedSelectAllAndPlainTypeWarnOnlyForSameDeliveredTextAndView() {
+        var path=navigation("hotkey:ctrl+a","type:private input","hotkey:ctrl+a","type:private input");
+        var cycle=NativeNavigationCycle.detect(path);
+        assertNotNull(cycle);
+        assertEquals(NativeNavigationCycle.Kind.INPUT_SEQUENCE,cycle.kind());
+        assertEquals(List.of("hotkey","type","hotkey","type"),cycle.recentInputs());
+        assertEquals(2,cycle.period());
+        assertFalse(cycle.toString().contains("private input"));
+        assertNull(NativeNavigationCycle.detect(path.subList(0,7)));
+        assertNull(NativeNavigationCycle.detect(navigation("hotkey:ctrl+a","type:one","hotkey:ctrl+a","type:two")));
+        assertNull(NativeNavigationCycle.detect(navigation("hotkey:ctrl+c","type:one","hotkey:ctrl+c","type:one")));
+        var after=(com.fasterxml.jackson.databind.node.ObjectNode)path.get(4).result().path("data");
+        after.put("title","different");
+        assertNull(NativeNavigationCycle.detect(path));
+        after.put("title","Page").put("pageHostHash","other");
+        assertNull(NativeNavigationCycle.detect(path));
+        after.remove("pageHostHash");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)path.getLast().result().path("data")).put("typedStatus","PARTIAL");
+        assertNull(NativeNavigationCycle.detect(path));
     }
 
     @Test void aRefusalUnconfirmedSubmitOrChangedQueryIsNotRepeatedNavigation() throws Exception {

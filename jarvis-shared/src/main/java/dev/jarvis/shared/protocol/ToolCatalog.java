@@ -812,6 +812,14 @@ public final class ToolCatalog {
         return true;
     }
 
+    /** Numeric evidence only. No coordinate, ref or implicit unit is part of a range reading. */
+    public static boolean validSliderRange(JsonNode reading) {
+        if (!reading.path("min").isNumber() || !reading.path("max").isNumber() || !reading.path("value").isNumber())
+            return false;
+        double lo=reading.path("min").asDouble(), hi=reading.path("max").asDouble(), value=reading.path("value").asDouble();
+        return Double.isFinite(lo) && Double.isFinite(hi) && lo < hi && lo <= value && value <= hi;
+    }
+
     private static boolean validUiaScrollPercentages(JsonNode scroll) {
         if (!scroll.isObject() || scroll.isEmpty()) return false;
         var axes = scroll.fields();
@@ -841,7 +849,16 @@ public final class ToolCatalog {
         if ("uia_snapshot".equals(code)) {
             if (!Set.of("OK", "AMBIGUOUS", "NOT_FOUND", "UNAVAILABLE", "PAIRED_BROWSER", "PRIVATE", "UAC_SECURE_DESKTOP").contains(status)) return false;
             var required = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated");
-            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts","pageHostHash","localCitation");
+            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts","pageHostHash","localCitation","sliders");
+            if (output.has("sliders")) {
+                JsonNode readings = output.path("sliders");
+                if (!"OK".equals(status) || !readings.isArray() || readings.isEmpty() || readings.size() > 8) return false;
+                for (var reading : readings) {
+                    JsonNode name = reading.path("name");
+                    if (!reading.isObject() || reading.size()!=4 || !name.isTextual()
+                            || !validSafeLabel(name.asText(),60) || !validSliderRange(reading)) return false;
+                }
+            }
             if (output.has("localCitation") && (!"OK".equals(status) || !output.path("localCitation").isTextual()
                     || !BrowserDestination.publicCitation(output.path("localCitation").asText(),
                             output.path("pageHostHash").asText(null)))) return false;

@@ -800,6 +800,18 @@ import java.util.*;
                 terminal(r,"FAILED",EditHistoryIntent.BLOCKED);
                 return;
             }
+            if (schemaErr == null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())) {
+                String token = OwnerWebLaunch.submittedToken(c.arguments());
+                String split = token == null ? OwnerWebLaunch.pendingAddress(old, c.arguments()) : null;
+                if (token != null || split != null) {
+                    var source = OwnerWebLaunch.entrySource(chats.find(r.id()).orElseThrow().input(), token != null ? token : split);
+                    if (source == null) schemaErr = OwnerWebLaunch.ENTRY_REFUSAL;
+                    else if (split != null) schemaErr = OwnerWebLaunch.SPLIT_REFUSAL;
+                    else if (!r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(old.size(),2))
+                        schemaErr = "$.text:browser_readback_required";
+                    else LOG.info("NEXA address submission proposal run={} host={} source=Owner", r.id(), source.host());
+                }
+            }
             if (schemaErr == null && "uia_snapshot".equals(c.name()) && c.arguments().hasNonNull("citation_for")
                     && !LocalPageCitations.fromOwner(chats.find(r.id()).orElseThrow().input(), c.arguments()))
                 schemaErr = "$.citation_for:quote_current_owner_request_or_use_null";
@@ -1218,14 +1230,17 @@ import java.util.*;
                 latencyMetrics.recordDispatch(r.id(), execMs);
             }
         }
-        if((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())||LAUNCHES.contains(c.code()))&&"SENT_UNVERIFIED".equals(result.path("code").asText())){
+        boolean addressSubmit = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && OwnerWebLaunch.submittedToken(c.arguments()) != null;
+        if ((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || LAUNCHES.contains(c.code()))
+                && ("SENT_UNVERIFIED".equals(result.path("code").asText())
+                    || addressSubmit && "verified".equals(result.path("status").asText()) && "VERIFIED".equals(result.at("/data/status").asText()))) {
             // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
             // the consumed observation/permit can never dispatch the same action again.
             loops.finish(id,c,result);
             chains.remove(id);
             for(var other:loops.calls(id))if(!other.state().equals("FINAL"))loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
             if(lookAgain(r,c,calls)){advance(id);return;}
-            if ("browser_open_in".equals(c.code())) {
+            if (addressSubmit || "browser_open_in".equals(c.code())) {
                 terminal(loops.find(id).orElseThrow(), "FAILED", OwnerWebLaunch.UNREADABLE);
                 return;
             }
@@ -1820,6 +1835,8 @@ import java.util.*;
                     if (history.source(owner, v.deviceId(), v.id(), data) != null)
                         out.put("sourceRef", LocalPageCitations.reference(data));
                     else out.put("sourceUnavailable", true);
+                } else if ("uia_snapshot".equals(v.toolCode()) && data.hasNonNull("pageHostHash")) {
+                    out.put("sourceHint","If the Owner requested a link for this page, get sourceRef once via uia_snapshot with citation_for quoting that request before leaving. No clipboard or guessed URL.");
                 }
                 if("WINDOW_NOT_FOUND".equals(data.path("reason").asText()))out.put("nextStep","This app has no open window and reading again will not open it. Call open_application for an app, or browser_open_in with the address for a web page.");
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
@@ -2195,7 +2212,11 @@ import java.util.*;
      * repair uses the fresh binding or clicks and observes again instead of retrying the same arguments.
      */
     static void repairHint(ObjectNode result, String path, List<LoopStore.Call> calls, JsonNode args) {
-        if (UNCHANGED_OBSERVATION_PATH.equals(path)) {
+        if (OwnerWebLaunch.ENTRY_REFUSAL.equals(path)) {
+            result.put("nextStep","No submit was sent. Only an exact public address from this Owner command is allowed. Use search words or click an observed link. Do not paste or retry the address.");
+        } else if (OwnerWebLaunch.SPLIT_REFUSAL.equals(path)) {
+            result.put("nextStep","Enter was not sent. For an Owner address, observe the focused edit and select all before a single type_and_submit with local readback.");
+        } else if (UNCHANGED_OBSERVATION_PATH.equals(path)) {
             // Nothing was read again; the newest observation in the history is still current.
             var active = latestVerifiedUiaSnapshot(calls);
             if (active != null) result.putObject("activeObservation").put("bindingId", active.bindingId()).put("snapshotId", active.snapshotId());

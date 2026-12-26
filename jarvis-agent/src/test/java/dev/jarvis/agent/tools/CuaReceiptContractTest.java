@@ -34,6 +34,56 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class CuaReceiptContractTest {
     private static final ObjectMapper JSON = AgentProtocol.mapper();
+    @Test void pointGapUsesOnlyTheExistingEnabledPrivacyAndSizeChecks() {
+        var data=JSON.createObjectNode().put("enabled",true).put("w",1).put("h",2).put("val","private sample");
+        assertNull(CuaDesktopBackend.pointGap(data));
+        assertEquals(CuaDesktopBackend.RefGap.NO_BOUNDS,CuaDesktopBackend.pointGap(data.deepCopy().put("w",0)));
+        assertEquals(CuaDesktopBackend.RefGap.NO_BOUNDS,CuaDesktopBackend.pointGap(data.deepCopy().put("h",-1)));
+        assertEquals(CuaDesktopBackend.RefGap.DISABLED,CuaDesktopBackend.pointGap(data.deepCopy().put("enabled",false)));
+        assertEquals(CuaDesktopBackend.RefGap.PRIVATE,CuaDesktopBackend.pointGap(data.deepCopy().put("pw",true)));
+    }
+
+    @Test void slidersAreSnapshotBoundReadingsNeverInputTargets() {
+        var root=JSON.createObjectNode();
+        var inputs=root.putArray("sliders");
+        var good=inputs.addObject().put("name","Timeline").put("min",0).put("max",506).put("value",2.5);
+        inputs.addObject().put("name","Volume").put("min",-10).put("max",100).put("value",100);
+        inputs.addObject().put("name","https://example.org/a").put("min",0).put("max",1).put("value",0);
+        inputs.addObject().put("min",0).put("max",0).put("value",0);
+        inputs.addObject().put("min",1).put("max",5).put("value",0);
+        inputs.addObject().put("min",0).put("max",1).put("value","1");
+        inputs.addObject().put("min",0).put("max",Double.POSITIVE_INFINITY).put("value",3);
+        inputs.addObject().put("min",0).put("max",5).put("value",Double.NaN);
+        var readings=WindowsUiaInspector.sliderReadings(root);
+        assertEquals(3,readings.size());
+        assertFalse(readings.getLast().name().contains("example.org"));
+        assertTrue(WindowsUiaInspector.sliderReadings(root.deepCopy().put("private",true)).isEmpty());
+        assertTrue(WindowsUiaInspector.sliderReadings(JSON.createObjectNode()).isEmpty());
+        assertThrows(UnsupportedOperationException.class,readings::clear);
+        var snapshot=new SnapshotResult(SnapshotState.OK,List.of(),false,"",null,null,readings);
+        var packed=WindowsUiaInspector.pack("win_0123456789abcdef","uia_0123456789abcdef",
+                "Viewer","Guide",ShellRole.NONE,snapshot,0,ref -> true);
+        assertTrue(packed.refTargets().isEmpty());
+        var data=packed.out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",data),data.toString());
+        assertTrue(data.path("refs").isEmpty());
+        assertEquals(2.5,data.at("/sliders/0/value").asDouble());
+        assertEquals(506,data.at("/sliders/0/max").asDouble());
+        for (var forged : List.of(good.deepCopy().put("ref","u1"),good.deepCopy().put("x",90),
+                good.deepCopy().put("name","abc".repeat(22)),good.deepCopy().put("max",Double.POSITIVE_INFINITY),
+                good.deepCopy().put("value",507),good.deepCopy().put("value","4"),good.deepCopy().put("min",506))) {
+            var altered=data.deepCopy();
+            altered.putArray("sliders").add(forged);
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",altered));
+        }
+        var extra=data.deepCopy();
+        var list=extra.putArray("sliders");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",extra));
+        for (int i=0;i<9;i++) list.add(good);
+        assertEquals(8,WindowsUiaInspector.sliderReadings(extra).size());
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",extra));
+    }
+
     @Test void displayOnlyAddressIsBoundToTheDocumentHostAndNeverPartOfNormalUiaPacking() {
         String host = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
         String address = "https://example.org/watch?v=-7rurBIgjgw";

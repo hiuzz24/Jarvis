@@ -121,3 +121,20 @@ Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và 
 **Bằng chứng.** 1135-fixes/b6fbd7f/live/runtime/evidence/w1-video- với các hậu tố timeline.ndjson, receipt.json, delivery.ndjson và server.out.log. Khôi phục hai màn, chuột, 0 DB và tiến trình thử còn lại. Bản cài 1134 giữ nguyên.
 
 **Đợt kế.** Owner chuyển sang [đề web luân phiên](../../../tests/multistep-benchmark/WEB-ROTATION.md). Ghi điểm riêng theo ID đề. Dữ kiện động phải được kiểm tại thời điểm chạy. Không dùng kết quả bộ mới để thay điểm 16 ca cũ hay heldout.
+
+## Vòng web 1, 1135 b47c417, 27/12/2026 giờ Việt Nam
+
+**Đã kiểm.** Nhánh duet, G4 bật riêng trong 1135, native-v1.60, native-tools-v1.48. Gói kiểm 98/98 tệp. Bộ Windows gồm Java 1.132 đạt trong 1.195 bài, 63 bỏ qua, không có bài hỏng. Node 99, frontend 141, Rust 17. G5 đạt, ROUND_READY sau 260 giây. Hai lệnh đầu đều vào Orb thật. Chế độ Desktop GUI, Edge InPrivate trống trên màn laptop, DeepSeek và Cua. Không dùng CDP, không có thao tác hộ trên web. Hai đợt đều khôi phục bố cục, trả chuột, không phát hiện người dùng chạm máy. Không còn tiến trình hoặc DB thử. Giữ nguyên 1134.
+
+| Ca | NEXA đã làm | Chưa đạt | Chi phí |
+|---|---|---|---|
+| V01, bf244194 | Tìm và mở video Blender dài 506 giây. Bộ quan sát độc lập đọc thanh thời gian từ 0 đến 2 giây | Không thấy giây 75 hay bằng chứng dừng. Chưa trả link, tiêu đề, kênh. FAILED / UNKNOWN sau lỗi gửi chữ | 74,33 giây, 36 bước, 20 lượt điều phối và 1 lượt ảnh. Sổ 3.375 đến 3.396 |
+| I01, b445442f | Thấy trang tham quan Louvre và dữ kiện về thứ Ba, giờ vào cuối. Sau lần sai focus có quan sát lại, vào được trang thứ hai và mở tìm kiếm | Sau đó lại tới trang của bảo tàng khác. Chủ động ngừng khi có lặp và tiếp tục bị từ chối bấm. Thiếu đối chiếu hai nguồn, không có câu trả lời | Mẫu cuối khi còn chạy sau 156,53 giây, 55 bước, 42 lượt điều phối đã đặt chỗ, 41 đã ghi token, 6 lượt ảnh. Sổ 3.396 đến 3.444 |
+
+V01 có Ctrl+C và Ctrl+V. Không đọc clipboard. Bước 21, 27, 31 và 35 nhập lại cùng chuỗi dài 32 ký tự. Ở bước cuối SDK báo text_delivery_stalled sau 2.000 ms và ký tự đầu vẫn có thể đến. Không phát lại thao tác chưa rõ kết quả. I01 có 5 lần UIA_REF_POINT_UNVERIFIED. Bước 43 và 50 có cùng chuỗi 58 ký tự chứa dấu hiệu URL, hai địa chỉ trong lệnh dài 25 ký tự. Cảnh báo INPUT_SEQUENCE xuất hiện lúc 18:47:17 UTC. Mẫu cuối lúc 18:47:25 UTC vẫn THINKING, chưa có biên nhận kết thúc. Cả hai ca đều không có citation_for, chưa đo được đường gắn link ở thử thực tế.
+
+**Suy ra.** Hai thiếu sót độc lập trong mã là chưa đưa thanh trượt vào quan sát và chưa kiểm nguồn địa chỉ khi gửi bằng bàn phím. Log nhập chữ không chứng minh nội dung đã đến hay đã chuyển đúng trang.
+
+**Chưa biết.** Không có chuỗi gốc, không kết luận URL nào đã gửi hoặc vì sao chuyển sang bảo tàng khác. Không biết nguyên nhân từng điểm bấm bị từ chối. Chưa biết đọc được thanh trượt có đủ giúp model tua đúng. Hai đề và tiêu chí khác đợt trước, không so tỷ lệ trực tiếp. Đã gửi 2/16 ca, kế tiếp `--submitted 2`.
+
+**Bằng chứng cục bộ** trong `D:/jarvis/.local/duet-20261225/1135-fixes`. Dùng `b47c417/live/runtime/evidence/v01-receipt.json`, `v01-timeline.ndjson`, `b47c417-web-2/live/runtime/evidence/i01-progress.json`, `i01-timeline.ndjson` cùng `logs/candidate-agent.out.log` và `logs/server.out.log` của từng đợt. Không đẩy dữ liệu thô lên Git.

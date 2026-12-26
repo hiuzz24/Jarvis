@@ -321,7 +321,12 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.60",NativePrompt.VERSION);
+        assertEquals("native-v1.61",NativePrompt.VERSION);
+        assertTrue(NativePrompt.SYSTEM.contains("An automatic read cannot supply a sourceRef"));
+        assertTrue(NativePrompt.SYSTEM.contains("search with words and click an observed link"));
+        assertTrue(NativePrompt.SYSTEM.contains("Check a fresh slider reading"));
+        assertTrue(NativeToolSchema.function("uia_snapshot").toString().contains("read-only min/max/value"));
+        assertTrue(NativeToolSchema.function("window_input_action").toString().contains("Submit a whole URL only from the current Owner command"));
         assertTrue(NativePrompt.SYSTEM.contains("possibleNavigationCycle"));
         assertTrue(NativePrompt.SYSTEM.contains("materially different permitted approach"));
         assertTrue(NativePrompt.SYSTEM.contains("historicalObservation"));
@@ -346,7 +351,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.48",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.49",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));
