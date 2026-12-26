@@ -33,6 +33,8 @@ Tài liệu, theo thứ tự ưu tiên khi mâu thuẫn:
 
 ## 2. Trạng thái
 
+**Cập nhật sau mốc 22:15.** Xem [các lượt đo buổi tối và phần bị loại](ORB-20261226-EVENING.md) trước khi bật bản thử. Phần dưới ghi lại mốc trước các lượt đó. Không dùng lại các tab Notepad đang có để đo.
+
 - Worktree để làm việc: `D:/jarvis/.local/duet-20261225/windows-integration`, nhánh `duet/windows-integration-20261225`, remote `https://github.com/hiuzz24/Jarvis.git`.
 - Commit mã mới nhất: `2c74ad9`; `81c00f2` chỉ thêm bộ đo Stop. Trên `81c00f2`: Maven 1098 đạt, 0 lỗi, 63 bỏ qua (1161); node 99; frontend 141; Rust 17; G5 đạt; `ROUND_READY 81c00f2`, **gói chạy thử đã có sẵn, chưa bật lần nào**. Commit sau đó chỉ sửa file này. RAM trống xuống còn khoảng 400 MB lúc chạy hồi quy: đừng chạy thêm việc nặng song song.
 - Bản đang cài trên máy (production) là 1134, DB `jarvis`, migration 56. Không đụng.
