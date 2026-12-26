@@ -459,6 +459,20 @@ import static org.mockito.Mockito.*;
         assertNotEquals("COMPLETED",store.find(id).orElseThrow().state());
     }
 
+    @Test void aModelThatDoesNotAnswerIsAskedAgainTwiceAndNothingIsSentToTheDesktop()throws Exception {
+        var silent=new AiProvider.Failure("PROVIDER_TIMEOUT");
+        doThrow(silent).doReturn(new NativeReply("Thông tin đã sẵn sàng.",List.of(),new AiProvider.Usage(10,5),"stop"))
+                .doThrow(silent,silent,silent).doThrow(new AiProvider.Failure("PROVIDER_AUTH")).when(provider).requestNative(anyList(),anySet());
+        UUID id=run();loop.process(id);assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        loop.process(id);assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        UUID dead=run();loop.process(dead);loop.process(dead);assertEquals("QUEUED",store.find(dead).orElseThrow().state());
+        loop.process(dead);assertEquals("FAILED",store.find(dead).orElseThrow().state());
+        assertEquals("PROVIDER_TIMEOUT",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(dead).query(String.class).single());
+        assertTrue(store.calls(dead).isEmpty());
+        UUID refused=run();loop.process(refused);assertEquals("FAILED",store.find(refused).orElseThrow().state());
+        verify(provider,times(6)).requestNative(anyList(),anySet());
+        jdbc.sql("DELETE FROM ai_usage WHERE owner_id=?").param(OWNER).update(); // the tests share one Owner and its minute
+    }
     @Test void aFullMinuteDelaysARunningTaskAndStopStillWorks()throws Exception {
         UUID id=run();reply(call("first","uptime"));loop.process(id);verified(current(id));loop.reconcile();
         jdbc.sql("INSERT INTO ai_usage(id,owner_id,model,reserved_tokens) SELECT gen_random_uuid(),?,'deepseek-flash',1 FROM generate_series(1,60)").param(OWNER).update();

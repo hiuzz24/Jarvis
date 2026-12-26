@@ -440,7 +440,7 @@ import java.util.*;
                 // 1135 c950e2c Notepad run 45e1b560: say whether the reply hit the output limit or the stream ended early.
                 LOG.warn("NEXA native model reply truncated run={} cause={}",id,Objects.toString(ex.diagnostic(),"-"));
             }
-            fail(id,ex.code());
+            if(!askAgain(id,ex.code()))fail(id,ex.code());
             return;
         }
         catch(RuntimeException ex) {
@@ -1299,6 +1299,23 @@ import java.util.*;
         if(r==null||r.terminal())return;
         abort(r,"CANCELLED","CANCELLED");
     }
+    private static final Set<String> MODEL_DID_NOT_ANSWER=Set.of("PROVIDER_TIMEOUT","PROVIDER_OVERLOADED","PROVIDER_UNAVAILABLE");
+    private static final int MAX_UNANSWERED=2;
+    private final Map<UUID,Integer> unanswered=new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * A question the model never answered chose no action, so asking again cannot repeat one on the desktop
+     * (1135 4c751aa: Notepad was open and read, then one slow reply failed the run). Each try spends quota.
+     */
+    private boolean askAgain(UUID id,String code) {
+        return Boolean.TRUE.equals(tx.execute(s-> {
+            var r=locked(id);
+            if(!MODEL_DID_NOT_ANSWER.contains(code)||r==null||r.terminal()||r.stop()||!"THINKING".equals(r.state())||!valid(r)
+                    ||unanswered.merge(id,1,Integer::sum)>MAX_UNANSWERED)return false;
+            LOG.warn("NEXA native model did not answer run={} code={} attempt={}",id,code,unanswered.get(id));
+            queue(r);
+            return true;
+        }));
+    }
     void fail(UUID id,String code) {
         tx.executeWithoutResult(s-> {
             var r=locked(id);if(r!=null&&!r.terminal())abort(r,"FAILED",code);
@@ -1328,6 +1345,7 @@ import java.util.*;
     private void terminal(LoopStore.Run r,String state,String code) {
         chains.remove(r.id());
         lookAfter.remove(r.id());
+        unanswered.remove(r.id());
         cancelObservationLeases(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);
