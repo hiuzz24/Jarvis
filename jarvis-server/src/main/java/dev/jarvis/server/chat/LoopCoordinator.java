@@ -481,7 +481,8 @@ import java.util.*;
         return app==null?null:json.createObjectNode().put("applicationId",app.id()).put("fingerprint",app.fingerprint())
                 .put("mode","normal").put("browser",family).put("url",call.arguments().path("url").asText());
     }
-    record Work(UUID id,long revision,long epoch,List<NativeMessage> messages,Set<String> tools) {
+    record Work(UUID id,long revision,long epoch,List<NativeMessage> messages,Set<String> tools,
+                boolean currentCommandAtTail) {
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private ReplyPresentationStore replyPresentations;
@@ -504,6 +505,10 @@ import java.util.*;
             r=loops.find(id).orElseThrow();messages=projected;
             LOG.info("Native context checkpoint historyEpoch={} sourceMessages={} modelMessages={}",r.historyEpoch(),allMessages.size(),messages.size());
         }
+        // Conversation history can include results belonging to past requests. Inspect the original and
+        // projected tail before appending runtime facts. A repair, tool response or resume cannot reset this gate.
+        boolean currentCommandAtTail = OwnerWebLaunch.endsWithCommand(allMessages, row.input())
+                && OwnerWebLaunch.endsWithCommand(messages, row.input());
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 loops.calls(id).stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code()) && c.result()!=null && "verified".equals(c.result().path("status").asText())));
         if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;}
@@ -525,7 +530,7 @@ import java.util.*;
         loops.reserve(r);
         r=loops.transition(r,"THINKING");
         chats.state(row,ChatStore.State.RUNNING,null,row.tool());
-        return new Work(id,r.revision(),r.epoch(),messages,r.tools());
+        return new Work(id,r.revision(),r.epoch(),messages,r.tools(),currentCommandAtTail);
     }
     private void complete(Work work,NativeReply reply,long latencyMs,Map<String,JsonNode> bindings) {
         var r=locked(work.id());
@@ -714,7 +719,7 @@ import java.util.*;
                 var command = chats.find(r.id()).orElseThrow().input();
                 var source = OwnerWebLaunch.source(command, c.arguments(),
                         r.requests() == 1 && old.isEmpty() && r.resumedFromId() == null
-                                && work.messages().stream().noneMatch(m -> "tool".equals(m.role()) || !m.toolCalls().isEmpty()));
+                                && work.currentCommandAtTail());
                 if (source == null) schemaErr = OwnerWebLaunch.REFUSAL;
                 else if (!r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(old.size(),2))
                     schemaErr = "$.url:browser_readback_required";

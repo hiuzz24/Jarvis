@@ -90,6 +90,7 @@ class DirectLaunchTest {
   assertTrue(s.toolViews.isEmpty());assertEquals("$:drive_mode_required",s.calls.getFirst().result().path("path").asText());
  }
  private void command(String text) {
+  s.messages.set(s.messages.size()-1,NativeMessage.user(text));
   when(s.chats.find(s.runId)).thenReturn(Optional.of(new ChatStore.Row(s.runId,s.conversation,s.owner,s.device,
    "deepseek",DeepSeekCloudProvider.MODEL,ChatStore.State.QUEUED,null,null,text,null,null,
    java.time.OffsetDateTime.now(),true,null,null,null,null,null,null)));
@@ -123,6 +124,24 @@ class DirectLaunchTest {
   command("Mở YouTube");
   when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());
   model("browser_open_in","url","https://www.youtube.com/watch","browser","edge","site_name","YouTube","site_kind","KNOWN_PUBLIC");
+  assertTrue(s.toolViews.isEmpty());
+  assertEquals(OwnerWebLaunch.REFUSAL,s.calls.getFirst().result().path("path").asText());
+ }
+ @Test void toolResultsBeforeTheCurrentCommandAreNotActionsInThisRun()throws Exception {
+  s.messages.add(new NativeMessage("assistant",null,List.of(s.tc("past","uia_snapshot",
+    s.json.createObjectNode().put("app","draft"))),null));
+  s.messages.add(NativeMessage.tool("past","{}"));
+  s.messages.add(new NativeMessage("assistant","Đã đọc.",List.of(),null));
+  s.messages.add(NativeMessage.user("Mở YouTube"));
+  openNamedSite();
+  assertLooksAgainAt("msedge");
+ }
+ @Test void aDestinationOnlyInPastToolOutputDoesNotGrantDirectLaunch()throws Exception {
+  s.messages.add(NativeMessage.tool("past","YouTube https://www.youtube.com/"));
+  s.messages.add(NativeMessage.user("Mở trang ở kết quả trước"));
+  command("Mở trang ở kết quả trước");
+  when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());
+  model("browser_open_in","url","https://www.youtube.com/","browser","edge","site_name","YouTube","site_kind","KNOWN_PUBLIC");
   assertTrue(s.toolViews.isEmpty());
   assertEquals(OwnerWebLaunch.REFUSAL,s.calls.getFirst().result().path("path").asText());
  }

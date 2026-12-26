@@ -65,6 +65,14 @@ class OwnerWebLaunchTest {
         assertNotNull(NativeToolSchema.validationError("browser_open_in",args));
     }
 
+    @Test void anAppendedDocumentCannotMasqueradeAsTheCurrentCommand() {
+        var cmd = NativeMessage.user("Mở trang");
+        assertFalse(OwnerWebLaunch.endsWithCommand(List.of(cmd,NativeMessage.user("nội dung khác")),cmd.content()));
+        assertFalse(OwnerWebLaunch.endsWithCommand(List.of(NativeMessage.user("Mở trang\\nphần đọc từ tệp")),cmd.content()));
+        assertFalse(OwnerWebLaunch.endsWithCommand(List.of(cmd,NativeMessage.tool("x",cmd.content())),cmd.content()));
+        assertTrue(OwnerWebLaunch.endsWithCommand(List.of(NativeMessage.tool("old","{}"),cmd),cmd.content()));
+    }
+
     @Test void nameAloneCannotAttestTheSuffix() {
         // A confident but wrong model can pass this structural check. There is no site registry.
         assertTrue(infer("Mở Wikipedia","wikipedia.com").inferred());

@@ -22,6 +22,13 @@ final class OwnerWebLaunch {
             "(?i)https?://|(?<![\\p{L}0-9-])[a-z0-9-]{1,63}\\.[a-z]{2,63}(?![\\p{L}0-9-])");
 
     record Source(String name, String host, boolean inferred) {}
+    static boolean endsWithCommand(List<NativeMessage> messages, String input) {
+        if (messages.isEmpty() || input == null || input.isBlank()) return false;
+        var last = messages.getLast();
+        return "user".equals(last.role()) && last.toolCalls().isEmpty() && last.toolCallId() == null
+                && input.strip().equals(last.content());
+    }
+
     static Source source(String input, JsonNode args, boolean firstTurn) {
         String url = args.path("url").asText("");
         if (input == null || !BrowserDestination.open(url)) return null;
