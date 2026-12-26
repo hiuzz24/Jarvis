@@ -135,7 +135,7 @@ final class WindowsTools implements AutoCloseable {
                 return JSON.objectNode().put("url",url).put("applicationId",a.get("applicationId")).put("browser",a.get("browser")).put("launchPid",pid);
             },
             "list_open_windows",(a,permit)->backend.listOpenWindows(permit,this::nativeWindowAllowed),
-            "uia_snapshot",(a,permit)->backend.uiaSnapshot(a.get("app"),Integer.parseInt(a.getOrDefault("offset","0")),Integer.parseInt(a.getOrDefault("limit","256")),permit),
+            "uia_snapshot",(a,permit)->backend.uiaSnapshot(a.get("app"),Integer.parseInt(a.getOrDefault("offset","0")),Integer.parseInt(a.getOrDefault("limit","256")),permit,a.containsKey("citation_for")),
             "window_vision_read",(a,permit)->{
                 check(permit);annotator.clear("VISION_CAPTURE");if(!pointerOverlay.hideAndAwait())throw new ToolFailure(Error.NATIVE_ERROR);
                 boolean allowForegroundRecovery = "DRIVE".equalsIgnoreCase(a.getOrDefault("execution_mode", ""));

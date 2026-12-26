@@ -39,6 +39,28 @@ class NativeRunContextTest {
   assertTrue(view.getFirst().content().contains("NO_LITERAL_MATCH_IN_DOCUMENT"));
  }
 
+ @Test void compressionCarriesSourceReferenceOnlyForCurrentVerifiedRead() {
+  var all = new ArrayList<NativeMessage>();
+  var calls = new ArrayList<LoopStore.Call>();
+  all.add(NativeMessage.user("Source link"));
+  snapshot(all,calls,"page","Report","Article");
+  var first=calls.getFirst();
+  var args=((com.fasterxml.jackson.databind.node.ObjectNode)first.arguments()).put("citation_for","link");
+  var result=((com.fasterxml.jackson.databind.node.ObjectNode)first.result()).put("sourceRef","[P-fedcba9876543210]");
+  var call=new NativeToolCall("page","uia_snapshot",args.toString(),args,null);
+  all.set(1,new NativeMessage("assistant",null,List.of(call),null));
+  all.set(2,NativeMessage.tool("page",result.toString()));
+  snapshot(all,calls,"another","Other","Next");
+  var checkpoint=NativeRunContext.compact(all,calls,1,json,limits).getFirst().content();
+  assertTrue(checkpoint.contains("[P-fedcba9876543210]"));
+  assertFalse(checkpoint.contains("win_0123456789abcdef"));
+  assertFalse(checkpoint.contains("uia_fedcba9876543210"));
+  result.put("sourceRef","[P-ffffffffffffffff]");
+  assertFalse(NativeRunContext.compact(all,calls,1,json,limits).getFirst().content().contains("[P-"));
+  result.put("status","unknown").put("sourceRef","[P-fedcba9876543210]");
+  assertFalse(NativeRunContext.compact(all,calls,1,json,limits).getFirst().content().contains("[P-"));
+ }
+
  private void snapshot(List<NativeMessage> all, List<LoopStore.Call> calls, String id, String title, String text) {
   var args=json.createObjectNode().put("app","Reader");
   var tool=new NativeToolCall(id,"uia_snapshot",args.toString(),args,null);

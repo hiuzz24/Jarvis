@@ -22,6 +22,51 @@ import static org.mockito.Mockito.*;
 class UiaLoopTest {
     private final ObjectMapper json = AgentProtocol.mapper();
 
+    @Test void linkRequestMustQuoteThisTurnAndCannotChangeLaunchProvenance() {
+        var args = json.createObjectNode().put("app","Viewer").put("citation_for","hai link");
+        assertTrue(LocalPageCitations.fromOwner("Cho mình hai link.",args));
+        assertFalse(LocalPageCitations.fromOwner("Đọc nội dung bài.",args));
+        assertFalse(LocalPageCitations.fromOwner("Chai link",args));
+        assertFalse(LocalPageCitations.fromOwner("hai links",args));
+        assertFalse(LocalPageCitations.fromOwner(null,args));
+        assertNull(NativeToolSchema.validationError("uia_snapshot",args));
+        assertNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().putNull("citation_for")));
+        assertNotNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().put("citation_for","")));
+        assertNotNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().put("citation_for","a".repeat(97))));
+        assertNotNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().put("app","DESKTOP_SHELL")));
+        assertNull(OwnerWebLaunch.source("Cho mình hai link.",json.createObjectNode().put("url","https://example.org/article"),false));
+    }
+
+    @Test void detailReferencesUseOnlyVerifiedSameRunReceiptsAndPreserveMixedCase() {
+        UUID owner=UUID.randomUUID(), device=UUID.randomUUID();
+        var history=mock(ToolHistory.class);
+        var calls=new ArrayList<LoopStore.Call>();
+        var args=json.createObjectNode().put("app","Viewer").put("citation_for","link");
+        for (String id : List.of("a","b")) {
+            var out=json.createObjectNode().put("status","verified");
+            var data=out.putObject("data").put("status","OK").put("snapshotId","uia_"+id.repeat(16))
+                    .put("bindingId","win_"+id.repeat(16))
+                    .put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org"));
+            out.put("sourceRef",LocalPageCitations.reference(data));
+            var request=UUID.randomUUID();
+            calls.add(new LoopStore.Call(id,calls.size(),"uia_snapshot",args,"test","device","FINAL",request,out));
+            when(history.source(owner,device,request,data)).thenReturn("https://example.org/"+id+"?v=-7rurBIgjgw");
+        }
+        String a="[P-aaaaaaaaaaaaaaaa]", b="[P-bbbbbbbbbbbbbbbb]";
+        String result=LocalPageCitations.display("First "+b+" second "+a+" again "+b,owner,device,calls,history);
+        assertEquals("First [1] second [2] again [1]",LocalPageCitations.forModel(result));
+        assertTrue(result.endsWith("[1] https://example.org/b?v=-7rurBIgjgw\n[2] https://example.org/a?v=-7rurBIgjgw"));
+        assertFalse(result.contains("-7rurBlgjgw"));
+        assertFalse(LocalPageCitations.display(a,owner,UUID.randomUUID(),calls,history).contains("https://"));
+        assertFalse(LocalPageCitations.display(a,owner,device,List.of(),history).contains("https://"));
+        assertFalse(LocalPageCitations.display("https://example.org/a?v=-7rurBlgjgw",owner,device,calls,history).contains("https://"));
+        ((ObjectNode)calls.getFirst().result()).put("status","unknown");
+        assertFalse(LocalPageCitations.display(a,owner,device,calls,history).contains("https://"));
+        assertFalse(LocalPageCitations.brief("Xem "+b,calls).contains("[P-"));
+        assertFalse(LocalPageCitations.brief("https://example.org/a?v=-7rurBlgjgw",calls).contains("https://"));
+        assertEquals("No links",LocalPageCitations.display("No links",owner,device,List.of(),history));
+    }
+
     private static final class Harness {
         final ObjectMapper json = AgentProtocol.mapper();
         final UUID runId = UUID.randomUUID();

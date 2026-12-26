@@ -806,3 +806,9 @@ Chỉ thay cả ô khi tác vụ đòi hỏi thay địa chỉ hoặc truy vấn
 ### 27/12/2026 · Thiếu đường dẫn khi dẫn nguồn
 
 **Owner duyệt, đã kiểm offline.** Nhãn điều khiển và mã đối chiếu miền không chứng minh URL. Khi cần dẫn nguồn, ưu tiên dữ kiện đang có. Nếu thiếu link, có thể dùng ảnh đúng cửa sổ đã được phép với Cloud Consent. Không đọc clipboard, không chụp rộng hơn, không đoán địa chỉ. Nếu không đủ bằng chứng, trả phần đã kiểm và nêu rõ thiếu link. Địa chỉ quan sát chỉ để dẫn nguồn, không cho quyền mở trực tiếp. Cảnh báo lặp nhắc các loại thao tác gần nhất, giữ nguyên quyền và ngưỡng. [Sửa số 38](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 27/12/2026 · Nguồn cục bộ và tình huống web luân phiên
+
+Owner duyệt gắn URL công khai chính xác từ tài liệu UIA, thay việc chép lại địa chỉ qua ảnh. [Sửa số 39](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md) và [hợp đồng](nexa-event-driven-desktop-agent.md). Bản b6fbd7f mở được trang video, sai một ký tự trong link. Mục tiêu chỉ đạt một phần.
+
+[16 tình huống web mới](../../tests/multistep-benchmark/WEB-ROTATION.md) luân phiên tìm và điều khiển video với tra cứu, đối chiếu nguồn. Đo từng kết quả bằng tín hiệu độc lập. Thấy hộp đăng nhập không tính là đã Thích. Không dùng tài khoản cá nhân. Tách khỏi bộ chuẩn, ca tái hiện và heldout. Không dùng kịch bản thử để điều khiển app trong mã sản phẩm.

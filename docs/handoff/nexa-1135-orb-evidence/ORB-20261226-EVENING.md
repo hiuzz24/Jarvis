@@ -111,3 +111,13 @@ Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và 
 - Bằng chứng tại 1135-fixes/cb8171c và 1135-fixes/cb8171c-web-2, trong live/runtime/evidence, live/runtime/logs và codex/web/trial1. Không công bố lời nhắc, nội dung trang, ảnh, clipboard hay khóa.
 
 **Suy ra và chưa biết.** Nhãn liên kết không đảm bảo chứa địa chỉ. Việc chưa lấy được địa chỉ có thể dẫn tới lặp. Chưa có bằng chứng về lý do model chọn Ctrl+C. Lần hai không tái hiện lỗi nhập. Không bỏ kiểm tra giá trị trước Enter hoặc đổi giới hạn lặp.
+
+## YouTube trên 1135 b6fbd7f, 27/12/2026, DESKTOP_GUI
+
+**Đã kiểm.** Gói dựng trong 295 giây, G4 bật trong bản cô lập. Maven 1.126/1.189 đạt, 63 bỏ qua. Node 99/99, frontend 141/141, Rust 17/17, G5 và 98 tệp gói đạt. NEXA tự tìm qua Orb trên Edge InPrivate, không CDP. Lượt a217f3b2 mất 56,2 giây, 21 bước, 15 lượt điều phối, 10 lần đọc UIA, 2 lần đọc ảnh cùng cửa sổ 1280 × 974, không có Ctrl+C. Ledger tăng 17 từ 3.358 lên 3.375/6.000. Phần điều phối ghi 201.099 token vào, 2.889 token ra. Các chặng quan sát, model, xác thực, gửi thao tác và kiểm kết quả lần lượt 10.012, 24.082, 171, 4.092 và 55 ms.
+
+**Mục tiêu chỉ đạt một phần.** Đã thấy kết quả tìm kiếm, kênh, danh sách phát trực tiếp và một lần mở video. Lúc 01:15:43 địa chỉ tài liệu có mã `-7rurBIgjgw`. Ảnh ở bước 20 được mô tả thành `-7rurBlgjgw` và câu trả lời 394 ký tự trả cùng mã sai. Ký tự thứ bảy là I hoa ở nguồn và l thường ở đầu ra. Không lấy SUCCEEDED làm điểm đạt. Chưa có đủ chứng cứ độc lập về tính mới nhất, tiêu đề, ngày và trạng thái. Không kết luận lần này đã sửa triệt để việc lặp.
+
+**Bằng chứng.** 1135-fixes/b6fbd7f/live/runtime/evidence/w1-video- với các hậu tố timeline.ndjson, receipt.json, delivery.ndjson và server.out.log. Khôi phục hai màn, chuột, 0 DB và tiến trình thử còn lại. Bản cài 1134 giữ nguyên.
+
+**Đợt kế.** Owner chuyển sang [đề web luân phiên](../../../tests/multistep-benchmark/WEB-ROTATION.md). Ghi điểm riêng theo ID đề. Dữ kiện động phải được kiểm tại thời điểm chạy. Không dùng kết quả bộ mới để thay điểm 16 ca cũ hay heldout.

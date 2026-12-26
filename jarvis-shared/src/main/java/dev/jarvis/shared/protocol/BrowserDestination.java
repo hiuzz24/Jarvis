@@ -125,6 +125,28 @@ public final class BrowserDestination {
         }
     }
 
+    /**
+     * A conservative display-only subset. Never authorize navigation from this evidence.
+     * Validate without rebuilding the URI: case and all bytes of the original address matter.
+     */
+    public static boolean publicCitation(String value, String observedHostHash) {
+        if (observedHostHash == null || !open(value) || !value.startsWith("https://")
+                || value.indexOf('%') >= 0 || !value.matches("[!-~]+")) return false;
+        URI uri = URI.create(value);
+        String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        if (uri.getPort() != -1 || uri.getRawFragment() != null || host.contains("xn--")
+                || !observedHostHash.equals(hostDigest(host))) return false;
+        String suffix = suffix(host);
+        if (suffix == null || suffix.equals(host)) return false;
+        String path = uri.getRawPath();
+        if (!path.matches("(?:/[a-zA-Z0-9._~-]{1,96})*/?") || !path.equals(uri.normalize().getRawPath())
+                || path.matches(".*[A-Za-z0-9]{25,}.*")) return false;
+        // No free-form searches, redirects, signatures, authentication or tracking parameters.
+        String query = uri.getRawQuery();
+        if (query != null && !query.matches("(?:id|v|page)=[A-Za-z0-9_-]{1,16}")) return false;
+        return !value.matches("(?i).*(?:^|[./_?=&-])(?:access|account|admin|auth|authorize|callback|checkout|code|confirm|credentials|dashboard|download|edit|email|invite|key|login|logout|mail|me|messages|oauth|otp|password|pay|payment|private|profile|redirect|reset|secret|session|settings|share|signin|signout|sso|token|verify|wallet)(?:[./_?=&-]|$).*");
+    }
+
     public static boolean navigation(String value) {
         if (value == null) return false;
         if (MESSAGES.equals(value) || HOMES.contains(value) || ToolCatalog.videoUrl(value) || channelUrl(value)) return true;

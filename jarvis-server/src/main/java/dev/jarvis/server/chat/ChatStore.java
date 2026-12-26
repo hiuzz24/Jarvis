@@ -218,7 +218,7 @@ class ChatStore {
                   AND r.tool_request_id IS NULL AND r.nexa_action IS NULL AND r.created_at < ?
                 ORDER BY r.created_at DESC,r.id DESC LIMIT ?
                 """).params(turn.conversation(), turn.provider(), turn.createdAt(), limit / 2)
-                .query((row, index) -> List.of(new AiProvider.ContextMessage("assistant", row.getString("reply")),
+                .query((row, index) -> List.of(new AiProvider.ContextMessage("assistant", LocalPageCitations.forModel(row.getString("reply"))),
                         new AiProvider.ContextMessage("user", row.getString("input")))).list();
         var context = new ArrayList<AiProvider.ContextMessage>();
         for (var pair : pairs) {
@@ -257,7 +257,7 @@ class ChatStore {
                         rs.getObject("id", UUID.class),
                         rs.getObject("created_at", OffsetDateTime.class),
                         rs.getString("input"),
-                        rs.getString("reply"),
+                        LocalPageCitations.forModel(rs.getString("reply")),
                         rs.getString("tool_result"),
                         rs.getBoolean("verified_action"), nativeExchanges(rs.getObject("id", UUID.class))))
                 .list();

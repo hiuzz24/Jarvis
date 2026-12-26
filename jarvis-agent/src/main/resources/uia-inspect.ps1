@@ -340,14 +340,21 @@ public static class NexaUia3 {
             if (action == "snapshot") {
                 // Only the outer visible document's read-only Value, never links, text or the title.
                 // If the outer document has no usable URL, do not fall through to a nested frame.
-                string documentHost = "";
+                string documentHost = "", citationAddress = "", citationRid = "";
+                bool cite = dir == "PUBLIC_CITATION" && GetForegroundWindow().ToInt64() == hwnd;
                 foreach (var doc in all) {
                     if (SeenInt(doc, 30003) != 50030 || SeenBool(doc, 30022) || !owners.Contains(SeenInt(doc, 30002))) continue;
                     Uri address;
                     if (!SeenBool(doc, 30019) && BoolProp(doc, 30046)
                         && Uri.TryCreate(StrProp(doc, 30045), UriKind.Absolute, out address)
                         && (address.Scheme == "http" || address.Scheme == "https") && address.UserInfo.Length == 0)
+                    {
                         documentHost = address.Host;
+                        if (cite && address.Scheme == "https" && address.OriginalString.Length <= 600) {
+                            citationRid = Rid(doc);
+                            citationAddress = address.OriginalString;
+                        }
+                    }
                     break;
                 }
                 var refs = new List<Dictionary<string, object>>();
@@ -440,9 +447,25 @@ public static class NexaUia3 {
                     } catch { }
                     if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 }
-                Console.WriteLine(json.Serialize(new Dictionary<string, object> {
+                var reply = new Dictionary<string, object> {
                     { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }, { "documentHost", documentHost }
-                }));
+                };
+                // Read the outer document again, after the text scan. A changed tab, page or
+                // private surface must never inherit the URL captured at the beginning.
+                if (citationRid.Length > 0 && GetForegroundWindow().ToInt64() == hwnd && ValidRoot(root, hwnd, ownerId)) {
+                    var fresh = Find(root, shown, scan);
+                    bool sensitive = fresh.Exists(e => owners.Contains(SeenInt(e, 30002))
+                        && !SeenBool(e, 30022) && SeenBool(e, 30010) && SeenBool(e, 30019));
+                    if (sensitive) { Console.WriteLine("{\"private\":true}"); return 0; }
+                    foreach (var doc in fresh) {
+                        if (SeenInt(doc, 30003) != 50030 || SeenBool(doc, 30022) || !owners.Contains(SeenInt(doc, 30002))) continue;
+                        if (Rid(doc) == citationRid && !BoolProp(doc, 30019) && BoolProp(doc, 30046)
+                            && StrProp(doc, 30045) == citationAddress && GetForegroundWindow().ToInt64() == hwnd
+                            && ValidRoot(root, hwnd, ownerId)) reply["localCitation"] = citationAddress;
+                        break;
+                    }
+                }
+                Console.WriteLine(json.Serialize(reply));
                 return 0;
             }
 

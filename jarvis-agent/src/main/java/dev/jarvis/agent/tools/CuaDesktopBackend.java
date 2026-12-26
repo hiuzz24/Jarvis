@@ -227,12 +227,17 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     @Override
     public JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception {
+        return uiaSnapshot(app, offset, limit, permitted, false);
+    }
+
+    @Override
+    public JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted, boolean cite) throws Exception {
         WindowsTools.check(permitted);
         if (!unlockedProbe.getAsBoolean()) {
             return emptyUiaResult("UAC_SECURE_DESKTOP", "DESKTOP_LOCKED_OR_UAC");
         }
         if (liveWindows != null) {
-            return nativeUiaSnapshot(app, offset, limit, permitted);
+            return nativeUiaSnapshot(app, offset, limit, permitted, cite);
         }
         List<JsonNode> matches = findMatchingWindows(app);
         if (matches.isEmpty()) return emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND");
@@ -311,7 +316,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         return out;
     }
 
-    private JsonNode nativeUiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception {
+    private JsonNode nativeUiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted, boolean cite) throws Exception {
         WindowsUiaInspector.WindowCandidate target;
         if ("DESKTOP_SHELL".equalsIgnoreCase(app.strip())) {
             target = selectDesktopShell();
@@ -333,7 +338,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         }
         WindowsUiaInspector.SnapshotResult snapshot;
         try {
-            snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+            snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted, cite);
         } catch (ToolFailure busy) {
             // Nothing was sent. Say it could not be read, as the native inspector does, so the model can read again or
             // look instead of losing the run (1135 Edge run 3bfe4609: the page was still loading).
@@ -346,7 +351,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             // A surface that just opened (Search) takes a moment to focus its box; one more read here saves the model
             // a rejected type, a click and another observation.
             Thread.sleep(300);
-            snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted);
+            snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted, cite);
         }
         String focusEvidence = liveUia.lastFocusEvidence;
         var texts = liveUia.lastTexts;
@@ -381,13 +386,28 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         controlTargets.put(record, Map.copyOf(runtimeIds));
         withFocusEvidence(packed.out(), focusEvidence);
         withTexts(packed.out(), texts);
+        if (cite && snapshot.citation() != null && unlockedProbe.getAsBoolean()) {
+            WindowsTools.check(permitted);
+            var current = liveTarget(record);
+            if (current != null && current.hwnd() == record.hwnd() && current.processStartEpochMs() > 0
+                    && Objects.equals(current.exePath(), record.app()) && Objects.equals(current.title(), record.title())
+                    && liveWindows.foregroundHwnd() == record.hwnd() && !PrivateSurfacePolicy.isPrivate(current.exePath(), current.title())) {
+                packed.out().put("localCitation", snapshot.citation().address());
+                if (!ToolCatalog.validOutput("uia_snapshot", packed.out())) packed.out().remove("localCitation");
+            }
+        }
         System.out.println("NEXA uia snapshot focus=" + Objects.toString(focusEvidence, "ABSENT") + " focusedEditables=" + edits.values().stream().filter(ObservedEdit::focused).count());
         return packed.out();
     }
 
     private WindowsUiaInspector.SnapshotResult readScopedUia(WindowsUiaInspector.WindowCandidate target,
             int offset, int limit, BooleanSupplier permitted) throws Exception {
-        var snapshot = liveUia.readSnapshotPage(target, offset, limit, permitted);
+        return readScopedUia(target, offset, limit, permitted, false);
+    }
+
+    private WindowsUiaInspector.SnapshotResult readScopedUia(WindowsUiaInspector.WindowCandidate target,
+            int offset, int limit, BooleanSupplier permitted, boolean cite) throws Exception {
+        var snapshot = liveUia.readSnapshotPage(target, offset, limit, permitted, cite);
         if (snapshot.state() == WindowsUiaInspector.SnapshotState.STALE) {
             var live = liveWindows.findWindow(target.hwnd()).orElse(null);
             if (live != null && live.pid() == target.pid() && live.processStartEpochMs() == target.processStartEpochMs()

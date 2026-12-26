@@ -103,7 +103,16 @@ final class WindowsUiaInspector {
 
     enum SnapshotState { OK, PRIVATE, ELEVATED, STALE }
 
-    record SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence, String pageHostHash) {
+    // Local, opt-in, observation-scoped evidence. The normal UIA packer never projects this field.
+    record LocalCitation(String address) {
+        @Override public String toString() { return "[local citation]"; }
+    }
+
+    record SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence,
+                          String pageHostHash, LocalCitation citation) {
+        SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence, String pageHostHash) {
+            this(state, refs, truncated, consequence, pageHostHash, null);
+        }
         SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence) {
             this(state, refs, truncated, consequence, null);
         }
@@ -993,8 +1002,11 @@ final class WindowsUiaInspector {
         @Override
         public SnapshotResult readSnapshot(WindowCandidate target, BooleanSupplier permit) throws Exception {return readSnapshotPage(target,0,4096,permit);}
         @Override public SnapshotResult readSnapshotPage(WindowCandidate target,int offset,int limit,BooleanSupplier permit)throws Exception{
+            return readSnapshotPage(target,offset,limit,permit,false);
+        }
+        SnapshotResult readSnapshotPage(WindowCandidate target,int offset,int limit,BooleanSupplier permit,boolean cite)throws Exception{
             ScriptOutput res;
-            try {res=runUiaScript(target,"snapshot",null,null,offset+","+limit,null,permit,NATIVE_SECONDS);}
+            try {res=runUiaScript(target,"snapshot",null,null,offset+","+limit,cite ? "PUBLIC_CITATION" : null,permit,NATIVE_SECONDS);}
             catch(ToolFailure unavailable){
                 if(unavailable.code!=Error.DEADLINE_EXCEEDED)throw unavailable;
                 WindowsTools.check(permit);
@@ -1045,8 +1057,11 @@ final class WindowsUiaInspector {
             var texts = new ArrayList<String>();
             root.path("texts").forEach(t -> texts.add(t.asText("")));
             lastTexts = List.copyOf(texts);
-            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "",
-                    dev.jarvis.shared.protocol.BrowserDestination.hostDigest(root.path("documentHost").asText(null)));
+            String hostHash = dev.jarvis.shared.protocol.BrowserDestination.hostDigest(root.path("documentHost").asText(null));
+            String address = root.path("localCitation").asText(null);
+            var citation = dev.jarvis.shared.protocol.BrowserDestination.publicCitation(address, hostHash)
+                    ? new LocalCitation(address) : null;
+            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "", hostHash, citation);
         }
 
         /** MATCHED, CONTAINED, OTHER_PROCESS, UNAVAILABLE or NONE from the last snapshot script; never content. */
@@ -1089,6 +1104,7 @@ final class WindowsUiaInspector {
             if (pattern != null) values.put("NEXA_UIA_PATTERN", pattern);
             if (value != null) values.put("NEXA_UIA_VALUE", value);
             if (direction != null) values.put("NEXA_UIA_DIRECTION", direction);
+            else if ("snapshot".equals(action)) values.put("NEXA_UIA_DIRECTION", "");
             String[] parts=scriptParts(resource);
             // Base64 keeps text from a window or the model out of the script itself.
             var code=new StringBuilder();

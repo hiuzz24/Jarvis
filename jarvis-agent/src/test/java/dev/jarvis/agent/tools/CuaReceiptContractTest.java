@@ -34,6 +34,35 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class CuaReceiptContractTest {
     private static final ObjectMapper JSON = AgentProtocol.mapper();
+    @Test void displayOnlyAddressIsBoundToTheDocumentHostAndNeverPartOfNormalUiaPacking() {
+        String host = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        String address = "https://example.org/watch?v=-7rurBIgjgw";
+        var citation = new WindowsUiaInspector.LocalCitation(address);
+        var snapshot = new SnapshotResult(SnapshotState.OK, List.of(), false, "", host, citation);
+        assertFalse(snapshot.toString().contains(address));
+        ObjectNode data = WindowsUiaInspector.pack("win_0123456789abcdef", "uia_0123456789abcdef",
+                "Viewer", "Guide", ShellRole.NONE, snapshot, 0, ref -> true).out();
+        assertFalse(data.has("localCitation"));
+        assertEquals(host, data.path("pageHostHash").asText());
+        assertTrue(ToolCatalog.validOutput("uia_snapshot", data.put("localCitation", address)));
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", data.deepCopy().put("status","PRIVATE")));
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", data.deepCopy().put("sourceRef","forged")));
+        assertFalse(ToolCatalog.validOutput("uia_snapshot", data.deepCopy().put("pageHostHash","a".repeat(64))));
+        for (String s : List.of("http://example.org/story","https://example.org:443/story","https://example.org/doc#secret",
+                "https://example.org/doc?token=aaa","https://example.org/doc?id=a&signature=b","https://example.org/search?q=hi",
+                "https://example.org/watch?v=0123456789abcdefghijkl","https://user@example.org/watch",
+                "https://example.org/Account/me","https://example.org/signin","https://example.org/private/photo",
+                "https://example.org/a/../story","https://example.org/%74oken","https://example.org/a%2fb",
+                "https://example.org//attacker.org/foo","https://localhost/a","https://192.168.0.2/a","file:///x",
+                "https://example.com/watch?v=-7rurBIgjgw","https://other.example.org/doc")) {
+            assertFalse(ToolCatalog.validOutput("uia_snapshot", data.deepCopy().put("localCitation",s)),s);
+        }
+        for (String hostName : List.of("example.invalid","org","co.uk","xn--bcher-kva.de","private.example.org")) {
+            assertFalse(dev.jarvis.shared.protocol.BrowserDestination.publicCitation("https://"+hostName+"/",
+                    dev.jarvis.shared.protocol.BrowserDestination.hostDigest(hostName)), hostName);
+        }
+    }
+
     private static final long EXPLORER_PID = 4100;
     private static final long TASKBAR = 0x10010L;
 

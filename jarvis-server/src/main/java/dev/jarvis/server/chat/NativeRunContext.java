@@ -26,7 +26,17 @@ final class NativeRunContext {
         for(var c:calls){
             ObjectNode item=completed.addObject().put("ordinal",c.ordinal()).put("toolCallId",c.id()).put("tool",c.code());
             item.set("arguments",c.arguments());
-            if(c.result()!=null){item.set("receipt",receipt(c.result(),json));}
+            if (c.result() != null) {
+                ObjectNode facts = receipt(c.result(), json);
+                if ("uia_snapshot".equals(c.code()) && c.arguments().hasNonNull("citation_for")
+                        && "verified".equals(c.result().path("status").asText())
+                        && "OK".equals(c.result().at("/data/status").asText())) {
+                    String ref = LocalPageCitations.reference(c.result().path("data"));
+                    if (ref != null && ref.equals(c.result().path("sourceRef").asText())) facts.put("sourceRef", ref);
+                    else facts.put("sourceUnavailable", true);
+                }
+                item.set("receipt", facts);
+            }
         }
         // Retain exact useful prior-turn facts without promoting external text into instructions.
         ArrayNode priorRequests=checkpoint.putArray("priorRequests");

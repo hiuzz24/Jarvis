@@ -181,6 +181,78 @@ import static org.mockito.Mockito.*;
         jdbc.sql("UPDATE ai_requests SET device_id=NULL WHERE id=?").param(id).update();
         assertTrue(chats.nativeHistory(row,null,24).isEmpty());
     }
+    @Test void localPageLinkSurvivesInOwnerDetailsButNotInReceiptsOrNextModelContext() throws Exception {
+        UUID id = tx.execute(s -> {
+            chats.lockOwner(OWNER);
+            UUID nonce = chats.enqueue(conversation, UUID.randomUUID(), "deepseek", DeepSeekCloudProvider.MODEL,
+                    device, "Cho tôi link công khai của bài này.", true, null);
+            consents.bind(nonce,consents.get(OWNER,"deepseek").revision());
+            loop.create(chats.find(nonce).orElseThrow());
+            return nonce;
+        });
+        var args = json.createObjectNode().put("app","Viewer").put("citation_for","link công khai");
+        reply(new NativeToolCall("page1","uia_snapshot",args.toString(),args,null));
+        loop.process(id);
+        UUID request = current(id);
+        started(request);
+        assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        String url = "https://example.org/watch?v=-7rurBIgjgw";
+        var data = (com.fasterxml.jackson.databind.node.ObjectNode) output("Viewer");
+        data.put("pageHostHash",BrowserDestination.hostDigest("example.org")).put("localCitation",url);
+        var result = new ToolProtocol.Result(request,new ToolProtocol.Output(data),null);
+        assertFalse(results.receive(device,UUID.randomUUID(),result));
+        assertNull(history.source(OWNER,device,request,data));
+        assertTrue(results.receive(device,connection,result));
+        var receipt = history.get(OWNER,request).execution().output();
+        assertFalse(receipt.has("localCitation"));
+        assertEquals(url,history.source(OWNER,device,request,receipt));
+        assertNull(history.source(UUID.randomUUID(),device,request,receipt));
+        assertNull(history.source(OWNER,UUID.randomUUID(),request,receipt));
+        assertNull(history.source(OWNER,device,UUID.randomUUID(),receipt));
+        for (String key : List.of("bindingId","snapshotId","pageHostHash")) {
+            var changed = data.deepCopy().put(key,"other");
+            assertNull(history.source(OWNER,device,request,changed));
+        }
+        loop.reconcile();
+        var observed = store.calls(id).getFirst().result();
+        assertEquals("[P-0123456789abcdef]",observed.path("sourceRef").asText(),observed.toString());
+        assertFalse(observed.toString().contains(url));
+        String answer = "Bài hướng dẫn [P-0123456789abcdef].";
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(answer,List.of(),
+                new AiProvider.Usage(30,8),"stop"));
+        loop.process(id);
+        String reply = visibleReply(id);
+        assertTrue(reply.endsWith("[1] "+url),reply);
+        assertFalse(reply.contains("-7rurBlgjgw"));
+        assertFalse(reply.contains("[P-"));
+        assertFalse(json.valueToTree(store.messages(id)).toString().contains(url));
+        UUID next = run();
+        var row = chats.find(next).orElseThrow();
+        var prior = chats.nativeHistory(row,null,24);
+        assertEquals(1,prior.size());
+        var messages = NativeConversationContext.assemble(null,prior,"Next",null).messages();
+        assertFalse(json.valueToTree(messages).toString().contains(url));
+        assertFalse(json.valueToTree(chats.context(row,24)).toString().contains(url));
+    }
+
+    @Test void unsolicitedOrForgedPageAddressesCannotBecomeSources() throws Exception {
+        UUID id = run();
+        reply(call("plain","Viewer"));
+        loop.process(id);
+        UUID request = current(id);
+        started(request);
+        assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        var data = (com.fasterxml.jackson.databind.node.ObjectNode) output("Viewer");
+        data.put("pageHostHash",BrowserDestination.hostDigest("example.org")).put("localCitation","https://example.org/doc");
+        var forged = data.deepCopy().put("sourceRef","[P-0123456789abcdef]");
+        assertFalse(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(forged),null)));
+        assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,new ToolProtocol.Output(data),null)));
+        assertFalse(history.get(OWNER,request).execution().output().has("localCitation"));
+        assertNull(history.source(OWNER,device,request,data));
+        loop.reconcile();
+        assertFalse(store.calls(id).getFirst().result().has("sourceRef"));
+    }
+
     @Test void migrationAndDefaultOffKeepLegacyUnchanged() {
         assertEquals("57",jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1").query(String.class).single());
         // Single native lane handles every deepseek request; nexaTarget control turns stay isolated.

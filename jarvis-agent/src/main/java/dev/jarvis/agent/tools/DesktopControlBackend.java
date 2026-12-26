@@ -66,6 +66,10 @@ interface DesktopControlBackend extends AutoCloseable {
 
     JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception;
 
+    default JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted, boolean cite) throws Exception {
+        return uiaSnapshot(app, offset, limit, permitted);
+    }
+
     JsonNode windowVisionRead(String app, String payloadRef, int observeMs, boolean allowForegroundRecovery, BooleanSupplier permitted) throws Exception;
 
     JsonNode windowInputAction(Map<String, String> arguments, BooleanSupplier permitted, BooleanSupplier sessionActive) throws Exception;

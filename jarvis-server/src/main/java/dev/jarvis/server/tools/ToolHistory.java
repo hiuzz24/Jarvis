@@ -13,6 +13,28 @@ public class ToolHistory {
     private final ToolRequestStore store;
     private final java.util.LinkedHashMap<UUID, TemporaryResult> transientResults = new java.util.LinkedHashMap<>();
 
+    // Accessible only via a verified call in the current run, never through detail() or history().
+    private final java.util.LinkedHashMap<UUID, LocalSource> sources = new java.util.LinkedHashMap<>();
+    private record LocalSource(UUID owner, UUID device, String binding, String snapshot, String hostHash,
+                               String address, long created) {
+        @Override public String toString() { return "[local source]"; }
+    }
+
+    synchronized void rememberSource(UUID owner, UUID device, UUID id, JsonNode data, String address) {
+        expireTemporaryResults();
+        if (sources.size() >= 64) sources.pollFirstEntry();
+        sources.put(id, new LocalSource(owner, device, data.path("bindingId").asText(), data.path("snapshotId").asText(),
+                data.path("pageHostHash").asText(), address, System.nanoTime()));
+    }
+
+    public synchronized String source(UUID owner, UUID device, UUID id, JsonNode data) {
+        expireTemporaryResults();
+        var s = sources.get(id);
+        return s != null && s.owner().equals(owner) && s.device().equals(device)
+                && s.binding().equals(data.path("bindingId").asText()) && s.snapshot().equals(data.path("snapshotId").asText())
+                && s.hostHash().equals(data.path("pageHostHash").asText()) ? s.address() : null;
+    }
+
     synchronized void rememberTemporaryResult(UUID id, JsonNode output) {
         expireTemporaryResults();
         if (transientResults.size() >= 32) transientResults.pollFirstEntry();
@@ -22,6 +44,7 @@ public class ToolHistory {
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 30_000)
     synchronized void expireTemporaryResults() {
         long now = System.nanoTime();
+        sources.values().removeIf(s -> now - s.created() >= java.time.Duration.ofMinutes(10).toNanos());
         transientResults.values().removeIf(value -> now - value.created() >= java.time.Duration.ofMinutes(2).toNanos());
     }
 

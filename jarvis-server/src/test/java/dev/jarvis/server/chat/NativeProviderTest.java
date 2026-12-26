@@ -101,7 +101,7 @@ class NativeProviderTest {
                     actual.add(name);
                     var fields=tool.at("/function/parameters/properties");
                     if ("window_vision_read".equals(name)) {
-                        assertTrue(fields.at("/question/description").asText().contains("exact fully visible public address"));
+                        assertTrue(fields.at("/question/description").asText().contains("UIA sourceRef, never OCR"));
                         assertTrue(tool.at("/function/description").asText().contains("same authorized window"));
                     } else {
                         assertFalse(fields.has("question"));
@@ -321,7 +321,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.59",NativePrompt.VERSION);
+        assertEquals("native-v1.60",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("possibleNavigationCycle"));
         assertTrue(NativePrompt.SYSTEM.contains("materially different permitted approach"));
         assertTrue(NativePrompt.SYSTEM.contains("historicalObservation"));
@@ -346,7 +346,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.47",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.48",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));

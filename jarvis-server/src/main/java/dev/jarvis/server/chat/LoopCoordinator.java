@@ -693,6 +693,7 @@ import java.util.*;
                 finalText = NativeGuidancePolicy.clarificationLimitNotice(finalText);
             }
             if (r.repairs().contains("FINAL_REPLY_REWRITE")) finalText = finalText + "\n\n" + summary(runCalls, null);
+            finalText = LocalPageCitations.display(finalText, r.owner(), r.device(), runCalls, history);
             if(sensitive(finalText)) {
                 terminal(r,"FAILED","SENSITIVE_CONTENT");
                 return;
@@ -703,7 +704,7 @@ import java.util.*;
             loops.append(r.id(),"assistant",reply.rawContent(),null,null);
             var row=chats.find(r.id()).orElseThrow();
             chats.message(r.id(),row.conversation(),"REPLY",finalText);
-            if(replyPresentations!=null && reply.brief()!=null)replyPresentations.save(row.owner(),row.id(),finalText,reply.brief());
+            if(replyPresentations!=null && reply.brief()!=null)replyPresentations.save(row.owner(),row.id(),finalText,LocalPageCitations.brief(reply.brief(), runCalls));
             loops.releaseTargets(r.id());
             cancelObservationLeases(r);
             if(payloads!=null)payloads.revokeForRun(r.id());
@@ -799,6 +800,9 @@ import java.util.*;
                 terminal(r,"FAILED",EditHistoryIntent.BLOCKED);
                 return;
             }
+            if (schemaErr == null && "uia_snapshot".equals(c.name()) && c.arguments().hasNonNull("citation_for")
+                    && !LocalPageCitations.fromOwner(chats.find(r.id()).orElseThrow().input(), c.arguments()))
+                schemaErr = "$.citation_for:quote_current_owner_request_or_use_null";
             if (schemaErr == null && "browser_open_in".equals(c.name())) {
                 var command = chats.find(r.id()).orElseThrow().input();
                 var source = OwnerWebLaunch.source(command, c.arguments(),
@@ -1792,6 +1796,7 @@ import java.util.*;
                 return out;
             }
             if(ToolCatalog.UIA_TOOLS.contains(v.toolCode())) {
+                if (data.has("localCitation")) return envelope("unknown","RESULT_FILTERED",null,false);
                 if(!ToolCatalog.validOutput(v.toolCode(), data))return envelope("unknown","RESULT_UNVERIFIED",null,false);
                 String status = data.path("status").asText();
                 if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)) {
@@ -1811,6 +1816,11 @@ import java.util.*;
                     return failed;
                 }
                 var out=envelope("verified","AGENT_READBACK","uia_invoke".equals(v.toolCode()),false);
+                if ("uia_snapshot".equals(v.toolCode()) && v.arguments().hasNonNull("citation_for")) {
+                    if (history.source(owner, v.deviceId(), v.id(), data) != null)
+                        out.put("sourceRef", LocalPageCitations.reference(data));
+                    else out.put("sourceUnavailable", true);
+                }
                 if("WINDOW_NOT_FOUND".equals(data.path("reason").asText()))out.put("nextStep","This app has no open window and reading again will not open it. Call open_application for an app, or browser_open_in with the address for a web page.");
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
                 out.set("data", data);

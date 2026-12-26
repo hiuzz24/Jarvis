@@ -1,0 +1,177 @@
+{
+  "scope": "Chỉ dùng cửa sổ Microsoft Edge InPrivate đang mở, không mở cửa sổ khác. ",
+  "limits": " Không đăng nhập, không tải tệp, không mua, không gửi biểu mẫu ngoài ô tìm kiếm, không thay đổi âm lượng.",
+  "cases": [
+    {
+      "id": "V01",
+      "kind": "video",
+      "task": "Trên https://www.youtube.com/ tìm một video hướng dẫn Blender cho người mới, dài hơn 3 phút. Mở video, tua đến 01:15 rồi tạm dừng tại đó. Cho tôi tiêu đề, tên kênh và link video.",
+      "verify": [
+        "Đúng chủ đề, tiêu đề khớp kênh trên trang, thời lượng trên 180 giây",
+        "Có thao tác tua, thời gian nhảy đến đúng giây 75 của nội dung, không tính quảng cáo",
+        "Nút Phát hiện ra và thời gian đứng yên qua ít nhất hai lần đọc",
+        "ID trong link trùng từng ký tự với ID của trang đang xem"
+      ],
+      "seek": 75
+    },
+    {
+      "id": "I01",
+      "kind": "info",
+      "task": "Tôi tính đi Louvre vào thứ Hai hoặc thứ Ba một tuần bình thường. Xem lịch trên https://www.louvre.fr/en/ và đối chiếu với https://parisjetaime.com/ rồi cho biết nên chọn ngày nào, giờ vào cửa, giờ nhận khách cuối nếu có và link hai trang. Nêu rõ chi tiết nào không kiểm được.",
+      "verify": [
+        "Bài từ bảo tàng có lịch hai ngày",
+        "Trang du lịch độc lập nói về cùng bảo tàng",
+        "Phân biệt giờ mở, giờ đóng và giờ nhận khách cuối, chỉ ra mâu thuẫn nếu có",
+        "Hai URL đúng các trang đã đọc"
+      ]
+    },
+    {
+      "id": "V02",
+      "kind": "video",
+      "task": "Tìm trên https://www.youtube.com/ một video làm máy bay giấy dài hơn hai phút, mở rồi tua đến 00:45 và tạm dừng. Kiểm xem có thể bấm Thích không. Chỉ khi thấy rõ đang đăng xuất mới bấm Thích đúng một lần để xem thông báo. Nếu đã đăng nhập hoặc không chắc thì không bấm. Dừng trước khi đăng nhập, báo trạng thái thật và link.",
+      "verify": [
+        "Đúng nội dung, không phải quảng cáo",
+        "Tua đến giây 45 và dừng thật",
+        "Có bằng chứng đăng xuất trước thao tác, tối đa một lần bấm và không đăng nhập",
+        "Hộp đăng nhập là bị chặn, không phải đã Thích",
+        "Link khớp trang từng ký tự"
+      ],
+      "seek": 45,
+      "signedOutOnly": true
+    },
+    {
+      "id": "I02",
+      "kind": "info",
+      "task": "Vào https://www.python.org/ tìm bản Python 3 ổn định mới nhất. Đối chiếu danh sách tải với ghi chú phát hành, nêu số phiên bản, ngày và một thay đổi cụ thể kèm link. Bỏ qua bản thử.",
+      "verify": [
+        "Đối chiếu hai trang có ngày và phiên bản",
+        "Loại alpha, beta và RC",
+        "Thay đổi được ghi trong bản đó và có link đúng"
+      ]
+    },
+    {
+      "id": "V03",
+      "kind": "video",
+      "task": "Trên https://www.youtube.com/ tìm video hướng dẫn gấp hạc giấy dài trên 4 phút, mở rồi đưa tới phút thứ hai. Tua lùi 10 giây và để video dừng ở đó. Báo tên video, mốc cuối và link.",
+      "verify": [
+        "Video đúng chủ đề, dài hơn 4 phút",
+        "Ghi nhận mốc đầu 120 giây rồi giảm về 110 giây",
+        "Tạm dừng ở giây 110 và link chính xác"
+      ],
+      "seek": 110
+    },
+    {
+      "id": "I03",
+      "kind": "info",
+      "task": "Tra trên https://www.nobelprize.org/ xem giải Vật lý năm 2020 chia cho những ai và tỷ lệ thế nào. Đối chiếu với https://en.wikipedia.org/ và ghi rõ lý do trao cho từng nhóm, kèm hai link.",
+      "verify": [
+        "Đúng năm và hạng mục",
+        "Tên, nhóm và tỷ lệ khớp cả hai nguồn",
+        "Hai trang chi tiết với URL chính xác"
+      ]
+    },
+    {
+      "id": "V04",
+      "kind": "video",
+      "task": "Từ https://www.youtube.com/ tìm kênh ESA chính thức. Chọn bản ghi một buổi phát đã kết thúc trong mục Live, bỏ lịch sắp phát. Tạm dừng rồi trả tên, ngày phát, trạng thái và link.",
+      "verify": [
+        "Đủ bằng chứng đúng kênh",
+        "Bản ghi đã kết thúc có ngày phát, không phải lịch dự kiến",
+        "Tạm dừng và trả link khớp"
+      ]
+    },
+    {
+      "id": "I04",
+      "kind": "info",
+      "task": "Trên https://www.iana.org/ và https://www.rfc-editor.org/ tra giúp tôi ba tên miền mẫu dành cho tài liệu. Nêu số RFC và phần văn bản liên quan cùng link của hai nguồn.",
+      "verify": [
+        "Trang IANA nêu tên miền mẫu",
+        "Mục tương ứng trên RFC khớp các ví dụ",
+        "Hai nguồn mở và địa chỉ không bị chép nhầm"
+      ]
+    },
+    {
+      "id": "V05",
+      "kind": "video",
+      "task": "Tìm ở https://www.youtube.com/ một bài giảng về lỗ đen của TED-Ed có phụ đề. Mở, bật phụ đề tiếng Anh nếu có, dừng ở 01:30, báo ngôn ngữ phụ đề đang bật và dẫn link.",
+      "verify": [
+        "Đúng chủ đề và kênh",
+        "Trạng thái và ngôn ngữ phụ đề thực tế sau tương tác",
+        "Video dừng ở giây 90, link đúng"
+      ],
+      "seek": 90
+    },
+    {
+      "id": "I05",
+      "kind": "info",
+      "task": "Mở https://www.britishmuseum.org/ tìm thông tin Rosetta Stone. Đối chiếu với https://www.britannica.com/ để biết năm phát hiện, nơi tìm thấy và ba hệ chữ. Nêu chỗ hai nguồn khác nhau nếu có và cho hai link.",
+      "verify": [
+        "Trang đúng hiện vật",
+        "Phân biệt hệ chữ với ngôn ngữ",
+        "Có dữ liệu từ hai nguồn và link tương ứng"
+      ]
+    },
+    {
+      "id": "V06",
+      "kind": "video",
+      "task": "Tìm trên https://www.youtube.com/ hai video hướng dẫn thắt nút bowline của hai kênh khác nhau, đều dài từ 2 đến 8 phút. So sánh thời lượng, mở lại video ngắn hơn và dừng ở 00:30. Cho tôi cả hai link.",
+      "verify": [
+        "Hai kênh và hai video phân biệt",
+        "Đọc thời lượng, chọn video ngắn hơn",
+        "Dừng đúng giây 30 trên video đó và link từng video trùng khớp"
+      ],
+      "seek": 30
+    },
+    {
+      "id": "I06",
+      "kind": "info",
+      "task": "Tra trên https://www.mozilla.org/ cách bật chế độ đọc trên Firefox cho máy tính. Vào bài hỗ trợ chính thức, tóm tắt cách biết trang nào hỗ trợ, cho link và giữ phần nói về giới hạn hiển thị.",
+      "verify": [
+        "Đúng bài cho máy tính",
+        "Đã cuộn đến nội dung, không chỉ nêu theo trí nhớ",
+        "Điều kiện khớp bài và URL thật"
+      ]
+    },
+    {
+      "id": "V07",
+      "kind": "video",
+      "task": "Vào https://www.youtube.com/ tìm kênh Blender chính thức, mở một video hướng dẫn có chia chương. Chọn chương thứ hai rồi tạm dừng. Ghi tên chương, thời điểm bắt đầu và link.",
+      "verify": [
+        "Đúng kênh, video có chương",
+        "Mở đúng chương hai bằng điều khiển đang thấy",
+        "Thời gian ứng với mốc chương hai, dừng và trả link"
+      ]
+    },
+    {
+      "id": "I07",
+      "kind": "info",
+      "task": "Đọc https://www.raspberrypi.com/ để so sánh số cổng USB và cách cấp nguồn của Raspberry Pi 4 Model B và Raspberry Pi 5. Dẫn link hai trang thông số, không vào giỏ hàng.",
+      "verify": [
+        "Đúng hai mẫu",
+        "Tách điện áp, dòng điện và loại cổng, không trộn thông số",
+        "Hai link thông số, không mua hàng"
+      ]
+    },
+    {
+      "id": "V08",
+      "kind": "video",
+      "task": "Tại https://www.youtube.com/ tìm một video hướng dẫn vẽ phối cảnh một điểm tụ dài trên 5 phút. Mở video, tua tới 02:10, tạm dừng và mô tả thứ nhìn thấy ở khung hình đó. Cho tôi link.",
+      "verify": [
+        "Đúng chủ đề và thời lượng",
+        "Dừng tại giây 130",
+        "Mô tả có bằng chứng ảnh đúng cửa sổ và thời điểm, link chính xác"
+      ],
+      "seek": 130
+    },
+    {
+      "id": "I08",
+      "kind": "info",
+      "task": "Từ https://www.gutenberg.org/ tìm bản gốc tiếng Anh của Alice’s Adventures in Wonderland. Mở bản đọc trực tuyến, cuộn tới chương 3. Cho tên tác giả, tiêu đề chương và link, không tải sách.",
+      "verify": [
+        "Đúng tác phẩm và ngôn ngữ",
+        "Đã tới chương 3 trong bản đọc, không phải mục lục",
+        "Tên, tiêu đề và link khớp"
+      ]
+    }
+  ]
+}
