@@ -49,6 +49,14 @@ class TypeAndSubmitAndSliderTest {
         return m;
     }
 
+    private static void pressEscapeTwice(EmergencyStopArbiter arbiter) {
+        assertEquals(EmergencyStopArbiter.Decision.NONE, arbiter.onKeyEvent(0x1B, true, 0L, false, 100L));
+        assertEquals(EmergencyStopArbiter.Decision.NONE, arbiter.onKeyEvent(0x1B, false, 0L, false, 160L));
+        assertEquals(EmergencyStopArbiter.Decision.EMERGENCY_STOP, arbiter.onKeyEvent(0x1B, true, 0L, false, 300L));
+        arbiter.onKeyEvent(0x1B, false, 0L, false, 340L);
+        assertTrue(arbiter.isStopped());
+    }
+
     @Test
     void typeAndSubmitAllowsLocalUiWhenFocusedAndRejectsUnfocusedOrHighRiskRoutine() throws Exception {
         TargetResolver resolver = new TargetResolver() {
@@ -239,8 +247,7 @@ class TypeAndSubmitAndSliderTest {
                     switch (change) {
                         case "permit" -> permitted.set(false);
                         case "stop" -> {
-                            arbiter.onKeyEvent(0x1B, true, 0L, false, 100L);
-                            arbiter.onKeyEvent(0x1B, true, 0L, false, 300L);
+                            pressEscapeTwice(arbiter);
                         }
                         case "stale" -> invalidated.set(true);
                     }
@@ -379,8 +386,7 @@ class TypeAndSubmitAndSliderTest {
                 events.add("CHUNK:" + text);
                 if (events.size() == 1) {
                     stopAndAbortNanos[0] = System.nanoTime();
-                    arbiter.onKeyEvent(0x1B, true, 0L, false, 100L);
-                    arbiter.onKeyEvent(0x1B, true, 0L, false, 300L);
+                    pressEscapeTwice(arbiter);
                 }
             }
             @Override public void sendHotkey(String chord) { events.add("KEY:" + chord); }

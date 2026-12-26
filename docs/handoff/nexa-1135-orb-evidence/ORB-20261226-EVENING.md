@@ -57,3 +57,14 @@ Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và 
 **Không đạt.** Sau cú bấm bước 29, UIA bước 30 báo MATCHED và Agent đếm được hai ref soạn thảo có focus. Bước 31 là type_and_submit, SENT_UNVERIFIED. Thanh địa chỉ hiển thị địa chỉ NASA nối ngay sau /wiki/Apollo_11. Đọc UIA bước 32 trả NATIVE_ERROR, lượt dừng với NATIVE_BATCH_STOPPED. Chưa có câu trả lời đã xác minh. Không chạy tiếp video. Đối chiếu sau dọn có 0 tiến trình và 0 DB thử còn lại, bố cục hai màn trùng cấu hình lưu. Tệp cục bộ dưới 1135-fixes/55d0f49/live/runtime/evidence/w1-info-* và codex/web/trial1.
 
 **Suy ra và chưa biết.** Có đường trong mã cho phép gõ sau khi chỉ kiểm focus và gửi Enter khi giá trị toàn ô chưa được đọc lại. Hiện tượng tương thích với việc chữ cũ chưa được chọn hết. Không ghi tham số gõ thô nên chưa xác định được chuỗi lúc model đề xuất. Chưa có bằng chứng xác định nguyên nhân của NATIVE_ERROR, cũng chưa tái hiện PROVIDER_RESPONSE_INVALID ở lượt này. Xem mục 33 của FIXES.
+
+## Thay địa chỉ trên Edge InPrivate, DESKTOP_GUI, gói 8585e98
+
+**Đã kiểm.** Gói 1135 cô lập có 98 tệp, dựng trong 277 giây. Maven 1.110 đạt, 63 bỏ qua, 0 lỗi trong 1.173 ca. Node 99/99, frontend 141/141, Rust 17/17 và G5 đạt. G4 tắt ở mặc định và bật trong phiên đo. Không cài đè 1134. Lượt a4c02a5f qua Orb và DeepSeek Flash bắt đầu 00:03:26, dừng 00:04:50 ngày 27/12/2026 giờ Việt Nam, 84,18 giây tính từ khi tạo yêu cầu. Tăng 22 request, 3193 → 3215/6000.
+
+- Cùng lệnh w1-info trên Edge InPrivate trống, không CDP. Bộ nhập chỉ gửi lệnh vào Orb. 38 bước gồm 21 lần gọi UIA, 3 click, 2 Ctrl+A, 9 cuộn và 3 type_and_submit. Cả 3 lần đều ghi COMPLETE cho gõ và SENT cho Enter. Lần đầu dài 21 ký tự. Hai lần sau có Ctrl+A ở bước 7 và 24, đọc lại ở 8 và 25 rồi nhập ở 9 và 26. Giá trị dài 48 và 39 ký tự. Không lưu chữ gõ thô.
+- Tới bài NASA lúc 00:04:02, tới /wiki/Apollo_11 lúc 00:04:26. Không thấy địa chỉ bị nối trong luồng này. Vị trí cuộn bài NASA từ 0 đến 39,19%, bài Wikipedia từ 0 đến 33,20%. Chưa thử đổi ngược về NASA như lúc hỏng ở gói trước. Điều này chưa chứng minh mọi ô tìm kiếm đã xử lý đúng.
+- Quan sát 20.604 ms, model 30.070 ms, kiểm tra và duyệt 233 ms, dispatch 11.315 ms, xác minh 80 ms. Số modelMs chỉ gồm các lượt có telemetry thành công. Không cộng thay thời gian thực.
+- Trạng thái FAILED với PROVIDER_RESPONSE_INVALID. Log có mã con REPLY_SENTENCE_LIMIT. Câu trả lời giao đến UI là thông báo lỗi, không có link. Không nghiệm thu kết quả tra cứu, chưa chạy video trong đợt này. Không có tín hiệu chạm máy, đã đối chiếu 0 tiến trình và 0 DB thử, khôi phục đúng bố cục. Bằng chứng ở 1135-fixes/8585e98/live/runtime/evidence/w1-info-* và codex/web/trial1.
+
+**Chưa biết.** Không lưu nội dung model bị từ chối, nên không biết nó thực sự viết bao nhiêu câu, dấu câu nào gây tách, hai nguồn có được trích đúng hay không. Không suy nguyên nhân của các lần lỗi trước từ mã lần này.
