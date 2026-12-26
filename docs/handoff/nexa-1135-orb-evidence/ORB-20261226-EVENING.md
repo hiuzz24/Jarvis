@@ -79,3 +79,23 @@ Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và 
 - Không ghi nhận chuột phím vật lý. Kiểm lại sau khi kết thúc có 0 tiến trình thử và 0 DB của ca thử, paths/modes khớp hai màn trước khi chạy. Bằng chứng cục bộ trong 1135-fixes/ccbb4bd, các tệp live/runtime/evidence/w1-info-progress.json, w1-info-timeline.ndjson, live/runtime/logs/server.out.log và codex/web/trial1.
 
 **Suy ra và chưa biết.** Mất phần chữ trong các quan sát trước khi rút gọn là một nguyên nhân có thể gây đọc lặp. Test offline tái hiện được mất dữ kiện. Không lưu thô nội dung model và các trang nên không kết luận nó đã đọc đúng giờ hoặc nguyên nhân duy nhất là rút gọn. Không dùng số liệu này để coi nhánh viết lại, kết quả nghiên cứu hay video là đạt.
+
+## Đối chiếu nguồn và tìm video qua Orb, DESKTOP_GUI, gói 341c3d8 ngày 27/12/2026
+
+**Đã kiểm.** Gói riêng 1135 đúng cả 98 tệp, dựng trong 280 giây. G4 bật trong phiên thử, tắt mặc định. Maven 1.120 đạt, 63 bỏ qua, 0 lỗi trong 1.183 ca. Node 99/99, giao diện 141/141, Rust 17/17 và G5 đạt. Lệnh không đổi, mỗi lệnh gửi đúng một lần. Edge InPrivate riêng bắt đầu từ trang trống trên màn laptop. Dùng chuột phím qua Cua và quan sát UIA/ảnh, không CDP. Mỗi ca có số liệu riêng.
+
+### Thông tin Apollo 11, 67b143d8
+
+- **Đạt theo các trường đã đo.** Trong 77,88 giây, NEXA tìm và cuộn đọc. Hai đường dẫn trong câu trả lời khớp hai trang thực sự mở khi so theo tên miền và đường dẫn chuẩn hóa. Có 20/7/1969, 20:17, UTC, Armstrong và Aldrin. Đối chiếu độc lập theo phút với [bài NASA](https://www.nasa.gov/history/july-20-1969-one-giant-leap-for-mankind/) và [bài Apollo 11 đã mở](https://en.wikipedia.org/wiki/Apollo_11). Bộ đo không lưu toàn văn, không chấm mọi chi tiết trong lời giải hoặc nhận định về độ tin cậy của nguồn.
+- SUCCEEDED, kết quả dạng GUIDED_HELP. Phần ngắn 181 ký tự, toàn bài 736. Lịch sử có 33 bước, 18 lượt đọc UIA, 1 đọc ảnh. Server ghi 21 lượt model với usage, ledger 3269 → 3291. Tổng lượt điều phối 426.296 token vào và 4.306 ra. Thời gian quan sát 13.272 ms, model 32.651 ms, kiểm và duyệt 232 ms, dispatch 10.257 ms, xác minh 66 ms. Có lần nhập 39 ký tự ở bước 21 và 26, biên nhận đều COMPLETE/SENT. Không xem đây là luồng tối ưu.
+- Không có REPLY_SENTENCE_LIMIT và không rút gọn lịch sử. Chưa kiểm hai nhánh đó bằng cloud qua ca này.
+
+### Tìm buổi phát mới nhất, 7e4bb5f2
+
+- **Đạt điều hướng một phần, chưa đạt mục tiêu.** Lúc 00:41:54 tới YouTube, 00:42:05 tới /@NASA, 00:42:08 tới /@NASA/streams. Mở cùng mã video -7rurBIgjgw lúc 00:42:24, 00:42:42, 00:43:01. Cả ba lần ở cùng HWND. Chưa chứng minh đúng buổi mới nhất, trạng thái phát, ngày hoặc tên. Không có trả lời cuối. Dừng đợt đo từ bên ngoài vì lặp, không phải phép thử Stop.
+- Đã thấy ENTRY_NOT_SELECTED ở 3, cả gõ và Enter NOT_SENT. Quan sát và chọn lại rồi gõ ở 8, gửi thành công. Từ 21 đến 49 có ba chuỗi cùng hình thức gồm cuộn, bấm, bấm, Ctrl+A, gõ kèm Enter. Cùng nội dung 37 ký tự ở 29, 39, 49 đều COMPLETE/SENT. Đây là đề xuất lặp của model qua các quan sát mới. Không có dấu hiệu một permit bị dùng lại. Không có log rút gọn trong ca này.
+- Bản ghi tiến độ cuối WAITING_TOOL sau 102,73 giây, 51 bước, 25 lượt đọc UIA và 1 đọc ảnh. Có 28 lượt điều phối với usage, 901.610 token vào và 6.512 ra. Ledger 3291 → 3320. Không gộp số bước, số lượt điều phối và số lượt tính quota.
+
+**Hậu kiểm.** Hai ca tăng 51 request. Có 49 lượt điều phối và hai lần đọc ảnh. Ledger dùng nhãn vận chuyển chung. Không ghi nhận input vật lý. Khôi phục đúng bố cục hai màn, kiểm còn 0 tiến trình và 0 DB thử. Giữ nguyên 1134 và V56. Bằng chứng trong 1135-fixes/341c3d8/live/runtime/evidence, logs và codex/web/trial1. Không dùng ảnh hoặc câu trả lời thô làm tài liệu chia sẻ.
+
+**Suy ra và chưa biết.** Mất dữ kiện khi rút gọn không giải thích được ca video này. So sánh dấu vân tay thao tác có binding mới không phát hiện được chuỗi lặp. Đây là lý do chưa có cảnh báo sớm, chưa giải thích được tại sao model chọn cùng video.

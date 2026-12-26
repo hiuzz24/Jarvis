@@ -782,6 +782,45 @@ import static org.mockito.Mockito.*;
     }
 
 
+    @Test void rejectedFinalBriefHasOneBilledCorrectionAndNoNewToolRequests() throws Exception {
+        UUID id = run();
+        String bad = "Một. Hai. Ba.";
+        String details = "Kết quả đối chiếu từ hai bản ghi.";
+        String fixed = "Một, hai và ba.";
+        String wire = json.createObjectNode().put("schemaVersion", "reply-v1").put("brief", fixed)
+                .put("details", "").toString();
+        var first = AiProvider.Failure.sentenceLimit(new ReplyPresentation.Draft(bad, details), new AiProvider.Usage(53,8));
+        when(provider.requestNative(anyList(),anySet())).thenThrow(first).thenAnswer(call -> {
+            assertTrue(call.getArgument(1,Set.class).isEmpty());
+            List<NativeMessage> body = call.getArgument(0);
+            assertEquals(1,body.size());
+            assertTrue(body.getFirst().content().contains(bad));
+            assertFalse(body.getFirst().content().contains(details));
+            return NativeReply.presented(wire,List.of(),new AiProvider.Usage(33,6),"stop",json);
+        });
+        loop.process(id);
+        var pending=store.find(id).orElseThrow();
+        assertEquals("QUEUED",pending.state());
+        assertTrue(pending.repairs().contains("BRIEF_SENTENCE_REWRITE"));
+        assertFalse(store.write(store.messages(id)).contains(bad));
+        loop.process(id);
+        loop.process(id);
+        var done=store.find(id).orElseThrow();
+        assertEquals("COMPLETED",done.state());
+        assertEquals(2,done.requests());
+        assertTrue(store.calls(id).isEmpty());
+        assertEquals(List.of(53,33),jdbc.sql("SELECT input_tokens FROM ai_usage WHERE request_id=? ORDER BY created_at")
+                .param(id).query(Integer.class).list());
+        assertEquals(14,jdbc.sql("SELECT sum(output_tokens) FROM ai_usage WHERE request_id=?").param(id).query(Integer.class).single());
+        var row=chats.find(id).orElseThrow();
+        assertEquals(ChatStore.State.SUCCEEDED,row.status());
+        assertEquals(fixed,chats.view(row).briefReply());
+        assertEquals(fixed+"\n\n"+details,row.reply());
+        assertEquals(wire,store.messages(id).getLast().content());
+        assertFalse(store.write(store.messages(id)).contains(bad));
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
+
     @Test void structuredBriefPersistsWithoutLosingDetailsAndIsBoundToOwnerAndReplyHash() throws Exception {
         UUID id=run();
         String brief="Chưa quan sát màn hình. Bạn muốn chỉnh trong ứng dụng nào?";

@@ -562,8 +562,13 @@ import java.util.*;
         // projected tail before appending runtime facts. A repair, tool response or resume cannot reset this gate.
         boolean currentCommandAtTail = OwnerWebLaunch.endsWithCommand(allMessages, row.input())
                 && OwnerWebLaunch.endsWithCommand(messages, row.input());
+        var runCalls=loops.calls(id);
+        var cycle=NativeNavigationCycle.detect(runCalls);
+        if (cycle != null) LOG.info("NEXA possible navigation cycle run={} kind={} first={} repeat={} period={} request={}",
+                id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
-                loops.calls(id).stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code()) && c.result()!=null && "verified".equals(c.result().path("status").asText())));
+                runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle);
         return reserveWork(r, row, messages, r.tools(), currentCommandAtTail, null);
     }
 

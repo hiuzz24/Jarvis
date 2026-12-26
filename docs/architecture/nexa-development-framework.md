@@ -798,3 +798,7 @@ Chỉ thay cả ô khi tác vụ đòi hỏi thay địa chỉ hoặc truy vấn
 ### 27/12/2026 · Giữ dữ kiện trong tác vụ nhiều nguồn
 
 **IMPLEMENTED SOURCE, VERIFIED OFFLINE.** Khi rút gọn, chọn đoạn chữ đã đọc theo nguồn, chỉ trong ngân sách còn trống của lượt hiện tại. Chữ trang là dữ liệu lịch sử trong kết quả công cụ, không dùng để cấp quyền, mở trực tiếp địa chỉ hoặc chọn lại điều khiển cũ. Giữ đầy đủ sổ thao tác và giao dịch quan sát cuối. [Bằng chứng và giới hạn](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md). Cần kiểm nhánh này trên tác vụ đủ dài, tách kết quả dữ kiện, điều hướng, trả lời và chi phí.
+
+### 27/12/2026 · Nhận ra vòng điều hướng lặp
+
+**APPROVED bởi Owner, IMPLEMENTED SOURCE, VERIFIED OFFLINE.** Dùng các quan sát và biên nhận cùng yêu cầu để nhận diện chuỗi lặp dù ID quan sát thay đổi. Nhắc model ở chính lượt kế, đổi cách hoặc trả kết quả có bằng chứng. Không đổi ngưỡng hay quyền, không cộng một lượt model riêng. [Sửa số 37](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Trên gói 341c3d8 đã đo ca đối chiếu hai nguồn đạt theo trường, chưa đạt ca tìm buổi phát mới nhất. [Log và phạm vi kết luận](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md).

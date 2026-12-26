@@ -51,6 +51,99 @@ class LoopCoordinatorTest {
         }
     }
 
+    private List<LoopStore.Call> navigation(String... actions) {
+        var entries=new ArrayList<LoopStore.Call>();
+        for(String name:actions){
+            int i=entries.size();
+            var read=json.createObjectNode().put("status","verified");
+            read.putObject("data").put("status","OK").put("app","Reader").put("title","Page")
+                    .put("bindingId","win_"+i).put("snapshotId","uia_"+i);
+            entries.add(new LoopStore.Call("see"+i,i,"uia_snapshot",json.createObjectNode(),"fp"+i,
+                    "t","FINAL",UUID.randomUUID(),read));
+            var args=json.createObjectNode().put("binding_id","win_"+i).put("snapshot_id","uia_"+i).put("ref","u"+i);
+            String[] pair=name.split(":",2);
+            args.put("action",pair[0]);
+            if(pair.length==2)args.put("text",pair[1]);
+            var result=json.createObjectNode().put("status","unknown").put("code","SENT_UNVERIFIED");
+            var ack=result.putObject("data").put("status","SENT_UNVERIFIED");
+            if(pair[0].equals("type_and_submit"))ack.put("typedStatus","COMPLETE").put("submitStatus","SENT");
+            entries.add(new LoopStore.Call("act"+i,i+1,"window_input_action",args,"fp"+(i+1),
+                    "t","FINAL",UUID.randomUUID(),result));
+        }
+        return entries;
+    }
+
+    @Test void repeatedNavigationWarnsOnNextModelTurnWithoutBlockingToolsOrSpendingAnotherRequest() throws Exception {
+        var h=new FakeLoopHarness();
+        var path=navigation("scroll","click","click","hotkey:ctrl+a","type_and_submit:Exact private query",
+                "scroll","click","click","hotkey:ctrl+a","type_and_submit:Exact private query");
+        h.calls.addAll(path);
+        var a=path.get(9);var b=path.getLast();
+        String oldFp=LoopCoordinator.fingerprint(a.code(),a.arguments(),h.device);
+        String newFp=LoopCoordinator.fingerprint(b.code(),b.arguments(),h.device);
+        assertNotEquals(oldFp,newFp,"fresh snapshots change the dispatch identity");
+        assertEquals(2,LoopCoordinator.timesTyped(path,b.arguments()));
+        var reply=new NativeReply("Chưa đủ dữ kiện để đối chiếu.",List.of(),new AiProvider.Usage(20,4),"stop");
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+            List<NativeMessage> projected=inv.getArgument(0);
+            var facts=projected.getLast().content();
+            assertTrue(facts.contains("possibleNavigationCycle"),"two matching sequences did not inform the next decision");
+            assertFalse(facts.contains("Exact private query"));
+            assertEquals(h.tools,inv.getArgument(1,Set.class));
+            return reply;
+        });
+        h.coordinator.process(h.runId);
+        verify(h.provider,times(1)).requestNative(anyList(),anySet());
+        verify(h.usage,times(1)).reserve(any(),anyString(),anyInt());
+        assertEquals(path,h.calls);
+        assertTrue(h.toolViews.isEmpty());
+        assertTrue(h.messages.stream().noneMatch(m->Objects.toString(m.content(),"").contains("possibleNavigationCycle")));
+    }
+
+    @Test void aRefusalUnconfirmedSubmitOrChangedQueryIsNotRepeatedNavigation() throws Exception {
+        var path=navigation("click","type_and_submit:q","click","type_and_submit:q");
+        var hint=NativeNavigationCycle.detect(path);
+        assertNotNull(hint);
+        assertEquals(NativeNavigationCycle.Kind.INPUT_SEQUENCE,hint.kind());
+        assertEquals(2,hint.period());
+        assertEquals(1,hint.firstOrdinal());
+        assertEquals(5,hint.repeatOrdinal());
+        assertNull(NativeNavigationCycle.detect(navigation("click","type_and_submit:q","click","type_and_submit:r")));
+        assertNull(NativeNavigationCycle.detect(navigation("scroll","click","scroll","click")));
+        assertNull(NativeNavigationCycle.detect(navigation("click","type:draft","click","type:draft")));
+        assertNull(NativeNavigationCycle.detect(navigation("hotkey:ctrl+a","type_and_submit:q","hotkey:ctrl+a","type_and_submit:q")));
+        assertNull(NativeNavigationCycle.detect(navigation("click","type_and_submit:q")));
+        var last=(ObjectNode)path.getLast().result();
+        ((ObjectNode)last.path("data")).put("submitStatus","NOT_SENT");
+        assertNull(NativeNavigationCycle.detect(path));
+        ((ObjectNode)last.path("data")).put("submitStatus","SENT").put("status","UNKNOWN");
+        assertNull(NativeNavigationCycle.detect(path));
+        ((ObjectNode)last.path("data")).put("status","SENT_UNVERIFIED");
+        last.put("effectOccurred",false);
+        assertNull(NativeNavigationCycle.detect(path));
+        var otherApp=navigation("click","type_and_submit:q","click","type_and_submit:q");
+        ((ObjectNode)otherApp.get(4).result().path("data")).put("app","Other");
+        assertNull(NativeNavigationCycle.detect(otherApp));
+    }
+
+    @Test void repeatedViewsRequireInputAndDoNotCopyPageLabelsIntoTrustedFacts() throws Exception {
+        var path=navigation("click","click","click","click","click");
+        for(int i=0;i<8;i+=2)((ObjectNode)path.get(i).result().path("data"))
+                .put("title",i%4==0?"untrusted title A":"untrusted title B");
+        assertNull(NativeNavigationCycle.detect(path.subList(0,6)));
+        var hint=NativeNavigationCycle.detect(path.subList(0,7));
+        assertNotNull(hint);
+        assertEquals(NativeNavigationCycle.Kind.OBSERVED_VIEWS,hint.kind());
+        assertNull(NativeNavigationCycle.detect(path),"a distinct new page is progress");
+        assertNull(NativeNavigationCycle.detect(List.of(path.get(0),path.get(2),path.get(4),path.get(6))));
+        var facts=NativeRuntimeContext.project(List.of(NativeMessage.user("Read")),"DRIVE",true,hint).getLast().content();
+        var fields=json.readTree(facts.substring(facts.indexOf('\n')+1));
+        assertEquals(4,fields.at("/possibleNavigationCycle/repeatOrdinal").asInt());
+        assertFalse(facts.contains("untrusted title"));
+        assertFalse(facts.contains("win_"));
+        assertFalse(NativeRuntimeContext.project(List.of(),"DRIVE",false).getLast().content().contains("possibleNavigationCycle"));
+    }
+
     private static AiProvider.Failure tooManySentences() {
         return AiProvider.Failure.sentenceLimit(new ReplyPresentation.Draft(
                 "Một. Hai. Ba.", "Thông tin bổ sung để ở máy."), new AiProvider.Usage(52, 8));
