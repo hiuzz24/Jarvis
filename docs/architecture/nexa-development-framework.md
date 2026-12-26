@@ -782,3 +782,7 @@ Mốc Duet c0419e8 đã gộp ScrollPattern với việc đọc focus trực ti�
 ### Lịch sử chỉnh sửa, Owner duyệt ngày 26/12/2026
 
 Khi chưa biết chỉnh sửa trên cùng thuộc về ai, NEXA phải dừng và báo nếu không xác minh được kết quả gõ. Không tự Undo hoặc Redo để thử lại. Đề xuất thay đổi lịch sử phải khớp yêu cầu tường minh trong lệnh hiện tại, vẫn qua xác minh đích, focus, quyền, Approval, permit và Stop như cũ. Kết quả đã gửi phím hoặc tiêu đề có chữ giống bản nháp không chứng minh quyền sở hữu. Xem mục 29 của FIXES-20261225.md.
+
+### Ưu tiên kiểm web thực tế theo yêu cầu Owner ngày 26/12/2026
+
+Ngừng chạy bộ ca Máy tính. Giữ dữ liệu lịch sử trong [báo cáo Orb](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md). Kiểm việc tìm video trong đúng kênh, phân biệt đang phát, đã phát và sắp phát. Kiểm tra thông tin bằng hai nguồn độc lập, báo rõ dữ kiện chưa xác nhận. Tách kết quả mở trang, tìm được nội dung, thao tác với trình phát và trả lời có bằng chứng. Chỉ kiểm trên laptop, phải đảm bảo vị trí trước lúc cửa sổ ra đời. Không di chuyển cửa sổ sau khi đã hiện ở màn rời để tính đạt.

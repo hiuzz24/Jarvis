@@ -23,3 +23,11 @@ Ca cộng đợt hai có 10 request, 1 lần mở, 8 lần đọc UIA và 6 lầ
 - Các sửa lịch sử chỉnh sửa và bộ đo Stop ở [FIXES, mục 29–31](FIXES-20261225.md) có test offline. Chưa đủ dữ liệu nghiệm thu Stop, nhường chuột hay 30 ca × 3. Xem điều kiện chạy ở [bàn giao](HANDOFF-CODEX-20261226.md).
 
 Bằng chứng cục bộ trong `1135-fixes/81c00f2` và `1135-fixes/8438b32/codex`, gồm `incident-notepad.json` trong thư mục codex của bản đầu, `interrupt-review.json`, `passive-check.log` và hai thư mục `nonweb-interrupted*`. Không đẩy nhật ký thô lên GitHub.
+
+## Đổi phạm vi theo yêu cầu Owner lúc 23:05
+
+Dừng toàn bộ ca Máy tính, gồm cả câu phủ định về ứng dụng này. Giữ số liệu đã đo trong lịch sử. Không đổi câu lệnh, không thay mẫu số để công bố hoàn tất bộ cũ. Ưu tiên tìm video thật, tìm thông tin và đối chiếu nguồn.
+
+- Đợt sau khi kiểm yên trước khi mở Orb có 6 kết quả chấm trọn vẹn. Hai lần 37 + 85 đạt trong 27,2 và 25,8 giây, 9 lượt mỗi lần. Một lần 125 × 48 đạt trong 29,2 giây, 10 lượt. Ba câu phủ định hoặc kể việc cũ không phát hành động. Đã xác minh tổng cộng 8/21 lượt ở loạt đo lại, không có báo hoàn tất sai trong 8 lượt. Hai lỗi tìm ô nhập Orb tiêu tốn 0 request và không tính điểm.
+- Đã dừng ở lần nhân tiếp theo khi có tín hiệu di chuyển. Owner xác nhận có chạm lúc 23:04:40. Không tính lần bị ngắt. Ledger từ 3090 tới 3124, gồm 31 request của 6 lượt chấm được và 3 request trong ca ngắt. Không có bằng chứng cho phép quy lần ngắt 22:47:12 cho Owner.
+- Đã kiểm riêng màn hình theo pixel vật lý. Khi cả hai đang bật, laptop có x từ −1920 tới trước 0, màn rời có x từ 0 tới trước 1920. Bản 3264cb6 có log b-web-history-1-candidate-agent.out.log ghi khung Chrome_WidgetWin_1 tại (−8,−8), kích thước 1936 × 1048 và điểm bấm (330,322). Có tương tác trên màn rời. Hai cờ từ web-open không đủ để kết luận vị trí từng cửa sổ do giá trị x = −1 còn đại diện cho khung rỗng. Không mở trình duyệt để dò.
