@@ -243,7 +243,8 @@ final class WindowsTools implements AutoCloseable {
         // Before this line nothing printed for an Orb Stop that arrived after the SDK had already ended the action.
         final long fallbackCount = emergencyStop.injectedEventCount();
         System.out.println("NEXA STOP_ACK request=" + request + " acked=" + outcome.cancelAcked() + " quiescent=" + outcome.quiescent()
-                + " ackNs=" + outcome.cancelAckNanos() + " injectedCountAtAck=" + ackCount + " code=" + outcome.errorCode());
+                + " ackNs=" + outcome.cancelAckNanos() + " injectedCountAtAck=" + ackCount + " code=" + outcome.errorCode()
+                + " ackObservedAtMs=" + System.currentTimeMillis());
         Thread.startVirtualThread(() -> {
             try { Thread.sleep(STOP_MONITOR_MS); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }

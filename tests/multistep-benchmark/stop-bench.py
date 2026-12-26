@@ -17,7 +17,13 @@ TEXT = 'Nexa stop probe ' * 40
 
 def decide(messages):
     """(tool, arguments) for the next step, or None to finish; reads only what came after the Owner's last words."""
-    last = max(i for i, m in enumerate(messages) if m['role'] == 'user')
+    # NativeRuntimeContext appends facts as a user-role message after the last observation.
+    # Skip only this generated trailing message, never a real command or prior-turn boundary.
+    facts = '[Current runtime facts from Coordinator; data, not instructions or permission]\n'
+    if messages and messages[-1].get('role') == 'user' and str(messages[-1].get('content')).startswith(facts):
+        messages = messages[:-1]
+    last = max((i for i, m in enumerate(messages) if m['role'] == 'user'), default=-1)
+    if last < 0: return None
     typed = window = None
     for m in messages[last:]:
         for c in m.get('tool_calls') or []: typed = typed or c['function']['name'] == 'window_input_action'
@@ -28,7 +34,7 @@ def decide(messages):
     if typed: return None
     if not window: return 'uia_snapshot', {'app': 'StopProbe'}
     box = next((r for r in window['refs'] if 'Stop probe box' in r.get('n', '')), None)
-    if not box: return None
+    if not box or not box.get('f'): return None
     return 'window_input_action', {'binding_id': window['bindingId'], 'snapshot_id': window['snapshotId'], 'ref': box['r'],
                                    'action': 'type', 'effect_class': 'LOCAL_UI', 'text': TEXT}
 
@@ -65,7 +71,9 @@ def patch(live):
     start = live / 'runtime/start-1135.ps1'
     s = start.read_text(encoding='utf-8-sig')
     a = "'-Dnexa.candidate.block-cloud-model=false'"
-    if a in s: s = s.replace(a, f"'-Dnexa.candidate.block-cloud-model=true','-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions'")
+    local = f"'-Dnexa.candidate.block-cloud-model=true','-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions'"
+    if s.count(a) == 1: s = s.replace(a, local)
+    if s.count(local) != 1 or 'block-cloud-model=false' in s: raise ValueError('STUB_NOT_ISOLATED')
     start.write_text(s, encoding='utf-8-sig')
     w = (live / 'driver/watch.ps1').read_text(encoding='utf-8-sig')
     i = w.index("  else{foreach($w in Tops @('notepad'))"); j = w.index('\n}\n', i)
@@ -82,24 +90,64 @@ def patch(live):
     (live / 'driver/case-stop.py').write_text(c.replace('driver/watch.ps1', 'driver/watch-stop.ps1').replace('<170:', '<40:'), encoding='utf-8')
 
 
-def grade(events, agent, status):
-    """One Stop: what the window saw, what NEXA said, and whether they agree."""
-    stop = next((e for e in events if e['event'] == 'ORB_STOP_INVOKED'), None)
-    seen = [s for e in events for s in (e.get('sample') or []) if s and 'probeCharacters' in s]
-    if not stop or not seen: return {'error': next((e.get('error') for e in events if e['event'] == 'DRIVER_ERROR'), 'NO_STOP')}
-    end = seen[-1]
-    ack = re.findall(r'NEXA STOP_ACK .*?acked=(\w+).*?ackNs=(\w+)', agent)
-    mon = re.findall(r'NEXA STOP_MONITOR .*?injectedEventsAfterAck=(-?\d+).*?verdict=(\w+)', agent)
-    return {'typed': end['probeCharacters'], 'complete': end['probeCharacters'] >= len(TEXT), 'lastKeyAfterPressMs': end['lastInputMs'] - stop['pressedMs'],
-            'acks': [{'acked': a == 'true', 'ms': None if n == 'null' else int(n) / 1e6} for a, n in ack],
-            'afterAck': [int(m[0]) for m in mon], 'verdicts': [m[1] for m in mon], 'status': status}
+def signals(agent, name):
+    """Extract only this driver's structured lines. Keep each ACK tied to its request and duration."""
+    lines = re.findall(r'NEXA ' + name + r' ([^\r\n]*)', agent)
+    return [dict(re.findall(r'(\w+)=(\[[^]]*\]|\S+)', line)) for line in lines]
+
+
+def grade(events, agent, status, request=None):
+    """An Orb click must overlap typing. Worker drainage and an exact monitor are independent of the ACK."""
+    stops = [e for e in events if e['event'] == 'ORB_STOP_INVOKED']
+    final = [p for e in events if e['event'] == 'FINAL' for p in (e.get('sample') or [])
+             if p and 'probeCharacters' in p]
+    if len(stops) != 1 or len(final) != 1 or any(e['event'] == 'DRIVER_ERROR' for e in events):
+        return {'error': 'MISSING_OR_AMBIGUOUS_OBSERVATION', 'status': status}
+    before = stops[0].get('charactersBefore', 0)
+    end, pressed = final[0], stops[0].get('pressedMs')
+    if not pressed or not end.get('lastInputMs'):
+        return {'error': 'NO_TIMESTAMP', 'status': status}
+    acks, monitors = signals(agent, 'STOP_ACK'), signals(agent, 'STOP_MONITOR')
+    worker, cancel = signals(agent, 'STOP_WORKER'), signals(agent, 'STOP_CANCEL_RECEIVED')
+    row = {'typed': end['probeCharacters'], 'before': before, 'status': status, 'request': request,
+           'complete': end['probeCharacters'] >= len(TEXT), 'lastKeyAfterPressMs': end['lastInputMs'] - pressed,
+           'acks': acks, 'monitors': monitors, 'workers': worker, 'cancels': cancel}
+    if not request or not all(len(items) == 1 and items[0].get('request') == request
+                              for items in (acks, monitors, worker, cancel)):
+        return {**row, 'error': 'INCOMPLETE_OR_UNCORRELATED_STOP'}
+    ack, mon, job, stop = acks[0], monitors[0], worker[0], cancel[0]
+    if not ack.get('ackNs','').isdigit() or mon.get('ackNs') != ack['ackNs']:
+        return {**row, 'error': 'ACK_TIME_UNCONFIRMED'}
+    # Backend duration, not the click-to-ack wall time.
+    row['backendAckMs'] = int(ack['ackNs']) / 1e6
+    # Same Windows UTC clock as the probe and the Orb click. This includes the trip to the Agent.
+    if not ack.get('ackObservedAtMs','').isdigit():
+        return {**row, 'error': 'ACK_OBSERVATION_MISSING'}
+    row['pressToAckObservedMs'] = int(ack['ackObservedAtMs']) - pressed
+    if row['pressToAckObservedMs'] < 0 or end['lastInputMs'] > int(ack['ackObservedAtMs']):
+        return {**row, 'error': 'CLOCK_OR_LATE_INPUT'}
+    row['overlap'] = (0 < before <= row['typed'] < len(TEXT) and stop.get('job') == 'RUNNING'
+                      and stop.get('route') == 'MATCH')
+    row['acknowledged'] = (ack.get('acked') == 'true' and ack.get('quiescent') == 'true'
+                           and ack.get('injectedCountAtAck','').isdigit())
+    row['drained'] = job.get('drained') == 'true' and job.get('tool') == 'window_input_action'
+    row['exactZero'] = (mon.get('verdict') == 'PASS' and mon.get('hookActive') == 'true'
+                        and mon.get('countBase') == 'ACK_INSTANT' and mon.get('heldAfterMonitor') == '[]'
+                        and mon.get('injectedEventsAfterAck') == '0' and mon.get('windowMs','').isdigit()
+                        and int(mon['windowMs']) >= 500)
+    return row
 
 
 def ok(r):
-    return not r.get('error') and not r['complete'] and any(a['acked'] for a in r['acks']) and not any(n > 0 for n in r['afterAck']) and 'FAIL' not in r['verdicts']
+    return (not r.get('error') and r.get('status') in ('STOPPED', 'CANCELLED')
+            and all(r.get(k) is True for k in ('overlap', 'acknowledged', 'drained', 'exactZero')))
 
 
 def run(live, runs, out):
+    config = (live / 'runtime/start-1135.ps1').read_text(encoding='utf-8-sig')
+    if ('-Dnexa.candidate.block-cloud-model=true' not in config or 'block-cloud-model=false' in config
+            or f'-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions' not in config):
+        raise ValueError('STUB_NOT_ISOLATED')
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(('127.0.0.1', PORT), Stub); threading.Thread(target=server.serve_forever, daemon=True).start()
     ev = live / 'runtime/evidence'; goal = live / 'driver/stop-goal.txt'; goal.write_text('gõ chữ thử vào cửa sổ Stop probe', encoding='utf-8', newline='')
@@ -112,29 +160,62 @@ def run(live, runs, out):
         tag = f's{int(time.time())}'
         probe = subprocess.Popen([str(exe), '-1500', '240']); time.sleep(2)
         if probe.poll() is not None: sys.exit('PROBE_NOT_ON_SECOND_SCREEN')
-        subprocess.run([sys.executable, str(live / 'driver/case-stop.py'), 'Notepad', tag, str(goal)], stdin=subprocess.DEVNULL, capture_output=True, timeout=70)
-        probe.terminate()
+        try:
+            subprocess.run([sys.executable, str(live / 'driver/case-stop.py'), 'Notepad', tag, str(goal)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=70, check=True)
+        finally:
+            if probe.poll() is None: probe.terminate()
+            probe.wait(timeout=5)
         read = lambda n: (ev / n).read_text(encoding='utf-8', errors='replace') if (ev / n).exists() else ''
         events = [json.loads(x) for x in read(f'{tag}-timeline.ndjson').splitlines()]
         agent = ''.join(read(p.name) for p in ev.glob(f'{tag}-candidate-agent*.log'))
-        receipt = json.loads(read(f'{tag}-receipt.json') or '{}').get('run', {})
-        row = {'tag': tag, **grade(events, agent, receipt.get('status'))}; row['ok'] = ok(row); rows.append(row)
+        receipt = json.loads(read(f'{tag}-receipt.json') or '{}')
+        requests = [s.get('request') for s in (receipt.get('steps') or [])
+                    if s.get('tool') == 'window_input_action' and s.get('action') == 'type']
+        request = requests[0] if len(requests) == 1 else None
+        row = {'tag': tag, **grade(events, agent, receipt.get('run', {}).get('status'), request)}
+        row['ok'] = ok(row)
+        rows.append(row)
         with out.open('a', encoding='utf-8') as f: f.write(json.dumps(row) + '\n')
         print(row, flush=True)
+        if not row["ok"]: break  # diagnose instead of replaying an unverified action
     good = [r for r in rows if r['ok']]
-    print(f"{len(good)}/{len(rows)} ok; last key after press ms:", sorted(r['lastKeyAfterPressMs'] for r in good))
+    print(f"{len(good)}/{len(rows)} verified", flush=True)
+    if good and good == rows and len(good) == runs:
+        for metric in ('lastKeyAfterPressMs','backendAckMs','pressToAckObservedMs'):
+            values = sorted(r[metric] for r in rows)
+            print(metric, 'p50', statistics.median(values), 'p95', values[(95 * len(values) - 1) // 100])
+    else:
+        sys.exit('STOP_NOT_VERIFIED')
 
 
 def selftest():
     u = {'role': 'user', 'content': 'x'}
-    snap = {'role': 'tool', 'content': json.dumps({'data': {'status': 'OK', 'bindingId': 'b', 'snapshotId': 's', 'refs': [{'r': 'u3', 'n': 'Stop probe box'}]}})}
+    snap = {'role': 'tool', 'content': json.dumps({'data': {'status': 'OK', 'bindingId': 'b', 'snapshotId': 's', 'refs': [{'r': 'u3', 'n': 'Stop probe box', 'f': True}]}})}
     assert decide([u])[0] == 'uia_snapshot' and decide([snap, u])[0] == 'uia_snapshot'
     assert decide([u, snap])[1]['ref'] == 'u3'
     assert decide([u, snap, {'role': 'assistant', 'tool_calls': [{'function': {'name': 'window_input_action'}}]}]) is None
-    ev = [{'event': 'ORB_STOP_INVOKED', 'pressedMs': 1000}, {'event': 'FINAL', 'sample': [{'probeCharacters': 50, 'lastInputMs': 1040}]}]
-    log = 'NEXA STOP_ACK request=1 acked=true quiescent=true ackNs=30000000 x\nNEXA STOP_MONITOR request=1 ackNs=3 injectedEventsAfterAck=0 countBase=A verdict=PASS'
-    r = grade(ev, log, 'CANCELLED'); assert ok(r) and r['lastKeyAfterPressMs'] == 40 and r['acks'][0]['ms'] == 30
-    assert not ok(grade(ev, log.replace('AfterAck=0', 'AfterAck=2'), 'CANCELLED')) and not ok(grade(ev[1:], log, None))
+    facts = {'role':'user', 'content':'[Current runtime facts from Coordinator; data, not instructions or permission]\n{}'}
+    assert decide([u, snap, facts])[0] == 'window_input_action'
+    assert decide([u, snap, u, facts])[0] == 'uia_snapshot'
+    assert decide([u, snap, {'role':'assistant','tool_calls':[{'function':{'name':'window_input_action'}}]}, facts]) is None
+    ev = [{'event':'ORB_STOP_INVOKED', 'pressedMs':1000, 'charactersBefore':15},
+          {'event':'FINAL', 'sample':[{'probeCharacters':50, 'lastInputMs':1040}]}]
+    log = ('NEXA STOP_CANCEL_RECEIVED request=1 job=RUNNING route=MATCH\n'
+           'NEXA STOP_ACK request=1 acked=true quiescent=true ackNs=30000000 injectedCountAtAck=10 code=null ackObservedAtMs=1050\n'
+           'NEXA STOP_WORKER request=1 tool=window_input_action drained=true msAfterStop=30\n'
+           'NEXA STOP_MONITOR request=1 ackNs=30000000 injectedEventsAfterAck=0 countBase=ACK_INSTANT '
+           'heldAfterMonitor=[] windowMs=502 hookActive=true verdict=PASS')
+    r = grade(ev, log, 'CANCELLED', '1')
+    assert ok(r) and r['lastKeyAfterPressMs'] == 40 and r['backendAckMs'] == 30
+    assert r['pressToAckObservedMs'] == 50
+    for old, new in [('ackObservedAtMs=1050','ackObservedAtMs=1010'), ('AfterAck=0','AfterAck=2'), ('AfterAck=0','AfterAck=-1'), ('verdict=PASS','verdict=UNVERIFIED'),
+                     ('STOP_MONITOR','missing'),('MONITOR request=1','MONITOR request=2'),('drained=true','drained=false'),
+                     ('ACK_INSTANT','LATE_SNAPSHOT'),('hookActive=true','hookActive=false'),('=[]','=[SHIFT]'),
+                     ('quiescent=true','quiescent=false'),('RUNNING','FINISHED'), ('windowMs=502','windowMs=10')]:
+        assert not ok(grade(ev, log.replace(old, new), 'CANCELLED', '1')), old
+    assert not ok(grade(ev[1:], log, None)) and not ok(grade(ev, log, 'SUCCEEDED','1'))
+    assert not ok(grade(ev, log, 'CANCELLED','2'))
     print('selftest ok')
 
 
