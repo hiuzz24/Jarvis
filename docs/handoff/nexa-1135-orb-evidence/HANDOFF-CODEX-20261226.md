@@ -1,8 +1,8 @@
 # Bàn giao NEXA cho Codex
 
-Viết ngày 26/12/2026, khoảng 14:00 giờ Việt Nam. Người dùng dừng phiên Claude và giao toàn bộ phần còn lại cho Codex, với yêu cầu: "viết rõ hướng phát triển là gì cần làm gì không được để codex tự suy đoán gây sai lệch".
+Viết ngày 26/12/2026, bản đầu khoảng 14:00, **cập nhật khoảng 22:15** giờ Việt Nam. Codex đã làm tiếp từ bản đầu, phiên Claude nhận lại một đoạn ngắn, và người dùng nay giao lại toàn bộ cho Codex. Yêu cầu của người dùng vẫn là: "viết rõ hướng phát triển là gì cần làm gì không được để codex tự suy đoán gây sai lệch".
 
-File này thay `HANDOFF-20261226.md` (viết trước đó cho Claude). Trạng thái dưới đây đúng lúc viết: kiểm lại nhánh, tiến trình, DB và nhật ký request trước khi làm.
+File này thay `HANDOFF-20261226.md`. Trạng thái dưới đây đúng lúc viết: kiểm lại nhánh, tiến trình, DB và nhật ký request trước khi làm.
 
 **Quy tắc đọc file này**
 - "ĐÃ KIỂM" là đã chạy thật và có số. "CHỈ TEST" là mới qua test tự động. "CHƯA CÓ" là chưa có trong mã. "CHƯA BIẾT" là chưa ai kiểm: phải đo, không được điền bằng suy luận.
@@ -27,31 +27,35 @@ Tài liệu, theo thứ tự ưu tiên khi mâu thuẫn:
 3. File này.
 4. `docs/architecture/nexa-plan-8-phases.md`: kế hoạch 8 giai đoạn đầy đủ, có ngưỡng và lý do. Đây là kế hoạch đang làm.
 5. `docs/architecture/nexa-development-framework.md`: kiến trúc và hợp đồng an toàn.
-6. `FIXES-20261225.md` cùng thư mục: lịch sử lỗi, cách sửa, số đo (mục 1 đến 24).
+6. `FIXES-20261225.md` cùng thư mục: lịch sử lỗi, cách sửa, số đo (mục 1 đến 28).
 
 `D:/jarvis/docs/architecture/nexa-roadmap-to-skydive.md` (lộ trình 5 chặng, chưa commit, nằm ở checkout chính) là bản cũ hơn: chỉ tham khảo. Số đo trong đó đã lỗi thời, và câu cấm launcher của nó không còn đúng cho hai công cụ mở trực tiếp ở mục 3.
 
 ## 2. Trạng thái
 
 - Worktree để làm việc: `D:/jarvis/.local/duet-20261225/windows-integration`, nhánh `duet/windows-integration-20261225`, remote `https://github.com/hiuzz24/Jarvis.git`.
-- Commit mã mới nhất: `ee800ab`. Test: Maven 1081 đạt, 0 lỗi, 63 bỏ qua (1144); node 99; frontend 141; Rust 17.
-- **Cổng đóng gói G5 của `ee800ab` không đạt** ở đúng một mục, "clean tree": phiên Claude tạo hai file đo Stop trong lúc G5 đang chạy. Các mục khác của G5 đều đạt. Vì vậy **chưa có gói chạy thử** cho `ee800ab`; bản thử gần nhất đã đóng gói là `4c751aa`.
+- Commit mã mới nhất: `2c74ad9`; `81c00f2` chỉ thêm bộ đo Stop. Trên `81c00f2`: Maven 1098 đạt, 0 lỗi, 63 bỏ qua (1161); node 99; frontend 141; Rust 17; G5 đạt; `ROUND_READY 81c00f2`, **gói chạy thử đã có sẵn, chưa bật lần nào**. Commit sau đó chỉ sửa file này. RAM trống xuống còn khoảng 400 MB lúc chạy hồi quy: đừng chạy thêm việc nặng song song.
 - Bản đang cài trên máy (production) là 1134, DB `jarvis`, migration 56. Không đụng.
-- Không còn bản thử nào đang chạy; DB thử của bản `4c751aa` đã xóa.
-- DeepSeek: đã dùng 2889 request, trần 6000 (nâng từ 3000 ngày 26/12, theo lời người dùng "dùng bao nhiêu request deepseek cũng được").
+- Không còn bản thử nào đang chạy; các DB thử đã xóa.
+- DeepSeek: đã dùng 2944 request, trần 6000 (nâng từ 3000 ngày 26/12, theo lời người dùng "dùng bao nhiêu request deepseek cũng được").
 
 Từ `4c751aa` đến giờ:
 
-| Commit | Nội dung | Mức chắc |
-| --- | --- | --- |
-| `ee800ab` | Model quá giờ, quá tải hoặc không kết nối được thì hỏi lại, tối đa 2 lần mỗi lượt chạy. Câu hỏi chưa có trả lời nên không thao tác nào bị phát lại | CHỈ TEST, chưa chạy trên Orb thật |
-| commit chứa file này | Bộ đo Stop `tests/multistep-benchmark/stop-bench.py` và `stop-page.html` | **WIP**: chỉ `selftest` đạt, chưa chạy lần nào với Orb thật |
+| Commit | Ai | Nội dung | Mức chắc |
+| --- | --- | --- | --- |
+| `ee800ab` | Claude | Model quá giờ, quá tải hoặc không kết nối được thì hỏi lại, tối đa 2 lần mỗi lượt chạy (mục 24) | CHỈ TEST |
+| `0f30dc0` | Codex | Orb nhận lần xác minh nằm trong chính thao tác mở app (mục 25) | Codex ghi ĐÃ KIỂM qua Orb trên `3264cb6` |
+| `3264cb6` | Codex | Giới hạn mở trang theo lệnh hiện tại của người dùng, so tên miền trước khi gửi input (mục 26) | CHỈ TEST. Ca web qua Orb không tính vì cửa sổ có thể đã hiện ở màn rời |
+| `8482580` | Codex | Kết quả công cụ của lệnh cũ không còn làm mất "lượt đầu" (mục 27) | CHỈ TEST. Claude đã đọc mã, chạy đủ hồi quy và G5 |
+| `2c74ad9` | Claude | `x.org` và `www.x.org` là một trang; câu hỏi model chưa trả lời không tính là một lượt (mục 28) | CHỈ TEST |
+| `81c00f2` | Claude | Bộ đo Stop dùng cửa sổ riêng `stop-probe.cs` thay trang Edge | **WIP**: chỉ `selftest` đạt và phần gắn vào bản thử đã kiểm trên bản sao; chưa đo lần nào với Orb thật |
 
 Số đo gần nhất qua Orb thật:
 
 | Bản | Kết quả |
 | --- | --- |
 | `abc15dc`, tối 25/12 | 43/44 lần đạt trên 16 ca. Mở app 4–5 giây, 2 lượt model. Phép tính 29–33 giây, 10–11 lượt. Máy tính rồi Notepad 39–56 giây. Web rồi Notepad 38–46 giây. Ô di động khoảng 3,2 giây mỗi lần (Skydive: 0,28 giây). 0 lần dùng chuột thật |
+| `3264cb6`, tối 26/12, Codex đo | Câu hỏi thường 1,68 giây, 1 lượt; mở Máy tính 4,10 giây, 2 lượt. 6 ca app đầu đạt: phép cộng 33,1 giây/10 lượt, phép nhân 33,6 giây/11 lượt, gõ Notepad 11,4 giây/4 lượt. Dừng ở ca web. **Chưa đủ 16 ca, chưa đủ 3 lượt** |
 | `4c751aa`, trưa 26/12 | 4 câu: mở Paint đạt (37 giây, 2 lượt); câu nói về quá khứ thì NEXA hỏi lại, không hành động; mở Notepad hỏng `PROVIDER_TIMEOUT` dù app đã mở; câu hỏi thường hỏng `PROVIDER_TIMEOUT` |
 
 DeepSeek trưa 26/12 trả lời 10 đến hơn 30 giây mỗi lượt (tối hôm trước 1–2 giây), trong khi kết nối mạng vẫn nhanh. Trước khi kết luận NEXA chậm đi, so thời gian model riêng.
@@ -65,7 +69,8 @@ DeepSeek trưa 26/12 trả lời 10 đến hơn 30 giây mỗi lượt (tối h�
 | Việc hệ trọng (gửi, xóa…) | Giữ nút duyệt, không đổi sang đếm ngược. Hiện rõ sẽ gửi hoặc xóa gì |
 | Sau khi người dùng giành chuột | Tự làm tiếp sau khoảng 3 giây người dùng ngừng, chỉ khi cửa sổ, focus và màn hình không đổi. Có đổi thì chờ người dùng bấm Tiếp tục. Stop luôn thắng |
 | Gõ nền bằng UIA SetValue | Chỉ cho loại ô đã đo thấy an toàn, luôn đọc lại sau khi gõ |
-| Mở app và web | Được mở trực tiếp: `open_application` chỉ app đã cài, `browser_open_in` chỉ địa chỉ `https`. KHÔNG được: hộp Run, lệnh, tham số hay đường dẫn tùy ý |
+| Mở app và web | Được mở trực tiếp: `open_application` chỉ app đã cài, `browser_open_in` chỉ địa chỉ công khai theo luật ở dòng dưới. KHÔNG được: hộp Run, lệnh, tham số hay đường dẫn tùy ý |
+| Mở web lấy địa chỉ từ đâu | URL hoặc tên miền người dùng ghi rõ trong lệnh hiện tại. Chỉ ở lượt đầu mới được suy trang chủ `https` từ tên trang, khi loại trang rõ ràng và tên miền khớp nguyên tên. Không lấy từ trang web, tài liệu, trí nhớ hay kết quả công cụ. Sau khi mở, tên miền đổi hoặc không đọc được thì dừng; riêng `www.` được coi là cùng trang |
 | Ngưỡng từng giai đoạn | Như trong kế hoạch |
 
 ## 4. Luật bắt buộc
@@ -82,7 +87,7 @@ Từ dự án:
 - Không nới chốt an toàn để ca đo đạt. Giữ Approval, Tool Policy, Cloud Consent, CSRF, phạm vi owner/device, DPAPI, permit một lần, chống phát lại, chặn UAC và ô mật khẩu.
 - Không viết nhánh theo tên app, câu lệnh, selector hay tọa độ trong mã sản phẩm. Tên app chỉ nằm trong `tests/`.
 - 10 ca `heldout` chỉ để báo cáo. Không xem kết quả của chúng để chọn cách sửa.
-- Đổi prompt hoặc schema công cụ thì tăng version trong `NativePrompt` (`native-v1.52`), `NativeToolSchema` (`native-tools-v1.40`) và `NativeProviderTest`.
+- Đổi prompt hoặc schema công cụ thì tăng version trong `NativePrompt` (`native-v1.53`), `NativeToolSchema` (`native-tools-v1.41`) và `NativeProviderTest`.
 - Mỗi lỗi đã sửa ghi thêm một mục vào `FIXES-20261225.md`.
 - Không in khóa, mật khẩu, token. Không đụng `D:/Nexa`, các container ZBS, và hai DB `nexa_cua_candidate_20261223_live`, `nexa_unblock_offline_20261222`.
 - Không chạy build hay test nặng trong lúc đang đo.
@@ -90,11 +95,10 @@ Từ dự án:
 ## 5. Việc phải làm, theo thứ tự
 
 ### Bước 1. Khép phần đang dở
-1. Chạy lại `round.py` (mục 6) trên HEAD của nhánh, không tạo hay sửa file nào trong worktree khi nó đang chạy. Phải thấy `ROUND_READY <commit>`. Gói tạo ra mang tên commit HEAD, không phải `ee800ab`.
-2. Bật bản thử vừa đóng gói (mục 6) và gõ một câu hỏi thường không cần thao tác, ví dụ "thủ đô của Nhật Bản là gì". Chụp Orb khi trả lời xong và khi mở app xong.
-   - Đúng là: câu chỉ trả lời **không** bật hình hoàn thành; mở app xong **có** bật. Hình hoàn thành khác ở chỗ mắt Orb thấp hơn (`eyeMaxH` 0,28 thay vì 0,375 trong `nexa-orb-canvas.ts`). Điều kiện nằm ở `completionShownAsDone` trong `jarvis-web/src/app/core/skydive/skydive-projection.ts` (sửa ở `c3c7cbb`).
-   - Hiện CHƯA BIẾT: chưa có lượt trả lời nào chạy trọn để so.
-3. Đo lại 16 ca, 3 lượt, để có mốc mới.
+1. Bật bản thử đã đóng gói `81c00f2` (mục 6). Chưa bản nào có `8482580` và `2c74ad9` từng chạy qua Orb.
+2. Đo lại các ca **không phải web**, 3 lượt, để có mốc mới. Hình Orb khi trả lời và khi mở app: Codex đã kiểm ở mục 27, chỉ cần xem lại nếu sửa phần đó.
+3. **Ca web đang hoãn.** Bộ đo từng ghi hai cửa sổ Edge ngoài vùng laptop. Codex đã hỏi người dùng có được tạm chuyển Windows sang chỉ màn laptop khi đo không; người dùng **chưa trả lời câu đó**, chỉ nhắc "khi test chỉ tạo test ở bên màn laptop không tạo ở màn rời". Vì vậy: không đổi thiết lập màn hình, không mở Edge để dò, không mở ở màn rời rồi kéo sang. Muốn đo web thì hỏi lại người dùng hoặc tìm được cách bảo đảm vị trí từ lúc cửa sổ sinh ra.
+   - Đầu mối, CHƯA BIẾT đúng hay không: bộ đo gán x = −1 cho khung trống và tính mọi x > −400 là ngoài laptop, nên có thể có báo nhầm. Tối 25/12 cùng loại ca này không bị ghi lần nào.
 
 ### Bước 2. Giai đoạn 2: Stop và giành quyền
 Xong khi: mỗi đường Stop đạt 20/20 lần có ACK và 0 input sau ACK; ACK p95 ≤ 100 ms; người dùng di chuột thì NEXA ngừng phát input trong ≤ 200 ms p95; Pause/Resume giữ nguyên bản nháp.
@@ -107,7 +111,7 @@ Trạng thái mã:
 - CHƯA BIẾT: độ trễ thật của mọi đường Stop và của việc nhường chuột qua Orb thật.
 
 Làm lần lượt:
-1. Chạy `stop-bench.py`, đường nút Orb. Nó dùng model giả trên máy (không tốn request), mở một cửa sổ riêng (`stop-probe.cs`) đặt ở laptop từ lúc tạo, cho NEXA gõ 640 ký tự, bấm Stop khi chữ đầu tiên hiện ra, rồi chấm bằng thời điểm ký tự cuối do chính cửa sổ đó ghi. Lần đầu có thể phải sửa bộ đo: nó chưa từng chạy thật. Bộ đo bấm Orb bằng chuột thật (đóng vai người dùng) rồi trả chuột về chỗ cũ; báo người dùng trước vì chuột sẽ nhảy.
+1. Chạy `stop-bench.py`, đường nút Orb. Nó dùng model giả trên máy (không tốn request), mở một cửa sổ riêng (`stop-probe.cs`) đặt ở laptop từ lúc tạo, cho NEXA gõ 640 ký tự, bấm Stop khi chữ đầu tiên hiện ra, rồi chấm bằng thời điểm ký tự cuối do chính cửa sổ đó ghi. Cửa sổ đo tự từ chối mở nếu tọa độ rơi vào màn hình chính. Lần đầu có thể phải sửa bộ đo: nó chưa từng chạy thật; điều cần xem trước tiên là `uia_snapshot` có tìm thấy cửa sổ theo tên `StopProbe` không. Bộ đo bấm Orb bằng chuột thật (đóng vai người dùng) rồi trả chuột về chỗ cũ; báo người dùng và **chờ họ nói máy đang yên** trước mỗi đợt, vì chuột sẽ nhảy.
 2. Thêm hai đường cùng kiểu: Esc hai lần, và di chuột lúc NEXA đang gõ. Lưu ý arbiter phân biệt phím thật với phím mô phỏng; đọc `EmergencyStopArbiter` và `EmergencyStopArbiterTest` trước. Không nới bộ lọc đó để bộ đo chạy được; nếu không mô phỏng được thì nhờ người dùng tự bấm.
 3. Sửa chỗ không đạt, thêm test hồi quy, đo lại đủ 20 lần mỗi đường.
 4. Làm Pause/Resume: nút trên Orb, giữ bản nháp trong ô gõ, và tự làm tiếp theo đúng quyết định ở mục 3. Tiếp tục luôn phải quan sát lại màn hình trước; không phát lại thao tác cũ.
@@ -131,7 +135,6 @@ Làm theo `nexa-plan-8-phases.md`, bảng "Lộ trình" và mục "Việc chính
 - Giai đoạn 7: đóng gói theo G5. Cài lên máy chỉ khi người dùng duyệt đúng lần đó.
 
 ### Việc nhỏ còn mở
-- `browser_open_in` chưa nhận `http`. Người dùng duyệt "mở web"; mã hiện chỉ cho `https`.
 - Notepad mở lại các tab cũ, trong đó có tab thử `NX…` chưa lưu.
 - Câu "Dừng chưa hoàn tất…" trên Orb dễ gây hiểu nhầm.
 
@@ -142,6 +145,7 @@ B = `D:/jarvis/.local/duet-20261225/1135-fixes`, W = worktree ở mục 2, T = 7
 - Git: thêm `-c safe.directory=D:/jarvis/.local/duet-20261225/windows-integration -c safe.directory=D:/jarvis` vào từng lệnh. Không đặt global, không dùng `*`, không `git stash` trần.
 - Docker phải chạy, có container `jarvis-postgres-1`. Nếu Docker tự tắt ngay khi mở: xem mục 7.
 - Hồi quy và đóng gói (cây phải sạch): `cd $B; PYTHONIOENCODING=utf-8 python tools/round.py </dev/null`. Đạt khi dòng cuối là `ROUND_READY <commit>`. Khoảng 4 đến 6 phút. Exit code vẫn có thể là 0 khi hỏng: đọc dòng cuối, không nhìn exit code.
+- Test không cần DB: `$B/tools/unit.ps1 'TestA,TestB'`, kết quả ở `$B/tools/unit.log`.
 - Test cần DB: `powershell -NoProfile -ExecutionPolicy Bypass -File $B/tools/dbtest.ps1 'TestA,TestB'`, kết quả ở `$B/tools/dbtest.log`. Lớp test mới dùng DB phải thêm vào `$B/84eaf6f/exclude-lane2.txt`, nếu không `round.py` báo `AssertionError`.
 - Chuẩn bị driver cho ca dài, làm một lần cho mỗi bản:
   `sed 's/<170:/<600:/;s#driver/watch.ps1#driver/watch-real.ps1#' $R/driver/case.py > $R/driver/case-real.py`
@@ -154,7 +158,9 @@ B = `D:/jarvis/.local/duet-20261225/1135-fixes`, W = worktree ở mục 2, T = 7
 
 ## 7. Đã thử, đừng lặp lại
 
-- Docker không lên sau khi khởi động lại máy vì còn socket cũ. Cách đã dùng: đổi tên cùng lúc `%LOCALAPPDATA%/Docker/run` và `%LOCALAPPDATA%/docker-secrets-engine` thành `*.stale-<giờ>` (không xóa) rồi mở lại. Đổi tên từng file socket không được. Các thư mục `.stale-*` vẫn còn đó.
+- Docker không lên sau khi khởi động lại máy vì còn socket cũ (đã gặp hai lần trong ngày). Cách đã dùng: đổi tên cùng lúc `%LOCALAPPDATA%/Docker/run` và `%LOCALAPPDATA%/docker-secrets-engine` thành `*.stale-<giờ>` (không xóa), mở lại Docker, rồi `docker start jarvis-postgres-1`. Đổi tên từng file socket không được. Các thư mục `.stale-*` vẫn còn đó.
+- Tạo hoặc sửa file trong worktree khi `round.py` đang chạy: G5 báo "clean tree" hỏng.
+- Lớp test không dùng DB cũng phải nằm trong `exclude-lane2.txt`, nếu không cả hai nhóm Java cùng chạy nó và `round.py` dừng (đã thêm `OwnerWebLaunchTest`).
 - Gõ vào Orb bằng PostMessage hoặc ValuePattern: không dùng được.
 - Tìm app qua Search của Windows: cây UIA có lúc rỗng. Mở trực tiếp tránh được.
 - Chỉ nhắc model bằng chữ rằng app chưa mở: model vẫn đọc 42 lần. Phải chặn bằng bộ đếm ở server (`readsWhileClosed`).
