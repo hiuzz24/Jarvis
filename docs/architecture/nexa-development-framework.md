@@ -802,3 +802,7 @@ Chỉ thay cả ô khi tác vụ đòi hỏi thay địa chỉ hoặc truy vấn
 ### 27/12/2026 · Nhận ra vòng điều hướng lặp
 
 **APPROVED bởi Owner, IMPLEMENTED SOURCE, VERIFIED OFFLINE.** Dùng các quan sát và biên nhận cùng yêu cầu để nhận diện chuỗi lặp dù ID quan sát thay đổi. Nhắc model ở chính lượt kế, đổi cách hoặc trả kết quả có bằng chứng. Không đổi ngưỡng hay quyền, không cộng một lượt model riêng. [Sửa số 37](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Trên gói 341c3d8 đã đo ca đối chiếu hai nguồn đạt theo trường, chưa đạt ca tìm buổi phát mới nhất. [Log và phạm vi kết luận](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md).
+
+### 27/12/2026 · Thiếu đường dẫn khi dẫn nguồn
+
+**Owner duyệt, đã kiểm offline.** Nhãn điều khiển và mã đối chiếu miền không chứng minh URL. Khi cần dẫn nguồn, ưu tiên dữ kiện đang có. Nếu thiếu link, có thể dùng ảnh đúng cửa sổ đã được phép với Cloud Consent. Không đọc clipboard, không chụp rộng hơn, không đoán địa chỉ. Nếu không đủ bằng chứng, trả phần đã kiểm và nêu rõ thiếu link. Địa chỉ quan sát chỉ để dẫn nguồn, không cho quyền mở trực tiếp. Cảnh báo lặp nhắc các loại thao tác gần nhất, giữ nguyên quyền và ngưỡng. [Sửa số 38](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).

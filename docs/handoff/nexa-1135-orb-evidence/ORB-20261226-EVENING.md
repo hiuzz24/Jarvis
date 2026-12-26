@@ -99,3 +99,15 @@ Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và 
 **Hậu kiểm.** Hai ca tăng 51 request. Có 49 lượt điều phối và hai lần đọc ảnh. Ledger dùng nhãn vận chuyển chung. Không ghi nhận input vật lý. Khôi phục đúng bố cục hai màn, kiểm còn 0 tiến trình và 0 DB thử. Giữ nguyên 1134 và V56. Bằng chứng trong 1135-fixes/341c3d8/live/runtime/evidence, logs và codex/web/trial1. Không dùng ảnh hoặc câu trả lời thô làm tài liệu chia sẻ.
 
 **Suy ra và chưa biết.** Mất dữ kiện khi rút gọn không giải thích được ca video này. So sánh dấu vân tay thao tác có binding mới không phát hiện được chuỗi lặp. Đây là lý do chưa có cảnh báo sớm, chưa giải thích được tại sao model chọn cùng video.
+
+## YouTube trên gói cb8171c, 27/12/2026, DESKTOP_GUI
+
+**Đã kiểm.** Gói 1135 đúng 98 tệp, G4 bật trong phiên thử. Dựng trong 246 giây. Maven 1.124 đạt, 63 bỏ qua trong 1.187 bài. G5, Node 99/99, frontend 141/141 và Rust 17/17 đạt. Mỗi lần dưới đây dùng một Edge InPrivate trống mới trên laptop. Driver gửi đúng một lệnh vào Orb. NEXA tự điều hướng bằng Cua, UIA và ảnh. Không CDP.
+
+- **c0ad4cc7, chưa đạt.** 26,82 giây, 7 lượt điều phối, 9 bước, 1 lần đọc ảnh. Ledger 3320 → 3328. Đã vào trang chủ, bấm bằng con trỏ riêng và đọc thấy một ô có focus. Bước 8 gõ 4 ký tự. Agent trả COMPLETE cho gõ và NOT_SENT cho Enter vì ENTRY_VALUE_MISMATCH. Không thử lại trong lần chạy đó. Không mở được video. Không lưu giá trị ô nên chưa biết nguyên nhân không khớp.
+- **daea008a, phát hiện lặp đạt, mục tiêu chưa đạt.** Bổ sung quan sát độ dài và cờ trùng với từ trong lệnh trên trang chủ thử. Lúc 01:00:44 ô rỗng, lúc 01:00:47 thấy 4 ký tự khớp, rồi /results, /@NASA và /@NASA/streams. Mở cùng mã -7rurBIgjgw lúc 01:01:08, 01:01:38, 01:01:57. Bước 19, 35 và 46 gửi Ctrl+C. Không đọc clipboard nên không kết luận hiệu ứng của chúng. Có thể nội dung clipboard đã đổi.
+- Server ghi OBSERVED_VIEWS từ lượt 24 đến 29, chu kỳ 3. Sau khi đã cảnh báo vẫn có bấm ở 44, Ctrl+C ở 46, gõ cùng chuỗi 37 ký tự kèm Enter ở 48 và cuộn ở 50. Đã ngắt bộ đo do lặp. Chưa có trả lời cuối hay chứng cứ buổi phát mới nhất. Đây không phải phép đo Stop.
+- Ảnh chụp tiến độ cuối ghi WAITING_TOOL sau 106,03 giây, 52 bước, 28 lượt điều phối, 804.144 token vào và 6.334 ra. Ảnh chụp tiến độ được lấy định kỳ trước lúc ngắt. Log đã bắt đầu lượt 29. Ledger 3328 → 3358. Cả hai lần tăng tổng cộng 38 request, không có rút gọn lịch sử. Sau mỗi lần xác nhận đúng bố cục hai màn, còn 0 DB và 0 tiến trình thử. Active vẫn 1134 V56.
+- Bằng chứng tại 1135-fixes/cb8171c và 1135-fixes/cb8171c-web-2, trong live/runtime/evidence, live/runtime/logs và codex/web/trial1. Không công bố lời nhắc, nội dung trang, ảnh, clipboard hay khóa.
+
+**Suy ra và chưa biết.** Nhãn liên kết không đảm bảo chứa địa chỉ. Việc chưa lấy được địa chỉ có thể dẫn tới lặp. Chưa có bằng chứng về lý do model chọn Ctrl+C. Lần hai không tái hiện lỗi nhập. Không bỏ kiểm tra giá trị trước Enter hoặc đổi giới hạn lặp.

@@ -72,6 +72,47 @@ class NativeProviderTest {
         assertNull(unsafe.draft());
     }
 
+    @Test void linkLimitationsAndCycleChoiceReachTheProviderWithoutAddingTools() throws Exception {
+        var path=new ArrayList<LoopStore.Call>();
+        for(int i=0;i<4;i++){
+            var result=json.createObjectNode().put("status","verified");
+            result.putObject("data").put("status","OK").put("app","Reader").put("title","Secret "+i%2);
+            path.add(new LoopStore.Call("read"+i,2*i,"uia_snapshot",json.createObjectNode(),"fp","t","FINAL",UUID.randomUUID(),result));
+            var sent=json.createObjectNode().put("status","unknown");
+            sent.putObject("data").put("status","SENT_UNVERIFIED");
+            path.add(new LoopStore.Call("act"+i,2*i+1,"window_input_action",json.createObjectNode().put("action","click"),
+                    "fp","t","FINAL",UUID.randomUUID(),sent));
+        }
+        var messages=NativeRuntimeContext.project(List.of(NativeMessage.user("Find a source")),"DRIVE",true,NativeNavigationCycle.detect(path));
+        for(var scope:List.of(Set.of("uia_snapshot"),Set.of("uia_snapshot","window_vision_read"),Set.<String>of())){
+            for(var body:List.of(provider.buildNativeRequest(messages,scope),provider.buildNativeStreamRequest(messages,scope))){
+                var system=body.at("/messages/0/content").asText();
+                assertFalse(system.contains("including its links"));
+                assertTrue(system.contains("Ctrl+C does not reveal clipboard contents"));
+                assertTrue(system.contains("same authorized window"));
+                assertTrue(system.contains("truncated or uncertain"));
+                assertTrue(system.contains("never retype"));
+                assertFalse(body.toString().contains("Secret "));
+                assertTrue(body.at("/messages/2/content").asText().contains("CHANGE_APPROACH_OR_REPORT_VERIFIED_PART"));
+                assertEquals(scope.size(),body.path("tools").size());
+                var actual=new TreeSet<String>();
+                for (var tool:body.path("tools")) {
+                    String name=tool.at("/function/name").asText();
+                    actual.add(name);
+                    var fields=tool.at("/function/parameters/properties");
+                    if ("window_vision_read".equals(name)) {
+                        assertTrue(fields.at("/question/description").asText().contains("exact fully visible public address"));
+                        assertTrue(tool.at("/function/description").asText().contains("same authorized window"));
+                    } else {
+                        assertFalse(fields.has("question"));
+                    }
+                }
+                assertEquals(scope,actual);
+                assertEquals(scope.isEmpty() ? "none" : "auto",body.path("tool_choice").asText());
+            }
+        }
+    }
+
     @Test void routineInputToolDescriptionMatchesServerAuthority() {
         String schema=NativeToolSchema.tools(Set.of("window_input_action")).toString();
         assertTrue(schema.contains("server permit"));
@@ -280,7 +321,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.58",NativePrompt.VERSION);
+        assertEquals("native-v1.59",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("possibleNavigationCycle"));
         assertTrue(NativePrompt.SYSTEM.contains("materially different permitted approach"));
         assertTrue(NativePrompt.SYSTEM.contains("historicalObservation"));
@@ -305,7 +346,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.46",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.47",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));

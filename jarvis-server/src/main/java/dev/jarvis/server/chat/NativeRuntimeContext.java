@@ -11,13 +11,20 @@ final class NativeRuntimeContext {
         var out=new ArrayList<>(history);
         out.add(NativeMessage.user("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
                 +"{\"platform\":\"Windows\",\"executionMode\":\""+mode+"\",\"screenObservationInHistory\":"+observed
-                +(cycle == null ? "" : ",\"possibleNavigationCycle\":{\"kind\":\""+cycle.kind()
-                    +"\",\"firstOrdinal\":"+cycle.firstOrdinal()+",\"repeatOrdinal\":"+cycle.repeatOrdinal()
-                    +",\"period\":"+cycle.period()+"}")
                 +",\"replyPresentation\":\"reply-v1\",\"permissions\":\"enforced independently by Policy and Agent\""
                 +("DRIVE".equals(mode)&&MultiStepPlan.enabled()?",\"routineInputChain\":\"preferred over one action per turn when the next 2 or 3 clicks are already decided and all their controls are in the latest uia_snapshot: one batch may hold 2-3 window_input_action click, double_click or scroll steps on uniquely named refs of the same fresh uia_snapshot, LOCAL_UI, no coordinates or consequence; the Coordinator observes again before each later step and returns control on any change\"":"")
-                +"}"));
+                +navigationHint(cycle)+"}"));
         return List.copyOf(out);
+    }
+    private static String navigationHint(NativeNavigationCycle cycle) {
+        if (cycle == null) return "";
+        var hint = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                .put("kind", cycle.kind().name()).put("firstOrdinal", cycle.firstOrdinal())
+                .put("repeatOrdinal", cycle.repeatOrdinal()).put("period", cycle.period());
+        var actions = hint.putArray("recentInputs");
+        cycle.recentInputs().forEach(actions::add);
+        hint.put("nextDecision", "CHANGE_APPROACH_OR_REPORT_VERIFIED_PART");
+        return ",\"possibleNavigationCycle\":" + hint;
     }
     private NativeRuntimeContext(){}
 }

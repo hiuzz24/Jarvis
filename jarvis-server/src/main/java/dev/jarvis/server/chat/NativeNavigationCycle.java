@@ -5,10 +5,23 @@ import dev.jarvis.shared.protocol.ToolCatalog;
 import java.util.*;
 
 /** Advisory only. Refreshed observations have new IDs even when the same path has been traversed. */
-record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int period) {
+record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int period, List<String> recentInputs) {
+    NativeNavigationCycle {
+        recentInputs = List.copyOf(recentInputs);
+    }
     enum Kind { OBSERVED_VIEWS, INPUT_SEQUENCE }
     private record Visit(String title, String host) {}
     private record Step(String action, String argument, int scrollDirection) {
+        // This is the only projection of a step into fresh runtime facts. No argument strings,
+        // coordinates, titles or control labels are copied, even for a keyboard shortcut.
+        String category() {
+            return switch (action) {
+                case "hotkey" -> "ctrl+c".equals(argument) ? "copy_shortcut" : "hotkey";
+                case "click", "double_click", "type_and_submit", "scroll" -> action;
+                default -> throw new IllegalStateException("Unclassified navigation action");
+            };
+        }
+
         @Override public String toString() { return "Step[redacted]"; }
     }
 
@@ -57,7 +70,7 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
         int n = visits.size();
         for (int width = 2; width * 2 <= n; width++) {
             if (repeats(visits, width))
-                return new NativeNavigationCycle(Kind.OBSERVED_VIEWS, visitIds.get(n-2*width), visitIds.get(n-width), width);
+                return hint(Kind.OBSERVED_VIEWS, visitIds, width, actions);
         }
         n = actions.size();
         for (int width = 2; width * 2 <= n; width++) {
@@ -65,9 +78,17 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
             var last = actions.subList(n-width,n);
             if (last.stream().anyMatch(step -> "type_and_submit".equals(step.action()))
                     && last.stream().anyMatch(step -> "click".equals(step.action()) || "double_click".equals(step.action())))
-                return new NativeNavigationCycle(Kind.INPUT_SEQUENCE, actionIds.get(n-2*width), actionIds.get(n-width), width);
+                return hint(Kind.INPUT_SEQUENCE, actionIds, width, actions);
         }
         return null;
+    }
+
+    private static NativeNavigationCycle hint(Kind kind, List<Integer> ids, int period, List<Step> actions) {
+        // Ordinals identify the repeat in receipts, but may not be visible in model history.
+        int n = ids.size();
+        var trail = actions.subList(Math.max(0, actions.size() - 8), actions.size()).stream()
+                .map(Step::category).toList();
+        return new NativeNavigationCycle(kind, ids.get(n - 2 * period), ids.get(n - period), period, trail);
     }
 
     private static boolean repeats(List<?> items, int width) {

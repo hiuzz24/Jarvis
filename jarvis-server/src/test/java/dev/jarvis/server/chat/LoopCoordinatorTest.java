@@ -100,6 +100,32 @@ class LoopCoordinatorTest {
         assertTrue(h.messages.stream().noneMatch(m->Objects.toString(m.content(),"").contains("possibleNavigationCycle")));
     }
 
+    @Test void cycleGivesTheModelAConcreteRedactedTrailEvenWhenIdsChange() throws Exception {
+        // A page, an intermediate loading title and a second visit. The first visits include a detour.
+        var path=navigation("scroll","click","click","hotkey:ctrl+c","type_and_submit:private query",
+                "click","hotkey:ctrl+a","type_and_submit:private query","scroll","click",
+                "click","hotkey:ctrl+c","type_and_submit:private query","scroll","click",
+                "hotkey:ctrl+arbitrary-secret");
+        int[] views={0,0,1,1,1,0,0,0,0,0,2,1,1,0,0,2};
+        for(int i=0;i<views.length;i++) ((ObjectNode)path.get(2*i).result().path("data"))
+                .put("title","External label "+views[i]);
+        var cycle=NativeNavigationCycle.detect(path);
+        assertNotNull(cycle);
+        assertEquals(NativeNavigationCycle.Kind.OBSERVED_VIEWS,cycle.kind());
+        String facts=NativeRuntimeContext.project(List.of(),"DRIVE",true,cycle).getLast().content();
+        var hint=json.readTree(facts.substring(facts.indexOf('\n')+1)).path("possibleNavigationCycle");
+        assertEquals("CHANGE_APPROACH_OR_REPORT_VERIFIED_PART",hint.path("nextDecision").asText());
+        var trail=hint.path("recentInputs");
+        assertTrue(trail.isArray() && trail.size()<=8);
+        assertTrue(trail.toString().contains("copy_shortcut"));
+        assertTrue(trail.toString().contains("type_and_submit"));
+        assertEquals("hotkey",trail.get(trail.size()-1).asText());
+        for(String hidden:List.of("External label","private query","arbitrary-secret","win_","uia_")){
+            assertFalse(facts.contains(hidden));
+            assertFalse(cycle.toString().contains(hidden));
+        }
+    }
+
     @Test void aRefusalUnconfirmedSubmitOrChangedQueryIsNotRepeatedNavigation() throws Exception {
         var path=navigation("click","type_and_submit:q","click","type_and_submit:q");
         var hint=NativeNavigationCycle.detect(path);
