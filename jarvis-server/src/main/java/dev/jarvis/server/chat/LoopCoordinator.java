@@ -438,7 +438,10 @@ import java.util.*;
         catch(AiProvider.Failure ex) {
             if("PROVIDER_RESPONSE_TRUNCATED".equals(ex.code())) {
                 // 1135 c950e2c Notepad run 45e1b560: say whether the reply hit the output limit or the stream ended early.
-                LOG.warn("NEXA native model reply truncated run={} cause={}",id,Objects.toString(ex.diagnostic(),"-"));
+                LOG.warn("NEXA native model reply truncated run={} cause={}",id,FailureDetails.nativeCause(ex.diagnostic()));
+            } else if ("PROVIDER_RESPONSE_INVALID".equals(ex.code())) {
+                LOG.warn("NEXA native model reply rejected run={} code={} cause={}",
+                        id, ex.code(), FailureDetails.nativeCause(ex.diagnostic()));
             }
             if(!askAgain(id,ex.code()))fail(id,ex.code());
             return;

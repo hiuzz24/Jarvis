@@ -31,3 +31,21 @@ Dừng toàn bộ ca Máy tính, gồm cả câu phủ định về ứng dụng
 - Đợt sau khi kiểm yên trước khi mở Orb có 6 kết quả chấm trọn vẹn. Hai lần 37 + 85 đạt trong 27,2 và 25,8 giây, 9 lượt mỗi lần. Một lần 125 × 48 đạt trong 29,2 giây, 10 lượt. Ba câu phủ định hoặc kể việc cũ không phát hành động. Đã xác minh tổng cộng 8/21 lượt ở loạt đo lại, không có báo hoàn tất sai trong 8 lượt. Hai lỗi tìm ô nhập Orb tiêu tốn 0 request và không tính điểm.
 - Đã dừng ở lần nhân tiếp theo khi có tín hiệu di chuyển. Owner xác nhận có chạm lúc 23:04:40. Không tính lần bị ngắt. Ledger từ 3090 tới 3124, gồm 31 request của 6 lượt chấm được và 3 request trong ca ngắt. Không có bằng chứng cho phép quy lần ngắt 22:47:12 cho Owner.
 - Đã kiểm riêng màn hình theo pixel vật lý. Khi cả hai đang bật, laptop có x từ −1920 tới trước 0, màn rời có x từ 0 tới trước 1920. Bản 3264cb6 có log b-web-history-1-candidate-agent.out.log ghi khung Chrome_WidgetWin_1 tại (−8,−8), kích thước 1936 × 1048 và điểm bấm (330,322). Có tương tác trên màn rời. Hai cờ từ web-open không đủ để kết luận vị trí từng cửa sổ do giá trị x = −1 còn đại diện cho khung rỗng. Không mở trình duyệt để dò.
+
+## Web trên laptop, DESKTOP_GUI, gói 8438b32
+
+Owner duyệt tạm chuyển sang chỉ màn laptop rồi khôi phục cấu hình đã lưu. Chỉ áp dụng trong đợt có xác nhận máy yên. Owner duyệt chuẩn bị Edge InPrivate trống với thư mục dữ liệu riêng. Chưa đo khả năng NEXA tự khởi động trình duyệt. Không dùng CDP, DOM hay script làm tác vụ đích.
+
+**YouTube, đạt một phần.** Mốc 23:13:16,555 gửi lệnh qua Orb. Quan sát ngoài model thấy lần lượt trang trắng, trang chủ YouTube, kết quả NASA, kênh `/@NASA`, mục `/@NASA/streams` và `/watch` lúc 23:13:52,299. Sau 35,74 giây tiêu đề cửa sổ báo video về luồng trực tiếp của ISS từ NASA. Cùng một HWND, các mẫu có khung (13,13) kích thước 1313 × 995, màn duy nhất là laptop 1920 × 1080. Agent ghi 5 click ảo, 1 cuộn UIA. Chưa có số đo tiến triển thời gian phát, chưa chứng minh buổi mới nhất hay trạng thái live. Chưa xác minh ngày và liên kết trả về.
+
+**Gián đoạn.** Sau khi thấy trang xem, log Agent có chuỗi phím tắt xen kẽ bốn lần gõ, mỗi lần trả SENT_UNVERIFIED. Ngắt đợt thử. Đây không phải phép đo bấm Stop trên Orb. Bộ chạy đợi driver thoát quá 5 giây. Chưa có receipt cuối vì DB thử đã dọn khi bộ đo còn đợi. Không đủ dữ liệu xác định phím nào, chuỗi có giống nhau hay vì sao model làm vậy. Ledger 3124 → 3156. Đối chiếu sau chạy có 0 tiến trình thử, 0 DB thử, đường xuất và chế độ hai màn khớp cấu hình lưu. Bằng chứng cục bộ ở `1135-fixes/8438b32/codex/web/runtime1` và `web/trial1`.
+
+Đợt kế tiếp lưu trạng thái từng bước trước khi kết thúc. Truy vấn chỉ đọc đã qua kiểm offline ba dòng mẫu, so trùng văn bản bằng số thứ tự, không ghi văn bản trong bản ghi tiến độ. Giữ nguyên quyền, ngưỡng và tiêu chí chấm.
+
+## Đối chiếu hai nguồn trên Edge InPrivate, DESKTOP_GUI, gói 8438b32
+
+Lần đầu bộ nhập không tìm thấy ô soạn Orb. Không SUBMITTED và ledger không tăng. Sau khi đối chiếu, mở lại với bộ đo có kiểm lại nút mở nếu vẫn chưa có ô nhập trước khi gửi. Chỉ có một lệnh đến NEXA.
+
+**Đã kiểm.** Tiêu đề Edge và UIA cho thấy trong cùng cửa sổ, NEXA vào trang chủ NASA, tìm kiếm, mở bài July 20, 1969 trên nasa.gov lúc 23:21:36, mở /wiki/Apollo_11 trên en.wikipedia.org lúc 23:21:58 và quay lại NASA lúc 23:22:10. 16 quan sát UIA, 4 bấm, 4 cuộn và 5 lần nhập kèm Enter. Tổng 29 bước. Chờ model đã ghi nhận 24.679 ms, quan sát 14.068 ms, dispatch 13.135 ms, kiểm tra và duyệt 264 ms, xác minh 90 ms. Tổng này chỉ tính những chặng có số đo. Ledger tăng từ 3156 lên 3174 trong đợt này. Sau chạy, kiểm độc lập 0 tiến trình thử và 0 DB thử còn lại, các thông số hiển thị đã lưu đều trùng.
+
+**Không đạt mục tiêu.** Có bằng chứng vào được hai bài nhưng không có câu trả lời đối chiếu đã xác minh. Lỗi cuối PROVIDER_RESPONSE_INVALID. Không đủ dữ liệu xác định mã con, xem FIXES mục 32. Không suy lỗi từ tên website, không kết luận đã trả lời đúng từ số thao tác. Nhật ký gốc được giữ cục bộ trong 1135-fixes/8438b32/live/runtime/evidence và codex/web/trial3, cùng hồ sơ thử riêng. Không dùng dữ liệu web này làm điểm cho bộ kiểm cũ.

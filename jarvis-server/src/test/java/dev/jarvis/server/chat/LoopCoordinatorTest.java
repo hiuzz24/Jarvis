@@ -21,6 +21,36 @@ import static org.mockito.Mockito.*;
 
 /** Offline multi-turn simulation of LoopCoordinator with browser primitives (no PostgreSQL or cloud). */
 class LoopCoordinatorTest {
+    @Test
+    void invalidNativeResponseRecordsOnlyStructuralCauseAndNeverReplays() throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(LoopCoordinator.class);
+        var sink = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        sink.start();
+        logger.addAppender(sink);
+        try {
+            for (String cause : new String[]{"REPLY_BOUNDS_INVALID", "NATIVE_ARGUMENTS_JSON", "NATIVE_TOOL_NOT_ALLOWED",
+                    "RESPONSE_JSON", "REPLY_FIELD_SET_INVALID@private_sample", "PRIVATE_SAMPLE", null}) {
+                var h = new FakeLoopHarness();
+                when(h.provider.requestNative(anyList(), anySet()))
+                        .thenThrow(new AiProvider.Failure("PROVIDER_RESPONSE_INVALID", cause));
+                h.coordinator.process(h.runId);
+                assertEquals("FAILED", h.runRef.get().state());
+                assertTrue(h.calls.isEmpty());
+                verify(h.provider, times(1)).requestNative(anyList(), anySet());
+                var rows = sink.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                        .filter(s -> s.contains(h.runId.toString()) && s.contains("PROVIDER_RESPONSE_INVALID")).toList();
+                assertEquals(1, rows.size());
+                String expected = cause == null || cause.toLowerCase(java.util.Locale.ROOT).contains("private_sample")
+                        ? "OTHER_DIAGNOSTIC" : cause;
+                assertTrue(rows.getFirst().endsWith("cause=" + expected));
+                assertFalse(rows.getFirst().toLowerCase(java.util.Locale.ROOT).contains("private_sample"));
+            }
+        } finally {
+            logger.detachAppender(sink);
+            sink.stop();
+        }
+    }
+
     @Test void verifiedCodeAndMediaCanShareOneBoundedTurn() {
         assertTrue(LoopStore.fitsToolBudget(9,6));
         assertTrue(LoopStore.fitsToolBudget(17,1));

@@ -17,6 +17,19 @@ final class FailureDetails {
             "CONTENT_TYPE_OR_SIZE", "CONTENT_EMPTY", "RESPONSE_JSON", "ERROR_ENVELOPE", "BODY_SIZE", "UNEXPECTED_TOOL_CALLS",
             "MISSING_REQUESTTYPE","MISSING_MESSAGE","MISSING_STEPS","MISSING_TOOL","MISSING_ARGUMENTS","MISSING_SOURCE",
             "NO_STEPS","TOO_MANY_STEPS","NON_ACTION_STEPS","MISSING_REPLY","ARGUMENTS_TYPE");
+    // Exact wire and reply validation codes. A provider may also supply free-form text.
+    private static final Set<String> NATIVE_CAUSES = Set.of(
+            "NATIVE_HISTORY_ROLE", "NATIVE_TOOL_RELATIONSHIP", "NATIVE_CALL_ID_OR_TOOL", "NATIVE_ARGUMENTS_JSON",
+            "NATIVE_CONTENT", "NATIVE_INCOMPLETE_EXCHANGE", "NATIVE_ENVELOPE", "NATIVE_MESSAGE_FIELDS",
+            "NATIVE_CALLS_SHAPE", "NATIVE_CALL_ID", "NATIVE_TOOL_NOT_ALLOWED", "BODY_SIZE", "RESPONSE_JSON",
+            "CHOICES_SHAPE", "FINISH_REASON", "REPLY_FIELD_SET_INVALID", "REPLY_BRIEF_TYPE_INVALID",
+            "REPLY_DETAILS_TYPE_INVALID", "REPLY_BOUNDS_INVALID", "REPLY_SENTENCE_LIMIT", "REPLY_JSON_INVALID",
+            "STREAM_EOF", "FINISH_LENGTH");
+
+    static String nativeCause(String value) {
+        return value != null && NATIVE_CAUSES.contains(value) ? value : "OTHER_DIAGNOSTIC";
+    }
+
     private FailureDetails() {}
     static String diagnostic(String value) {
         if (value == null || value.isBlank()) return null;
