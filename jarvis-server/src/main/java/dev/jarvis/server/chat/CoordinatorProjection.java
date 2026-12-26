@@ -132,7 +132,20 @@ public record CoordinatorProjection(
         if (run == null || !"COMPLETED".equals(run.state())) return null;
         int[] marks = effectAndObservation(calls);
         if (marks[0] < 0) return OUTCOME_ANSWERED;
-        return marks[1] > marks[0] ? OUTCOME_VERIFIED : OUTCOME_UNVERIFIED;
+        if (marks[1] > marks[0]) return OUTCOME_VERIFIED;
+        // LaunchObservation checks the process window after activation, within the same tool call.
+        // Its readback proves only this opening, never a page load or another step of a larger task.
+        if (calls.size() == 1 && observedApplicationOpen(calls.getFirst())) return OUTCOME_VERIFIED;
+        return OUTCOME_UNVERIFIED;
+    }
+
+    private static boolean observedApplicationOpen(LoopStore.Call call) {
+        var result = call.result();
+        return "open_application".equals(call.code()) && "FINAL".equals(call.state()) && call.request() != null
+                && "verified".equals(result.path("status").asText())
+                && "AGENT_READBACK".equals(result.path("code").asText())
+                && result.path("effectOccurred").isBoolean() && result.path("effectOccurred").booleanValue()
+                && result.at("/data/windowVerified").isBoolean() && result.at("/data/windowVerified").booleanValue();
     }
 
     /**

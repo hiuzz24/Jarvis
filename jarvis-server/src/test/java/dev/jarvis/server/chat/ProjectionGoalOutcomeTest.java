@@ -55,6 +55,25 @@ class ProjectionGoalOutcomeTest {
     }
 
     @Test
+    void onlyTheActualAgentWindowReadbackCanCompleteAnOpen() throws Exception {
+        String observed = "{\"status\":\"verified\",\"code\":\"AGENT_READBACK\",\"effectOccurred\":true,\"data\":{\"windowVerified\":true}}";
+        for (String withoutEvidence : List.of(observed.replace("AGENT_READBACK", "SENT_UNVERIFIED"),
+                observed.replace("verified", "unknown"), observed.replace("Verified\":true", "Verified\":false"),
+                observed.replace("windowVerified", "unrelated"))) {
+            assertFalse(CoordinatorProjection.fromRun(run("COMPLETED"), null,
+                    List.of(call("open_application", withoutEvidence)), "DRIVE").goalVerified());
+        }
+        var open = call("open_application", observed);
+        assertFalse(CoordinatorProjection.fromRun(run("COMPLETED"), null,
+                List.of(call("browser_open_in", observed)), "DRIVE").goalVerified());
+        assertFalse(CoordinatorProjection.fromRun(run("COMPLETED"), null,
+                List.of(open, call("window_input_action", SENT)), "DRIVE").goalVerified());
+        assertFalse(CoordinatorProjection.fromRun(run("COMPLETED"), null,
+                List.of(call("window_input_action", SENT), open), "DRIVE").goalVerified());
+        assertFalse(CoordinatorProjection.fromRun(run("CANCELLED"), null, List.of(open), "DRIVE").goalVerified());
+    }
+
+    @Test
     void noNonCompletedStateEverCarriesGoalVerified() throws Exception {
         var calls = new ArrayList<LoopStore.Call>(List.of(call("window_input_action", CLICKED), call("uia_snapshot", OBSERVED)));
         for (String state : List.of("QUEUED", "THINKING", "VALIDATING", "WAITING_APPROVAL", "EXECUTING", "WAITING_USER",

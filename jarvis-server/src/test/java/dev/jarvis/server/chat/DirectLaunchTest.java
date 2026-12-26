@@ -35,6 +35,9 @@ class DirectLaunchTest {
   s.coordinator.process(s.runId);
   assertEquals("COMPLETED",s.runRef.get().state());verify(s.provider,times(2)).requestNative(anyList(),anySet());
   assertEquals("Đã mở Calculator và xác nhận cửa sổ đang hiển thị.",LoopCoordinator.summary(s.calls,null));
+  var projection=CoordinatorProjection.fromRun(s.runRef.get(),null,s.calls,"DRIVE");
+  assertTrue(projection.goalVerified(), "an installed app observed by the Agent should reach the Orb");
+  assertEquals("VERIFIED",projection.outcome());
  }
  @Test void aLaunchWithoutAWindowIsNeverReportedAsOpen()throws Exception {
   when(catalog.resolveInstalled(s.owner,s.device,"Calculator")).thenReturn(app());
