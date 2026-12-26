@@ -33,6 +33,35 @@ class DeepSeekStreamingTest {
         assertEquals("disabled", body.at("/thinking/type").asText());
     }
 
+    private static Stream<String> briefStream(String brief, String details) {
+        var json = AgentProtocol.mapper();
+        var raw = json.createObjectNode().put("schemaVersion","reply-v1").put("brief",brief).put("details",details).toString();
+        var part = json.createObjectNode().put("model",DeepSeekCloudProvider.MODEL);
+        var choice = part.putArray("choices").addObject().put("index",0);
+        var delta = choice.putObject("delta").put("content",raw.substring(0,20));
+        String first = "data: " + part;
+        delta.put("content",raw.substring(20));
+        choice.put("finish_reason","stop");
+        return Stream.of(first, "data: " + part,
+                "data: {\"model\":\"deepseek-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":58,\"completion_tokens\":13}}",
+                "data: [DONE]");
+    }
+
+    @Test
+    void rejectedStreamingBriefKeepsUsageAndReattachesOnlyLocalDetails() throws Exception {
+        var p = provider();
+        var failure = assertThrows(AiProvider.Failure.class, () -> p.parseNativeStream(
+                briefStream("Một. Hai. Ba.", "Nguồn đã đọc."), Set.of("uia_snapshot"), () -> true));
+        assertEquals("REPLY_SENTENCE_LIMIT", failure.diagnostic());
+        assertEquals(new AiProvider.Usage(58,13), failure.rejectedUsage());
+        var replacement = p.parseNativeStream(briefStream("Một, hai và ba.",""), Set.of(), () -> true);
+        var fixed = failure.draft().attachDetails(replacement, AgentProtocol.mapper());
+        assertEquals("Một, hai và ba.\n\nNguồn đã đọc.", fixed.content());
+        assertEquals(replacement.rawContent(), fixed.rawContent());
+        assertTrue(fixed.toolCalls().isEmpty());
+        assertEquals("Một, hai và ba.", fixed.speechContent());
+    }
+
     @Test
     void parseNativeStreamAssemblesMultiChunkToolCallsAndUsage() throws Exception {
         var p = provider();

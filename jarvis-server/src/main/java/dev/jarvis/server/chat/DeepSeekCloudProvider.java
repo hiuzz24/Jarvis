@@ -358,7 +358,17 @@ class DeepSeekCloudProvider {
   }catch(IOException e){throw nativeFailure("RESPONSE_JSON");}
  }
  private NativeReply presentedReply(String raw,List<NativeToolCall> calls,AiProvider.Usage usage,String finish) {
-  var reply=NativeReply.presented(raw,calls,usage,finish,json);
+  NativeReply reply;
+  try {
+   reply=NativeReply.presented(raw,calls,usage,finish,json);
+  } catch (AiProvider.Failure rejected) {
+   var draft=rejected.draft();
+   if (draft==null || !calls.isEmpty() || !"stop".equals(finish)) throw rejected;
+   for (String field : List.of(draft.brief(),draft.details())) {
+    if (settings.containsKey(field) || ChatText.containsCredential(field)) throw new AiProvider.Failure("SENSITIVE_CONTENT");
+   }
+   throw AiProvider.Failure.sentenceLimit(draft,usage);
+  }
   if(reply.content()!=null && (settings.containsKey(reply.content()) || ChatText.containsCredential(reply.content())))throw new AiProvider.Failure("SENSITIVE_CONTENT");
   return reply;
  }

@@ -32,6 +32,46 @@ class NativeProviderTest {
         return root;
     }
     NativeReply parse(JsonNode root) { return provider.parseNativeResponse(root.toString().getBytes(StandardCharsets.UTF_8),allowed); }
+    @Test void rejectedBriefCanOnlyRequestAStandaloneToolFreeRephrase() throws Exception {
+        String brief = "Một. Hai. Ba.";
+        String details = "Giữ nguồn https://example.org/report.";
+        String raw = json.createObjectNode().put("schemaVersion", "reply-v1").put("brief", brief).put("details", details).toString();
+        var ex = assertThrows(AiProvider.Failure.class, () -> parse(response(raw)));
+        assertEquals("REPLY_SENTENCE_LIMIT",ex.diagnostic());
+        assertEquals(new AiProvider.Usage(40,12),ex.rejectedUsage());
+        assertFalse(ex.toString().contains(brief));
+        assertFalse(ex.draft().toString().contains(details));
+        var history = List.of(ex.draft().request(json));
+        for (var body : List.of(provider.buildNativeRequest(history,Set.of()),
+                provider.buildNativeStreamRequest(history,Set.of()))) {
+            assertFalse(body.has("tools"));
+            assertEquals("none",body.path("tool_choice").asText());
+            assertEquals(2, body.path("messages").size());
+            assertTrue(body.at("/messages/1/content").asText().contains(brief));
+            assertFalse(body.toString().contains("example.org"));
+        }
+        var invented=call(null,"system_info","{}");
+        var rejected=assertThrows(AiProvider.Failure.class,()->provider.parseNativeResponse(
+                json.writeValueAsBytes(invented),Set.of()));
+        assertEquals("NATIVE_TOOL_NOT_ALLOWED",rejected.diagnostic());
+        assertNull(rejected.draft());
+        String replacement=json.createObjectNode().put("schemaVersion","reply-v1")
+                .put("brief","Một, hai và ba.").put("details","").toString();
+        var fixed=ex.draft().attachDetails(parse(response(replacement)),json);
+        assertEquals("Một, hai và ba.\n\n"+details,fixed.content());
+        assertEquals(replacement, fixed.rawContent());
+        assertEquals(replacement, NativeMessage.assistant(fixed).content());
+        assertEquals("Một, hai và ba.", fixed.speechContent());
+        assertThrows(AiProvider.Failure.class, () -> ex.draft().attachDetails(parse(response(
+                json.createObjectNode().put("schemaVersion","reply-v1").put("brief","Một câu.")
+                    .put("details","Nội dung mới.").toString())),json));
+        assertThrows(AiProvider.Failure.class,()->ex.draft().attachDetails(parse(response("plain")),json));
+        var unsafe = assertThrows(AiProvider.Failure.class,()->parse(response(raw.replace(brief,
+                "Một. Hai. fixture_native_key_not_real."))));
+        assertEquals("SENSITIVE_CONTENT",unsafe.code());
+        assertNull(unsafe.draft());
+    }
+
     @Test void routineInputToolDescriptionMatchesServerAuthority() {
         String schema=NativeToolSchema.tools(Set.of("window_input_action")).toString();
         assertTrue(schema.contains("server permit"));
@@ -240,7 +280,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.55",NativePrompt.VERSION);
+        assertEquals("native-v1.56",NativePrompt.VERSION);
         for (String rule : List.of("Focus does not prove selection", "use hotkey ctrl+a", "Do not select all in a draft",
                 "Enter only on an exact match", "Never send a separate Enter")) assertTrue(NativePrompt.SYSTEM.contains(rule), rule);
         var entrySchema = NativeToolSchema.function("window_input_action").toString();
@@ -261,7 +301,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.43",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.44",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));

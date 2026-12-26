@@ -39,4 +39,16 @@ class ReplyPresentationTest {
         missing.put("permit",true);
         assertEquals("REPLY_FIELD_SET_INVALID",assertThrows(AiProvider.Failure.class,()->ReplyPresentation.decode(missing.toString(),json)).diagnostic());
     }
+
+    @Test void onlyTheBriefHasASentenceLimitAndNothingIsSilentlyDiscarded() {
+        String brief="Đã đọc nguồn đầu. Đã mở nguồn hai. Chưa xác nhận được giờ.";
+        String detail="Ghi chú thứ nhất. Ghi chú thứ hai. Nguồn còn thiếu. https://example.org/news";
+        var failure=assertThrows(AiProvider.Failure.class,()->ReplyPresentation.decode(reply(brief,detail),json));
+        assertEquals("PROVIDER_RESPONSE_INVALID", failure.code());
+        assertEquals("REPLY_SENTENCE_LIMIT", failure.diagnostic());
+        var ok=ReplyPresentation.decode(reply("Đã mở hai nguồn. Chưa xác nhận được giờ.", detail),json);
+        assertEquals("Đã mở hai nguồn. Chưa xác nhận được giờ.\n\n"+detail,ok.content());
+        assertEquals("REPLY_BOUNDS_INVALID",assertThrows(AiProvider.Failure.class,
+                ()->ReplyPresentation.decode(reply(brief, "x".repeat(8001)), json)).diagnostic());
+    }
 }

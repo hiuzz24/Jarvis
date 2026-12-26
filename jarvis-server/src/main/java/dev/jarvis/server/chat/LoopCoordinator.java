@@ -443,7 +443,10 @@ import java.util.*;
                 LOG.warn("NEXA native model reply rejected run={} code={} cause={}",
                         id, ex.code(), FailureDetails.nativeCause(ex.diagnostic()));
             }
-            if(!askAgain(id,ex.code()))fail(id,ex.code());
+            if (work.rewrite() || ex.draft() != null) {
+                long elapsed = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+                tx.executeWithoutResult(s -> handlePresentationFailure(work, ex, elapsed));
+            } else if (!askAgain(id,ex.code())) fail(id,ex.code());
             return;
         }
         catch(RuntimeException ex) {
@@ -485,7 +488,43 @@ import java.util.*;
                 .put("mode","normal").put("browser",family).put("url",call.arguments().path("url").asText());
     }
     record Work(UUID id,long revision,long epoch,List<NativeMessage> messages,Set<String> tools,
-                boolean currentCommandAtTail) {
+                boolean currentCommandAtTail, ReplyPresentation.Draft draft) {
+        boolean rewrite() { return draft != null; }
+    }
+
+    private static final String BRIEF_REPAIR = "BRIEF_SENTENCE_REWRITE";
+    private record PendingBrief(long revision, long epoch, ReplyPresentation.Draft draft) {}
+    private final Map<UUID, PendingBrief> pendingBriefs = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // A failed final reply has no tool calls. Reserve at most one independent, tool-free presentation turn.
+    // A restart loses the in-memory draft. The persisted repair marker prevents a normal planning turn in its place.
+    private void handlePresentationFailure(Work work, AiProvider.Failure failure, long elapsed) {
+        var r = locked(work.id());
+        if (r == null || r.terminal() || r.revision() != work.revision() || r.epoch() != work.epoch()
+                || !"THINKING".equals(r.state())) return;
+        usage.record(r.id(), failure.rejectedUsage());
+        latencyMetrics.recordModel(r.id(), elapsed);
+        if (!valid(r)) return;
+        var draft = failure.draft();
+        if (work.rewrite() || draft == null || r.stop() || r.repairs().contains(BRIEF_REPAIR)
+                || !"REPLY_SENTENCE_LIMIT".equals(failure.diagnostic())
+                || !"PROVIDER_RESPONSE_INVALID".equals(failure.code())) {
+            abort(r, "FAILED", failure.code());
+            return;
+        }
+        if (sensitive(draft.brief()) || sensitive(draft.details())) {
+            abort(r, "FAILED", "SENSITIVE_CONTENT");
+            return;
+        }
+        if (r.requests() >= MAX_MODEL_REQUESTS) {
+            abort(r, "FAILED", "NATIVE_REQUEST_LIMIT");
+            return;
+        }
+        loops.repair(r.id(), BRIEF_REPAIR);
+        queue(r);
+        var queued = loops.find(r.id()).orElseThrow();
+        pendingBriefs.put(r.id(), new PendingBrief(queued.revision(), queued.epoch(), draft));
+        LOG.info("NEXA presentation rewrite queued run={} cause=REPLY_SENTENCE_LIMIT tools=0", r.id());
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private ReplyPresentationStore replyPresentations;
@@ -497,6 +536,14 @@ import java.util.*;
         // 1135 3722271: fast turns filled the minute and a run that was going well failed. It stays queued; Stop still works.
         if(r.requests()>0&&usage.minuteIsFull(r.owner()))return null;
         var row=chats.find(id).orElseThrow();
+        if (r.repairs().contains(BRIEF_REPAIR)) {
+            var pending = pendingBriefs.remove(id);
+            if (r.stop() || pending == null || pending.revision() != r.revision() || pending.epoch() != r.epoch()) {
+                abort(r, "FAILED", "PROVIDER_RESPONSE_INVALID");
+                return null;
+            }
+            return reserveWork(r, row, List.of(pending.draft().request(json)), Set.of(), false, pending.draft());
+        }
         var allMessages=loops.messages(id);
         var messages=Optional.ofNullable(loops.modelMessages(id,allMessages)).filter(view->!view.isEmpty()).orElse(allMessages);
         if(NativeRunContext.due(messages,limits.maxContextMessages(),limits.maxContextBytes(),json)) {
@@ -514,6 +561,11 @@ import java.util.*;
                 && OwnerWebLaunch.endsWithCommand(messages, row.input());
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 loops.calls(id).stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code()) && c.result()!=null && "verified".equals(c.result().path("status").asText())));
+        return reserveWork(r, row, messages, r.tools(), currentCommandAtTail, null);
+    }
+
+    private Work reserveWork(LoopStore.Run r, ChatStore.Row row, List<NativeMessage> messages, Set<String> tools,
+                             boolean currentCommandAtTail, ReplyPresentation.Draft draft) {
         if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;}
         int bytes=ChatText.bytes(loops.write(messages));
         if(r.requests()>=MAX_MODEL_REQUESTS) {
@@ -525,7 +577,7 @@ import java.util.*;
             return null;
         }
         // Reserve the same local quotas as legacy for every request, including repairs/final responses.
-        String error=usage.reserve(row,DeepSeekCloudProvider.MODEL,ChatText.bytes(provider.buildNativeRequest(messages,r.tools()).toString())+limits.maxOutputTokens());
+        String error=usage.reserve(row,DeepSeekCloudProvider.MODEL,ChatText.bytes(provider.buildNativeRequest(messages,tools).toString())+limits.maxOutputTokens());
         if(error!=null) {
             terminal(r,"FAILED",error);
             return null;
@@ -533,7 +585,7 @@ import java.util.*;
         loops.reserve(r);
         r=loops.transition(r,"THINKING");
         chats.state(row,ChatStore.State.RUNNING,null,row.tool());
-        return new Work(id,r.revision(),r.epoch(),messages,r.tools(),currentCommandAtTail);
+        return new Work(r.id(),r.revision(),r.epoch(),messages,tools,currentCommandAtTail,draft);
     }
     private void complete(Work work,NativeReply reply,long latencyMs,Map<String,JsonNode> bindings) {
         var r=locked(work.id());
@@ -551,6 +603,20 @@ import java.util.*;
         chats.actualModel(r.id(),DeepSeekCloudProvider.MODEL);
         r=loops.transition(r,"VALIDATING");
         long valStart = System.nanoTime();
+        if (work.rewrite()) {
+            if (r.stop() || !work.tools().isEmpty() || !r.repairs().contains(BRIEF_REPAIR)
+                    || !reply.toolCalls().isEmpty() || sensitive(Objects.toString(reply.content(), ""))) {
+                terminal(r, "FAILED", "PROVIDER_RESPONSE_INVALID");
+                return;
+            }
+            try {
+                reply = work.draft().attachDetails(reply, json);
+            } catch (AiProvider.Failure invalid) {
+                terminal(r, "FAILED", invalid.code());
+                return;
+            }
+            LOG.info("NEXA presentation rewrite validated run={} tools=0", r.id());
+        }
         var batch=new ArrayList<>(reply.toolCalls());
         if(reply.content()!=null&&sensitive(reply.content())) {
             terminal(r,"FAILED","SENSITIVE_CONTENT");
@@ -583,7 +649,7 @@ import java.util.*;
             }
             if (!r.stop() && runCalls.isEmpty() && (ChatText.announcesOnly(text) || ChatText.promisesDeviceAction(text))) {
                 // Nothing was done yet: saying it will be done is not a result. Ask once, then report the truth.
-                if (r.repairs().contains(ANNOUNCED_ONLY) || r.requests() >= MAX_MODEL_REQUESTS) {
+                if (work.rewrite() || r.repairs().contains(ANNOUNCED_ONLY) || r.requests() >= MAX_MODEL_REQUESTS) {
                     terminal(r, "FAILED", "NATIVE_RESULT_UNVERIFIED");
                     return;
                 }
@@ -596,7 +662,7 @@ import java.util.*;
                 return;
             }
             // Opened windows need no second wording: the server already states exactly what was opened.
-            if (!r.stop() && allResultsVerified && openedOnly(runCalls)==null && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
+            if (!work.rewrite() && !r.stop() && allResultsVerified && openedOnly(runCalls)==null && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
                 loops.append(r.id(), "assistant", DRAFT_NOTE+" for rewrite only; not evidence]\n" + text, null, null);
                 loops.append(r.id(), "user", REWRITE_NOTE+", preserving useful non-action information. Do not assert or promise device actions. Do not call tools; verified execution evidence will be appended by the server.", null, null);
                 loops.repair(r.id(), "FINAL_REPLY_REWRITE");
@@ -1397,6 +1463,7 @@ import java.util.*;
         chains.remove(r.id());
         lookAfter.remove(r.id());
         unanswered.remove(r.id());
+        pendingBriefs.remove(r.id());
         cancelObservationLeases(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);

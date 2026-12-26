@@ -790,3 +790,7 @@ Ngừng chạy bộ ca Máy tính. Giữ dữ liệu lịch sử trong [báo cá
 ### Thay toàn bộ địa chỉ hoặc truy vấn, Owner duyệt ngày 26/12/2026
 
 Chỉ thay cả ô khi tác vụ đòi hỏi thay địa chỉ hoặc truy vấn. Model chọn Ctrl+A trên đúng ref ô nhập đã xác minh focus, dùng một permit riêng rồi quan sát lại. Lệnh type_and_submit là một mục nhập hoàn chỉnh, một dòng. Agent xác minh ô trống hoặc toàn bộ giá trị hiện có đã được chọn. Trước Enter phải đọc lại cục bộ giá trị của đúng ô và so khớp nguyên văn, xác minh lại cửa sổ, focus, Stop và quyền. Không có dữ liệu đọc lại thì không gửi. Không đưa chữ đang chọn vào biên nhận. Không gõ lặp nếu đã phát input mà kết quả chưa chắc chắn. Tách biên nhận gõ, gửi và bằng chứng hiệu quả sau gửi. Giữ type thông thường để gõ bản nháp, kể cả văn bản nhiều dòng, không tự chọn toàn bộ. Không thay quyền duyệt hay cho phép lệnh theo nội dung trên trang.
+
+### 27/12/2026 · Sửa phần trả lời quá hai câu
+
+**APPROVED bởi Owner, IMPLEMENTED SOURCE, VERIFIED OFFLINE.** Khi chỉ có REPLY_SENTENCE_LIMIT ở câu trả lời cuối, cho DeepSeek tối đa một lần viết lại phần ngắn. Tắt toàn bộ công cụ ở request và ở khâu nhận. Giữ Chi tiết trên máy, giữ giới hạn 240 ký tự và hai câu, tính request này vào quota. Không quay lại điều khiển máy nếu sửa thất bại. Không thay tiêu chí xác minh hoặc quyền thao tác. [Sửa số 35 và 69 ca offline](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Chỉ tính là đã đo đường viết lại trên máy khi thấy cả việc xếp lượt sửa, lượt model có tính quota, xác nhận nội dung và không có thêm input.

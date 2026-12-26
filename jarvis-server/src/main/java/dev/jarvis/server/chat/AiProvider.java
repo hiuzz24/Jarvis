@@ -39,6 +39,9 @@ interface AiProvider {
 
     final class Failure extends RuntimeException {
         private final transient Truncation truncation;
+        // Only the structural sentence-limit failure can carry a local, non-serializable draft.
+        private final transient ReplyPresentation.Draft draft;
+        private final transient Usage rejectedUsage;
         private final String code;
         private final String diagnostic;
 
@@ -48,12 +51,24 @@ interface AiProvider {
         }
 
         Failure(String code, String diagnostic, Truncation truncation) {
+            this(code, diagnostic, truncation, null, null);
+        }
+
+        static Failure sentenceLimit(ReplyPresentation.Draft draft, Usage usage) {
+            return new Failure("PROVIDER_RESPONSE_INVALID", "REPLY_SENTENCE_LIMIT", null, draft, usage);
+        }
+
+        private Failure(String code, String diagnostic, Truncation truncation, ReplyPresentation.Draft draft, Usage usage) {
             super(code);
+            this.draft = draft;
+            this.rejectedUsage = usage;
             this.truncation = truncation;
             this.code = code;
             this.diagnostic = diagnostic;
         }
 
+        ReplyPresentation.Draft draft() { return draft; }
+        Usage rejectedUsage() { return rejectedUsage; }
         Truncation truncation() { return truncation; }
 
         String diagnostic() { return diagnostic; }

@@ -51,6 +51,110 @@ class LoopCoordinatorTest {
         }
     }
 
+    private static AiProvider.Failure tooManySentences() {
+        return AiProvider.Failure.sentenceLimit(new ReplyPresentation.Draft(
+                "Một. Hai. Ba.", "Thông tin bổ sung để ở máy."), new AiProvider.Usage(52, 8));
+    }
+
+    @Test void oneBriefRepairHasFreshQuotaAndNoHistoryOrTools() throws Exception {
+        var h = new FakeLoopHarness();
+        h.calls.add(new LoopStore.Call("seen", 0, "uia_snapshot", json.createObjectNode(), "fp", "target", "FINAL",
+                null, json.createObjectNode().put("status", "verified")));
+        var corrected = NativeReply.presented(json.createObjectNode().put("schemaVersion","reply-v1")
+                .put("brief","Một, hai và ba.").put("details","").toString(), List.of(),
+                new AiProvider.Usage(32, 6), "stop", json);
+        when(h.provider.requestNative(anyList(), anySet())).thenThrow(tooManySentences()).thenAnswer(inv -> {
+            assertEquals(Set.of(), inv.getArgument(1, Set.class));
+            List<NativeMessage> input = inv.getArgument(0);
+            assertEquals(1, input.size());
+            assertTrue(input.getFirst().content().contains("Một. Hai. Ba."));
+            assertFalse(input.getFirst().content().contains("bổ sung"));
+            assertTrue(input.getFirst().toolCalls().isEmpty());
+            return corrected;
+        });
+        h.coordinator.process(h.runId);
+        assertEquals("QUEUED", h.runRef.get().state());
+        assertEquals(1, h.messages.size());
+        assertTrue(h.replies.isEmpty());
+        when(h.usage.minuteIsFull(h.owner)).thenReturn(true, false);
+        h.coordinator.process(h.runId);
+        assertEquals(1, h.runRef.get().requests(), "wait without spending quota");
+        h.coordinator.process(h.runId);
+        assertEquals("COMPLETED", h.runRef.get().state());
+        assertEquals(2, h.runRef.get().requests());
+        verify(h.usage,times(2)).reserve(any(),eq(DeepSeekCloudProvider.MODEL),anyInt());
+        verify(h.usage).record(h.runId,new AiProvider.Usage(52,8));
+        verify(h.usage).record(h.runId,corrected.usage());
+        verify(h.consents,times(2)).requireValid(h.runId);
+        assertEquals(List.of("Một, hai và ba.\n\nThông tin bổ sung để ở máy."), h.replies);
+        assertEquals(1, h.calls.size());
+        assertTrue(h.toolViews.isEmpty());
+        assertEquals(2, h.messages.size());
+        assertFalse(h.messages.getLast().content().contains("Một. Hai. Ba."));
+    }
+
+    @Test void noThirdRequestOrToolAfterInvalidOrTimedOutBriefRepair() throws Exception {
+        for (String error : List.of("PROVIDER_TIMEOUT", "PROVIDER_OVERLOADED", "limit", "tool", "plain")) {
+            var h = new FakeLoopHarness();
+            when(h.provider.requestNative(anyList(), anySet())).thenThrow(tooManySentences()).thenAnswer(inv -> {
+                assertEquals(Set.of(),inv.getArgument(1,Set.class));
+                return switch (error) {
+                    case "limit" -> throw tooManySentences();
+                    case "tool" -> new NativeReply(null, List.of(h.tc("never", "system_info",
+                            json.createObjectNode().put("action","uptime"))), null, "tool_calls");
+                    case "plain" -> new NativeReply("not a presentation", List.of(), null, "stop");
+                    default -> throw new AiProvider.Failure(error);
+                };
+            });
+            h.coordinator.process(h.runId);
+            h.coordinator.process(h.runId);
+            h.coordinator.process(h.runId);
+            assertEquals("FAILED", h.runRef.get().state(), error);
+            assertEquals(2, h.runRef.get().requests());
+            verify(h.provider,times(2)).requestNative(anyList(),anySet());
+            assertTrue(h.calls.isEmpty() && h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void stopRevocationBudgetAndLostDraftBlockRepairWithoutCallingModel() throws Exception {
+        for (String condition : List.of("stop", "consent", "quota", "restart", "scope")) {
+            var h = new FakeLoopHarness();
+            when(h.provider.requestNative(anyList(), anySet())).thenThrow(tooManySentences());
+            h.coordinator.process(h.runId);
+            assertEquals("QUEUED", h.runRef.get().state());
+            var next = h.coordinator;
+            switch (condition) {
+                case "stop" -> h.store.stop(h.runId);
+                case "consent" -> when(h.consents.valid(h.runId)).thenReturn(false);
+                case "quota" -> when(h.usage.reserve(any(), anyString(), anyInt())).thenReturn("CLOUD_TOKEN_BUDGET");
+                case "restart" -> next = new LoopCoordinator(h.store,h.chats,h.consents,h.requests,h.history,
+                        h.provider,h.usage,h.settings,h.json,h.tm,true);
+                case "scope" -> h.store.transition(h.runRef.get(), "QUEUED");
+            }
+            next.process(h.runId);
+            verify(h.provider,times(1)).requestNative(anyList(),anySet());
+            assertEquals("FAILED",h.runRef.get().state(),condition);
+            assertEquals(1,h.runRef.get().requests());
+            assertTrue(h.calls.isEmpty() && h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void streamingBriefRepairCannotReopenTools() throws Exception {
+        var h = new FakeLoopHarness();
+        h.coordinator.streamingEnabled(true);
+        when(h.provider.requestNativeStreaming(anyList(),anySet(),any())).thenThrow(tooManySentences())
+                .thenThrow(new AiProvider.Failure("PROVIDER_UNAVAILABLE"));
+        h.coordinator.process(h.runId);
+        h.coordinator.process(h.runId);
+        h.coordinator.process(h.runId);
+        verify(h.provider,times(1)).requestNativeStreaming(anyList(),eq(Set.of()),any());
+        verify(h.provider,times(2)).requestNativeStreaming(anyList(),anySet(),any());
+        verify(h.provider,never()).requestNative(anyList(),anySet());
+        assertEquals("FAILED",h.runRef.get().state());
+        assertEquals(2,h.runRef.get().requests());
+        assertTrue(h.calls.isEmpty());
+    }
+
     @Test void verifiedCodeAndMediaCanShareOneBoundedTurn() {
         assertTrue(LoopStore.fitsToolBudget(9,6));
         assertTrue(LoopStore.fitsToolBudget(17,1));
