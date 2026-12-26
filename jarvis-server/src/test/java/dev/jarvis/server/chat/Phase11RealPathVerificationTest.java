@@ -210,6 +210,73 @@ class Phase11RealPathVerificationTest {
         }
     }
 
+    private Scenario proposeHistoryKey(String command, String chord) throws Exception {
+        var s = new Scenario();
+        when(s.chats.find(s.runId)).thenReturn(Optional.of(new ChatStore.Row(s.runId,s.conversation,s.owner,s.device,
+                "deepseek", DeepSeekCloudProvider.MODEL, ChatStore.State.QUEUED, null, null, command, null, null,
+                OffsetDateTime.now(), true, null, null, null, null, null, null)));
+        s.messages.set(0, NativeMessage.user(command));
+        s.snapshotFixture();
+        var keys = s.json.createObjectNode().put("binding_id", BINDING).put("snapshot_id", SNAP)
+                .put("ref", "u2").put("action", "hotkey").put("effect_class", "LOCAL_UI").put("text", chord);
+        when(s.provider.requestNative(anyList(), anySet())).thenReturn(
+                new NativeReply(null, List.of(s.tc("k1", ToolCatalog.WINDOW_INPUT_ACTION, keys)), null, "tool_calls"));
+        s.coordinator.process(s.runId);
+        return s;
+    }
+
+    @Test void unsolicitedUndoStopsBeforeAnyInputRequest() throws Exception {
+        var s = proposeHistoryKey("Gõ mã kiểm thử vào tài liệu", "ctrl+z");
+        assertEquals("FAILED",s.runRef.get().state());
+        assertEquals(1,s.toolViews.size(),"only the read may be dispatched");
+        assertEquals("uia_snapshot",s.calls.getFirst().code());
+    }
+
+    @Test void explicitlyRequestedUndoStillNeedsTheNormalPolicyAndPermit() throws Exception {
+        var s = proposeHistoryKey("Hoàn tác thao tác vừa rồi", "ctrl+z");
+        assertEquals("WAITING_APPROVAL",s.runRef.get().state());
+        var input = s.toolViews.get(s.calls.getLast().request()).arguments();
+        assertEquals("ctrl+z",input.path("text").asText());
+        assertTrue(s.permits.isActiveFor(input.path("permit_id").asText(), s.owner, s.device, s.runId, "k1", s.device + ":uia", 0L));
+    }
+
+    @Test void historyNeedsAnExplicitInstructionForTheRightDirection() {
+        var json = new ObjectMapper();
+        var key = json.createObjectNode().put("action","hotkey").put("effect_class","LOCAL_UI");
+        for (var z : List.of("ctrl+z","CONTROL + Z","lctrl+vk_0x5a","alt+backspace")) {
+            key.put("text",z);
+            for (var goal : List.of("Gõ chữ Ctrl+Z", "Đừng hoàn tác", "Undo là gì?", "Redo", "Mở tài liệu"))
+                assertTrue(EditHistoryIntent.unrequested(goal,key,null),goal + " " + z);
+            for (var goal : List.of("Hoàn tác", "Hãy hoàn tác thao tác vừa rồi.", "Bấm Ctrl+Z","Undo last edit"))
+                assertFalse(EditHistoryIntent.unrequested(goal,key,null),goal);
+        }
+        for (var y : List.of("ctrl+y","ctrl+shift+z","SHIFT+RCTRL+Z","shift+alt+backspace")) {
+            key.put("text",y);
+            assertTrue(EditHistoryIntent.unrequested("Undo",key,null));
+            assertTrue(EditHistoryIntent.unrequested("Gõ Redo",key,null));
+            assertFalse(EditHistoryIntent.unrequested("Redo",key,null));
+        }
+        assertFalse(EditHistoryIntent.unrequested("Chọn văn bản",key.put("text","ctrl+a"),null));
+        assertFalse(EditHistoryIntent.unrequested("Gõ ctrl+z",key.put("action","type").put("text","ctrl+z"),null));
+        assertTrue(LoopCoordinator.summary(List.of(),EditHistoryIntent.BLOCKED).contains("đã dừng"));
+    }
+
+    @Test void historyButtonUsesTheBoundRefAndNeverTheModelLabel() {
+        var json=new ObjectMapper();
+        var click=json.createObjectNode().put("action","click").put("ref","u2").put("effect_class","LOCAL_UI")
+                .put("binding_id",BINDING).put("snapshot_id",SNAP);
+        var data=json.createObjectNode().put("bindingId",BINDING).put("snapshotId",SNAP);
+        var refs=data.putArray("refs");
+        refs.addObject().put("r","u1").put("k","button").put("n","Undo");
+        var selected=refs.addObject().put("r","u2").put("k","button").put("n","Continue");
+        assertFalse(EditHistoryIntent.unrequested("Tiếp tục",click,data));
+        selected.put("n","Hoàn tác (Ctrl+Z)");
+        assertTrue(EditHistoryIntent.unrequested("Tiếp tục",click,data));
+        assertFalse(EditHistoryIntent.unrequested("Hoàn tác",click,data));
+        selected.put("k","menuitem").put("n","Redo");
+        assertTrue(EditHistoryIntent.unrequested("Undo",click,data));
+    }
+
     @Test
     void approvalDenyStopsBatchRevokesPermitAndLeavesFixtureUntouched() throws Exception {
         var s = new Scenario();

@@ -715,6 +715,13 @@ import java.util.*;
                 return;
             }
             String schemaErr=NativeToolSchema.validationError(c.name(),c.arguments());
+            if (schemaErr == null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
+                    && EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(),
+                            c.arguments(), activeUiaData(old))) {
+                // Stop before publishing a request or issuing a permit, including a step in a proposed chain.
+                terminal(r,"FAILED",EditHistoryIntent.BLOCKED);
+                return;
+            }
             if (schemaErr == null && "browser_open_in".equals(c.name())) {
                 var command = chats.find(r.id()).orElseThrow().input();
                 var source = OwnerWebLaunch.source(command, c.arguments(),
@@ -1024,6 +1031,10 @@ import java.util.*;
                             break;
                         }
                     }
+                }
+                if (EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(), c.arguments(), observed)) {
+                    stopBatch(r, c, envelope("failed", EditHistoryIntent.BLOCKED, false, false), EditHistoryIntent.BLOCKED);
+                    return;
                 }
                 var inputTier = dev.jarvis.shared.protocol.WindowInputSafety.classify(observed, c.arguments());
                 if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.OBSERVATION_REQUIRED) {
@@ -1495,6 +1506,8 @@ import java.util.*;
         if("NATIVE_CITATION_INVALID".equals(code))return evidence+"Câu trả lời chứa mã nguồn hoặc liên kết không khớp với kết quả tra cứu đã xác minh nên đã bị chặn.";
         if("NATIVE_RESULT_UNVERIFIED".equals(code))return evidence+"Chưa có kết quả Agent đã xác minh; không thể xác nhận thao tác đã hoàn tất. Lượt xử lý đã dừng.";
         if("SENT_UNVERIFIED".equals(code)||"UNKNOWN".equals(code))return evidence+"Tín hiệu chuột/phím có thể đã được gửi nhưng chưa xác minh được thay đổi trạng thái UIA. NEXA đã dừng và không tự bấm lại.";
+        if (EditHistoryIntent.BLOCKED.equals(code))
+            return "Chưa xác minh được thay đổi. NEXA đã dừng để tránh hoàn tác hoặc làm lại nhầm.";
         if ("NATIVE_NO_PROGRESS".equals(code)) {
             boolean ambiguous=calls.stream().anyMatch(c -> c.result()!=null &&
                     "AMBIGUOUS".equals(c.result().path("data").path("status").asText()));
