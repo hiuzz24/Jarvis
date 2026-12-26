@@ -718,7 +718,8 @@ import java.util.*;
             if (schemaErr == null && "browser_open_in".equals(c.name())) {
                 var command = chats.find(r.id()).orElseThrow().input();
                 var source = OwnerWebLaunch.source(command, c.arguments(),
-                        r.requests() == 1 && old.isEmpty() && r.resumedFromId() == null
+                        // A question the model never answered is not a turn.
+                        r.requests() - unanswered.getOrDefault(r.id(), 0) == 1 && old.isEmpty() && r.resumedFromId() == null
                                 && work.currentCommandAtTail());
                 if (source == null) schemaErr = OwnerWebLaunch.REFUSAL;
                 else if (!r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(old.size(),2))

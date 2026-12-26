@@ -111,6 +111,20 @@ class DirectLaunchTest {
     OwnerWebLaunch.expectedHost(s.calls,s.calls.getLast().result().path("data")));
   assertNull(OwnerWebLaunch.expectedHost(s.calls,s.json.createObjectNode().put("app","draft")));
  }
+ @Test void theWwwFormOfTheSiteIsNotARedirect()throws Exception {
+  openNamedSite();
+  readWindow("msedge","youtube.com",null);
+ }
+ @Test void aQuestionTheModelNeverAnsweredIsNotATurn()throws Exception {
+  command("Mở YouTube");
+  doThrow(new AiProvider.Failure("PROVIDER_TIMEOUT")).doReturn(new NativeReply("-",List.of(),null,"stop"))
+    .when(s.provider).requestNative(anyList(),anySet());
+  s.coordinator.process(s.runId);
+  assertEquals("QUEUED",s.runRef.get().state());assertEquals(1,s.runRef.get().requests());
+  clearInvocations(s.provider);
+  openNamedSite();
+  assertLooksAgainAt("msedge");
+ }
  @Test void redirectsStopBeforeAnyContentReachesTheModel()throws Exception {
   openNamedSite();
   readWindow("msedge","www.youtube.org",OwnerWebLaunch.REDIRECT);

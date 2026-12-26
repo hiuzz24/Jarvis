@@ -2,13 +2,9 @@ package dev.jarvis.server.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.jarvis.shared.protocol.BrowserDestination;
-import java.io.*;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.regex.Pattern;
-import java.util.zip.ZipFile;
 
 /** One command, never page text, memory, history or tool output. A name match cannot attest ownership of a domain. */
 final class OwnerWebLaunch {
@@ -41,7 +37,7 @@ final class OwnerWebLaunch {
 
         String name = args.path("site_name").asText("");
         if (!name.matches("[A-Za-z0-9-]{1,63}") || !literal(input, name)) return null;
-        String suffix = suffix(host);
+        String suffix = BrowserDestination.suffix(host);
         if (suffix == null || host.equals(suffix)) return null;
         String[] labels = host.substring(0,host.length()-1-suffix.length()).split("\\.");
         if (labels.length > 2 || !labels[labels.length-1].equalsIgnoreCase(name)) return null;
@@ -105,28 +101,4 @@ final class OwnerWebLaunch {
     }
     private static final Set<String> LANGUAGES = Set.of(Locale.getISOLanguages());
 
-    // Use the installed JDK's Public Suffix List, including private suffixes. Unknown lists/TLDs fail closed.
-    static String suffix(String host) {
-        String[] words = host.split("\\.");
-        if (words.length < 2) return null;
-        String tld = words[words.length-1];
-        try (var list = new ZipFile(Path.of(System.getProperty("java.home"),"lib","security","public_suffix_list.dat").toFile())) {
-            var entry = list.getEntry(tld);
-            if (entry == null) return null;
-            Set<String> rules = new HashSet<>();
-            try (var reader = new BufferedReader(new InputStreamReader(list.getInputStream(entry), StandardCharsets.UTF_8))) {
-                for (String line; (line=reader.readLine())!=null; ) if (line.length()>1) rules.add(line.substring(1));
-            }
-            String best = null, tail = "";
-            for (int i=words.length-1;i>=0;i--) {
-                String domain = words[i] + (tail.isEmpty() ? "" : "." + tail);
-                if (rules.contains("!" + domain)) return tail;
-                if (rules.contains(domain) || rules.contains("*." + tail)) best=domain;
-                tail=domain;
-            }
-            return best;
-        } catch (IOException | SecurityException unsupported) {
-            return null;
-        }
-    }
 }

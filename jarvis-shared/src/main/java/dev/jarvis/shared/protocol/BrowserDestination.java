@@ -84,12 +84,45 @@ public final class BrowserDestination {
                 && !host.endsWith(".home.arpa") && !host.endsWith(".localdomain");
     }
 
-    /** Share only a domain comparison token, never a document URL, path or query. */
+    /**
+     * Share only a domain comparison token, never a document URL, path or query. A site moving between x.org and
+     * www.x.org is the same site; under a shared suffix (www.github.io) www may belong to someone else.
+     */
     public static String hostDigest(String host) {
         if (host == null || host.length() > 253 || !host.matches("[a-zA-Z0-9.-]+")
                 || !open("https://" + host + "/")) return null;
-        return LargePayloadProtocol.sha256Hex(host.toLowerCase(java.util.Locale.ROOT)
-                .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        String site = host.toLowerCase(java.util.Locale.ROOT);
+        if (site.startsWith("www.")) {
+            String bare = site.substring(4), suffix = suffix(bare);
+            if (suffix != null && !suffix.equals(bare)) site = bare;
+        }
+        return LargePayloadProtocol.sha256Hex(site.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    // Use the installed JDK's Public Suffix List, including private suffixes. Unknown lists/TLDs fail closed.
+    public static String suffix(String host) {
+        String[] words = host.split("\\.");
+        if (words.length < 2) return null;
+        String tld = words[words.length-1];
+        try (var list = new java.util.zip.ZipFile(java.nio.file.Path.of(System.getProperty("java.home"),"lib","security","public_suffix_list.dat").toFile())) {
+            var entry = list.getEntry(tld);
+            if (entry == null) return null;
+            Set<String> rules = new java.util.HashSet<>();
+            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    list.getInputStream(entry), java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String line; (line=reader.readLine())!=null; ) if (line.length()>1) rules.add(line.substring(1));
+            }
+            String best = null, tail = "";
+            for (int i=words.length-1;i>=0;i--) {
+                String domain = words[i] + (tail.isEmpty() ? "" : "." + tail);
+                if (rules.contains("!" + domain)) return tail;
+                if (rules.contains(domain) || rules.contains("*." + tail)) best=domain;
+                tail=domain;
+            }
+            return best;
+        } catch (java.io.IOException | SecurityException unsupported) {
+            return null;
+        }
     }
 
     public static boolean navigation(String value) {

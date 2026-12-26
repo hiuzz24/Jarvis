@@ -73,6 +73,17 @@ class OwnerWebLaunchTest {
         assertTrue(OwnerWebLaunch.endsWithCommand(List.of(NativeMessage.tool("old","{}"),cmd),cmd.content()));
     }
 
+    @Test void onlyTheWwwFormOfTheSameSiteCountsAsTheSameHost() {
+        String site = BrowserDestination.hostDigest("wikipedia.org");
+        assertEquals(site,BrowserDestination.hostDigest("www.wikipedia.org"));
+        assertEquals(site,BrowserDestination.hostDigest("WWW.Wikipedia.org"));
+        for (String other : List.of("en.wikipedia.org","www.wikipedia.com","www.en.wikipedia.org","www2.wikipedia.org","wwwwikipedia.org"))
+            assertNotEquals(site,BrowserDestination.hostDigest(other),other);
+        // The remainder is a suffix shared by many owners, or not a known suffix at all.
+        for (String shared : List.of("github.io","co.uk","sample.unallocatedsuffix"))
+            assertNotEquals(BrowserDestination.hostDigest(shared),BrowserDestination.hostDigest("www."+shared),shared);
+    }
+
     @Test void nameAloneCannotAttestTheSuffix() {
         // A confident but wrong model can pass this structural check. There is no site registry.
         assertTrue(infer("Mở Wikipedia","wikipedia.com").inferred());
