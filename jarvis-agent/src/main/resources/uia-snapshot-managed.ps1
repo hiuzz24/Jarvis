@@ -64,6 +64,18 @@ try {
   $refs.Add($entry)
  }
  if(-not(ValidRoot $root)){exit 3}
- @{private=$false;truncated=$truncated;refs=@($refs.ToArray());focus=$focusEvidence}|ConvertTo-Json -Depth 6 -Compress
+ $documentHost=''
+ foreach($doc in $all) {
+  $c=$doc.Current
+  if($c.ControlType -ne [Windows.Automation.ControlType]::Document -or $c.IsOffscreen -or $owners -notcontains $c.ProcessId){continue}
+  $value=$null
+  if(-not $c.IsPassword -and $doc.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -and $value.Current.IsReadOnly){
+   $address=$null
+   if([Uri]::TryCreate($value.Current.Value,[UriKind]::Absolute,[ref]$address) -and $address.Scheme -in 'http','https' -and -not $address.UserInfo){$documentHost=$address.Host}
+  }
+  break
+ }
+ if(-not(ValidRoot $root)){exit 3}
+ @{private=$false;truncated=$truncated;refs=@($refs.ToArray());focus=$focusEvidence;documentHost=$documentHost}|ConvertTo-Json -Depth 6 -Compress
  exit 0
 }catch{exit 3}

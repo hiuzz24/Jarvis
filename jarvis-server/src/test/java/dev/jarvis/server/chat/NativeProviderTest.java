@@ -136,7 +136,7 @@ class NativeProviderTest {
                 };
                 assertNull(NativeToolSchema.validationError(name,args));assertNotNull(ToolCatalog.arguments(name,args));
             }else if("browser_open_in".equals(name)){
-                var site=json.createObjectNode().put("url","https://vi.wikipedia.org/wiki/Hà_Nội".replace("à","%C3%A0").replace("ộ","%E1%BB%99")).put("browser","default");
+                var site=json.createObjectNode().put("url","https://vi.wikipedia.org/wiki/Hà_Nội".replace("à","%C3%A0").replace("ộ","%E1%BB%99")).put("browser","default").put("site_name","vi.wikipedia.org").put("site_kind","UNKNOWN");
                 assertNull(NativeToolSchema.validationError(name,site));
                 assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("url","http://192.168.1.1/")));
                 for(String bad:List.of("file:///C:/x.exe","javascript:alert(1)","https://localhost/","https://user:pw@example.com/","--app=https://example.com","cmd /c calc"))assertNotNull(NativeToolSchema.validationError(name,site.deepCopy().put("url",bad)),bad);
@@ -240,7 +240,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.52",NativePrompt.VERSION);
+        assertEquals("native-v1.53",NativePrompt.VERSION);
         // 1135 790d6f8: 21 model turns clicking buttons one by one where one typed entry would do.
         assertTrue(NativePrompt.SYSTEM.contains("Prefer the keyboard when it can express the step"));
         assertTrue(NativePrompt.SYSTEM.contains("send entry and Enter together with type_and_submit"));
@@ -256,7 +256,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.40",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.41",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));

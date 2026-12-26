@@ -710,6 +710,17 @@ import java.util.*;
                 return;
             }
             String schemaErr=NativeToolSchema.validationError(c.name(),c.arguments());
+            if (schemaErr == null && "browser_open_in".equals(c.name())) {
+                var command = chats.find(r.id()).orElseThrow().input();
+                var source = OwnerWebLaunch.source(command, c.arguments(),
+                        r.requests() == 1 && old.isEmpty() && r.resumedFromId() == null
+                                && work.messages().stream().noneMatch(m -> "tool".equals(m.role()) || !m.toolCalls().isEmpty()));
+                if (source == null) schemaErr = OwnerWebLaunch.REFUSAL;
+                else if (!r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(old.size(),2))
+                    schemaErr = "$.url:browser_readback_required";
+                else LOG.info("NEXA browser proposal run={} name={} host={} source={}", r.id(), source.name(),
+                        source.host(), source.inferred() ? "model chọn, tên khớp" : "Owner");
+            }
             if(schemaErr==null && LAUNCHES.contains(c.name())) {
                 var bound=bindings.get(c.id());
                 if(bound==null) {
@@ -1040,6 +1051,9 @@ import java.util.*;
                 if (executionModes != null) {
                     copy.put("execution_mode", executionModes.get(r.owner()));
                 }
+                // The model cannot supply this field. Bind the address constraint into the one-use permit.
+                String hostHash = OwnerWebLaunch.expectedHost(prevCalls, observed);
+                if (hostHash != null) copy.put("expected_host_hash", hostHash);
                 if (!permits.bindPayload(issued.permitId(), copy)) {
                     permits.consume(issued.permitId());
                     stopBatch(r, c, envelope("failed", "INPUT_PERMIT_BIND_FAILED", false, false));
@@ -1083,6 +1097,19 @@ import java.util.*;
         if(awaitingVision(v))return;
         long verifyStart = System.nanoTime();
         JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
+        if ("uia_snapshot".equals(c.code()) && !"waiting_user".equals(result.path("status").asText())) {
+            String issue = OwnerWebLaunch.checkReadback(calls, c, result);
+            if (issue != null) {
+                // Do not expose a redirected document or its controls to the model.
+                stopBatch(r, c, envelope("failed", issue, false, false), issue);
+                return;
+            }
+        }
+        String inputIssue = result.path("data").path("reason").asText("");
+        if (OwnerWebLaunch.REDIRECT.equals(inputIssue) || OwnerWebLaunch.UNREADABLE.equals(inputIssue)) {
+            stopBatch(r, c, result, inputIssue);
+            return;
+        }
         long verifyMs = Math.max(0L, (System.nanoTime() - verifyStart) / 1_000_000L);
         latencyMetrics.recordVerification(r.id(), verifyMs);
         if (v.execution() != null && v.execution().dispatchedAt() != null && v.execution().finishedAt() != null) {
@@ -1100,6 +1127,10 @@ import java.util.*;
             chains.remove(id);
             for(var other:loops.calls(id))if(!other.state().equals("FINAL"))loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
             if(lookAgain(r,c,calls)){advance(id);return;}
+            if ("browser_open_in".equals(c.code())) {
+                terminal(loops.find(id).orElseThrow(), "FAILED", OwnerWebLaunch.UNREADABLE);
+                return;
+            }
             queue(loops.find(id).orElseThrow());return;
         }
         if(!result.path("status").asText().equals("verified")) {
@@ -1442,6 +1473,8 @@ import java.util.*;
     static String summary(List<LoopStore.Call> calls,String code) {
         long verified=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("verified")).count();
         long sent=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("sent")&&c.result().path("code").asText().equals("MEDIA_KEY_SENT")).count();
+        if (OwnerWebLaunch.REDIRECT.equals(code)) return "Trang đã chuyển sang tên miền khác. NEXA đã dừng trước khi thao tác tiếp.";
+        if (OwnerWebLaunch.UNREADABLE.equals(code)) return "Chưa đọc được tên miền ở cửa sổ vừa mở. NEXA đã dừng.";
         if ("APPLICATION_NOT_RESOLVED".equals(code))
             return "Không xác định được duy nhất một ứng dụng đã cài theo tên đó. Bạn cho mình tên đầy đủ như trong Start nhé.";
         if (code==null && openedOnly(calls)!=null) return "Đã mở "+openedOnly(calls)+" và xác nhận cửa sổ đang hiển thị.";
@@ -1791,7 +1824,12 @@ import java.util.*;
                 history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
                 var shown=json.createObjectNode();
                 if("open_application".equals(v.toolCode()))shown.put("name",data.path("name").asText()).put("windowVerified",seen);
-                else shown.put("url",data.path("url").asText()).put("browser",data.path("browser").asText());
+                else {
+                    if (!data.path("url").equals(v.arguments().path("url"))
+                            || !data.path("browser").equals(v.arguments().path("browser")))
+                        return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                    shown.put("url",data.path("url").asText()).put("browser",data.path("browser").asText());
+                }
                 out.set("data",shown);
                 return out;
             }
@@ -2100,7 +2138,7 @@ import java.util.*;
                 }
                 if ("uia_snapshot".equals(c.code())) { uia = seen; visionNewest = false; }
                 else { vision = seen; visionNewest = true; }
-            } else if (Set.of("open_application", "focus_window", "uia_invoke").contains(c.code())) {
+            } else if (Set.of("open_application", "browser_open_in", "focus_window", "uia_invoke").contains(c.code())) {
                 uia = vision = null;
             } else if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
                 // Every dispatched input consumes its observation, including typing and selection.

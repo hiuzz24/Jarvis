@@ -63,6 +63,11 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
     @Override
     public JsonNode windowInputAction(Map<String, String> arguments, BooleanSupplier permitted, BooleanSupplier sessionActive) throws Exception {
         try {
+            if (arguments.containsKey("expected_host_hash")) {
+                var refused = uia.beforeBrowserInput(arguments,
+                        () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean()));
+                if (refused != null) return refused;
+            }
             return cursorController.executeByMode(arguments, permitted, sessionActive);
         } finally {
             uia.invalidateAll("AFTER_ACTION_FINALLY");

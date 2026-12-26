@@ -1004,6 +1004,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 System.out.println("NEXA Cua activate before " + action + " ok=true hwnd=" + rec.hwnd());
             }
         }
+        if (args.containsKey("expected_host_hash")) {
+            var target = liveTarget(rec);
+            BooleanSupplier active = () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean());
+            var page = target == null || !active.getAsBoolean() ? null : readScopedUia(target, 0, 1, active);
+            if (!active.getAsBoolean())
+                return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
+            var refused = WindowsUiaInspector.domainRefusal(args, liveTarget(rec) == null ? null : page);
+            if (refused != null) return refused;
+        }
         var runtimeId = editableTargets.getOrDefault(rec, Map.of()).get(ref);
         if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
             return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,

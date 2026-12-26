@@ -71,9 +71,25 @@ public final class BrowserDestination {
                 || searchResults(value) && "youtube".equals(searchSite(value));
     }
 
-    /** Any public https page. Private hosts, ports, user info and other schemes are refused by ToolCatalog.https. */
+    /** Syntax of a normal browser launch only. The server must also bind it to the current Owner input. */
     public static boolean open(String value) {
-        return navigation(value) || value != null && value.length() <= 600 && ToolCatalog.https(value);
+        if (value == null || value.length() > 600
+                || !(ToolCatalog.https(value) || ToolCatalog.webAddress(value, "http", 80))) return false;
+        URI uri = URI.create(value);
+        String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        String suffix = host.substring(host.lastIndexOf('.') + 1);
+        // Numeric and hex IPv4 spellings are not public domain names.
+        return suffix.matches("[a-z]{2,63}|xn--[a-z0-9-]{2,59}")
+                && !uri.getRawAuthority().endsWith(":")
+                && !host.endsWith(".home.arpa") && !host.endsWith(".localdomain");
+    }
+
+    /** Share only a domain comparison token, never a document URL, path or query. */
+    public static String hostDigest(String host) {
+        if (host == null || host.length() > 253 || !host.matches("[a-zA-Z0-9.-]+")
+                || !open("https://" + host + "/")) return null;
+        return LargePayloadProtocol.sha256Hex(host.toLowerCase(java.util.Locale.ROOT)
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }
 
     public static boolean navigation(String value) {

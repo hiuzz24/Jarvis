@@ -19,7 +19,7 @@ Một vòng quyết định không có nghĩa một luồng hệ điều hành. 
 ## 2. Ràng buộc bắt buộc
 
 - Không thêm workflow, adapter, selector, tọa độ hoặc chuỗi thao tác lập trình sẵn theo app. Không chuyển chúng sang prompt, plugin, extension hoặc cấu hình.
-- Mở/tìm ứng dụng qua giao diện đang quan sát, như Start, taskbar hoặc tìm kiếm hệ thống. Giai đoạn C phải kiểm chứng đường DESKTOP_SHELL thuần GUI; chưa dùng ShellExecute, ProcessBuilder, CLI hoặc API riêng để thay thao tác giao diện. Sau đo p50/p95 ở F có thể xem xét tool khởi chạy tổng quát theo mục 4; ghi chú này chưa cho phép triển khai hoặc bật tool đó.
+- Owner duyệt ngày 26/12/2026 hai đường mở trực tiếp được giới hạn ở mục 4. Các thao tác còn lại dùng khả năng GUI chung. Vẫn cấm hộp Run, shell, lệnh, đối số tùy ý và API riêng của app.
 - Phím tắt thông dụng được dùng khi phù hợp với tiêu điểm thực tế; không chạy cả kịch bản phím mù.
 - Regex để kiểm định schema, định dạng và ID vẫn được phép. Điều bị cấm là dùng chúng để nhận ý định và chọn kịch bản riêng.
 - Giữ Privacy, Approval, Tool Policy, Cloud Consent, CSRF, owner/device scope, permit và DPAPI.
@@ -74,13 +74,13 @@ Không dùng HWND đơn lẻ làm căn cứ ủy quyền: handle có thể đư�
 
 Bộ công cụ generic hiện tại còn thiên về cửa sổ. Thiết kế này yêu cầu một đợt rà soát riêng trước khi bổ sung desktop root và chuyển focus; không mặc nhiên nới allowlist hoặc các cửa sổ được bảo vệ.
 
-### Điểm xem xét sau số đo Giai đoạn F
+### Hai đường mở trực tiếp được duyệt ngày 26/12/2026
 
 Giai đoạn C giữ đường mở app DESKTOP_SHELL thuần GUI để kiểm chứng tính tổng quát. Ở F, đo riêng p50/p95 từ yêu cầu mở app đến khi cửa sổ đích sẵn sàng và được xác minh, cùng tỷ lệ thành công, cấu hình máy và cold/warm start. Chốt trước ngân sách độ trễ và tập ca; không chọn ngưỡng sau khi xem kết quả.
 
-Nếu độ trễ cao hơn ngân sách đã chốt, có thể đề xuất một tool khởi chạy tổng quát có allowlist/policy. Đây là quyết định kiến trúc tương lai cần Owner duyệt riêng và cập nhật AGENTS.md trước khi triển khai; không phải ngoại lệ đang có hiệu lực hoặc fallback tự động.
+Trong DRIVE, chỉ mở trực tiếp một ứng dụng đã cài trong Start hoặc một URL HTTP(S) công khai từ lệnh hiện tại. Khi Owner chỉ nêu tên trang, áp dụng ngoại lệ lượt đầu trong AGENTS.md. Chỉ mở trang chủ HTTPS với tên khớp, đọc lại cửa sổ và dừng nếu đổi miền. Nếu không chắc, tìm qua GUI. Tên khớp không xác nhận chủ sở hữu. Không lấy tên hoặc URL chỉ có trong tài liệu, trang hay kết quả công cụ. Xem [khung phát triển](nexa-development-framework.md) và AGENTS.md.
 
-Đề xuất đó phải giữ owner/device, Approval, consent, permit/receipt, quota và xác minh cửa sổ sau launch; ngăn command/argument injection, executable hoặc tham số tùy ý và nâng quyền. Catalog allowlist chỉ là dữ liệu định danh/quyền, không chứa script, adapter hay workflow theo app. Không tận dụng launch tool để gọi shell/CLI hoặc thực hiện tác vụ nội bộ ứng dụng. Đường GUI vẫn là baseline đối chứng; các thao tác sau khi mở app tiếp tục theo vòng quan sát–chuột/phím.
+Hai đường này phải giữ owner/device, Approval, consent, permit/receipt, quota và xác minh cửa sổ sau launch; ngăn command/argument injection, executable hoặc tham số tùy ý và nâng quyền. Catalog allowlist chỉ là dữ liệu định danh/quyền, không chứa script, adapter hay workflow theo app. Không tận dụng launch tool để gọi shell/CLI hoặc thực hiện tác vụ nội bộ ứng dụng. Đường GUI vẫn là baseline đối chứng; các thao tác sau khi mở app tiếp tục theo vòng quan sát–chuột/phím.
 
 ## 5. Quan sát cục bộ và gửi ngữ cảnh
 
@@ -194,7 +194,7 @@ Tại thời điểm soạn tài liệu, ledger chiến dịch trước là **10
 - Nút Stop và phím dừng khẩn chạy cục bộ, đóng cổng dispatch, vô hiệu permit đang chờ và tăng epoch.
 - Input chuột/phím thực của người dùng làm pause tác vụ theo chính sách; phải phân biệt được input do NEXA phát. Không đủ khả năng phân biệt thì chọn hành vi an toàn và công bố giới hạn.
 - Chặn thêm input ngay khi nhận tín hiệu; nhả phím/nút đang giữ theo best effort. Input đã tới hệ điều hành không thể được bảo đảm hoàn tác.
-- Không tự resume khi người dùng ngừng di chuyển chuột; cần hành động tiếp tục rõ ràng và observation mới.
+- Owner duyệt ngày 26/12/2026 ngoại lệ riêng cho nhường chuột. Chỉ tự tiếp tục sau khoảng 3 giây yên nếu quan sát mới chứng minh cùng cửa sổ, focus và màn hình không đổi. Nếu có đổi hoặc thiếu bằng chứng thì chờ Tiếp tục. Stop luôn cần lệnh mới. Không phát lại input cũ.
 - Mục tiêu phản ứng Stop dưới 100 ms cần đo phân vị và tải máy; chưa phải cam kết đã đạt.
 - UAC, secure desktop, ô mật khẩu hoặc vùng không được phép quan sát cần handoff, không tìm cách lách capture/input.
 - Frame/audio chỉ ở buffer RAM có dung lượng và TTL giới hạn theo policy. Không bật lưu video/âm thanh nền mặc định.

@@ -26,6 +26,28 @@ import java.util.function.BooleanSupplier;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WindowsUiaInspectorTest {
+    @Test void boundBrowserHostIsRecheckedWithoutReturningTheAddress() {
+        var host = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("Docs.example.com");
+        var args = java.util.Map.of("expected_host_hash",host,"binding_id","win_0123456789abcdef",
+                "snapshot_id","uia_0123456789abcdef","ref","u1","action","click","effect_class","LOCAL_UI");
+        var unchanged = new SnapshotResult(SnapshotState.OK,List.of(),false,"",host);
+        assertNull(WindowsUiaInspector.domainRefusal(args,unchanged));
+        var different = new SnapshotResult(SnapshotState.OK,List.of(),false,"","b".repeat(64));
+        var refusal = WindowsUiaInspector.domainRefusal(args,different);
+        assertEquals("BROWSER_DOMAIN_CHANGED",refusal.path("reason").asText());
+        assertEquals("false",refusal.path("effectOccurred").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action",refusal),refusal.toString());
+        assertFalse(refusal.toString().contains(host));
+        assertEquals("BROWSER_DOMAIN_UNVERIFIED",WindowsUiaInspector.domainRefusal(args,null).path("reason").asText());
+        for (var state : List.of(SnapshotState.ELEVATED,SnapshotState.PRIVATE,SnapshotState.STALE))
+            assertNotNull(WindowsUiaInspector.domainRefusal(args,new SnapshotResult(state,List.of(),false,"",host)));
+        var out = WindowsUiaInspector.pack(args.get("binding_id"),args.get("snapshot_id"),"browser","T",
+                WindowsUiaInspector.ShellRole.NONE,unchanged,0,ref -> true).out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",out),out.toString());
+        assertEquals(host,out.path("pageHostHash").asText());
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",out.put("pageHostHash","https://docs.example.com/private")));
+    }
+
 
     private static final BooleanSupplier PERMIT = () -> true;
 

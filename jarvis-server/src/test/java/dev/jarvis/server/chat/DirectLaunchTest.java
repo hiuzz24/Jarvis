@@ -6,7 +6,7 @@ import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-/** Opening an installed app or an https page directly (Owner approval 2026-12-26). No cloud, nothing is started. */
+/** Opening an installed app or a public web page directly (Owner approval 2026-12-26). No cloud, nothing is started. */
 class DirectLaunchTest {
  private static final String ID="a".repeat(64),PRINT="b".repeat(64);
  private final Phase11RealPathVerificationTest.Scenario s=new Phase11RealPathVerificationTest.Scenario();
@@ -48,13 +48,25 @@ class DirectLaunchTest {
  }
  /** The server reads the window by itself, after a short wait, before the model is asked again. */
  private void assertLooksAgainAt(String app)throws Exception {
+  readWindow(app, app.equals("msedge") ? "www.youtube.com" : null, null);
+ }
+ private void readWindow(String app,String host,String failure)throws Exception {
   var look=s.calls.getLast();
   assertEquals("uia_snapshot",look.code());assertEquals(app,look.arguments().path("app").asText());assertNull(look.request(),"the window gets time to show the effect");
   long end=System.nanoTime()+5_000_000_000L;
   while(s.calls.getLast().request()==null&&System.nanoTime()<end){Thread.sleep(50);s.coordinator.reconcile();}
   var out=s.json.createObjectNode().put("status","OK").put("bindingId","win_0123456789abcdef").put("snapshotId","uia_0123456789abcdef").put("app",app).put("title","T").put("truncated",false);
   out.putArray("refs").addObject().put("r","u1").put("k","button").put("n","A").putArray("p").add("invoke");out.putArray("candidates");
+  if(host!=null) out.put("pageHostHash",BrowserDestination.hostDigest(host));
   s.finishActive(ToolState.SUCCEEDED,out);s.coordinator.reconcile();
+  if(failure!=null){
+   assertEquals("FAILED",s.runRef.get().state());
+   assertEquals(failure,s.calls.getLast().result().path("code").asText());
+   assertFalse(s.calls.getLast().result().has("data"));
+   verify(s.provider,times(1)).requestNative(anyList(),anySet());
+   assertEquals(2,s.calls.size());
+   return;
+  }
   assertEquals("QUEUED",s.runRef.get().state());verify(s.provider,times(1)).requestNative(anyList(),anySet());
   assertTrue(CoordinatorProjection.lastEffectObserved(s.calls));
   // Every tool result still answers a tool call of the message before it.
@@ -77,13 +89,50 @@ class DirectLaunchTest {
   model("open_application","appKey","Calculator");
   assertTrue(s.toolViews.isEmpty());assertEquals("$:drive_mode_required",s.calls.getFirst().result().path("path").asText());
  }
- @Test void aPageOpensInTheDefaultBrowserAndMustBeLookedAt()throws Exception {
+ private void command(String text) {
+  when(s.chats.find(s.runId)).thenReturn(Optional.of(new ChatStore.Row(s.runId,s.conversation,s.owner,s.device,
+   "deepseek",DeepSeekCloudProvider.MODEL,ChatStore.State.QUEUED,null,null,text,null,null,
+   java.time.OffsetDateTime.now(),true,null,null,null,null,null,null)));
+ }
+ private void openNamedSite()throws Exception {
+  command("Mở YouTube");
   when(catalog.defaultBrowser(s.device)).thenReturn("edge");when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());
-  model("browser_open_in","url","https://www.youtube.com/","browser","default");
+  model("browser_open_in","url","https://www.youtube.com/","browser","default","site_name","YouTube","site_kind","KNOWN_PUBLIC");
   assertEquals("edge",s.calls.getFirst().arguments().path("browser").asText());assertEquals("normal",s.calls.getFirst().arguments().path("mode").asText());
   s.finishActive(ToolState.SUCCEEDED,s.json.createObjectNode().put("url","https://www.youtube.com/").put("applicationId",ID).put("browser","edge").put("launchPid",7));
   s.coordinator.reconcile();
-  assertEquals("SENT_UNVERIFIED",s.calls.getFirst().result().path("code").asText());assertLooksAgainAt("msedge");
+  assertEquals("SENT_UNVERIFIED",s.calls.getFirst().result().path("code").asText());
+ }
+ @Test void aPageOpensInTheDefaultBrowserAndMustBeLookedAt()throws Exception {
+  openNamedSite();
+  assertLooksAgainAt("msedge");
+  assertEquals(BrowserDestination.hostDigest("www.youtube.com"),
+    OwnerWebLaunch.expectedHost(s.calls,s.calls.getLast().result().path("data")));
+  assertNull(OwnerWebLaunch.expectedHost(s.calls,s.json.createObjectNode().put("app","draft")));
+ }
+ @Test void redirectsStopBeforeAnyContentReachesTheModel()throws Exception {
+  openNamedSite();
+  readWindow("msedge","www.youtube.org",OwnerWebLaunch.REDIRECT);
+  assertTrue(LoopCoordinator.summary(s.calls,OwnerWebLaunch.REDIRECT).contains("tên miền khác"));
+ }
+ @Test void missingOriginStopsTheRun()throws Exception {
+  openNamedSite();
+  readWindow("msedge",null,OwnerWebLaunch.UNREADABLE);
+ }
+ @Test void aSuggestedPagePathCannotComeFromTheModel()throws Exception {
+  command("Mở YouTube");
+  when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());
+  model("browser_open_in","url","https://www.youtube.com/watch","browser","edge","site_name","YouTube","site_kind","KNOWN_PUBLIC");
+  assertTrue(s.toolViews.isEmpty());
+  assertEquals(OwnerWebLaunch.REFUSAL,s.calls.getFirst().result().path("path").asText());
+ }
+ @Test void aToolResultInTheInitialContextPreventsNameInference()throws Exception {
+  command("Mở YouTube");
+  s.messages.add(NativeMessage.tool("document","https://www.youtube.com/"));
+  when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());
+  model("browser_open_in","url","https://www.youtube.com/","browser","edge","site_name","YouTube","site_kind","KNOWN_PUBLIC");
+  assertTrue(s.toolViews.isEmpty());
+  assertEquals(OwnerWebLaunch.REFUSAL,s.calls.getFirst().result().path("path").asText());
  }
  @Test void aMissingDeviceProgramIsRecoverable()throws Exception {
   when(catalog.resolveInstalled(s.owner,s.device,"Calculator")).thenReturn(app());

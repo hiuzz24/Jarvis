@@ -103,8 +103,44 @@ final class WindowsUiaInspector {
 
     enum SnapshotState { OK, PRIVATE, ELEVATED, STALE }
 
-    record SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence) {
+    record SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence, String pageHostHash) {
+        SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence) {
+            this(state, refs, truncated, consequence, null);
+        }
         SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated){this(state,refs,truncated,"");}
+    }
+
+    /** A direct navigation pins subsequent input to the observed document host. */
+    static ObjectNode domainRefusal(Map<String,String> args, SnapshotResult read) {
+        String status = "TARGET_MISMATCH", reason = "BROWSER_DOMAIN_UNVERIFIED";
+        if (read != null && read.state() == SnapshotState.PRIVATE) {
+            status = "PRIVATE";
+            reason = "PRIVATE_SURFACE";
+        } else if (read != null && read.state() == SnapshotState.ELEVATED) {
+            status = "UAC_SECURE_DESKTOP";
+            reason = "ELEVATED_WINDOW";
+        } else if (read != null && read.state() == SnapshotState.OK
+                && dev.jarvis.shared.protocol.LargePayloadProtocol.validSha256(read.pageHostHash())) {
+            if (read.pageHostHash().equals(args.get("expected_host_hash"))) return null;
+            reason = "BROWSER_DOMAIN_CHANGED";
+        }
+        return WindowsTools.JSON.objectNode().put("status", status)
+                .put("bindingId", args.getOrDefault("binding_id","")).put("snapshotId", args.getOrDefault("snapshot_id",""))
+                .put("ref", args.getOrDefault("ref","")).put("action", args.getOrDefault("action",""))
+                .put("effectClass", args.getOrDefault("effect_class","")).put("effectOccurred","false")
+                .put("verification","NONE").put("reason",reason);
+    }
+
+    ObjectNode beforeBrowserInput(Map<String,String> args, BooleanSupplier active) throws Exception {
+        String bid = args.get("binding_id"), sid = args.get("snapshot_id");
+        if (!active.getAsBoolean() || !unlocked.getAsBoolean()) return domainRefusal(args, null);
+        var target = args.containsKey("x") && args.containsKey("y")
+                ? visualTarget(bid, sid, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")))
+                        .map(VisualTarget::window).orElse(null)
+                : resolveWindowForAnnotate(bid, sid).window();
+        if (target == null || !windowScope.test(target)) return domainRefusal(args, null);
+        // The normal input controller must still revalidate binding, focus, hit test and permit.
+        return domainRefusal(args, backend.readSnapshotPage(target,0,1,active));
     }
 
     enum InvokeState { VERIFIED, UNVERIFIED, PRIVATE, ELEVATED, STALE }
@@ -130,7 +166,7 @@ final class WindowsUiaInspector {
         default SnapshotResult readSnapshotPage(WindowCandidate target,int offset,int limit,BooleanSupplier permit)throws Exception{
             var all=readSnapshot(target,permit);if(all==null||all.refs()==null)return all;
             int begin=Math.min(offset,all.refs().size()),end=Math.min(all.refs().size(),begin+limit);
-            return new SnapshotResult(all.state(),List.copyOf(all.refs().subList(begin,end)),all.truncated()||end<all.refs().size(),all.consequence());
+            return new SnapshotResult(all.state(),List.copyOf(all.refs().subList(begin,end)),all.truncated()||end<all.refs().size(),all.consequence(),all.pageHostHash());
         }
         SnapshotResult readSnapshot(WindowCandidate target, BooleanSupplier permit) throws Exception;
         InvokeState invoke(WindowCandidate target, String runtimeId, String pattern, BooleanSupplier permit) throws Exception;
@@ -355,6 +391,7 @@ final class WindowsUiaInspector {
         out.put("bindingId", bindingId);
         out.put("snapshotId", snapshotId);
         out.put("app", appLabel);
+        if (raw.pageHostHash() != null) out.put("pageHostHash", raw.pageHostHash());
         out.put("title", titleLabel);
         if(shellRole!=null&&shellRole!=ShellRole.NONE)out.put("surfaceRole",shellRole.name());
         out.set("refs", packedRefs);
@@ -1008,7 +1045,8 @@ final class WindowsUiaInspector {
             var texts = new ArrayList<String>();
             root.path("texts").forEach(t -> texts.add(t.asText("")));
             lastTexts = List.copyOf(texts);
-            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean());
+            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "",
+                    dev.jarvis.shared.protocol.BrowserDestination.hostDigest(root.path("documentHost").asText(null)));
         }
 
         /** MATCHED, CONTAINED, OTHER_PROCESS, UNAVAILABLE or NONE from the last snapshot script; never content. */

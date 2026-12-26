@@ -322,6 +322,18 @@ public static class NexaUia3 {
                 return 0;
             }
             if (action == "snapshot") {
+                // Only the outer visible document's read-only Value, never links, text or the title.
+                // If the outer document has no usable URL, do not fall through to a nested frame.
+                string documentHost = "";
+                foreach (var doc in all) {
+                    if (SeenInt(doc, 30003) != 50030 || SeenBool(doc, 30022) || !owners.Contains(SeenInt(doc, 30002))) continue;
+                    Uri address;
+                    if (!SeenBool(doc, 30019) && BoolProp(doc, 30046)
+                        && Uri.TryCreate(StrProp(doc, 30045), UriKind.Absolute, out address)
+                        && (address.Scheme == "http" || address.Scheme == "https") && address.UserInfo.Length == 0)
+                        documentHost = address.Host;
+                    break;
+                }
                 var refs = new List<Dictionary<string, object>>();
                 // Live keyboard focus. Chromium can report HasKeyboardFocus=false on the omnibox edit or put focus
                 // on an inner node without patterns; match by RuntimeId, else by the smallest editable ref containing it.
@@ -413,7 +425,7 @@ public static class NexaUia3 {
                     if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 }
                 Console.WriteLine(json.Serialize(new Dictionary<string, object> {
-                    { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }
+                    { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }, { "documentHost", documentHost }
                 }));
                 return 0;
             }

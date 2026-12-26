@@ -1,8 +1,10 @@
 # NEXA — Khung phát triển sản phẩm, kiến trúc và nghiệm thu
 
-Cập nhật: 2026-12-23. Đây là tài liệu định hướng sống và điểm vào cho mọi đợt phát triển tiếp theo.
+Cập nhật 26/12/2026. Đây là tài liệu định hướng sống và điểm vào cho mọi đợt phát triển tiếp theo.
 
-**Mốc hiện tại: active `nexa-desktop-1134`/migration `56`; ledger `243/268` (`147` dòng, còn `25`). Source sau `1134` (`nexa-1134-fixes-20261223`) đã qua offline `1032/969/63` nhưng chưa đóng gói/cài `1135`. Đợt benchmark cục bộ 3 backend (`NEXA SOURCE`, `Cua Driver`, `DSH Windows CUA`) đang ở Phase 1 (`0` cloud). Các mốc thấp hơn phía dưới là lịch sử.**
+**Mốc lịch sử 23/12/2026: active `nexa-desktop-1134`/migration `56`; ledger `243/268` (`147` dòng, còn `25`). Source sau `1134` (`nexa-1134-fixes-20261223`) đã qua offline `1032/969/63` nhưng chưa đóng gói/cài `1135`. Đợt benchmark cục bộ 3 backend (`NEXA SOURCE`, `Cua Driver`, `DSH Windows CUA`) đang ở Phase 1 (`0` cloud). Các mốc thấp hơn phía dưới là lịch sử.**
+
+**Bản thử 1135, ngày 26/12/2026.** Làm theo [bàn giao Codex](../handoff/nexa-1135-orb-evidence/HANDOFF-CODEX-20261226.md) và [kế hoạch 8 giai đoạn](nexa-plan-8-phases.md), ưu tiên chỉ dẫn mới của Owner và AGENTS.md. Production vẫn 1134/V56. G4 mặc định tắt. Các mốc quota cũ bên dưới chỉ có giá trị lịch sử, luôn kiểm ledger và runtime trước lượt live.
 
 ## 1. Cách sử dụng và thẩm quyền
 
@@ -73,7 +75,9 @@ Capture, audio và bộ dừng có thể dùng worker riêng. Chỉ một nơi c
 - Steering vô hiệu hóa quyết định cũ; run mới không được tác động khi run cũ còn có thể phát input. Đổi DB status không đủ chứng minh đã bàn giao an toàn.
 - BACKGROUND/GUIDE chỉ quan sát/hướng dẫn. Input vật lý cần DRIVE được cho phép.
 - DESKTOP_SHELL là giao diện Windows/Start/taskbar, không phải terminal. Không có adapter riêng theo app.
-- Mở trực tiếp (Owner duyệt 2026-12-26): `open_application` chỉ mở một app đã cài trong Start, `browser_open_in` chỉ mở một địa chỉ https công khai. Cần DRIVE, không nhận đường dẫn, lệnh hay tham số; Agent kiểm lại định danh file trước khi chạy và chặn shell, console, trình cài đặt. Không khớp thì mở qua GUI đang quan sát. Không có đường nào khác tới API/CLI/Process.Start.
+- Mở trực tiếp (Owner duyệt 26/12/2026, APPROVED). Đường thực thi chung dựa trên quan sát màn hình và UIA mới, dùng chuột và phím. Ngày 26/12/2026 Owner duyệt hai ngoại lệ mở trực tiếp trong DRIVE. `open_application` chỉ mở một ứng dụng đã cài trong Start. `browser_open_in` giữ nguyên URL HTTP(S) công khai trong lệnh hiện tại, hoặc mở trang chủ HTTPS của tên miền Owner ghi rõ. Chỉ lượt model đầu, trước mọi nội dung trang, tài liệu, kết quả công cụ, mới được suy từ tên trang Owner nêu. Model phải khai loại trang. Ngân hàng, ví, thanh toán, sàn giao dịch, nhà nước và loại chưa chắc đều cần miền hoặc URL tường minh. Với tên quen thuộc, không mơ hồ, Server so nguyên tên trong lệnh với nhãn ngay trước hậu tố công cộng. Chỉ cho trang chủ HTTPS, không đường dẫn con, tham số, fragment, cổng hoặc punycode. Miền phụ chỉ được là `www` hoặc mã ngôn ngữ Owner nêu. Ghi tên và miền mở, với nguồn suy từ tên ghi “model chọn, tên khớp”. Khớp tên không chứng minh chủ sở hữu. Nếu lạ, mơ hồ, nhiều đuôi hợp lý hoặc bị từ chối thì tìm qua giao diện, không thử các đuôi khác. Không mở trực tiếp tên hay địa chỉ chỉ thấy trên trang, tài liệu hoặc kết quả công cụ. Không lập bảng tên trang trong mã, prompt hoặc schema. Phải đọc lại cửa sổ sau mở, dừng và báo nếu đổi miền hoặc chưa xác định được miền. Không dùng hộp Run, shell/CLI, lệnh, đường dẫn thực thi tùy ý, đối số, API nội bộ hay script riêng của app.
+
+Giới hạn của phép kiểm ngày 26/12/2026. Server dùng danh sách hậu tố công cộng của JDK để tách nhãn, không có danh bạ xác thực tổ chức. Nếu model tự tin nhưng chọn sai một đuôi hợp lệ hoặc khai sai loại trang, chỉ so tên sẽ không phát hiện được. Với trang nhạy cảm hãy ghi rõ miền. Tên nhiều từ hoặc ký tự không biểu diễn nguyên dạng trong một nhãn ASCII sẽ chuyển sang tìm qua GUI. Kiểm cửa sổ dựa trên tên miền của tài liệu UIA nhìn thấy. So sánh cả miền phụ, chỉ gửi mã băm của miền trong dữ liệu đối chiếu, không lấy đường dẫn hay tham số từ tài liệu. Đây là kiểm tra tại thời điểm quan sát, không xác thực quyền sở hữu hay bảo đảm phát hiện mọi chuyển hướng trung gian. Agent kiểm lại định danh file trước khi chạy và chặn shell, console, trình cài đặt.
 
 ## 4. Quan sát realtime: hướng hiện tại và điểm chưa tương đương
 
