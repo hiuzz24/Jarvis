@@ -7,7 +7,7 @@ python stop-bench.py selftest
 The model is a local stub (no cloud request): Stop is what is measured, not the model. The harness clicks the Orb with
 the real pointer, as a person does, and puts the pointer back.
 """
-import argparse, json, pathlib, re, statistics, subprocess, sys, threading, time
+import argparse, json, os, pathlib, re, statistics, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -99,20 +99,37 @@ def patch(live):
     local = f"'-Dnexa.candidate.block-cloud-model=true','-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions'"
     if s.count(a) == 1: s = s.replace(a, local)
     if s.count(local) != 1 or 'block-cloud-model=false' in s: raise ValueError('STUB_NOT_ISOLATED')
+    if "$secret=" in s:
+        i = s.index("    $secret=")
+        j = s.index("    $pgPort=", i)
+        s = s[:i] + "    $env:DEEPSEEK_API_KEY='local-stub-no-cloud'\n" + s[j:]
+    if ('deepseek-key.dpapi' in s or 'ConvertTo-SecureString' in s
+            or s.count("DEEPSEEK_API_KEY='local-stub-no-cloud'") != 1):
+        raise ValueError('UNEXPECTED_CREDENTIAL_SOURCE')
+    # Use the PID-scoped observer and an actual click on the verified ball every time.
+    # A previous UIA Invoke of an offscreen hover control did not reliably open the next composer.
+    pkg = re.search(r"(?m)^\$pkg='([^']+)'$", s)
+    package = pathlib.Path(pkg.group(1)) if pkg else live / "nexa-desktop-1135"
+    if (package.name != "nexa-desktop-1135" or not package.is_absolute()
+            or not (package / 'desktop/JARVIS.exe').is_file()):
+        raise ValueError('CANDIDATE_PACKAGE_MISSING')
+    manifest = json.loads((package / 'release.json').read_text(encoding='utf-8-sig'))
+    if (manifest.get('sequence') != 1135 or manifest.get('scope') != 'isolated-candidate'
+            or (live / 'runtime/candidate-pids.json').exists()):
+        raise ValueError('EXPECTED_IDLE_ISOLATED_CANDIDATE')
     start.write_text(s, encoding='utf-8-sig')
-    w = (live / 'driver/watch.ps1').read_text(encoding='utf-8-sig')
-    i = w.index("  else{foreach($w in Tops @('notepad'))"); j = w.index('\n}\n', i)
-    w = w[:i] + ("  else{foreach($w in Tops @('StopProbe')){if($w.Current.Name -match 'Stop probe n=(\\d+) at=(\\d+)'){"
-                 "@{probeCharacters=[int]$Matches[1];lastInputMs=[long]$Matches[2]}}}}") + w[j:]
-    old = '  [void][OrbMouse]::SetCursorPos($pt.X,$pt.Y);[OrbMouse]::mouse_event(2'
-    assert w.count(old) == 1
-    w = w.replace(old, old.replace('[OrbMouse]::mouse_event(2', '$script:pressed=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();[OrbMouse]::mouse_event(2'))
-    w = w.replace('\nPressStop\n', '\n$was=[Windows.Forms.Cursor]::Position;PressStop;[Windows.Forms.Cursor]::Position=$was\n')
-    w = w.replace("Log @{event='ORB_STOP_INVOKED';", "Log @{event='ORB_STOP_INVOKED';pressedMs=$script:pressed;")
-    w = w.replace('Add-Type -AssemblyName UIAutomationClient', 'Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient')
-    (live / 'driver/watch-stop.ps1').write_text(w, encoding='utf-8-sig')
+    (live / 'driver/stop-package.txt').write_text(str(package.resolve()), encoding='utf-8')
+    watch = HERE / 'stop-watch.ps1'
+    (live / 'driver/watch-stop.ps1').write_text(watch.read_text(encoding='utf-8-sig'), encoding='utf-8-sig')
     c = (live / 'driver/case.py').read_text(encoding='utf-8')
-    (live / 'driver/case-stop.py').write_text(c.replace('driver/watch.ps1', 'driver/watch-stop.ps1').replace('<170:', '<40:'), encoding='utf-8')
+    # The Stop task needs the receipt and timing counters, never page contents or a transcript.
+    c = c[:c.index("print('requests'")]
+    c = c.replace('driver/watch.ps1','driver/watch-stop.ps1').replace('<170:', '<40:')
+    if c.count('driver/watch-stop.ps1') != 1 or " -At'" not in c:
+        raise ValueError('UNEXPECTED_CASE_DRIVER')
+    c = c.replace(" -At'", " -X -v ON_ERROR_STOP=1 -At'")
+    c = c.replace("if r.returncode: print('DB',r.stderr[:200])", "if r.returncode: raise RuntimeError('STOP_RECEIPT_QUERY_FAILED')")
+    (live / 'driver/case-stop.py').write_text(c, encoding='utf-8')
 
 
 def signals(agent, name):
@@ -173,6 +190,11 @@ def run(live, runs, out):
     if ('-Dnexa.candidate.block-cloud-model=true' not in config or 'block-cloud-model=false' in config
             or f'-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions' not in config):
         raise ValueError('STUB_NOT_ISOLATED')
+    if ('deepseek-key.dpapi' in config or "DEEPSEEK_API_KEY='local-stub-no-cloud'" not in config
+            or 'native.multistep=false' not in config or "NEXA_NATIVE_MULTISTEP='false'" not in config):
+        raise ValueError('STUB_CONFIGURATION_INVALID')
+    if out.exists() or not 1 <= runs <= 20:
+        raise ValueError('REQUIRE_NEW_EVIDENCE_AND_VALID_RUN_COUNT')
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(('127.0.0.1', PORT), Stub); threading.Thread(target=server.serve_forever, daemon=True).start()
     ev = live / 'runtime/evidence'; goal = live / 'driver/stop-goal.txt'; goal.write_text('gõ chữ thử vào cửa sổ Stop probe', encoding='utf-8', newline='')
@@ -186,7 +208,8 @@ def run(live, runs, out):
         probe = subprocess.Popen([str(exe), '-1500', '240']); time.sleep(2)
         if probe.poll() is not None: sys.exit('PROBE_NOT_ON_SECOND_SCREEN')
         try:
-            subprocess.run([sys.executable, str(live / 'driver/case-stop.py'), 'Notepad', tag, str(goal)],
+            subprocess.run([sys.executable, str(live / 'driver/case-stop.py'), 'Probe', tag, str(goal)],
+                           env={**os.environ, 'NEXA_STOP_PROBE_PID': str(probe.pid)},
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=70, check=True)
         finally:
             if probe.poll() is None: probe.terminate()
@@ -200,6 +223,9 @@ def run(live, runs, out):
         request = requests[0] if len(requests) == 1 else None
         row = {'tag': tag, **grade(events, agent, receipt.get('run', {}).get('status'), request)}
         row['ok'] = ok(row)
+        row['driverError'] = next((e.get('error') for e in events if e.get('event') == 'DRIVER_ERROR'), None)
+        if request:
+            row['duplicateCancels'] = [e for e in signals(agent,'STOP_CANCEL_DUPLICATE') if e.get('request') == request]
         rows.append(row)
         with out.open('a', encoding='utf-8') as f: f.write(json.dumps(row) + '\n')
         print(row, flush=True)
@@ -268,6 +294,10 @@ def selftest():
         assert not ok(grade(ev, log.replace(old, new), 'CANCELLED', '1')), old
     assert not ok(grade(ev[1:], log, None)) and not ok(grade(ev, log, 'SUCCEEDED','1'))
     assert not ok(grade(ev, log, 'CANCELLED','2'))
+    # Two ACKs or a second accepted Cancel cannot be scored as one Stop.
+    assert not ok(grade(ev,log + '\n' + log,'CANCELLED','1'))
+    assert not ok(grade(ev,log+'\nNEXA STOP_CANCEL_RECEIVED request=1 job=RUNNING route=MATCH','CANCELLED','1'))
+    assert not ok(grade(ev,log.replace('route=MATCH','route=OTHER'),'CANCELLED','1'))
     print('selftest ok')
 
 
