@@ -1506,7 +1506,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         controlTargets.clear();
         Long countAtAck = cr.ackValid() || cr.quiescentNanos() != null ? transport.lastQuiescentInjectedCount() : null;
         if (cr.quiescent() && !cr.operationStillAlive()) {
+            long rotationStart=System.nanoTime();
             rotateSessionIfClean();
+            System.out.println("NEXA STOP_ROTATION request=" + requestId + " elapsedUs="
+                    + (System.nanoTime()-rotationStart)/1_000L);
             // refusalCode stays visible (e.g. NO_ACTIVE_OPERATION means the Stop never overlapped input).
             return StopOutcome.clean(ID, transportName(), cr.ackValid(), cr.cancelAckNanos(), cr.quiescentNanos())
                     .withAckEvidence(cr.refusalCode(), countAtAck);

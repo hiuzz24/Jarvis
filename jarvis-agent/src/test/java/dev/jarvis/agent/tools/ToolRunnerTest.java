@@ -165,6 +165,41 @@ class ToolRunnerTest {
         }
     }
 
+    @Test void matchingStopAndDurableCancelDrainTheSameJobOnlyOnce() throws Exception {
+        var arrived=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var stops=new AtomicInteger();
+        var request=valid(UUID.randomUUID());
+        try(var runner=new ToolRunner((execution, permitted) -> {
+            arrived.countDown();
+            try { assertTrue(release.await(2,TimeUnit.SECONDS)); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+            assertFalse(permitted.getAsBoolean());
+            return new Result(execution.requestId(),null,Error.CANCELLED);
+        },why -> {
+            stops.incrementAndGet();
+            return DesktopControlBackend.StopOutcome.clean("cua_sdk","sdk",true,1L,1L);
+        })) {
+            assertTrue(runner.submit(request,route,()->true,replies::add));
+            assertInstanceOf(Accepted.class,replies.poll(2,TimeUnit.SECONDS));
+            assertTrue(arrived.await(1,TimeUnit.SECONDS));
+            runner.cancel(request.requestId(),new Object());
+            var queued = valid(UUID.randomUUID());
+            assertTrue(runner.submit(queued,route,()->true,replies::add));
+            runner.cancel(queued.requestId(),route);
+            assertEquals(0,stops.get(), "neither a wrong socket nor a queued sibling can cancel the SDK");
+            runner.cancel(request.requestId(),route);
+            runner.cancel(request.requestId(),route);
+            release.countDown();
+            assertEquals(Error.CANCELLED,assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS)).errorCode());
+            var skipped=assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS));
+            assertEquals(queued.requestId(),skipped.requestId());
+            assertEquals(Error.CANCELLED,skipped.errorCode());
+            runner.cancel(request.requestId(),route);
+            assertEquals(1,stops.get());
+        }
+    }
+
     @Test void ownerYieldReturnsAnUnknownEffectOnlyForTheActiveDriveAndAHardStopAlwaysWins() throws Exception {
         for (String event : java.util.List.of("OWNER_POINTER_MOVED","OWNER_KEYBOARD_INTERVENTION","OWNER_MOUSE_INTERVENTION",
                 "OWNER_THEN_ESC","STOP_THEN_OWNER","OWNER_THEN_CANCEL","UNCLEAN_THEN_OWNER","DISCONNECTED")) {

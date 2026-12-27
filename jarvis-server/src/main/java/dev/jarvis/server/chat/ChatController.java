@@ -108,7 +108,9 @@ class ChatController {
 
     @PostMapping("/ai/turns/{id}/cancel")
     ChatStore.Turn cancel(Authentication authentication, @PathVariable UUID id) {
-        var cancelled = turns.cancel(owner(authentication), id);
+        var ownerId = owner(authentication);
+        org.slf4j.LoggerFactory.getLogger("dev.jarvis.server.stop").info("NEXA STOP_HTTP turn={} atMs={}",id,System.currentTimeMillis());
+        var cancelled = turns.cancel(ownerId, id);
         worker.interrupt(id);
         return cancelled;
     }

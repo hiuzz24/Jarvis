@@ -33,7 +33,7 @@ import {
   captionFades,
   whisperCaptionFromState,
 } from '../../core/skydive/skydive-projection';
-import { StopCoordinatorModel, StopSource } from '../../core/skydive/stop-controller';
+import { activatesStop, StopCoordinatorModel, StopSource } from '../../core/skydive/stop-controller';
 import { buildApprovalQueue, pendingApprovalId, describeApprovalIntent, approvalVisibleArguments } from '../../core/chat/approval-dock-model';
 import { ChatService, providerForModel } from '../../core/services/chat-service';
 import { CloudConsentService } from '../../core/services/cloud-consent-service';
@@ -177,8 +177,9 @@ import { UniversalOverlayComponent } from './universal-overlay';
         class="micro-glass-btn stop-btn"
         title="Dừng khẩn cấp (Esc × 2)"
         aria-label="Dừng khẩn cấp"
+        (pointerdown)="onStopActivation($event)"
         (mousedown)="$event.preventDefault()"
-        (click)="emergencyStop('ui', $event)">
+        (click)="onStopActivation($event)">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
           <rect x="4" y="4" width="16" height="16" rx="3" />
         </svg>
@@ -740,16 +741,18 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       });
   }
 
+  onStopActivation(event: MouseEvent): void {
+    event.stopPropagation();
+    if (!activatesStop(event)) return;
+    event.preventDefault();
+    this.emergencyStop('ui', event);
+  }
+
   emergencyStop(source: StopSource = 'ui', event?: Event): void {
     event?.stopPropagation();
     // Fence visible approvals locally; Stop does not fabricate a server DENIED receipt.
     this.stoppedApprovalIds.update(ids => new Set([...ids, ...this.pendingApprovals().map(req => req.id)]));
     this.sending.set(false);
-    this.voice.cancel();
-    void this.overlay.clearAll();
-    if (this.stopModel.shouldNotifyNative(source) && this.state.isDesktopShell()) {
-      this.state.triggerDesktopEmergencyStop();
-    }
     const activeTurnIds = this.state
       .turns()
       .filter((t) => t.status === 'QUEUED' || t.status === 'RUNNING' || t.status === 'WAITING_TOOL')
@@ -763,6 +766,11 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
         next: () => this.stopStatusMessage.set(this.stopModel.recordAck(stopPlan.epoch, true).message),
         error: () => this.stopStatusMessage.set(this.stopModel.recordAck(stopPlan.epoch, false).message),
       });
+    }
+    this.voice.cancel();
+    void this.overlay.clearAll();
+    if (this.stopModel.shouldNotifyNative(source) && this.state.isDesktopShell()) {
+      this.state.triggerDesktopEmergencyStop();
     }
     if (stopPlan.stopSpeech && deviceId) {
       this.speech.stop(deviceId).pipe(takeUntilDestroyed(this.destroy)).subscribe({

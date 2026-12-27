@@ -169,7 +169,15 @@ public class AgentConnections extends TextWebSocketHandler {
                 return;
             }
             var rejection = toolResults.rejection(identity.id(), connection.id, message);
-            if (rejection == null) return;
+            if (rejection == null) {
+                if (message instanceof ToolProtocol.Result) {
+                    synchronized (connection.socket) {
+                        if (connection.drive != null && connection.drive.request().equals(requestId))
+                            connection.drive = null;
+                    }
+                }
+                return;
+            }
             LOG.warn("Agent WS receipt refused socket={} frame={} requestId={} tool={} code={} errorCode={} shape={} closeCode={}",
                     session.getId(), frameType, requestId, rejection.toolCode(), rejection.code(),
                     message instanceof ToolProtocol.Result result && result.errorCode() != null ? result.errorCode() : "",
@@ -281,6 +289,12 @@ public class AgentConnections extends TextWebSocketHandler {
                 if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > AgentProtocol.MAX_MESSAGE_BYTES)
                     throw new IllegalArgumentException("Agent frame too large");
                 connection.socket.sendMessage(new TextMessage(payload));
+                if (wire instanceof ToolProtocol.Execute sent) {
+                    // One active operation per device. Do not retain any input payload.
+                    connection.drive = sent.task() != null && ToolCatalog.WINDOW_INPUT_ACTION.equals(sent.toolCode())
+                            && "DRIVE".equals(sent.arguments().get("execution_mode"))
+                            ? new ActiveDrive(sent.task().id(), sent.requestId(), sent.expiresAt()) : null;
+                }
                 return true;
             } catch (IllegalStateException closing) {
                 throw new IOException("Agent socket closed during dispatch", closing);
@@ -399,7 +413,35 @@ public class AgentConnections extends TextWebSocketHandler {
         }
     }
 
+    private record ActiveDrive(UUID turn, UUID request, String expiresAt) {}
+
+    /**
+     * Stop-only interrupt for a live native turn. Caller holds the authenticated Owner lock.
+     * No execute, permit, replay or persistence. The durable fence and after-commit cancel are
+     * still required, even on I/O failure. A socket change drops this in-memory route.
+     */
+    public boolean interruptDrive(UUID owner, UUID device, UUID turn) {
+        if (device == null || turn == null) return false;
+        var connection = connections.get(device);
+        if (!ready(connection) || !connection.identity.ownerId().equals(owner)) return false;
+        synchronized (connection.socket) {
+            var active = connection.drive;
+            if (active == null || !turn.equals(active.turn()) || connections.get(device) != connection) return false;
+            try {
+                if (!java.time.Instant.now().isBefore(java.time.Instant.parse(active.expiresAt()))) return false;
+                connection.drive = null;
+                boolean sent = sendTool(device, connection.id, new ToolProtocol.Cancel(active.request()));
+                LOG.info("NEXA STOP_INTERRUPT request={} sent={}", active.request(), sent);
+                return sent;
+            } catch (IOException | RuntimeException failed) {
+                LOG.warn("NEXA STOP_INTERRUPT request={} sent=false error={}", active.request(), failed.getClass().getSimpleName());
+                return false;
+            }
+        }
+    }
+
     private static final class Connection {
+        ActiveDrive drive; // guarded by socket
         final DeviceStore.Identity identity;
         final WebSocketSession socket;
         final UUID id = UUID.randomUUID();

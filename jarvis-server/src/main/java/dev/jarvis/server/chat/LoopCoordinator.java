@@ -1461,6 +1461,13 @@ import java.util.*;
         }
         return true;
     }
+    void cancelByOwner(ChatStore.Row row) {
+        // AiTurns verified the Owner under lock. Stop wins even if durable cleanup is slow.
+        if (row.device() != null && (row.status() == ChatStore.State.RUNNING || row.status() == ChatStore.State.WAITING_TOOL))
+            requests.interruptDrive(row.owner(),row.device(),row.id());
+        cancel(row.id());
+    }
+
     void cancel(UUID id) {
         var r=locked(id);
         if(r==null||r.terminal())return;

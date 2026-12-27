@@ -89,7 +89,7 @@ class AiTurns {
         var row=store.find(id).filter(item->owner.equals(item.owner()))
                 .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"AI turn not found."));
         if(loop!=null&&loop.handles(id)) {
-            loop.cancel(id); return store.view(store.find(id).orElseThrow());
+            loop.cancelByOwner(row); return store.view(store.find(id).orElseThrow());
         }
         if(row.status()==QUEUED||row.status()==RUNNING||row.status()==CANCELLED) {
             if(row.status()!=CANCELLED) store.state(row,CANCELLED,null,row.tool());

@@ -160,6 +160,11 @@ public class ToolRequests {
         return cancel(owner, id, false);
     }
 
+    /** Only an explicit Owner Stop uses the low-latency route. Normal cancellation stays after commit. */
+    public void interruptDrive(UUID owner, UUID device, UUID turn) {
+        if (agents != null) agents.interruptDrive(owner,device,turn);
+    }
+
     /** Native runs fence subsequent calls and cooperatively cancel an already dispatched operation. */
     @Transactional
     public boolean cancelRunStep(UUID owner, UUID id) {

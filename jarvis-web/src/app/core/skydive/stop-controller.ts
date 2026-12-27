@@ -1,5 +1,13 @@
 export type StopSource = 'ui' | 'native' | 'hotkey';
 
+// Start the stop on press. A pointer-generated click follows the same press;
+// keyboard and accessibility activations have no preceding pointer event.
+export function activatesStop(event: { type: string; button: number; detail: number; isPrimary?: boolean }): boolean {
+  if (event.button !== 0) return false;
+  if (event.type === 'pointerdown') return event.isPrimary === true;
+  return event.type === 'click' && event.detail === 0;
+}
+
 export type StopStatus =
   | 'idle'
   | 'local_blocked_pending_ack'

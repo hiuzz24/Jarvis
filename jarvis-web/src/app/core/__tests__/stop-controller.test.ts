@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { StopCoordinatorModel } from '../skydive/stop-controller.ts';
+import { activatesStop, StopCoordinatorModel } from '../skydive/stop-controller.ts';
 
 test('anti-re-entry prevents native double-Esc from echoing back to native trigger', () => {
   const model = new StopCoordinatorModel();
@@ -48,4 +48,15 @@ test('stale acks from prior stop epoch are ignored', () => {
   assert.equal(model.snapshot().failedAcks, 0);
   model.recordAck(second.epoch, true);
   assert.equal(model.snapshot().status, 'stopped_acked');
+});
+
+test('Stop starts on primary press exactly once and remains keyboard accessible', () => {
+  const down = { type: 'pointerdown', button: 0, isPrimary: true, detail: 0 };
+  const click = { type: 'click', button: 0, detail: 1 };
+  assert.equal(activatesStop(down), true);
+  assert.equal(activatesStop(click), false);
+  assert.equal(activatesStop({ ...click, detail: 0 }), true);
+  assert.equal(activatesStop({ ...down, isPrimary: false }), false);
+  assert.equal(activatesStop({ ...down, button: 2 }), false);
+  assert.equal(activatesStop({ ...down, type: 'pointerup' }), false);
 });

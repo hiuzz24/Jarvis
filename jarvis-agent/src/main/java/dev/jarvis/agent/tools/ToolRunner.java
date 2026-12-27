@@ -24,6 +24,7 @@ public final class ToolRunner implements AutoCloseable {
 
     private static final int MAX_REQUESTS = 10_000;
     private final Map<UUID, Job> seen = new HashMap<>();
+    private Job executing; // single worker; guarded by this
     private final java.util.Set<UUID> stoppedTasks=java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile Instant stoppedAt;
     private boolean stoppedScope(Execute request) {
@@ -102,7 +103,11 @@ public final class ToolRunner implements AutoCloseable {
         var job = new Job(route,request.task()==null?null:request.task().id());
         seen.put(request.requestId(), job);
         try {
-            worker.execute(() -> execute(request, job, connected, sender));
+            worker.execute(() -> {
+                synchronized (this) { executing = job; }
+                try { execute(request, job, connected, sender); }
+                finally { synchronized (this) { executing = null; } }
+            });
             return true;
         } catch (RejectedExecutionException busy) {
             return false;
@@ -115,30 +120,46 @@ public final class ToolRunner implements AutoCloseable {
             return;
         }
         var job = seen.get(id);
+        long receivedAtMs=System.currentTimeMillis();
+        if (job != null && job.route == route && job.cancelReceived && job.cleanStop()) {
+            System.out.println("NEXA STOP_CANCEL_DUPLICATE request=" + id + " route=MATCH receivedAtMs=" + receivedAtMs
+                    + " priorDrain=QUIESCENT");
+            return;
+        }
         System.out.println("NEXA STOP_CANCEL_RECEIVED request=" + id + " job=" + (job == null ? "UNKNOWN"
                 : job.finished ? "FINISHED" : "RUNNING") + " route=" + (job == null ? "NONE" : job.route == route ? "MATCH" : "OTHER")
                 + (job != null && job.finished ? " resultBeforeCancel=" + job.resultCode + " msBeforeCancel="
-                        + (System.nanoTime() - job.finishedAtNanos) / 1_000_000 : ""));
-        if (job != null && job.route == route && job.finished) {
+                        + (System.nanoTime() - job.finishedAtNanos) / 1_000_000 : "") + " receivedAtMs=" + receivedAtMs);
+        if (job == null || job.route != route) return;
+        // The urgent and durable cancellations may race. Never replay the drain after a clean stop.
+        job.ownerYield = false;
+        job.cancelReceived = true;
+        // Cua cancels the current SDK operation. A late or queued frame for another
+        // task must only fence that task, never stop the worker's unrelated input.
+        boolean otherTask = executing != null && executing != job
+                && (job.task == null || !job.task.equals(executing.task) || job.route != executing.route);
+        if (otherTask) {
+            job.cancelled = true;
+            if (job.task != null) stoppedTasks.add(job.task);
+            return;
+        }
+        if (job.finished) {
             job.cancelled = true;
             if (job.task != null) stoppedTasks.add(job.task); // still fences the rest of the task
             // The action already returned (for example the SDK stopped when the Orb took the foreground).
             // Probe the drain anyway so this Stop has ACK-side evidence tied to the same request.
-            if (tools != null) tools.cancelActiveInput(id);
+            if (tools != null) job.applyStopOutcome(tools.cancelActiveInput(id));
             System.out.println("NEXA STOP_WORKER request=" + id + " drained=true finishedBeforeCancel=true result=" + job.resultCode);
             return;
         }
-        if (job != null && job.route == route) {
-            System.out.println("NEXA input lifecycle cancel request="+id+" task="+job.task);
-            job.cancelled = true;
-            job.ownerYield = false;
-            if (job.cancelledAtNanos == 0) job.cancelledAtNanos = System.nanoTime();
-            if (job.task != null) stoppedTasks.add(job.task);
-            if (tools != null) {
-                tools.cancelOverlayForRequest(id);
-                job.applyStopOutcome(tools.cancelActiveInput(id));
-            }
-        }
+        System.out.println("NEXA input lifecycle cancel request="+id+" task="+job.task);
+        job.cancelled = true;
+        if (job.cancelledAtNanos == 0) job.cancelledAtNanos = System.nanoTime();
+        if (job.task != null) stoppedTasks.add(job.task);
+        if (tools != null) {
+            try { job.applyStopOutcome(tools.cancelActiveInput(id)); }
+            finally { tools.cancelOverlayForRequest(id); }
+        } else if (stopInput != null) job.applyStopOutcome(stopInput.apply("CANCEL_REQUEST"));
     }
 
     public synchronized void emergencyStop(String reason) {
@@ -325,6 +346,7 @@ public final class ToolRunner implements AutoCloseable {
         boolean finished;
         boolean runningDrive;
         boolean ownerYield;
+        boolean cancelReceived;
         DesktopControlBackend.StopOutcome stopOutcome;
 
         boolean cleanStop() {
