@@ -106,7 +106,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 2 | Nghe trực tiếp, làm khi chưa nói hết câu | Thu cả câu rồi mới nhận dạng | KHÔNG GIỐNG HỆT ĐƯỢC với DeepSeek | E1, E4 |
 | 3 | Nói hoặc gõ, đổi giữa chừng, dùng hoàn toàn bằng giọng | Có cả hai; đang làm việc bằng giọng thì không nghe thêm | MỘT PHẦN | E1, E2 |
 | 4 | Bỏ qua chuyện bên lề | Có luật trong prompt và 18 ca chữ; chưa thử bằng giọng thật | MỘT PHẦN | E3 |
-| 5 | Điều khiển mọi app, kể cả app lạ | Đã làm được nhiều app Windows; app lạ chưa đo | MỘT PHẦN · B1 điều kiện đích `b559040`, nhận diện phản hồi `74b19c5` và lịch sử khi chỉ đọc `c5ddaec` CHỈ CÓ MÃ | B1, B5 |
+| 5 | Điều khiển mọi app, kể cả app lạ | Đã làm được nhiều app Windows; app lạ chưa đo | MỘT PHẦN · B1 điều kiện đích `b559040`, nhận diện phản hồi `74b19c5` và lịch sử khi chỉ đọc `c5ddaec`. Phân biệt ID trùng với thiếu quan sát `168ae4e`, CHỈ CÓ MÃ | B1, B5 |
 | 6 | Phản ứng nhanh | Khoảng 3,2 giây mỗi mục tiêu di động, Skydive công bố 0,28 giây | KHÔNG GIỐNG HỆT ĐƯỢC với DeepSeek | D2 |
 | 7 | Lệnh nhỏ liên tiếp | Mỗi lệnh là một lượt model đầy đủ | CHƯA CÓ | D3 |
 | 8 | Việc qua nhiều app | Web sang Notepad đã đo; đính kèm tệp chưa | MỘT PHẦN | B4 |
