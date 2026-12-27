@@ -82,11 +82,10 @@ final class WindowsTools implements AutoCloseable {
         // A fixture-only environment variable must never expose app-specific scripts.
         // Fail closed instead of silently broadening an old managed-only test scope.
         if ("true".equalsIgnoreCase(System.getenv("NEXA_UIA_MANAGED_ONLY"))) uia.restrictWindows(w -> false);
-        if (onEmergencyStop != null) {
-            emergencyStop.setListener((decision, reason) -> Thread.startVirtualThread(() -> onEmergencyStop.accept(reason)));
-        } else {
-            emergencyStop.setListener((decision, reason) -> Thread.startVirtualThread(() -> emergencyStop(reason)));
-        }
+        emergencyStop.setAsyncListener((decision,reason) -> {
+            if (onEmergencyStop != null) onEmergencyStop.accept(reason);
+            else emergencyStop(reason);
+        });
         boolean guardEnabled = "Windows".equals(Platform.current())
                 && !"false".equalsIgnoreCase(System.getProperty("jarvis.input.guard", "true"));
         if (guardEnabled) {
@@ -169,17 +168,13 @@ final class WindowsTools implements AutoCloseable {
                 if (!java.util.Set.of("GUIDE", "BACKGROUND").contains(mode) && !inputGuardActive()) {
                     throw new ToolFailure(Error.NATIVE_ERROR);
                 }
-                JsonNode out;
-                if("DRIVE".equals(mode))backend.pointerObserver(pointerOverlay.begin(()->permitted.getAsBoolean()&&sessionActive.getAsBoolean()));
                 var args = request.arguments();
-                if (args.containsKey("link_policy") && "DRIVE".equals(mode)) {
-                    String bid = args.get("binding_id"), sid = args.get("snapshot_id");
-                    var target = backend.observedWindow(bid,sid);
-                    String rid = backend.observedRuntimeId(bid,sid,args.get("ref"));
-                    out = BrowserLinkGuard.click(args,target,rid,() -> permitted.getAsBoolean() && sessionActive.getAsBoolean(),
-                            BrowserLinkGuard::probe, () -> backend.windowInputAction(args,permitted,sessionActive));
+                JsonNode out;
+                if ("DRIVE".equals(mode) && backend instanceof CuaDesktopBackend) {
+                    out = guardedDrive(emergencyStop, Win32InputGuard::currentCursor, this::inputGuardActive,
+                            permitted,sessionActive,(allowed,live) -> desktopAction(args,mode,allowed,live));
                 } else {
-                    out = backend.windowInputAction(args, permitted, sessionActive);
+                    out = desktopAction(args,mode,permitted,sessionActive);
                 }
                 backend.markActionOccurred();
                 return new Result(id, new Output(out), null);
@@ -205,6 +200,42 @@ final class WindowsTools implements AutoCloseable {
         } catch (Exception failed) {
             return new Result(id, null, Error.NATIVE_ERROR);
         }
+    }
+
+    @FunctionalInterface
+    interface DriveOperation {
+        JsonNode send(BooleanSupplier allowed, BooleanSupplier live) throws Exception;
+    }
+
+    /** Cua needs the same Owner intervention session as native input in addition to its drain observer. */
+    static JsonNode guardedDrive(EmergencyStopArbiter guard, java.util.function.Supplier<java.awt.Point> cursor,
+                                 BooleanSupplier hookActive, BooleanSupplier permitted, BooleanSupplier sessionActive,
+                                 DriveOperation operation) throws Exception {
+        check(permitted);
+        long epoch = guard.physicalInputEpoch();
+        if (!hookActive.getAsBoolean() || !sessionActive.getAsBoolean()
+                || !guard.beginGuardedDrive(cursor.get(),epoch))
+            throw new ToolFailure(Error.CANCELLED);
+        BooleanSupplier live = () -> !guard.isStopped() && hookActive.getAsBoolean() && sessionActive.getAsBoolean();
+        BooleanSupplier allowed = () -> live.getAsBoolean() && permitted.getAsBoolean();
+        try {
+            check(allowed);
+            return operation.send(allowed,live);
+        } finally {
+            if (!guard.endGuardedDrive()) throw new ToolFailure(Error.STOP_UNQUIESCED);
+        }
+    }
+
+    private JsonNode desktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
+                                   BooleanSupplier sessionActive) throws Exception {
+        if ("DRIVE".equals(mode)) backend.pointerObserver(pointerOverlay.begin(() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()));
+        if (!args.containsKey("link_policy") || !"DRIVE".equals(mode))
+            return backend.windowInputAction(args,permitted,sessionActive);
+        String bid = args.get("binding_id"), sid = args.get("snapshot_id");
+        var target = backend.observedWindow(bid,sid);
+        String rid = backend.observedRuntimeId(bid,sid,args.get("ref"));
+        return BrowserLinkGuard.click(args,target,rid,() -> permitted.getAsBoolean() && sessionActive.getAsBoolean(),
+                BrowserLinkGuard::probe, () -> backend.windowInputAction(args,permitted,sessionActive));
     }
 
     static void check(BooleanSupplier permitted) {
@@ -233,7 +264,8 @@ final class WindowsTools implements AutoCloseable {
 
     private java.util.UUID currentExecutionTask;
     private ExistingWindowScope existingWindow;
-    void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
+    boolean prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
+        if (!emergencyStop.readyForNewTask() || emergencyStop.isStopped() && !emergencyStop.reset()) return false;
         java.util.UUID next=task==null?null:task.id();
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
             backend.resetObservationState();
@@ -243,7 +275,7 @@ final class WindowsTools implements AutoCloseable {
             if (wasLimited || existingWindow != null) refreshWindowFilter();
         }
         backend.prepareForApprovedRequest(task);
-        if (emergencyStop.isStopped()) emergencyStop.reset();
+        return !emergencyStop.isStopped();
     }
 
     DesktopControlBackend.StopOutcome emergencyStop(String reason) {

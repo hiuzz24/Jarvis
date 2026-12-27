@@ -1244,4 +1244,70 @@ class CuaReceiptContractTest {
                 (w,rid,on)->{permitted.set(false);return before;},act));
         assertEquals(4,clicks.get());
     }
+
+    @Test void productionDriveGuardStopsCuaAfterTheFirstChunkOnRealFlagEventsOnly() throws Exception {
+        for (String source : List.of("MOVE","KEY","BUTTON","WHEEL","INJECTED","TOLERANCE")) {
+            var guard = new EmergencyStopArbiter();
+            var sdk = new ScriptedSdk();
+            var png = frame(1920,40);
+            sdk.replies.put("list_windows",a->new ScriptedSdk.Reply(0,rows(TASKBAR),""));
+            sdk.replies.put("get_window_state",a->new ScriptedSdk.Reply(0,png,""));
+            var chunks = new java.util.concurrent.atomic.AtomicInteger();
+            sdk.replies.put("scroll",a -> {
+                if (chunks.incrementAndGet() == 1) {
+                    var kind = switch (source) {
+                        case "BUTTON" -> EmergencyStopArbiter.MouseKind.BUTTON_DOWN;
+                        case "WHEEL" -> EmergencyStopArbiter.MouseKind.WHEEL;
+                        default -> EmergencyStopArbiter.MouseKind.MOVE;
+                    };
+                    if (source.equals("KEY")) guard.onKeyEvent(65,true,0L,false,4001);
+                    else guard.onMouseEvent(kind,source.equals("TOLERANCE")?408:409,400,0L,source.equals("INJECTED"),4001);
+                }
+                return new ScriptedSdk.Reply(0,"{}","");
+            });
+            try (var backend = backend(sdk,new FakeWindows())) {
+                backend.observeInputDrain(guard::lastInjectedEventNanos,()->true,guard::injectedEventCount,guard::recentInjectedCadenceNanos);
+                backend.useRefPointResolverForTest((rec,ref,permit)->new int[]{960,1060});
+                var rec=taskbarRecord();
+                backend.rememberObservationForTest(rec);
+                var args=Map.of("execution_mode","DRIVE","binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                        "action","scroll","effect_class","LOCAL_UI","permit_id","inp_"+UUID.randomUUID().toString().replace("-",""),
+                        "text","down","steps","12");
+                WindowsTools.guardedDrive(guard,()->new java.awt.Point(400,400),()->true,()->true,()->true,
+                        (permitted,live)->backend.windowInputAction(args,permitted,live));
+                boolean owner = !List.of("TOLERANCE","INJECTED").contains(source);
+                assertEquals(owner?1:3,chunks.get(),source);
+                assertEquals(owner ? EmergencyStopArbiter.Decision.OWNER_YIELD : EmergencyStopArbiter.Decision.NONE,guard.lastDecision(),source);
+                assertTrue(guard.readyForNewTask());
+            }
+        }
+    }
+
+    @Test void pointerPresentationMustNotOutliveTheDrivePermitBeforeSdkAdmission() throws Exception {
+        var guard = new EmergencyStopArbiter();
+        var sdk = new ScriptedSdk();
+        String png = frame(1920,40);
+        var sent = new java.util.concurrent.atomic.AtomicInteger();
+        sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0,rows(TASKBAR),""));
+        sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0,png,""));
+        sdk.replies.put("click", a -> { sent.incrementAndGet(); return new ScriptedSdk.Reply(0,"{}",""); });
+        try (var backend=backend(sdk,new FakeWindows())) {
+            var rec=taskbarRecord();
+            backend.useRefPointResolverForTest((r,ref,permit)->new int[]{960,1060});
+            backend.rememberObservationForTest(rec);
+            var events = new java.util.ArrayList<Boolean>();
+            backend.pointerObserver(event -> {
+                events.add(event.held());
+                if (event.held()) guard.onKeyEvent(65,true,0L,false,4001);
+            });
+            var args=Map.of("execution_mode","DRIVE","binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),
+                    "ref","u1","action","click","effect_class","LOCAL_UI","text","","permit_id","inp_"+"a".repeat(32));
+            var receipt=WindowsTools.guardedDrive(guard,()->new java.awt.Point(400,400),()->true,()->true,()->true,
+                    (permit,live)->backend.windowInputAction(args,permit,live));
+            assertEquals(EmergencyStopArbiter.Decision.OWNER_YIELD,guard.lastDecision());
+            assertEquals(0,sent.get(),"no click can start after an intervention during pointer feedback");
+            assertEquals(List.of(true,false),events);
+            assertNotEquals("SENT_UNVERIFIED",receipt.path("status").asText());
+        }
+    }
 }

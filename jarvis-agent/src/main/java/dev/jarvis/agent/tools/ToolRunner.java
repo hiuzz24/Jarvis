@@ -33,6 +33,7 @@ public final class ToolRunner implements AutoCloseable {
     }
     private final com.fasterxml.jackson.databind.ObjectMapper json = AgentProtocol.mapper();
     private final WindowsTools tools;
+    private final Function<String,DesktopControlBackend.StopOutcome> stopInput;
     private final java.util.function.BiFunction<Execute, BooleanSupplier, Result> launcher;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(8), operation -> {
@@ -46,6 +47,7 @@ public final class ToolRunner implements AutoCloseable {
 
     public ToolRunner() {
         this.tools = new WindowsTools(this::emergencyStop);
+        this.stopInput = tools::emergencyStop;
         this.launcher = null;
     }
 
@@ -80,8 +82,14 @@ public final class ToolRunner implements AutoCloseable {
     }
 
     ToolRunner(java.util.function.BiFunction<Execute, BooleanSupplier, Result> launcher) {
+        this(launcher,null);
+    }
+
+    ToolRunner(java.util.function.BiFunction<Execute, BooleanSupplier, Result> launcher,
+               Function<String,DesktopControlBackend.StopOutcome> stopInput) {
         this.launcher = launcher;
         this.tools = null;
+        this.stopInput = stopInput;
     }
 
     public synchronized boolean submit(Execute request, Object route, BooleanSupplier connected, Sender sender) {
@@ -123,27 +131,38 @@ public final class ToolRunner implements AutoCloseable {
         if (job != null && job.route == route) {
             System.out.println("NEXA input lifecycle cancel request="+id+" task="+job.task);
             job.cancelled = true;
+            job.ownerYield = false;
             if (job.cancelledAtNanos == 0) job.cancelledAtNanos = System.nanoTime();
             if (job.task != null) stoppedTasks.add(job.task);
             if (tools != null) {
                 tools.cancelOverlayForRequest(id);
-                job.stopOutcome = tools.cancelActiveInput(id);
+                job.applyStopOutcome(tools.cancelActiveInput(id));
             }
         }
     }
 
     public synchronized void emergencyStop(String reason) {
         stoppedAt=Instant.now();
-        String source=java.util.Set.of("OVERLAY_STOP","DOUBLE_ESCAPE_EMERGENCY_STOP","OWNER_KEYBOARD_INTERVENTION","OWNER_POINTER_INTERVENTION").contains(reason==null?"":reason)?reason:"OTHER";
+        String why = reason == null ? "" : reason;
+        boolean yield = java.util.Set.of("OWNER_KEYBOARD_INTERVENTION","OWNER_POINTER_MOVED",
+                "OWNER_MOUSE_INTERVENTION","OWNER_POINTER_INTERVENTION").contains(why);
+        String source = yield || java.util.Set.of("OVERLAY_STOP","DOUBLE_ESCAPE_EMERGENCY_STOP").contains(why) ? why : "OTHER";
         System.out.println("NEXA input stop taskFence=ACTIVE source="+source+" at="+stoppedAt);
         long stopNanos = System.nanoTime();
         System.out.println("NEXA STOP_EMERGENCY source=" + source + " runningRequests=" + seen.entrySet().stream()
                 .filter(e -> !e.getValue().finished).map(e -> e.getKey().toString()).toList());
-        seen.values().forEach(job -> {job.cancelled=true;if(job.cancelledAtNanos==0)job.cancelledAtNanos=stopNanos;if(job.task!=null)stoppedTasks.add(job.task);});
+        seen.values().forEach(job -> {
+            // Never downgrade an explicit Stop, disconnected route or earlier cancellation into a resumable pause.
+            if (!yield) job.ownerYield = false;
+            else if (!job.cancelled && !job.finished && job.runningDrive) job.ownerYield = true;
+            job.cancelled = true;
+            if (job.cancelledAtNanos == 0) job.cancelledAtNanos = stopNanos;
+            if (job.task != null) stoppedTasks.add(job.task);
+        });
         // Let queued jobs emit CANCELLED; clearing the queue loses their terminal receipt.
-        if (tools != null) {
-            var outcome = tools.emergencyStop(reason);
-            seen.values().stream().filter(job -> !job.finished).forEach(job -> job.stopOutcome = outcome);
+        if (stopInput != null) {
+            var outcome = stopInput.apply(reason);
+            seen.values().stream().filter(job -> !job.finished).forEach(job -> job.applyStopOutcome(outcome));
         }
     }
 
@@ -151,7 +170,10 @@ public final class ToolRunner implements AutoCloseable {
 
     public void onRouteDisconnected(Object route) {
         synchronized (this) {
-            seen.values().stream().filter(job -> job.route == route).forEach(job -> job.cancelled = true);
+            seen.values().stream().filter(job -> job.route == route).forEach(job -> {
+                job.ownerYield = false;
+                job.cancelled = true;
+            });
         }
         if (tools != null) {
             tools.clearVisionUpload();
@@ -203,17 +225,31 @@ public final class ToolRunner implements AutoCloseable {
             BooleanSupplier sessionActive = () -> connected.getAsBoolean() && !job.cancelled && !stoppedScope(request);
             // Only a new validated, still-authorized job may resume after an emergency stop.
             // Old jobs remain cancelled and old UIA bindings remain invalidated.
-            if (tools != null && error == null && permitted.getAsBoolean()) tools.prepareForApprovedRequest(request.task());
+            if (tools != null && error == null && permitted.getAsBoolean()
+                    && !tools.prepareForApprovedRequest(request.task())) error = Error.STOP_UNQUIESCED;
+            synchronized (this) {
+                job.runningDrive = error == null && !job.cancelled && ToolCatalog.WINDOW_INPUT_ACTION.equals(request.toolCode())
+                        && "DRIVE".equals(request.arguments().get("execution_mode"));
+            }
             Result result = error != null ? new Result(id, null, error) : !permitted.getAsBoolean()
                     ? new Result(id, null, Error.CANCELLED) : launcher != null
                     ? launcher.apply(request, permitted) : tools.run(request, permitted, sessionActive);
             if (tools != null) result = ReceiptGuard.check(request, result);
             synchronized (this) {
                 if (job.cancelled && job.stopOutcome != null) {
-                    var outcome = job.stopOutcome;
-                    result = new Result(id, null, outcome.quiescent() && !outcome.operationStillAlive()
-                            && outcome.heldInputsAfter().isEmpty() ? Error.CANCELLED : Error.STOP_UNQUIESCED);
+                    if (result.errorCode() == Error.STOP_UNQUIESCED || !job.cleanStop()) {
+                        result = new Result(id,null,Error.STOP_UNQUIESCED);
+                    } else if (job.ownerYield && job.runningDrive && connected.getAsBoolean()
+                            && Instant.now().isBefore(Instant.parse(request.expiresAt()))
+                            && !Thread.currentThread().isInterrupted()) {
+                        // A real key may have arrived after a partial write. Preserve the effect as unknown,
+                        // never replay it, and identify the intervention separately from an Orb/Double-Esc Stop.
+                        var data = ReceiptGuard.unknownInputReceipt(request);
+                        result = data == null ? new Result(id,null,Error.CANCELLED)
+                                : new Result(id,new ToolProtocol.Output(data.put("reason","OWNER_INPUT_DURING_DISPATCH")),null);
+                    } else result = new Result(id,null,Error.CANCELLED);
                 }
+                job.runningDrive = false;
                 job.finished = true;
                 job.finishedAtNanos = System.nanoTime();
                 job.resultCode = result.errorCode() != null ? result.errorCode().name()
@@ -262,7 +298,7 @@ public final class ToolRunner implements AutoCloseable {
     public void close() {
         synchronized (this) {
             if (worker.isShutdown()) return;
-            seen.values().forEach(job -> job.cancelled = true);
+            seen.values().forEach(job -> { job.ownerYield = false; job.cancelled = true; });
             worker.getQueue().clear();
             if (tools != null) worker.execute(tools::close);
             worker.shutdown();
@@ -287,7 +323,17 @@ public final class ToolRunner implements AutoCloseable {
         volatile String resultCode = "";
         boolean halted;
         boolean finished;
+        boolean runningDrive;
+        boolean ownerYield;
         DesktopControlBackend.StopOutcome stopOutcome;
+
+        boolean cleanStop() {
+            return stopOutcome != null && stopOutcome.quiescent() && !stopOutcome.operationStillAlive()
+                    && stopOutcome.heldInputsAfter().isEmpty();
+        }
+        void applyStopOutcome(DesktopControlBackend.StopOutcome next) {
+            if (stopOutcome == null || cleanStop()) stopOutcome = next;
+        }
 
         final UUID task;
         Job(Object route,UUID task) {

@@ -1166,6 +1166,29 @@ import static org.mockito.Mockito.*;
         assertFalse(result.toString().contains("unexpected redirect"));
         assertTrue(store.find(id).orElseThrow().terminal());
     }
+    @Test void partialInputHandsBackControlAsPausedOwnerWithoutReissuingAPermit() throws Exception {
+        UUID id = requestLinkClick("Read the document","PUBLIC_READING");
+        UUID request = current(id);
+        var bound=history.get(OWNER,request).arguments();
+        var receipt = documentClick();
+        receipt.remove("linkTransition");
+        receipt.put("status","UNKNOWN").put("verification","NONE").put("reason","OWNER_INPUT_DURING_DISPATCH");
+        receiveOutput(request,receipt);loop.reconcile();
+        var state = store.find(id).orElseThrow();
+        assertEquals("WAITING_USER",state.state());
+        assertEquals("WAITING_USER",state.handoffReason());
+        var calls = store.calls(id);
+        assertEquals(2,calls.size());
+        assertEquals("USER_INTERVENED",calls.getLast().result().at("/data/status").asText());
+        assertEquals("unknown",calls.getLast().result().at("/data/effectOccurred").asText());
+        var p = CoordinatorProjection.fromRun(state,chats.find(id).orElseThrow(),calls,"DRIVE");
+        assertEquals("PAUSED_OWNER",p.state());
+        assertTrue(p.canResume());
+        assertFalse(CoordinatorProjection.fromRun(state,chats.find(id).orElseThrow(),calls,"DRIVE",true).canResume());
+        assertFalse(loop.allows(request,OWNER,device,"window_input_action",bound));
+        loop.reconcile();
+        assertEquals(2,store.calls(id).size());
+    }
     @Test void sensitiveDestinationHandsBackControlWithoutAnotherInput() throws Exception {
         UUID id=requestLinkClick("Only use this page","PUBLIC_READING");
         var req=current(id);

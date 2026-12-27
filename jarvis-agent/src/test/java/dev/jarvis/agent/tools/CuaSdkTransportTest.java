@@ -261,4 +261,21 @@ class CuaSdkTransportTest {
         assertFalse(ref.get().destroyed());
         assertEquals(0, fakeCbErr.destroyCount.get());
     }
+
+    @Test void revokedInputsNeverAcquireHandlesAndNeverInventACancellationAck() throws Exception {
+        var fake = new FakeNative();
+        try (var sdk = new CuaSdkTransport(fake,List::of)) {
+            for (var action : List.of("type_text","press_key","click","scroll","drag")) {
+                var res=sdk.invokeInput(action,Map.of(),500,()->false);
+                assertFalse(res.ok());
+                assertTrue(res.cancelled());
+                assertEquals("INPUT_REVOKED",res.errorCode());
+                assertFalse(sdk.hasLiveOperations());
+            }
+            assertEquals(0,fake.invokeCount.get());
+            var cancel=sdk.cancelActive(250);
+            assertFalse(cancel.ackValid());
+            assertEquals("NO_ACTIVE_OPERATION",cancel.refusalCode());
+        }
+    }
 }

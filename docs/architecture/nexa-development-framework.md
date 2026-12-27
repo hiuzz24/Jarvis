@@ -840,3 +840,9 @@ Owner duyệt một ngoại lệ hẹp cho thao tác bấm. Phạm vi cửa sổ
 5. `browser_open_in` và nhập URL vẫn theo nguồn từ Owner. Không suy quyền từ trang, văn bản công cụ hoặc kết quả cũ. Không sửa câu lệnh, tiêu chí hay điểm của bộ đo. Ghi riêng kết quả mỗi lần tái hiện.
 
 **Đã kiểm cục bộ ngày 27/12/2026.** 160/160 bài liên quan đạt, trong đó có 53 bài PostgreSQL. Một lần chuyển host chỉ được dùng khi DRIVE, có ref, đúng quan sát, đúng permit và đã đọc lại. Lệnh giới hạn một cửa sổ vẫn giữ đúng cửa sổ đó. Chưa suy ra kết quả web thật từ các bài này. Xem [mục 48](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### Dừng và giành quyền, quyết định ngày 27/12/2026
+
+Owner giữ nút Dừng trên Orb và Esc hai lần trong 600 ms, chưa thêm phím riêng toàn hệ thống. Ctrl+Space và Ctrl+D giữ chức năng cũ. Không chấm đạt cho đường đang hoãn. Mỗi đường Dừng đang có cần 20/20 ACK thật, 0 input sau ACK và p95 ≤ 100 ms. Nhường chuột cần p95 ≤ 200 ms. Không tự tiếp tục sau Dừng.
+
+Đã tái hiện và sửa ba lỗi cục bộ ở Cua, lúc đăng ký thao tác và lúc Server chiếu trạng thái. Xem [mục 49–51](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Kiểm phân biệt mất kết nối, Dừng và nhường quyền. Không dùng kết quả SDK giả để tính p95. Còn phải đo qua Orb khi có input thật và kiểm điều kiện tiếp tục trên quan sát mới.

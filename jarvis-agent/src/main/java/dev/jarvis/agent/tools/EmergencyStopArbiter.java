@@ -1,6 +1,8 @@
 package dev.jarvis.agent.tools;
 
 import java.awt.Point;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -42,6 +44,74 @@ final class EmergencyStopArbiter {
     private volatile boolean stopped = false;
     private volatile Decision lastDecision = Decision.NONE;
     private final AtomicReference<StopListener> listener = new AtomicReference<>();
+    private StopListener asyncListener;
+    private CompletableFuture<Void> signals = CompletableFuture.completedFuture(null);
+    private boolean guardedDrive;
+
+    /** The Windows hook never waits for the SDK. Publish the pending cancellation under the same lock
+     * as the decision, so the worker cannot return first, or start a sibling before the fence exists. */
+    void setAsyncListener(StopListener handler) {
+        synchronized (lock) { asyncListener = handler; }
+    }
+
+    private void publishLocked(Decision decision, String reason) {
+        if (decision == Decision.NONE || asyncListener == null) return;
+        StopListener cb = asyncListener;
+        var done = new CompletableFuture<Void>();
+        signals = signals.isDone() && !signals.isCompletedExceptionally() ? done : CompletableFuture.allOf(signals, done);
+        try {
+            Thread.startVirtualThread(() -> {
+                try {
+                    cb.onTriggered(decision,reason);
+                    done.complete(null);
+                } catch (Throwable failure) {
+                    done.completeExceptionally(failure);
+                }
+            });
+        } catch (RuntimeException failed) {
+            done.completeExceptionally(failed);
+        }
+    }
+
+    /** No reset here. In particular an Esc pair or a physical event racing GetCursorPos vetoes entry. */
+    boolean beginGuardedDrive(Point initialCursor, long physicalBeforeProbe) {
+        synchronized (lock) {
+            if (initialCursor == null || stopped || activeMode != null || activeInjections != 0 || guardedDrive
+                    || physicalBeforeProbe != physicalEpoch.get() || !signals.isDone() || signals.isCompletedExceptionally())
+                return false;
+            activeMode = ExecutionMode.DRIVE;
+            driveAnchorCursor = new Point(initialCursor);
+            guardedDrive = true;
+            activeInjections++;
+            return true;
+        }
+    }
+
+    boolean endGuardedDrive() {
+        CompletableFuture<Void> barrier;
+        synchronized (lock) {
+            if (!guardedDrive) return false;
+            guardedDrive = false;
+            endInjection(System.currentTimeMillis());
+            endSession();
+            barrier = signals;
+        }
+        try {
+            barrier.get(12,TimeUnit.SECONDS);
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failed) {
+            return false;
+        }
+    }
+
+    boolean readyForNewTask() {
+        synchronized (lock) {
+            return !guardedDrive && signals.isDone() && !signals.isCompletedExceptionally();
+        }
+    }
 
     EmergencyStopArbiter() {
         this(DOUBLE_ESC_WINDOW_MS, INJECTED_GRACE_MS, OWNER_POINTER_TOLERANCE_PX);
@@ -94,8 +164,9 @@ final class EmergencyStopArbiter {
         return lastDecision;
     }
 
-    void reset() {
+    boolean reset() {
         synchronized (lock) {
+            if (!readyForNewTask()) return false;
             activeMode = null;
             activeInjections = 0;
             lastInjectionEndMs = Long.MIN_VALUE;
@@ -104,6 +175,7 @@ final class EmergencyStopArbiter {
             driveAnchorCursor = null;
             stopped = false;
             lastDecision = Decision.NONE;
+            return true;
         }
     }
 
@@ -188,6 +260,7 @@ final class EmergencyStopArbiter {
                 decision = Decision.OWNER_YIELD;
                 reason = "OWNER_KEYBOARD_INTERVENTION";
             }
+            publishLocked(decision,reason);
         }
         notifyIfTriggered(decision, reason);
         return decision;
@@ -231,6 +304,7 @@ final class EmergencyStopArbiter {
                     }
                 }
             }
+            publishLocked(decision,reason);
         }
         notifyIfTriggered(decision, reason);
         return decision;

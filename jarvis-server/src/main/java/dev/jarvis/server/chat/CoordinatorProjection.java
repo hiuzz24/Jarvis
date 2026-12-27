@@ -79,6 +79,8 @@ public record CoordinatorProjection(
                 ? "AWAITING_AGENT_QUIESCENCE"
                 : "STEERING_HANDOFF_UNCERTAIN".equals(callCode)
                 ? callCode
+                : pausedByOwner(run,calls)
+                ? "USER_INTERVENED"
                 : firstNonBlank(
                         run.handoffReason(),
                         chatRow == null ? null : chatRow.error(),
@@ -222,6 +224,23 @@ public record CoordinatorProjection(
             }
             default -> "UNKNOWN";
         };
+    }
+
+    // V36 intentionally persists a generic WAITING_USER handoff. Only a terminal input receipt
+    // that actually handed control back can refine it. Never use an older action or UIA page text.
+    private static boolean pausedByOwner(LoopStore.Run run, List<LoopStore.Call> calls) {
+        if (!"WAITING_USER".equals(run.state()) || !"WAITING_USER".equals(run.handoffReason()) || calls == null)
+            return false;
+        for (var c : calls.reversed()) {
+            JsonNode result = c.result();
+            if (result == null || !"FINAL".equals(c.state())) return false;
+            if ("cancelled".equals(result.path("status").asText()) && "NOT_EXECUTED".equals(result.path("code").asText()))
+                continue;
+            return "window_input_action".equals(c.code()) && "waiting_user".equals(result.path("status").asText())
+                    && "WAITING_USER".equals(result.path("code").asText())
+                    && "USER_INTERVENED".equals(result.at("/data/status").asText());
+        }
+        return false;
     }
 
     private static String safeMode(String mode) {

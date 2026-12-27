@@ -1282,7 +1282,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             try {
                 int first = text.offsetByCodePoints(0, 1);
                 cuaArgs.put("text", text.substring(0, first));
-                res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
                 firstCharacterSent = res.ok() && !res.resultJson().path("isError").asBoolean(false);
                 if (firstCharacterSent) {
                     if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
@@ -1291,14 +1291,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     if (windowOnly && liveTarget(rec) == null)
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
                     cuaArgs.put("text", text.substring(first));
-                    res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                    res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
                 }
             } finally {
                 releaseOrb.run();
             }
         } else {
             showPointer(shownPoint, true);
-            res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+            res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
             if (pointerClick && backgroundUnavailable(res) && permitted.getAsBoolean()
                     && (sessionActive == null || sessionActive.getAsBoolean())) {
                 if (windowOnly && liveTarget(rec) == null) {
@@ -1307,7 +1307,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 }
                 System.out.println("NEXA pointer=REAL reason=BACKGROUND_UNAVAILABLE action=" + action + " hwnd=" + rec.hwnd());
                 cuaArgs.put("delivery_mode", "foreground");
-                res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
             } else if ("scroll".equals(action)) {
                 System.out.println("NEXA pointer=REAL reason=NO_UIA_SCROLL action=scroll hwnd=" + rec.hwnd());
                 // The SDK turns the wheel at most 5 notches per call and does not say so (1135 Edge run dedab26d).
@@ -1320,7 +1320,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
                     }
                     cuaArgs.put("amount", Math.min(5, left));
-                    var more = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
+                    var more = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
                     if (!more.ok() || more.resultJson().path("isError").asBoolean(false)) break;
                     res = more;
                 }
@@ -1377,9 +1377,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", refusal)
                         .put("typedStatus", "COMPLETE").put("submitStatus", "NOT_SENT");
             }
-            CuaSdkTransport.InvokeResult enterRes = transport.invoke("press_key", withSession(Map.of(
+            CuaSdkTransport.InvokeResult enterRes = transport.invokeInput("press_key", withSession(Map.of(
                     "pid", rec.pid(), "window_id", rec.hwnd(), "delivery_mode", "foreground", "key", "enter"
-            )), 10_000L, true);
+            )), 10_000L, entryActive);
             if (!enterRes.ok() || enterRes.resultJson().path("isError").asBoolean(false)) {
                 var failure = cuaFailure(enterRes, text);
                 System.out.println("NEXA backend=cua_sdk action=submit receipt=UNKNOWN rawCuaError=" + failure);

@@ -2,7 +2,7 @@
 
 > Bản chép ngày 26/12/2026 từ Claude Doc https://claude.ai/artifact/QYiQSb1rLAShomE1Vs7Y7E, giữ nguyên chữ, chỉ mất định dạng gạch đầu dòng. Số đo trong mục "NEXA đang ở đâu" và bảng so sánh là của ngày 25/12, nay đã cũ.
 > Mục "Điểm bạn cần quyết" **đã được chốt**: xem `docs/handoff/nexa-1135-orb-evidence/HANDOFF-CODEX-20261226.md`, mục 3. Khi hai file khác nhau, file bàn giao đúng hơn.
-> Đính chính: Ctrl+Space chỉ ẩn/hiện Orb và Ctrl+D chỉ mở ô gõ. Hiện không có phím tắt Stop nào ngoài Esc hai lần.
+> Ngày 27/12/2026, Owner giữ nút Dừng trên Orb và hai lần Esc trong 600 ms, hoãn phím tắt Dừng riêng. Ctrl+Space chỉ ẩn/hiện Orb và Ctrl+D chỉ mở ô gõ. Không tính phím hoãn là đã đạt. Giữ nguyên các ngưỡng nghiệm thu.
 
 ·
 
@@ -34,7 +34,7 @@ Khoảng cách lớn nhất là tốc độ, giọng nói liên tục và việc
 | Nghe | Audio đi thẳng vào model, bắt đầu làm trước khi bạn nói xong | Wake word cục bộ (Sherpa), ASR Groq ra chữ rồi mới gửi model. Độ trễ và độ nhạy chưa đo, bạn từng thấy bỏ lỡ wake word | Source; chưa kiểm |
 | Trả lời bằng giọng | Có | Có đường TTS tiếng Việt ở Server; chưa thấy đo trong đợt gần đây | Suy ra |
 | Chỉ dẫn thêm giữa chừng | Có, bằng lời hoặc gõ | Có ô “Bổ sung hoặc đổi yêu cầu…” và steering | Source; chưa kiểm qua Orb |
-| Dừng | Nút Stop, Esc hai lần trong 1 giây, phím tắt khởi động | Nút Stop trên Orb, Esc hai lần và phím tắt Ctrl+Space, Ctrl+D (tray_host.rs). Stop qua Orb khi đang gõ chưa có ACK thật | Kiểm một phần |
+| Dừng | Nút Stop, Esc hai lần trong 1 giây, phím tắt khởi động | Nút Dừng trên Orb và Esc hai lần trong 600 ms. Phím riêng đang hoãn. Xem số đo thực tế trong báo cáo Orb | Kiểm một phần |
 | Giành quyền | Bạn di chuột hoặc gõ là Skydive tạm dừng, ngừng là nó lấy lại | Chạm chuột/phím thì vào PAUSED_OWNER; chưa tự lấy lại | Source; chưa kiểm |
 | Tạm dừng, tiếp tục | Continue, giữ nguyên bản nháp | Chưa có nút Pause/Resume (PROPOSED) | Đã đọc code |
 | Xác nhận trước việc hệ trọng | Dừng vài giây cho xem lại trước khi gửi tin hoặc xóa vĩnh viễn | Approval theo 4 nhóm hệ quả, phải bấm duyệt, không có đếm ngược | Source |

@@ -165,4 +165,56 @@ class ToolRunnerTest {
         }
     }
 
+    @Test void ownerYieldReturnsAnUnknownEffectOnlyForTheActiveDriveAndAHardStopAlwaysWins() throws Exception {
+        for (String event : java.util.List.of("OWNER_POINTER_MOVED","OWNER_KEYBOARD_INTERVENTION","OWNER_MOUSE_INTERVENTION",
+                "OWNER_THEN_ESC","STOP_THEN_OWNER","OWNER_THEN_CANCEL","UNCLEAN_THEN_OWNER","DISCONNECTED")) {
+            var started=new CountDownLatch(1);
+            var release=new CountDownLatch(1);
+            var sends=new AtomicInteger();
+            var task=new ToolProtocol.ExecutionTask(UUID.randomUUID(),Instant.now().minusSeconds(1).toString());
+            var args=Map.of("binding_id","win_0123456789abcdef","snapshot_id","uia_0123456789abcdef",
+                    "ref","u1","action","type","text","synthetic","effect_class","LOCAL_UI","execution_mode","DRIVE",
+                    "permit_id","inp_"+"a".repeat(32),"input_policy","ROUTINE");
+            var request=new Execute(UUID.randomUUID(),"window_input_action",args,Instant.now().plusSeconds(30).toString(),task);
+            try(var runner=new ToolRunner((execution,permit) -> {
+                sends.incrementAndGet();
+                started.countDown();
+                try { assertTrue(release.await(3,TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                assertFalse(permit.getAsBoolean());
+                return new Result(execution.requestId(),null,Error.CANCELLED);
+            },why -> event.equals("UNCLEAN_THEN_OWNER") && why.equals("OWNER_MOUSE_INTERVENTION")
+                    ? DesktopControlBackend.StopOutcome.failed("cua_sdk","sdk",false,true,java.util.List.of("SHIFT"),null,"NOT_DRAINED")
+                    : DesktopControlBackend.StopOutcome.clean("cua_sdk","sdk",true,1L,1L))) {
+                assertTrue(runner.submit(request,route,()->true,replies::add));
+                assertInstanceOf(Accepted.class,replies.poll(2,TimeUnit.SECONDS),event);
+                assertTrue(started.await(1,TimeUnit.SECONDS));
+                if (event.equals("STOP_THEN_OWNER")) runner.emergencyStop("OVERLAY_STOP");
+                runner.emergencyStop(event.endsWith("MOVED")||event.endsWith("INTERVENTION")?event:"OWNER_MOUSE_INTERVENTION");
+                switch (event) {
+                    case "OWNER_THEN_ESC" -> runner.emergencyStop("DOUBLE_ESCAPE_EMERGENCY_STOP");
+                    case "OWNER_THEN_CANCEL" -> runner.cancel(request.requestId(),route);
+                    case "UNCLEAN_THEN_OWNER" -> runner.emergencyStop("OWNER_POINTER_MOVED");
+                    case "DISCONNECTED" -> runner.onRouteDisconnected(route);
+                    default -> {}
+                }
+                release.countDown();
+                var result=assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS));
+                if (event.equals("UNCLEAN_THEN_OWNER")) assertEquals(Error.STOP_UNQUIESCED,result.errorCode(),event);
+                else if (event.endsWith("MOVED") || event.endsWith("INTERVENTION")) {
+                    assertNull(result.errorCode(),event);
+                    var data=result.output().data();
+                    assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput("window_input_action",data));
+                    assertEquals("UNKNOWN",data.path("status").asText());
+                    assertEquals("unknown",data.path("effectOccurred").asText());
+                    assertEquals("OWNER_INPUT_DURING_DISPATCH",data.path("reason").asText());
+                    assertFalse(data.toString().contains("synthetic"));
+                } else assertEquals(Error.CANCELLED,result.errorCode(),event);
+                var sibling=new Execute(UUID.randomUUID(),request.toolCode(),args,request.expiresAt(),task);
+                assertTrue(runner.submit(sibling,route,()->true,replies::add));
+                assertEquals(Error.CANCELLED,assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS)).errorCode());
+                assertEquals(1,sends.get());
+            } finally { release.countDown(); }
+        }
+    }
 }

@@ -521,7 +521,18 @@ final class CuaSdkTransport implements AutoCloseable {
     }
 
     InvokeResult invoke(String toolName, Map<String, Object> arguments, long timeoutMillis, boolean trackActive) throws Exception {
+        return invoke(toolName,arguments,timeoutMillis,trackActive,()->true);
+    }
+
+    InvokeResult invokeInput(String toolName, Map<String, Object> arguments, long timeoutMillis,
+                             java.util.function.BooleanSupplier allowed) throws Exception {
+        return invoke(toolName,arguments,timeoutMillis,true,Objects.requireNonNull(allowed));
+    }
+
+    private InvokeResult invoke(String toolName, Map<String, Object> arguments, long timeoutMillis,
+                                boolean trackActive, java.util.function.BooleanSupplier allowed) throws Exception {
         ensureStarted();
+        byte[] argsBytes = JSON.writeValueAsBytes(arguments == null ? Map.of() : arguments);
         SdkOperation op;
         int opId;
         synchronized (stateLock) {
@@ -537,6 +548,10 @@ final class CuaSdkTransport implements AutoCloseable {
             if (trackActive && activeTrackedOp != null && !activeTrackedOp.completed) {
                 return new InvokeResult(false, false, false, true, true, -1, null, "ACTIVE_OPERATION_IN_FLIGHT", "ACTIVE_OPERATION_IN_FLIGHT", System.nanoTime());
             }
+            // Admission and cancelActive use the same lock. A revoke during pointer feedback, startup or
+            // serialization prevents registration. After registration cancelActive can see even a pending handle.
+            if (trackActive && (stopState == DesktopControlBackend.StopState.STOPPED || !allowed.getAsBoolean()))
+                return new InvokeResult(false,true,false,false,false,-1,null,"INPUT_REVOKED","INPUT_REVOKED",System.nanoTime());
             opId = nextOpId.incrementAndGet();
             op = new SdkOperation(opId, toolName, trackActive);
             liveOps.put(opId, op);
@@ -545,7 +560,6 @@ final class CuaSdkTransport implements AutoCloseable {
             }
         }
 
-        byte[] argsBytes = JSON.writeValueAsBytes(arguments == null ? Map.of() : arguments);
         CompletionHandler onDone = (status, resTxt, errTxt) -> {
             long doneNs = System.nanoTime();
             boolean scheduleLate;

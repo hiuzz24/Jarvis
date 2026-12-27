@@ -73,4 +73,23 @@ class CoordinatorProjectionTest {
         assertEquals("COMPLETED", done.state());
         assertEquals(CoordinatorProjection.SCHEMA_VERSION, done.schemaVersion());
     }
+
+    @Test void onlyAnActualOwnerInterruptionCanProduceAPauseAndStopAlwaysWins() throws Exception {
+        var waiting = run("WAITING_USER",9,2,"WAITING_USER");
+        String interrupted = "{\"status\":\"waiting_user\",\"code\":\"WAITING_USER\",\"data\":{\"status\":\"USER_INTERVENED\"}}";
+        var input = call("window_input_action","FINAL",interrupted);
+        var skipped = call("window_input_action","FINAL","{\"status\":\"cancelled\",\"code\":\"NOT_EXECUTED\"}");
+        var background = call("window_input_action","FINAL",interrupted.replace("USER_INTERVENED","BACKGROUND_UNSUPPORTED"));
+        var projection = CoordinatorProjection.fromRun(waiting,null,List.of(input,skipped),"DRIVE");
+        assertEquals("PAUSED_OWNER",projection.state());
+        assertTrue(projection.canResume());
+        assertFalse(CoordinatorProjection.fromRun(waiting,null,List.of(input,skipped),"DRIVE",true).canResume());
+        for (var calls : List.of(List.of(input,background),List.of(call("uia_snapshot","FINAL",interrupted)),
+                List.of(call("window_input_action","EXECUTING",interrupted)),List.of(background))) {
+            assertEquals("WAIT_USER",CoordinatorProjection.fromRun(waiting,null,calls,"DRIVE").state());
+        }
+        var stopped = CoordinatorProjection.fromRun(run("CANCELLED",10,3,"WAITING_USER"),null,List.of(input),"DRIVE");
+        assertEquals("STOPPED",stopped.state());
+        assertFalse(stopped.canResume());
+    }
 }

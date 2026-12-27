@@ -71,6 +71,11 @@ final class Win32InputGuard implements AutoCloseable {
         this.arbiter = arbiter;
     }
 
+    static java.awt.Point currentCursor() {
+        POINT pt = new POINT();
+        return User32.INSTANCE.GetCursorPos(pt) ? new java.awt.Point(pt.x,pt.y) : null;
+    }
+
     boolean isActive() {
         return running.get() && kbdHook != null && mouseHook != null;
     }

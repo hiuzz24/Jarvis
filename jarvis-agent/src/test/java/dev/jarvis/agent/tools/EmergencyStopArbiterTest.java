@@ -134,4 +134,77 @@ class EmergencyStopArbiterTest {
         // Old binding was invalidated; resume MUST observe fresh snapshot!
         assertEquals(ResolveStatus.STALE_TARGET, uia.resolveForInput(bid, sid, "u1").status());
     }
+
+    @Test void guardedDriveAdmitsOnlyOneActiveSessionOnATrustworthyCursorAndNeverResetsAStop() {
+        var guard = new EmergencyStopArbiter();
+        var anchor = new Point(200,300);
+        long beforeCursor = guard.physicalInputEpoch();
+        assertFalse(guard.beginGuardedDrive(null,beforeCursor));
+        guard.onMouseEvent(MouseKind.MOVE,200,301,0L,false,5);
+        assertFalse(guard.beginGuardedDrive(anchor,beforeCursor));
+        assertTrue(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
+        assertFalse(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
+        assertFalse(guard.readyForNewTask());
+        anchor.translate(90,0);
+        assertEquals(Decision.NONE,guard.onMouseEvent(MouseKind.MOVE,208,300,0L,false,7));
+        assertEquals(Decision.NONE,guard.onMouseEvent(MouseKind.MOVE,500,800,0L,true,8));
+        assertEquals(Decision.NONE,guard.onKeyEvent(65,true,0L,true,9));
+        assertEquals(Decision.OWNER_YIELD,guard.onMouseEvent(MouseKind.MOVE,209,300,0L,false,10));
+        assertTrue(guard.endGuardedDrive());
+        assertTrue(guard.isStopped());
+        assertFalse(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
+        guard.reset();
+        assertTrue(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
+        assertEquals(Decision.NONE,guard.onKeyEvent(27,true,0L,false,11));
+        guard.onKeyEvent(27,false,0L,false,12);
+        assertEquals(Decision.EMERGENCY_STOP,guard.onKeyEvent(27,true,0L,false,30));
+        assertTrue(guard.endGuardedDrive());
+        assertFalse(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
+        assertEquals(Decision.EMERGENCY_STOP,guard.lastDecision());
+    }
+
+    @Test void hookDoesNotWaitForCancellationButDriveCompletionWaitsForTheWholeFence() throws Exception {
+        var guard = new EmergencyStopArbiter();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        guard.setAsyncListener((decision,why) -> {
+            started.countDown();
+            try { assertTrue(release.await(3,java.util.concurrent.TimeUnit.SECONDS)); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+        assertTrue(guard.beginGuardedDrive(new Point(),0));
+        assertEquals(Decision.OWNER_YIELD,guard.onMouseEvent(MouseKind.BUTTON_DOWN,0,0,0L,false,1));
+        assertTrue(started.await(1,java.util.concurrent.TimeUnit.SECONDS));
+        var done = java.util.concurrent.CompletableFuture.supplyAsync(guard::endGuardedDrive);
+        try {
+            assertThrows(java.util.concurrent.TimeoutException.class, () -> done.get(50,java.util.concurrent.TimeUnit.MILLISECONDS));
+            assertFalse(guard.readyForNewTask());
+            assertFalse(guard.reset());
+            assertTrue(guard.isStopped(),"a new request must not clear an intervention during cancellation");
+        } finally { release.countDown(); }
+        assertTrue(done.get(2,java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(guard.readyForNewTask());
+    }
+
+    @Test void failedStopHandlerLeavesTheDriverFencedAndExceptionsAlwaysEndTheSession() {
+        var guard = new EmergencyStopArbiter();
+        guard.setAsyncListener((decision,why) -> { throw new IllegalStateException("failed"); });
+        var failure=assertThrows(ToolFailure.class,() -> WindowsTools.guardedDrive(guard,Point::new,()->true,()->true,()->true,
+                (permit,live)-> {
+                    assertTrue(permit.getAsBoolean());
+                    guard.onMouseEvent(MouseKind.WHEEL,0,0,0L,false,1000);
+                    assertFalse(permit.getAsBoolean());
+                    assertFalse(live.getAsBoolean());
+                    return null;
+                }));
+        assertEquals(dev.jarvis.shared.protocol.ToolProtocol.Error.STOP_UNQUIESCED,failure.code);
+        assertFalse(guard.readyForNewTask());
+        var clean = new EmergencyStopArbiter();
+        assertThrows(IllegalArgumentException.class,() -> WindowsTools.guardedDrive(clean,Point::new,()->true,()->true,()->true,
+                (permit,live)-> { throw new IllegalArgumentException("unexpected"); }));
+        assertTrue(clean.readyForNewTask());
+        assertEquals(Decision.NONE,clean.onKeyEvent(65,true,0L,false,1001));
+        assertThrows(ToolFailure.class,() -> WindowsTools.guardedDrive(clean,Point::new,()->false,()->true,()->true,
+                (permit,live)-> { throw new AssertionError("hook missing"); }));
+    }
 }
