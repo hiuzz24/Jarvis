@@ -118,7 +118,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 14 | Danh sách việc trên màn hình, tự đánh dấu | Không thấy trong mã | CHƯA CÓ | C5 |
 | 15 | Trả lời bằng chữ, đổi màu chữ và nền | Có ghi chú, ghim, sao chép, ba giao diện; chưa đổi được bằng lời | MỘT PHẦN | C6 |
 | 16 | Con trỏ riêng và nhãn ngắn | Con trỏ NEXA đã đo; nhãn chỉ có câu chung "Đang thao tác…" | MỘT PHẦN | C4 |
-| 17 | Dừng bằng nút Orb và Esc hai lần | Có hai đường dừng với ngưỡng Esc chưa đồng nhất | MỘT PHẦN. `7c696c3` đo 1 lượt nút Orb, ACK 415 ms, 0 input sau ACK. Chưa đủ mẫu. Phím riêng hoãn, không tính đạt | A1 |
+| 17 | Dừng bằng nút Orb và Esc hai lần | Ngưỡng đồng nhất dưới 600 ms từ `d1574a5` | MỘT PHẦN. `7c696c3` nút Orb từng lượt G4 bật 415 ms, G4 tắt 758 ms, đều 0 input sau ACK. Chưa đạt độ trễ. `1ed919d`, `1fca002` CHỈ CÓ MÃ. Phím riêng hoãn, không tính đạt | A1 |
 | 18 | Nhường chuột rồi làm tiếp | Có nhường; chưa có Tạm dừng, Tiếp tục, tự làm tiếp | MỘT PHẦN | A2, A3, C1 |
 | 19 | Xem lại trước việc hệ trọng, kiểm an toàn liên tục | Có nút duyệt theo bốn nhóm hệ quả và kiểm trước từng thao tác | CÓ, KHÁC CÁCH LÀM | F1 |
 | 20 | Tùy chỉnh tốc độ, phím mở, chỉ dẫn riêng, tắt mic riêng | Có tắt nghe nền; nút tốc độ chưa có tác dụng ở Agent; còn lại chưa có | MỘT PHẦN | F2, F3, F4 |
