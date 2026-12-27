@@ -1,5 +1,7 @@
 # Kế hoạch 8 giai đoạn của NEXA (bản chép)
 
+> Từ 27/12/2026, theo [kế hoạch phát triển NEXA theo Skydive](nexa-skydive-parity-plan.md) để chọn việc, đo và báo cáo.
+
 > Bản chép ngày 26/12/2026 từ Claude Doc https://claude.ai/artifact/QYiQSb1rLAShomE1Vs7Y7E, giữ nguyên chữ, chỉ mất định dạng gạch đầu dòng. Số đo trong mục "NEXA đang ở đâu" và bảng so sánh là của ngày 25/12, nay đã cũ.
 > Mục "Điểm bạn cần quyết" **đã được chốt**: xem `docs/handoff/nexa-1135-orb-evidence/HANDOFF-CODEX-20261226.md`, mục 3. Khi hai file khác nhau, file bàn giao đúng hơn.
 > Ngày 27/12/2026, Owner giữ nút Dừng trên Orb và hai lần Esc trong 600 ms, hoãn phím tắt Dừng riêng. Ctrl+Space chỉ ẩn/hiện Orb và Ctrl+D chỉ mở ô gõ. Không tính phím hoãn là đã đạt. Giữ nguyên các ngưỡng nghiệm thu.

@@ -96,6 +96,8 @@ Từ dự án:
 
 ## 5. Việc phải làm, theo thứ tự
 
+> Từ 27/12/2026, thực hiện theo [kế hoạch phát triển NEXA theo Skydive](../../architecture/nexa-skydive-parity-plan.md) và các quyết định mới nhất của Owner.
+
 ### Bước 1. Khép phần đang dở
 1. Bật bản thử đã đóng gói `81c00f2` (mục 6). Chưa bản nào có `8482580` và `2c74ad9` từng chạy qua Orb.
 2. Đo lại các ca **không phải web**, 3 lượt, để có mốc mới. Hình Orb khi trả lời và khi mở app: Codex đã kiểm ở mục 27, chỉ cần xem lại nếu sửa phần đó.
