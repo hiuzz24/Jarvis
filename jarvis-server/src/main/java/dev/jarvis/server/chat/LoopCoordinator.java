@@ -853,6 +853,18 @@ import java.util.*;
             terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
             return;
         }
+        // Reject consumed or reserved identifiers before considering a new action.
+        // Another look can resolve an unknown reaction, but cannot make a replay valid.
+        var ids=new HashSet<String>();
+        for (var prior:old) ids.add(prior.id());
+        for (var call:batch) {
+            String id=call.id();
+            if (id==null || !id.matches("[A-Za-z0-9_-]{1,160}") || MultiStepPlan.isCheckId(id)
+                    || id.startsWith(LOOK_PREFIX) || !ids.add(id)) {
+                terminal(r,"FAILED","NATIVE_CALL_INVALID");
+                return;
+            }
+        }
         var feedback=NativeFeedback.latest(old);
         if (feedback!=null && batch.stream().anyMatch(c->!feedback.permits(c.name()))) {
             terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
@@ -877,8 +889,6 @@ import java.util.*;
             chainRefused=why;
             chain=why==null;
         }
-        var ids=new HashSet<String>();
-        for(var c:old)ids.add(c.id());
         String invalid=null;
         String invalidPath=null;
         boolean repair=false;
@@ -890,7 +900,7 @@ import java.util.*;
         String anchor = windowOnly ? ExistingWindowIntent.anchor(old) : null;
         for(int index=0;index<batch.size();index++) {
             var c=batch.get(index);
-            if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||MultiStepPlan.isCheckId(c.id())||c.id().startsWith(LOOK_PREFIX)||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
+            if(c.arguments()==null||sensitive(c.arguments().toString())) {
                 terminal(r,"FAILED","NATIVE_CALL_INVALID");
                 return;
             }

@@ -547,6 +547,26 @@ class LoopCoordinatorTest {
         }
     }
 
+    @Test void pendingReactionDistinguishesReplayedCallIdFromFreshButUnpermittedAction() throws Exception {
+        for (boolean replay:List.of(true,false)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+            h.calls.addAll(samePageAction(false));
+            var previous=h.calls.getLast();
+            var next=h.tc(replay ? previous.id() : "newAttempt",previous.code(),(ObjectNode)previous.arguments());
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                Set<String> offered=inv.getArgument(1);
+                assertFalse(offered.contains("window_input_action"));
+                return new NativeReply(null,List.of(next),new AiProvider.Usage(1,1),"tool_calls");
+            });
+            h.coordinator.process(h.runId);
+            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),
+                    eq(replay ? "NATIVE_CALL_INVALID" : "NATIVE_OBSERVATION_REQUIRED"),any());
+            assertTrue(h.toolViews.isEmpty());
+            assertEquals(2,h.calls.size());
+            assertEquals("SENT_UNVERIFIED",h.calls.getLast().result().path("code").asText());
+        }
+    }
+
     @Test void repeatedPathIsBlockedBeforeAnyToolEvenWithFreshIdentifiers() throws Exception {
         var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
         var path=repeatedRoute();
