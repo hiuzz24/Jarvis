@@ -32,7 +32,7 @@ Người viết plan chỉ đọc mã và tài liệu. Không sửa mã, không 
 | 6 | F | Duyệt việc hệ trọng, cài đặt, phím tắt, chỉ dẫn riêng, mức dùng, lần đầu dùng, riêng tư | 19, 20, 22 đến 29 | 6 |
 | 7 | G | Nghiệm thu toàn bộ và đóng gói | tất cả | 7 |
 
-Làm hết các việc của một gói rồi mới sang gói sau. Hai ngoại lệ: việc đang chờ Owner thì làm việc kế tiếp **trong cùng gói** không phụ thuộc nó; cả gói đều chờ thì làm phần mã và test của gói sau. Không chạy thêm ca web mới trước khi A1 và A2 có số đo.
+Làm hết các việc của một gói rồi mới sang gói sau. Hai ngoại lệ: việc đang chờ Owner thì làm việc kế tiếp **trong cùng gói** không phụ thuộc nó; cả gói đều chờ thì làm phần mã và test của gói sau. Ngày 27/12/2026 Owner hoãn kiểm sâu A1 và đo A2 để ưu tiên web và video thật ở B3. Giữ Dừng và nhường chuột trong mọi ca. Quay lại hai phép đo sau khi các chức năng chính dùng tốt, không tính chúng là đạt.
 
 **Thứ tự gói A** là A1 → A2 → A4 bước 1 đến 6 → A3 → C1 → phần còn lại của A4. A3 dùng bản tóm việc của A4. Phải hoàn tất C1 trước khi bật tự làm tiếp để giữ phần Owner sửa tay. C1 được thực hiện sớm, không làm lại ở gói C.
 
@@ -119,7 +119,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 15 | Trả lời bằng chữ, đổi màu chữ và nền | Có ghi chú, ghim, sao chép, ba giao diện; chưa đổi được bằng lời | MỘT PHẦN | C6 |
 | 16 | Con trỏ riêng và nhãn ngắn | Con trỏ NEXA đã đo; nhãn chỉ có câu chung "Đang thao tác…" | MỘT PHẦN | C4 |
 | 17 | Dừng bằng nút Orb và Esc hai lần | Ngưỡng đồng nhất dưới 600 ms từ `d1574a5` | MỘT PHẦN. `7c696c3` nút Orb từng lượt G4 bật 415 ms, G4 tắt 758 ms, đều 0 input sau ACK. Chưa đạt độ trễ. Trong 5 lượt `976008a` G4 tắt, 4 lượt ACK sau 168–523 ms, 0 input sau ACK. 1 lượt chưa bấm được. Owner tạm gác kiểm sâu A1 ngày 27/12 để ưu tiên chức năng chính. Xem FIXES mục 55. Phím riêng hoãn, không tính đạt | A1 |
-| 18 | Nhường chuột rồi làm tiếp | Có nhường; chưa có Tạm dừng, Tiếp tục, tự làm tiếp | MỘT PHẦN | A2, A3, C1 |
+| 18 | Nhường chuột rồi làm tiếp | Có nhường. Tạm dừng và Tiếp tục thủ công ở `8fdb633` CHỈ CÓ MÃ. Hoãn đo A2, chưa bật tự làm tiếp | MỘT PHẦN | A2, A3, C1 |
 | 19 | Xem lại trước việc hệ trọng, kiểm an toàn liên tục | Có nút duyệt theo bốn nhóm hệ quả và kiểm trước từng thao tác | CÓ, KHÁC CÁCH LÀM | F1 |
 | 20 | Tùy chỉnh tốc độ, phím mở, chỉ dẫn riêng, tắt mic riêng | Có tắt nghe nền; nút tốc độ chưa có tác dụng ở Agent; còn lại chưa có | MỘT PHẦN | F2, F3, F4 |
 | 21 | Hiểu thời gian trôi | Chưa thấy cách hẹn hoặc đo giờ trong một việc | CHƯA CÓ | D5 |
@@ -496,7 +496,7 @@ Làm chung cho mọi điều khiển có giá trị: thanh trượt, ô số, v�
 4. Có quảng cáo thì chờ hoặc bấm nút bỏ qua khi nó xuất hiện. Không tính thời gian quảng cáo là vị trí video.
 5. Không thêm tọa độ, selector hay công cụ riêng cho YouTube. Kết quả qua `BROWSER_CDP` báo riêng, không tính cho `DESKTOP_GUI`.
 
-Đo: chạy tiếp bộ web 16 ca từ `--submitted 4`, đạt ≥ 70%, 0 báo xong sai. Chỉ chạy sau khi A1, A2 có số đo.
+Đo: chạy tiếp bộ web 16 ca từ `--submitted 4`, đạt ≥ 70%, 0 báo xong sai. Owner cho phép đo web trước khi hoàn tất A1 và A2 ngày 27/12/2026. Vẫn phải có xác nhận máy yên.
 
 #### B4. Việc qua nhiều app (chức năng 8)
 
