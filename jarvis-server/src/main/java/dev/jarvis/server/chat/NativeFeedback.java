@@ -104,7 +104,8 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN,step,before,after);
         }
         if (!"uia_snapshot".equals(after.code())) return waitFor(kind,step,before,after);
-        if ("window_vision_read".equals(before.code())) {
+        boolean imageBound="window_vision_read".equals(before.code());
+        if (imageBound) {
             if (LoopCoordinator.boundImage(step,calls)==null)
                 return waitFor(WindowTransition.UNKNOWN,step,before,after);
             if (pageChanged(previous,current))
@@ -117,7 +118,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         else if (WindowTransition.sameVisibleState(previous,current)) kind=WindowTransition.NO_CHANGE;
         else if (measurement.isObject())
             kind=measurement.path("requestedDirection").asBoolean() ? WindowTransition.EXPECTED : WindowTransition.UNKNOWN;
-        else if (observedReaction(step,previous,current)) kind=WindowTransition.EXPECTED;
+        else if (observedReaction(step,previous,current,imageBound)) kind=WindowTransition.EXPECTED;
         boolean exhausted=measurement.path("remainingAttempts").asInt(-1)==0 && !measurement.path("inTolerance").asBoolean();
         boolean lostMeasurement=after.result().path("measurementUnavailable").asBoolean();
         return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN || exhausted || lostMeasurement,step,before,after);
@@ -186,7 +187,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         return null;
     }
 
-    private static boolean observedReaction(LoopStore.Call step, JsonNode before, JsonNode after) {
+    private static boolean observedReaction(LoopStore.Call step, JsonNode before, JsonNode after, boolean imageBound) {
         if (!Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText())) return false;
         if (before.path("offset").asInt()!=after.path("offset").asInt()) return false;
         var args=step.arguments();
@@ -196,7 +197,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             return !typed.isBlank() && contains(after,typed) && !contains(before,typed);
         }
         if ("type_and_submit".equals(action)) return freshResult(step,before,after);
-        if ("scroll".equals(action)) return scrolled(args,before,after);
+        if ("scroll".equals(action)) return scrolled(step,before,after,imageBound);
         if (!Set.of("click","double_click","hotkey").contains(action)) return false;
         var target=ref(before,args.path("ref").asText(""));
         boolean byPoint=args.hasNonNull("x");
@@ -227,13 +228,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     private static boolean expansionChanged(LoopStore.Call step,JsonNode before,JsonNode after,JsonNode target) {
         if (!target.path("expanded").isBoolean() || target.path("n").asText("").isBlank()
                 || target.path("n").asText().contains("[đã ẩn]") || step.arguments().hasNonNull("y")
-                || !"TRACKED".equals(data(step).path("targetState").asText()) || !provesWindow(step,after)
-                || !"FOREGROUND".equals(after.at("/reactionTo/relation").asText())
-                || before.path("truncated").asBoolean(true) || after.path("truncated").asBoolean(true)
-                || before.path("offset").asInt()!=0 || before.path("title").asText("").isBlank()
-                || !before.path("title").equals(after.path("title"))
-                || !before.path("pageHostHash").equals(after.path("pageHostHash"))
-                || !before.path("surfaceRole").equals(after.path("surfaceRole"))) return false;
+                || !completeForegroundPair(step,before,after)) return false;
         var prior=uniqueState(before,target,"expanded");
         var next=uniqueState(after,target,"expanded");
         return prior!=null && next!=null && !prior.equals(next);
@@ -322,18 +317,50 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         return a.path("k").isTextual() && a.path("k").equals(b.path("k")) && a.path("n").equals(b.path("n"));
     }
 
-    private static boolean scrolled(JsonNode args,JsonNode before,JsonNode after) {
+    private static boolean completeForegroundPair(LoopStore.Call step,JsonNode before,JsonNode after) {
+        return "TRACKED".equals(data(step).path("targetState").asText()) && provesWindow(step,after)
+                && "FOREGROUND".equals(after.at("/reactionTo/relation").asText())
+                && !before.path("truncated").asBoolean(true) && !after.path("truncated").asBoolean(true)
+                && before.path("offset").asInt()==0 && after.path("offset").asInt()==0
+                && !before.path("title").asText("").isBlank() && before.path("title").equals(after.path("title"))
+                && before.path("pageHostHash").equals(after.path("pageHostHash"))
+                && before.path("surfaceRole").equals(after.path("surfaceRole"));
+    }
+
+    private static boolean scrolled(LoopStore.Call step,JsonNode before,JsonNode after,boolean imageBound) {
+        var args=step.arguments();
         String direction=args.path("text").asText("");
         if (!Set.of("up","down","left","right").contains(direction)) return false;
         String axis=Set.of("up","down").contains(direction) ? "verticalPercent" : "horizontalPercent";
         var target=args.hasNonNull("x") ? null : ref(before,args.path("ref").asText());
-        // An input over a child may scroll its container. Multiple eligible containers are ambiguous.
+        // A child under the pointer may scroll its container.
         var prior=uniqueScroller(before,axis,target!=null && target.path("scroll").has(axis) ? target : null);
+        if (prior==null && imageBound && args.path("x").isIntegralNumber() && args.path("y").isIntegralNumber()
+                && completeForegroundPair(step,before,after)) {
+            // A transient child may also have advertised a scroll range. The sole
+            // remaining scroller must have been uniquely focused in BOTH trees.
+            var remaining=uniqueScroller(after,axis,null);
+            if (remaining!=null && uniqueFocusedControl(after,remaining) && uniqueFocusedControl(before,remaining))
+                prior=uniqueScroller(before,axis,remaining);
+        }
         if (prior==null) return false;
         var next=uniqueScroller(after,axis,prior);
         if (next==null) return false;
         double delta=next.path("scroll").path(axis).asDouble()-prior.path("scroll").path(axis).asDouble();
         return Set.of("down","right").contains(direction) ? delta>0 : delta<0;
+    }
+
+    private static boolean uniqueFocusedControl(JsonNode view,JsonNode target) {
+        String name=target.path("n").asText("");
+        if (name.isBlank() || name.contains("[đã ẩn]") || !"MATCHED".equals(view.path("focus").asText())
+                || !Boolean.TRUE.equals(uniqueState(view,target,"f"))) return false;
+        boolean scrollPattern=false;
+        for (var item:view.path("refs")) {
+            if (!item.path("f").asBoolean()) continue;
+            if (!sameControl(item,target)) return false;
+            for (var pattern:item.path("p")) if ("scroll".equals(pattern.textValue())) scrollPattern=true;
+        }
+        return scrollPattern;
     }
 
     private static JsonNode uniqueScroller(JsonNode view,String axis,JsonNode selected) {

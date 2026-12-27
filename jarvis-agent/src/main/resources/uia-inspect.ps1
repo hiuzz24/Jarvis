@@ -309,6 +309,52 @@ public static class NexaUia3 {
         }
         return all;
     }
+    // Match by runtime identity, never geometry, label, process name or document text.
+    // This is a location hint only. It cannot identify a safe field or change focus.
+    private static void MarkDocumentEditors(List<Dictionary<string, object>> refs, Dictionary<string,string> editors) {
+        var seen = new HashSet<string>();
+        foreach (var item in refs) {
+            string rid = (string)item["runtimeId"];
+            if (!seen.Add(rid)) editors.Remove(rid);
+        }
+        foreach (var item in refs) {
+            string kind;
+            if (editors.TryGetValue((string)item["runtimeId"], out kind)
+                && (kind == "edit" || kind == "combo") && kind == (string)item["kind"]) item["inDocument"] = true;
+        }
+    }
+
+    private static bool InspectDocumentEditors(INexaUIAutomation uia, INexaUIAutomationElement document,
+            string address, HashSet<int> owners, List<Dictionary<string, object>> refs) {
+        if (document == null || !refs.Exists(e => "edit".Equals(e["kind"]) || "combo".Equals(e["kind"]))) return true;
+        string documentId = Rid(document);
+        if (documentId.Length == 0) return true;
+        try {
+            IntPtr edit, combo, visible, fields;
+            uia.CreatePropertyCondition(30003,50004,out edit);
+            uia.CreatePropertyCondition(30003,50003,out combo);
+            uia.CreatePropertyCondition(30022,false,out visible);
+            uia.CreateOrCondition(edit,combo,out fields);
+            uia.CreateAndCondition(visible,fields,out fields);
+            INexaCacheRequest identity; uia.CreateCacheRequest(out identity);
+            foreach (int property in new[] { 30002, 30003, 30010, 30019, 30022 }) identity.AddProperty(property);
+            var editors = new Dictionary<string,string>();
+            foreach (var field in Find(document,fields,identity)) {
+                if (!owners.Contains(SeenInt(field,30002)) || !SeenBool(field,30010)
+                        || !Object.Equals(ExplicitState(field,30022),false)) continue;
+                if (SeenBool(field,30019)) return false;
+                if (!Object.Equals(ExplicitState(field,30019),false)) continue;
+                string rid = Rid(field);
+                if (rid.Length != 0)
+                    editors[rid] = editors.ContainsKey(rid) ? null : KindOf(SeenInt(field,30003));
+            }
+            if (editors.Count > 0 && documentId == Rid(document) && owners.Contains(IntProp(document,30002))
+                    && !BoolProp(document,30019) && !BoolProp(document,30022) && BoolProp(document,30046)
+                    && StrProp(document,30045) == address) MarkDocumentEditors(refs,editors);
+        } catch (COMException) { } // No hint if the provider changed or could not answer.
+        return true;
+    }
+
     private static bool ValidRoot(INexaUIAutomationElement root, long hwnd, int ownerId) {
         return IntProp(root, 30002) == ownerId && !BoolProp(root, 30022) && BoolProp(root, 30010) && LongProp(root, 30020) == hwnd;
     }
@@ -413,7 +459,8 @@ public static class NexaUia3 {
             if (action == "snapshot") {
                 // Only the outer visible document's read-only Value, never links, text or the title.
                 // If the outer document has no usable URL, do not fall through to a nested frame.
-                string documentHost = "", citationAddress = "", citationRid = "";
+                string documentHost = "", citationAddress = "", citationRid = "", documentAddress = "";
+                INexaUIAutomationElement outerDocument = null;
                 bool cite = dir == "PUBLIC_CITATION" && GetForegroundWindow().ToInt64() == hwnd;
                 foreach (var doc in all) {
                     if (SeenInt(doc, 30003) != 50030 || SeenBool(doc, 30022) || !owners.Contains(SeenInt(doc, 30002))) continue;
@@ -423,6 +470,8 @@ public static class NexaUia3 {
                         && (address.Scheme == "http" || address.Scheme == "https") && address.UserInfo.Length == 0)
                     {
                         documentHost = address.Host;
+                        outerDocument = doc;
+                        documentAddress = address.OriginalString;
                         if (cite && address.Scheme == "https" && address.OriginalString.Length <= 600) {
                             citationRid = Rid(doc);
                             citationAddress = address.OriginalString;
@@ -550,6 +599,10 @@ public static class NexaUia3 {
                     } catch { }
                     if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 }
+                if (!InspectDocumentEditors(uia,outerDocument,documentAddress,owners,refs)) {
+                    Console.WriteLine("{\"private\":true}"); return 0;
+                }
+                if (!ValidRoot(root,hwnd,ownerId)) return 3;
                 var reply = new Dictionary<string, object> {
                     { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }, { "documentHost", documentHost }
                 };

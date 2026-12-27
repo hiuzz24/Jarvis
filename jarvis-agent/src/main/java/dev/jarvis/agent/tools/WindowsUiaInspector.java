@@ -92,11 +92,11 @@ final class WindowsUiaInspector {
             boolean elevated) {}
 
     record RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
-                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected, boolean noBounds, Boolean expanded) {
+                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected, boolean noBounds, Boolean expanded, boolean inDocument) {
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
                Double horizontalScrollPercent,Double verticalScrollPercent,Boolean toggled,Boolean selected) {
             this(runtimeId,kind,name,patterns,focused,consequence,containerId,horizontalScrollPercent,verticalScrollPercent,
-                    toggled,selected,false,null);
+                    toggled,selected,false,null,false);
         }
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
                Double horizontalScrollPercent,Double verticalScrollPercent) {
@@ -489,6 +489,9 @@ final class WindowsUiaInspector {
             if(ref.focused())item.put("f",true);
             if(ref.noBounds())item.put("noBounds",true);
             if(ref.expanded()!=null)item.put("expanded",ref.expanded());
+            if (ref.inDocument() && ("edit".equals(ref.kind()) || "combo".equals(ref.kind()))
+                    && dev.jarvis.shared.protocol.LargePayloadProtocol.validSha256(raw.pageHostHash()))
+                item.put("inDocument",true);
             if (validPatterns.contains("toggle") && ref.toggled()!=null) item.put("toggled",ref.toggled());
             if (validPatterns.contains("select") && ref.selected()!=null) item.put("selected",ref.selected());
             var refConsequence = dev.jarvis.shared.protocol.WindowInputSafety.parseConsequence(ref.consequence());
@@ -1118,7 +1121,8 @@ final class WindowsUiaInspector {
                             item.path("toggled").isBoolean() ? item.path("toggled").booleanValue() : null,
                             item.path("selected").isBoolean() ? item.path("selected").booleanValue() : null,
                             item.path("noBounds").isBoolean() && item.path("noBounds").booleanValue(),
-                            item.path("expanded").isBoolean() ? item.path("expanded").booleanValue() : null));
+                            item.path("expanded").isBoolean() ? item.path("expanded").booleanValue() : null,
+                            item.path("inDocument").isBoolean() && item.path("inDocument").booleanValue()));
                 }
             }
             // Always overwrite, so an older script's missing field never leaves the previous window's evidence behind.

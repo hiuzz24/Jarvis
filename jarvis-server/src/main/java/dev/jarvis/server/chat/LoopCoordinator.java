@@ -655,7 +655,7 @@ import java.util.*;
         }
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback);
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls);
         return reserveWork(r, row, messages, offered, currentCommandAtTail, null);
     }
 

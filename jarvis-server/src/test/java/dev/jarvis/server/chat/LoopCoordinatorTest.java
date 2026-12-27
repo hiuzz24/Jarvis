@@ -174,6 +174,42 @@ class LoopCoordinatorTest {
         assertNull(OwnerWebLaunch.pendingAddress(navigation("type:"+url,"click"),enter));
     }
 
+    private static String runtimeFacts(List<LoopStore.Call> calls) {
+        return NativeRuntimeContext.project(List.of(),"DRIVE",true,null,true,0,null,calls).getLast().content();
+    }
+
+    @Test void verifiedPageSignalsItsPinButAnOrdinaryQueryCannotMoveThePin() {
+        var path=navigation("type_and_submit:https://example.org/","type_and_submit:example topic","click");
+        path.removeLast();
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        for(int i:List.of(2,4)) {
+            ((ObjectNode)path.get(i).result()).put("code","AGENT_READBACK");
+            facts(path,i).put("pageHostHash",host).put("bindingId","win_%016x".formatted(i))
+                    .put("snapshotId","uia_%016x".formatted(i));
+        }
+        var before=path.subList(0,3);
+        assertNull(OwnerWebLaunch.checkReadback(before,path.get(2),path.get(2).result()));
+        String facts=runtimeFacts(before);
+        assertTrue(facts.contains("\"browserHostPinned\":true"));
+        assertFalse(facts.contains(host));
+        assertFalse(facts.contains("example.org"));
+        assertFalse(runtimeFacts(path.subList(0,4)).contains("browserHostPinned"));
+        var latest=path.getLast();
+        assertNull(OwnerWebLaunch.checkReadback(path,latest,latest.result()));
+        assertTrue(runtimeFacts(path).contains("browserHostPinned"));
+        facts(path,4).put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("other.org"));
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,latest,latest.result()));
+        assertFalse(runtimeFacts(path).contains("browserHostPinned"));
+        facts(path,4).put("pageHostHash",host).put("app","Unrelated");
+        assertFalse(runtimeFacts(path).contains("browserHostPinned"));
+        facts(path,4).put("app","Reader").set("snapshotId",facts(path,2).path("snapshotId"));
+        assertFalse(runtimeFacts(path).contains("browserHostPinned"));
+        facts(path,4).put("snapshotId","uia_0000000000000004");
+        ((ObjectNode)latest.result()).put("status","failed");
+        assertFalse(runtimeFacts(path).contains("browserHostPinned"));
+        assertEquals(OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.checkReadback(path,latest,latest.result()));
+    }
+
     @Test void addressReceiptRequiresTheBoundBrowserAndFreshHostBeforeExposingContent() {
         var path=navigation("type_and_submit:https://example.org/A","click");
         var read=path.get(2);
@@ -479,6 +515,98 @@ class LoopCoordinatorTest {
         var duplicate=facts(path,2).at("/refs/0").deepCopy();
         ((com.fasterxml.jackson.databind.node.ArrayNode)facts(path,2).path("refs")).add((JsonNode)duplicate);
         checkReaction(path,"UNKNOWN",true);
+    }
+
+    // V06. The second image-based scroll moved the focused document. A transient
+    // child also exposed a scroll range at zero, but was gone in the next tree.
+    private List<LoopStore.Call> imageScrollWithTransientChild() {
+        var tracked=tracked("TRACKED","FOREGROUND");
+        var path=new ArrayList<LoopStore.Call>();
+        path.add(tracked.getFirst());
+        path.add(pictureOf(path));
+        var image=facts(path,1).put("ref","u1");
+        var input=tracked.get(1);
+        var args=(ObjectNode)input.arguments();
+        args.put("action","scroll").put("text","down").put("steps",3).put("x",440).put("y",252)
+                .set("binding_id",image.path("bindingId"));
+        args.set("snapshot_id",image.path("snapshotId"));
+        path.add(new LoopStore.Call(input.id(),2,input.code(),args,input.fingerprint(),input.target(),
+                "FINAL",input.request(),input.result()));
+        facts(path,2).put("action","scroll").put("bindingId",image.path("bindingId").asText())
+                .put("snapshotId",image.path("snapshotId").asText());
+        path.add(anotherReading(tracked.get(2),3));
+        ((ObjectNode)facts(path,3).path("reactionTo")).set("snapshotId",image.path("snapshotId"));
+        for(int i:List.of(0,3)) {
+            var tree=facts(path,i).put("focus","MATCHED").put("offset",0).put("truncated",false);
+            var doc=(ObjectNode)tree.at("/refs/0");
+            doc.put("k","document").put("n","Index").put("f",true).putArray("p").add("scroll");
+            doc.putObject("scroll").put("verticalPercent",i==0?18.618506795754982:37.237013591509964);
+        }
+        var button=(ObjectNode)facts(path,0).at("/refs/1");
+        button.put("k","button").put("n","More").putArray("p").add("scroll");
+        button.putObject("scroll").put("verticalPercent",0);
+        return path;
+    }
+
+    @Test void sameFocusedScrollerMovedAndIncidentalAxisDisappeared() {
+        var path=imageScrollWithTransientChild();
+        checkReaction(path,"EXPECTED",false);
+        assertFalse(NativeGoal.reached(null,path,2,3));
+        ((ObjectNode)path.get(2).arguments()).put("text","up");
+        ((ObjectNode)facts(path,3).at("/refs/0/scroll")).put("verticalPercent",8);
+        checkReaction(path,"EXPECTED",false);
+    }
+
+    @Test void ambiguousImageScrollHasToRemainUnknown() {
+        for(String fault:List.of("noFocus","ambiguousFocus","differentFocus","duplicate","sameAxis","lostFocus",
+                "incomplete","hiddenPrefix","background","changedHostEvidence","wrongDirection","zero","axis",
+                "untrusted","wrongProof","reusedSnapshot","missingName","ambiguousName","pointMissing","noLabel",
+                "missingPattern","pointOnTree","nameMismatch")) {
+            var path=imageScrollWithTransientChild();
+            var old=facts(path,0);
+            var now=facts(path,3);
+            var doc=(ObjectNode)now.at("/refs/0");
+            var prior=(ObjectNode)old.at("/refs/0");
+            var child=(ObjectNode)old.at("/refs/1");
+            switch(fault) {
+                case "noFocus" -> prior.remove("f");
+                case "ambiguousFocus" -> child.put("f",true);
+                case "differentFocus" -> doc.remove("f");
+                case "duplicate" -> child.put("k","document").put("n","Index");
+                case "sameAxis" -> now.withArray("refs").add(child.deepCopy().put("r","u21"));
+                case "lostFocus" -> old.put("focus","OTHER_PROCESS");
+                case "incomplete" -> now.put("truncated",true);
+                case "hiddenPrefix" -> { old.put("offset",2);now.put("offset",2); }
+                case "background" -> ((ObjectNode)now.path("reactionTo")).put("relation","BACKGROUND");
+                case "changedHostEvidence" -> old.remove("pageHostHash");
+                case "wrongDirection" -> ((ObjectNode)path.get(2).arguments()).put("text","up");
+                case "zero" -> doc.set("scroll",prior.path("scroll"));
+                case "axis" -> doc.putObject("scroll").put("horizontalPercent",42);
+                case "untrusted" -> ((ObjectNode)path.get(1).result()).put("status","failed");
+                case "wrongProof" -> ((ObjectNode)now.path("reactionTo")).put("snapshotId","uia_0000000000000001");
+                case "reusedSnapshot" -> now.set("snapshotId",old.path("snapshotId"));
+                case "missingName" -> doc.put("n","");
+                case "ambiguousName" -> {doc.put("n","[đã ẩn]");prior.put("n","[đã ẩn]");}
+                case "pointMissing" -> ((ObjectNode)path.get(2).arguments()).remove("y");
+                case "missingPattern" -> prior.putArray("p").add("invoke");
+                case "nameMismatch" -> prior.put("n","Another page");
+                case "pointOnTree" -> {
+                    var args=(ObjectNode)path.get(2).arguments();
+                    args.set("binding_id",old.path("bindingId"));
+                    args.set("snapshot_id",old.path("snapshotId"));
+                    facts(path,2).set("bindingId",old.path("bindingId"));
+                    facts(path,2).set("snapshotId",old.path("snapshotId"));
+                    ((ObjectNode)now.path("reactionTo")).set("snapshotId",old.path("snapshotId"));
+                    path.remove(1);
+                }
+                case "noLabel" -> {doc.put("n","");prior.put("n","");}
+            }
+            var reaction=NativeFeedback.latest(path);
+            assertNotNull(reaction,fault);
+            assertEquals("UNKNOWN",reaction.transition().name(),fault);
+            assertTrue(reaction.needsRead(),fault);
+            assertFalse(reaction.permits("window_input_action"),fault);
+        }
     }
 
     @Test void noChangeDespiteRenewedOpaqueIdsNeverReplaysTheSameAction() {

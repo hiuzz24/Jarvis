@@ -43,6 +43,51 @@ class CuaReceiptContractTest {
         assertEquals(CuaDesktopBackend.RefGap.PRIVATE,CuaDesktopBackend.pointGap(data.deepCopy().put("pw",true)));
     }
 
+    @Test void inDocumentIsEvidenceForAnEditorOnlyNeverFocusPermissionOrAnAddress() throws Exception {
+        var inspector=new WindowsUiaInspector.PowerShellUiaBackend();
+        String sample="""
+                {"private":false,"documentHost":"example.org","refs":[
+                {"runtimeId":"r1","name":"Find","patterns":["value"],"kind":"edit","inDocument":true},
+                {"runtimeId":"r2","name":"Find","patterns":["value"],"kind":"combo","inDocument":true},
+                {"runtimeId":"r3","name":"Find","patterns":["value"],"kind":"edit","focused":true},
+                {"runtimeId":"r4","name":"Find","patterns":["value"],"kind":"edit","inDocument":"true"},
+                {"runtimeId":"r5","name":"Find","patterns":["invoke"],"kind":"button","inDocument":true},
+                {"runtimeId":"r6","name":"Find","patterns":["value"],"kind":"combo","inDocument":1},
+                {"runtimeId":"r7","name":"Find","patterns":["value"],"kind":"edit","inDocument":false}]}
+                """;
+        for(boolean hasHost:new boolean[]{true,false}) {
+            var payload=hasHost ? sample : sample.replace("example.org","");
+            var raw=inspector.parseSnapshot(new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(0,payload));
+            var output=WindowsUiaInspector.pack("win_0123456789abcdef","uia_0123456789abcdef",
+                    "Viewer","Guide",ShellRole.NONE,raw,0,ref -> true).out();
+            assertTrue(ToolCatalog.validOutput("uia_snapshot",output));
+            assertFalse(output.toString().contains("example.org"));
+            assertEquals(7,output.path("refs").size());
+            for(int i=0;i<7;i++) {
+                var item=output.path("refs").get(i);
+                if(hasHost && i<2) assertTrue(item.path("inDocument").booleanValue());
+                else assertFalse(item.has("inDocument"));
+                assertEquals(i==2,item.path("f").asBoolean());
+                assertEquals(1,item.path("p").size());
+                assertEquals(i==4?"invoke":"value",item.at("/p/0").asText());
+            }
+            var field=(ObjectNode)output.at("/refs/0");
+            field.put("inDocument",true);
+            assertEquals(hasHost,ToolCatalog.validOutput("uia_snapshot",output));
+            field.put("inDocument","true");
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+            field.put("inDocument",1);
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+            field.put("inDocument",false);
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+            field.putNull("inDocument");
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+            field.remove("inDocument");
+            ((ObjectNode)output.at("/refs/4")).put("inDocument",true);
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+        }
+    }
+
     @Test void expansionIsOptionalStrictlyBooleanAndDoesNotGrantInputPatterns() throws Exception {
         var inspector=new WindowsUiaInspector.PowerShellUiaBackend();
         var script=new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(0,"""
