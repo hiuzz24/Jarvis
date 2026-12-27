@@ -148,3 +148,13 @@ V01 có Ctrl+C và Ctrl+V. Không đọc clipboard. Bước 21, 27, 31 và 35 nh
 **Số đo.** 11,987 giây từ tạo đến kết thúc, ba lượt model chiếm 4,184 giây. 24.999 token vào, trong đó 14.848 hit và 10.151 miss, 592 token ra. Đợt khởi động mới, không chủ động làm nóng cache. Sổ 3.444 → 3.447/6.000. Đã trả chuột, hai màn không đổi, không có input vật lý được ghi nhận. Không còn tiến trình thử hay DB thử. Không chạm 1134. Dữ liệu nằm trong `1135-fixes/2f793b1/live/runtime/evidence/v02-*`, `codex/web/trial1` và `codex/assemble-recovery.log`. Không đưa log gốc lên Git.
 
 **Chưa biết.** Chưa kiểm bản sửa mục 44 qua Orb. I02 chưa được gửi. Đã gửi 3/16 đề, tiếp tục ở `--submitted 3`. Tái hiện riêng không tính vào vòng.
+
+## Vòng web 2, ca I02 trên 1135 4f6cb4d · 27/12/2026
+
+**Đã kiểm.** Windows có 1.144/1.207 bài Java đạt, 63 bỏ qua, không lỗi. Node 99, frontend 141, Rust 17, G5 và 98/98 tệp gói đạt. Desktop GUI qua Orb, Cua và DeepSeek thật, G4 bật, native-v1.61 và native-tools-v1.49. Hai màn luôn bật. Edge InPrivate thử ở (110, 140), kích thước 1630 × 840 trên màn chính. Lệnh chỉ cho dùng cửa sổ đó để đối chiếu bản Python 3 ổn định với ghi chú phát hành.
+
+**Thực thi và mục tiêu.** Run `615d21e5`. Lần đọc đầu không tìm thấy cửa sổ, lần hai có kết quả UIA. `browser_open_in` trả `SENT_UNVERIFIED`. Bộ theo dõi báo `SCOPE_LOST` lúc 04:55:20 UTC và dừng bản thử. Lần đọc kế tiếp chưa được gửi. Xác minh độc lập có thêm cửa sổ Edge thường với đúng một tab `https://www.python.org/`. Sau khi Owner duyệt, đối chiếu lại HWND, tiến trình, tiêu đề, địa chỉ, tài liệu và số tab rồi đóng duy nhất cửa sổ đó. Không xóa lịch sử. Tra cứu **không đạt**, không có câu trả lời hay bằng chứng đã đọc ghi chú phát hành. Trạng thái cuối quan sát được là `WAITING_TOOL`. Không coi đây là lần kết thúc bình thường.
+
+**Số đo.** Đến mẫu cuối là 8,418 giây, hai lần đọc UIA cộng 4,755 giây, mở trình duyệt 449 ms, ba lượt model cộng 2,761 giây. 23.351 token vào (21.376 hit, 1.975 miss), 281 ra. Sổ 3.447 → 3.450/6.000. Đã trả chuột, không đổi bố cục màn hình. Dọn tiến trình và DB thử. Giữ nguyên 1134. Dữ liệu cục bộ ở `1135-fixes/4f6cb4d/live/runtime/evidence/i02-*` và `codex/web-metrics-4.json`.
+
+**Suy ra và chưa biết.** Lệnh mở chỉ gắn chương trình và URL, thiếu phạm vi cửa sổ. Server đã cho model lựa chọn mở mới trong tác vụ này. Không thể xác định riêng nhánh nội bộ của bộ theo dõi gây ngắt từ mã `SCOPE_LOST`. Chưa đo tiếp được lỗi sau điều hướng ở mục 44. Đã gửi 4/16 đề. Đề mới bắt đầu tại `--submitted 4`. Tái hiện I02 tách khỏi điểm vòng.

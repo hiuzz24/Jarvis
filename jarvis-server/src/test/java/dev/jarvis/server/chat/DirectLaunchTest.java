@@ -95,6 +95,13 @@ class DirectLaunchTest {
    "deepseek",DeepSeekCloudProvider.MODEL,ChatStore.State.QUEUED,null,null,text,null,null,
    java.time.OffsetDateTime.now(),true,null,null,null,null,null,null)));
  }
+ @Test void evenAnOldToolSetCannotResolveAForcedLaunchInAnExistingWindowTask()throws Exception {
+  command("Chỉ dùng cửa sổ hiện tại để vào https://www.example.org/");
+  model("browser_open_in","url","https://www.example.org/","browser","default","site_name","www.example.org","site_kind","UNKNOWN");
+  assertTrue(s.calls.isEmpty());
+  verifyNoInteractions(catalog);
+  assertTrue(s.runRef.get().terminal());
+ }
  private void openNamedSite()throws Exception {
   command("Mở YouTube");
   when(catalog.defaultBrowser(s.device)).thenReturn("edge");when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());

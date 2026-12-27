@@ -302,6 +302,9 @@ final class WindowsUiaInspector {
     }
 
     ShellRole desktopShellRole(WindowCandidate target){return windowSource.desktopShellRole(target);}
+    boolean ordinaryWindow(WindowCandidate target) {
+        return windowSource.desktopShellIdentity(target) == ShellRole.NONE;
+    }
     boolean observesDesktopNavigation(WindowCandidate source,long beforeForeground,BooleanSupplier permit)throws Exception{
         return observesDesktopNavigation(source,beforeForeground,windowSource.desktopShellRole(source),permit);
     }

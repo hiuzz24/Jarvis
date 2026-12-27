@@ -101,6 +101,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         throw new LargePayloadClient.UploadException(0, "UPLOAD_UNCONFIGURED", "Vision payload uploader is not configured");
     };
     private volatile Predicate<WindowsUiaInspector.WindowCandidate> processAllow = w -> true;
+    private volatile boolean windowOnly;
     private volatile java.util.function.Consumer<NativePointerOverlay.Event> pointerObserver;
 
     private final Map<String, WindowRecord> observations = new ConcurrentHashMap<>();
@@ -573,6 +574,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         String evidence = who + " pidFilteredRows=" + filtered.size() + " pidFilterHonored="
                 + filtered.stream().allMatch(w -> w.path("pid").asLong() == target.pid())
                 + " samePid=" + summarizeRows(filtered, target.pid());
+        if (!enumerated && windowOnly)
+            return logged(ClickFrame.failed("SDK_WINDOW_NOT_ENUMERATED",
+                    diagnostic(listed.abiStatus(), "step=list_windows(pid) bound window missing")));
         if (!enumerated) {
             // Discriminate an ignored pid filter from a window the SDK registry never holds.
             WindowsTools.check(permitted);
@@ -588,6 +592,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             }
         }
         WindowsTools.check(permitted);
+        if (windowOnly && liveTarget(target) == null)
+            return logged(ClickFrame.failed("TARGET_IDENTITY_CHANGED", diagnostic(0, "window changed before frame")));
         var result = transport.invoke("get_window_state", withSession(Map.of(
                 "pid", target.pid(), "window_id", target.hwnd(), "include_screenshot", true,
                 "include_accessibility_tree", false)), 8_000L, false);
@@ -771,7 +777,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     /** What is in front now, so a NOT_FOUND tells the planner which window it can observe instead. */
     private ObjectNode withForeground(ObjectNode out) {
-        if (liveWindows == null) return out;
+        if (liveWindows == null || windowOnly) return out;
         var front = liveWindows.findWindow(liveWindows.foregroundHwnd()).orElse(null);
         if (front == null || !front.visible() || front.elevated() || !processAllow.test(front) || nexaOwned(front)
                 || PrivateSurfacePolicy.isPrivate(front.exePath(), front.title())) return out;
@@ -899,6 +905,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         return focusedEditable ? "FOCUS_ON_OTHER_EDITABLE" : "NO_FOCUSED_EDITABLE";
     }
 
+    private WindowsUiaInspector.WindowCandidate captureTarget(long hwnd, int pid) {
+        if (liveWindows == null || !unlockedProbe.getAsBoolean()) return null;
+        var live = liveWindows.findWindow(hwnd).orElse(null);
+        if (live == null || live.hwnd() != hwnd || live.pid() != pid || !live.visible() || live.iconic()
+                || live.elevated() || !processAllow.test(live) || PrivateSurfacePolicy.isPrivate(live.exePath(), live.title()))
+            return null;
+        return live;
+    }
+
     @Override
     public JsonNode windowVisionRead(String app, String payloadRef, int observeMs, boolean allowForegroundRecovery, BooleanSupplier permitted) throws Exception {
         WindowsTools.check(permitted);
@@ -918,6 +933,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return visionFailure("PRIVATE", appName, title, "PRIVATE_SURFACE", List.of());
         }
 
+        var capture = windowOnly ? captureTarget(hwnd, pid) : null;
+        if (windowOnly && capture == null) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
         CuaSdkTransport.InvokeResult res = transport.invoke("get_window_state", withSession(Map.of(
                 "pid", pid,
                 "window_id", hwnd,
@@ -964,6 +981,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
         LargePayloadProtocol.Descriptor desc;
         try {
+            if (capture != null) {
+                var after = captureTarget(hwnd, pid);
+                if (after == null || after.processStartEpochMs() != capture.processStartEpochMs())
+                    throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+            }
             desc = uploader.upload(payloadRef, jpeg, permitted);
         } catch (LargePayloadClient.UploadException ue) {
             throw new ToolFailure(mapUploadError(ue.code()));
@@ -974,7 +996,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         String bid = newBindingId();
         String sid = newSnapshotId();
         Bounds bounds = readBounds(sc, w);
-        long startMs = processStartMs(pid);
+        long startMs = capture != null ? capture.processStartEpochMs() : processStartMs(pid);
         observations.put(obsKey(bid, sid), new WindowRecord(
                 hwnd, pid, startMs, appName, title, bounds,
                 sc == null ? 1.0 : sc.path("frame_scale").asDouble(1.0),
@@ -1047,6 +1069,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         WindowRecord rec = observations.get(obsKey(bindingId, snapshotId));
         if (rec == null) {
             return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BINDING_EXPIRED_OR_STALE");
+        }
+        if (windowOnly && liveTarget(rec) == null) {
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
         }
         if (PrivateSurfacePolicy.isPrivate(rec.app(), rec.title())) {
             return wireResult("PRIVATE", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "PRIVATE_SURFACE");
@@ -1241,6 +1266,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
             return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
         }
+        if (windowOnly && liveTarget(rec) == null) {
+            return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
+        }
         // Single-use observation invalidation before mutating input.
         observations.remove(obsKey(bindingId, snapshotId));
         editableTargets.remove(rec);
@@ -1260,6 +1288,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OPERATION_CANCELLED");
                     }
+                    if (windowOnly && liveTarget(rec) == null)
+                        return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
                     cuaArgs.put("text", text.substring(first));
                     res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
                 }
@@ -1271,6 +1301,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
             if (pointerClick && backgroundUnavailable(res) && permitted.getAsBoolean()
                     && (sessionActive == null || sessionActive.getAsBoolean())) {
+                if (windowOnly && liveTarget(rec) == null) {
+                    showPointer(shownPoint, false);
+                    return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
+                }
                 System.out.println("NEXA pointer=REAL reason=BACKGROUND_UNAVAILABLE action=" + action + " hwnd=" + rec.hwnd());
                 cuaArgs.put("delivery_mode", "foreground");
                 res = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
@@ -1281,6 +1315,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 for (int left = Math.min(100, Integer.parseInt(args.getOrDefault("steps", "1"))) - 5; left > 0 && res.ok()
                         && !res.resultJson().path("isError").asBoolean(false) && permitted.getAsBoolean()
                         && (sessionActive == null || sessionActive.getAsBoolean()); left -= 5) {
+                    if (windowOnly && liveTarget(rec) == null) {
+                        showPointer(shownPoint, false);
+                        return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
+                    }
                     cuaArgs.put("amount", Math.min(5, left));
                     var more = transport.invoke(cuaTool, withSession(cuaArgs), 45_000L, true);
                     if (!more.ok() || more.resultJson().path("isError").asBoolean(false)) break;
@@ -1498,7 +1536,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public WindowsUiaInspector.WindowCandidate observedWindow(String bindingId, String snapshotId) {
+        var record = observations.get(obsKey(bindingId, snapshotId));
+        return record == null ? null : liveTarget(record);
+    }
+
+    @Override
     public void prepareForApprovedRequest(ToolProtocol.ExecutionTask task) {
+        windowOnly = task != null && task.windowAnchor() != null;
         transport.clearStoppedStateIfIdle();
     }
 
@@ -1585,6 +1630,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             System.out.println("NEXA Cua window match source=NATIVE count=" + nativeFound.size());
             return nativeFound;
         }
+        // An SDK list cannot prove process start time. In particular a second window can share PID and title.
+        if (windowOnly) return List.of();
         CuaSdkTransport.InvokeResult res = transport.invoke("list_windows", withSession(Map.of("on_screen_only", false)), 15_000L, false);
         if (!res.ok()) return List.of();
         JsonNode sc = structuredContent(res.resultJson());

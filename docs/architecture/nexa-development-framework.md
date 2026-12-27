@@ -822,3 +822,9 @@ Owner duyệt kiểm nguồn cả khi NEXA nhập URL điều hướng bằng b�
 ### 27/12/2026 · Bảo toàn ràng buộc đích qua các bước sau điều hướng
 
 Một ca web phải kiểm cả lần thao tác kế tiếp sau khi vào đúng trang. V02 trên 2f793b1 đã xác nhận miền nhưng thất bại trước khi gửi cú bấm. Server cần phân biệt dữ liệu do model đề xuất và trường tên miền do Server tự khóa. Tính lại giá trị mong đợi khi kiểm dispatch và lịch sử, giữ nguyên trường trong permit và ở Agent. Kiểm cả từ chối khi mất trường, thay miền, đổi ref, bỏ permit hay nhận Stop. Xem [bằng chứng V02](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md) và mục 44 của FIXES. Vị trí màn lớn chỉ áp dụng cho các ca web được Owner duyệt, không đổi quy tắc các bài khác.
+
+### 27/12/2026 · Chỉ dùng cửa sổ đang mở
+
+Owner duyệt sau ca I02. Lệnh giới hạn một cửa sổ loại cả hai công cụ mở mới. Quyền sử dụng một địa chỉ công khai và quyền chọn một cửa sổ là hai quyết định độc lập. Chọn đích bằng UIA, giữ HWND, PID và thời điểm khởi chạy trong Agent. Gắn tác vụ với mã quan sát đầu tiên ở Server. Mỗi lần thao tác vẫn cần quan sát và permit phù hợp. Không dùng tiêu đề làm định danh vì trang đổi được tiêu đề. Agent cũ, mất trạng thái hoặc mất đích đều không được phép chuyển sang cửa sổ khác. Lệnh khác giữ nguyên.
+
+Đo trên hai cửa sổ cùng tiến trình và sau khi mất đích, rồi kiểm qua Orb trên đúng hồ sơ thử. Ghi riêng trường hợp ứng dụng tự tạo cửa sổ mới khi bấm liên kết. Khóa phạm vi điều khiển không bảo đảm ứng dụng sẽ không tự tạo cửa sổ. Xem [mục 45](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md) và [biên bản I02](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md).

@@ -18,12 +18,17 @@ public final class ToolProtocol {
     }
 
     public static final String TASK_SCOPE_CAPABILITY = "task_scope_v1";
-    /** Server-only grouping, never a model argument or an execution permission. */
-    public record ExecutionTask(UUID id, String startedAt) {
+    public static final String WINDOW_SCOPE_CAPABILITY = "window_scope_v1";
+    public static final String ACQUIRE_WINDOW = "acquire";
+    /** Server-owned task identity. An optional first observation is a restriction, never a permit or a model field. */
+    public record ExecutionTask(UUID id, String startedAt, @JsonInclude(JsonInclude.Include.NON_NULL) String windowAnchor) {
+        public ExecutionTask(UUID id, String startedAt) { this(id, startedAt, null); }
         public ExecutionTask {
             Objects.requireNonNull(id);
             if(startedAt==null||startedAt.length()>35)throw new IllegalArgumentException("Invalid task time");
             Instant.parse(startedAt);
+            if (windowAnchor != null && !ACQUIRE_WINDOW.equals(windowAnchor) && !windowAnchor.matches("win_[0-9a-f]{16}"))
+                throw new IllegalArgumentException("Invalid window anchor");
         }
     }
     public record Execute(UUID requestId, String toolCode, Map<String, String> arguments, String expiresAt,

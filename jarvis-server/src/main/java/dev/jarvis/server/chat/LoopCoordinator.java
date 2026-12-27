@@ -174,8 +174,12 @@ import java.util.*;
                     .put("style","box").put("color","cyan").put("label","").put("step",0).put("duration_seconds",8));
             for(var probe:probes.entrySet())
                 if(requests.validateProposal(row.owner(),row.device(),probe.getKey(),probe.getValue())==null)tools.add(probe.getKey());
-            for(String launch:LAUNCHES)if(applicationCatalog!=null&&requests.permitted(row.owner(),row.device(),launch))tools.add(launch);
-            if(tools.contains("open_application"))applicationCatalog.warm(row.device());
+            if (ExistingWindowIntent.requested(row.input())) {
+                tools.retainAll(dev.jarvis.shared.protocol.DesktopInteractionPolicy.WINDOW_TOOLS);
+            } else {
+                for(String launch:LAUNCHES)if(applicationCatalog!=null&&requests.permitted(row.owner(),row.device(),launch))tools.add(launch);
+                if(tools.contains("open_application"))applicationCatalog.warm(row.device());
+            }
         }
         String initialUser = row.input();
         String handoffReason = null;
@@ -566,10 +570,19 @@ import java.util.*;
         var cycle=NativeNavigationCycle.detect(runCalls);
         if (cycle != null) LOG.info("NEXA possible navigation cycle run={} kind={} first={} repeat={} period={} request={}",
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
+        boolean windowOnly = ExistingWindowIntent.requested(row.input());
+        var offered = r.tools();
+        if (windowOnly) {
+            var subset = new TreeSet<>(offered);
+            subset.retainAll(dev.jarvis.shared.protocol.DesktopInteractionPolicy.WINDOW_TOOLS);
+            if (dev.jarvis.shared.protocol.ToolProtocol.ACQUIRE_WINDOW.equals(ExistingWindowIntent.anchor(runCalls)))
+                subset.retainAll(Set.of("uia_snapshot"));
+            offered = Set.copyOf(subset);
+        }
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle);
-        return reserveWork(r, row, messages, r.tools(), currentCommandAtTail, null);
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly);
+        return reserveWork(r, row, messages, offered, currentCommandAtTail, null);
     }
 
     private Work reserveWork(LoopStore.Run r, ChatStore.Row row, List<NativeMessage> messages, Set<String> tools,
@@ -782,13 +795,16 @@ import java.util.*;
         var batchFingerprints=new HashSet<String>();
         var activeSnap = latestVerifiedSnapshot(old);
         var activeUia = latestVerifiedUiaSnapshot(old);
+        boolean windowOnly = ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input());
+        String anchor = windowOnly ? ExistingWindowIntent.anchor(old) : null;
         for(int index=0;index<batch.size();index++) {
             var c=batch.get(index);
             if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||MultiStepPlan.isCheckId(c.id())||c.id().startsWith(LOOK_PREFIX)||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
                 terminal(r,"FAILED","NATIVE_CALL_INVALID");
                 return;
             }
-            if(!r.tools().contains(c.name()) || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(c.name())) {
+            if (!r.tools().contains(c.name()) || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(c.name())
+                    || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(anchor, c.name(), c.arguments().path("app").asText())) {
                 terminal(r,"FAILED","NATIVE_TOOL_UNAUTHORIZED");
                 return;
             }
@@ -852,11 +868,12 @@ import java.util.*;
             }
             // 1135 3722271: Edge was not open and was read 42 times, in turn with the Taskbar.
             if("uia_snapshot".equals(c.name())&&readsWhileClosed(old,c.arguments().path("app").asText())>=3) {
-                if(old.stream().anyMatch(p->p.result()!=null&&NOT_OPEN_PATH.equals(p.result().path("path").asText()))) {
+                String notOpen = windowOnly ? "$.app:existing_window_only_report_missing_target" : NOT_OPEN_PATH;
+                if(old.stream().anyMatch(p->p.result()!=null&&notOpen.equals(p.result().path("path").asText()))) {
                     terminal(r,"FAILED","NATIVE_NO_PROGRESS");
                     return;
                 }
-                if(invalid==null){invalid=c.id();invalidPath=NOT_OPEN_PATH;repair=true;}
+                if(invalid==null){invalid=c.id();invalidPath=notOpen;repair=true;}
                 continue;
             }
             // 1135 a96fae8: one line was selected and typed again 24 times because the window kept showing it wrong.
@@ -1191,6 +1208,11 @@ import java.util.*;
         if(awaitingVision(v))return;
         long verifyStart = System.nanoTime();
         JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
+        if ("uia_snapshot".equals(v.toolCode()) && result instanceof ObjectNode receipt
+                && "WINDOW_NOT_FOUND".equals(receipt.path("data").path("reason").asText())
+                && ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input())) {
+            receipt.put("nextStep", "Existing window only. Use a precise selector for the requested window or report that it is unavailable. Never open another window.");
+        }
         if ("uia_snapshot".equals(c.code()) && !"waiting_user".equals(result.path("status").asText())) {
             String issue = OwnerWebLaunch.checkReadback(calls, c, result);
             if (issue != null) {
@@ -2416,7 +2438,8 @@ import java.util.*;
     @Override public Optional<dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask> executionTask(UUID request) {
         return loops.runForTool(request).map(id->{
             var row=chats.find(id).orElseThrow();
-            return new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(id,row.createdAt().toInstant().toString());
+            String anchor = ExistingWindowIntent.requested(row.input()) ? ExistingWindowIntent.anchor(loops.calls(id)) : null;
+            return new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(id, row.createdAt().toInstant().toString(), anchor);
         });
     }
     @Override public boolean allows(UUID request,UUID owner,UUID device,String code,JsonNode args) {
@@ -2428,6 +2451,9 @@ import java.util.*;
                 &&!executionModes.get(owner).equals(args.path("execution_mode").asText()))return false;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
         var calls = loops.calls(r.id());
+        if (ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input())
+                && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
+                        ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;
         return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{
             if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args)||!c.target().equals(target(device,code)))return false;
             var stripped = stripServerArgs(code, args);

@@ -93,6 +93,12 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public WindowsUiaInspector.WindowCandidate observedWindow(String bindingId, String snapshotId) {
+        var resolved = uia.resolveWindowForAnnotate(bindingId, snapshotId);
+        return resolved.status() == WindowsUiaInspector.ResolveStatus.OK ? resolved.window() : null;
+    }
+
+    @Override
     public void prepareForApprovedRequest(ToolProtocol.ExecutionTask task) {
         // Vision state reset is managed by WindowsTools task tracking.
     }

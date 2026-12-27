@@ -37,7 +37,12 @@ final class WindowsTools implements AutoCloseable {
     void restrictNativeProcesses(java.util.Map<Long,Long> identities){
         var copy=new java.util.HashMap<>(identities);if(copy.entrySet().stream().anyMatch(e->e.getKey()<=0||e.getValue()<=0))throw new IllegalArgumentException("Process identity required");
         var previous=nativeProcessScope;if(previous!=null)copy.entrySet().removeIf(e->!e.getValue().equals(previous.get(e.getKey())));nativeProcessScope=java.util.Map.copyOf(copy);
-        backend.restrictNativeProcesses(w->nativeProcessAllowed(w.pid(),w.processStartEpochMs()));
+        refreshWindowFilter();
+    }
+    private void refreshWindowFilter() {
+        var limited = existingWindow;
+        backend.restrictNativeProcesses(w -> nativeProcessAllowed(w.pid(), w.processStartEpochMs())
+                && (limited == null || limited.matches(w) && uia.ordinaryWindow(w)));
     }
     private boolean nativeProcessAllowed(long pid,long start){var scope=nativeProcessScope;return scope==null||java.util.Objects.equals(scope.get(pid),start);}
     private boolean nativeWindowAllowed(BrowserWindowActivator.WindowInfo w){return nativeProcessScope==null||ProcessHandle.of(w.pid()).flatMap(p->p.info().startInstant()).map(t->nativeProcessAllowed(w.pid(),t.toEpochMilli())).orElse(false);}
@@ -152,6 +157,9 @@ final class WindowsTools implements AutoCloseable {
         if (!"Windows".equals(Platform.current())) return new Result(id, null, Error.UNSUPPORTED_PLATFORM);
         try {
             check(permitted);
+            var limited = existingWindow;
+            if (limited != null ? !limited.accepts(request) : request.task() != null && request.task().windowAnchor() != null)
+                throw new ToolFailure(Error.ACCESS_DENIED);
             if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(request.toolCode()))return new Result(id,new Output(surfaces.execute(request.toolCode(),request.arguments(),()->permitted.getAsBoolean()&&sessionActive.getAsBoolean())),null);
             if (dev.jarvis.shared.protocol.ToolCatalog.SCREEN_ANNOTATE.equals(request.toolCode())) {
                 return new Result(id, new Output(annotator.execute(request.arguments(), permitted, id, sessionActive)), null);
@@ -169,7 +177,9 @@ final class WindowsTools implements AutoCloseable {
             }
             var action = operations.get(request.toolCode());
             if (action == null) throw new ToolFailure(Error.UNSUPPORTED_TOOL);
-            return new Result(id, new Output(action.run(request.arguments(), permitted)), null);
+            var output = action.run(request.arguments(), permitted);
+            if (limited != null && "uia_snapshot".equals(request.toolCode())) limited.observe(output, backend);
+            return new Result(id, new Output(output), null);
         } catch (ToolFailure failure) {
             return new Result(id, null, failure.code);
         } catch (NoSuchFileException missing) {
@@ -213,10 +223,15 @@ final class WindowsTools implements AutoCloseable {
     void revokeOverlay() { annotator.revokePermission(); }
 
     private java.util.UUID currentExecutionTask;
+    private ExistingWindowScope existingWindow;
     void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
         java.util.UUID next=task==null?null:task.id();
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
-            backend.resetObservationState();currentExecutionTask=next;
+            backend.resetObservationState();
+            currentExecutionTask = next;
+            boolean wasLimited = existingWindow != null;
+            existingWindow = task != null && task.windowAnchor() != null ? new ExistingWindowScope(next) : null;
+            if (wasLimited || existingWindow != null) refreshWindowFilter();
         }
         backend.prepareForApprovedRequest(task);
         if (emergencyStop.isStopped()) emergencyStop.reset();

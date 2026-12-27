@@ -93,6 +93,50 @@ import static org.mockito.Mockito.*;
         UUID id=run();reply(call("one","uptime"));loop.process(id);UUID tool=current(id);
         var context=loop.executionTask(tool).orElseThrow();assertEquals(id,context.id());assertEquals(chats.find(id).orElseThrow().createdAt().toInstant().toString(),context.startedAt());
     }
+    @Test void existingWindowCannotOfferLaunchEvenWithDevicePermission() {
+        allowTool("open_application");
+        allowTool("browser_open_in");
+        UUID id=run("Chỉ dùng cửa sổ Microsoft Edge InPrivate đang mở, không mở cửa sổ khác. Vào https://www.python.org/ để tra cứu.");
+        var offered=store.find(id).orElseThrow().tools();
+        assertTrue(offered.contains("uia_snapshot"));
+        assertTrue(Collections.disjoint(offered,Set.of("open_application","browser_open_in")), offered::toString);
+        assertTrue(Collections.disjoint(offered,Set.of("list_open_windows","surface_pointer","surface_snapshot")));
+        loop.cancel(id);
+    }
+
+    @Test void ordinaryWindowRequestStillOffersPermittedLaunchTools() {
+        allowTool("open_application");
+        allowTool("browser_open_in");
+        UUID id=run("Mở trình duyệt trong cửa sổ mới, vào https://www.example.org/.");
+        assertTrue(store.find(id).orElseThrow().tools().containsAll(Set.of("open_application","browser_open_in")));
+        loop.cancel(id);
+    }
+
+    @Test void scopeAcquiresOnlyByUiaAndRetainsTheFirstAnchorAcrossFreshBindings() throws Exception {
+        UUID id=run("Chỉ dùng cửa sổ Reader đang mở. Đọc trang.");
+        reply(call("first","reader"));loop.process(id);
+        var initial=current(id);
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,loop.executionTask(initial).orElseThrow().windowAnchor());
+        verify(provider).requestNative(anyList(),eq(Set.of("uia_snapshot")));
+        verified(initial);loop.reconcile();
+        reply(call("second","reader notes"));loop.process(id);
+        var next=current(id);
+        assertEquals("win_0123456789abcdef",loop.executionTask(next).orElseThrow().windowAnchor());
+        var changed=(com.fasterxml.jackson.databind.node.ObjectNode)output("reader notes");
+        changed.put("bindingId","win_2222222222222222").put("snapshotId","uia_2222222222222222");
+        receiveOutput(next,changed);loop.reconcile();
+        reply(call("third","reader manual"));loop.process(id);
+        assertEquals("win_0123456789abcdef",loop.executionTask(current(id)).orElseThrow().windowAnchor());
+        loop.cancel(id);
+    }
+
+    @Test void fabricatedShellObservationCannotLeaveTheRequestedWindow() throws Exception {
+        UUID id=run("Only use the existing reader window.");
+        reply(call("escape","DESKTOP_SHELL"));loop.process(id);
+        assertTrue(store.calls(id).isEmpty());
+        assertTrue(store.find(id).orElseThrow().terminal());
+    }
+
     private UUID run() { return run("Synthetic request"); }
     private UUID run(String command) {
         return tx.execute(s-> {

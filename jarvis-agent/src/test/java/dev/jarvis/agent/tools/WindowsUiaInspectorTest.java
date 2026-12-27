@@ -129,6 +129,28 @@ class WindowsUiaInspectorTest {
         };
     }
 
+    @Test void nativeObservationAlsoPinsTheActualWindowAndNeverTransfersToASibling() throws Exception {
+        var windows = new FakeWindowSource();
+        var inspector = new WindowsUiaInspector(windows, okBackend(List.of(), null), () -> true, List::of,
+                new MutableClock(Instant.parse("2026-12-27T04:00:00Z")), 9999L);
+        var backend = new NexaNativeDesktopBackend(inspector,null,null,null);
+        var scope = new ExistingWindowScope(java.util.UUID.randomUUID());
+        inspector.restrictWindows(scope::matches);
+        windows.windows.add(win(501,4001,1000,"C:\\Apps\\Reader.exe","Private"));
+        var first = inspector.snapshot("Reader",PERMIT);
+        assertEquals("OK",first.path("status").asText());
+        scope.observe(first, backend);
+        windows.windows.add(win(502,4001,1000,"C:\\Apps\\Reader.exe","Private"));
+        windows.fg.set(502);
+        var second = inspector.snapshot("Reader",PERMIT);
+        assertEquals("OK",second.path("status").asText());
+        scope.observe(second,backend);
+        assertEquals(501,backend.observedWindow(second.path("bindingId").asText(),second.path("snapshotId").asText()).hwnd());
+        windows.windows.removeFirst();
+        assertEquals("NOT_FOUND",inspector.snapshot("Reader",PERMIT).path("status").asText());
+        assertThrows(ToolFailure.class,()->scope.observe(second,backend));
+    }
+
     @Test
     void snapshotReturnsNotFoundAndAmbiguousWithSanitizedCandidates() throws Exception {
         var source = new FakeWindowSource();

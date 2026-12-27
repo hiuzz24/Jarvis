@@ -78,6 +78,9 @@ interface DesktopControlBackend extends AutoCloseable {
 
     StopOutcome emergencyStop(String reason);
 
+    /** Resolve a fresh UIA pair locally, including process start time. No fallback by title or executable. */
+    default WindowsUiaInspector.WindowCandidate observedWindow(String bindingId, String snapshotId) { return null; }
+
     void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task);
 
     void configureVisionUpload(HttpClient http, int serverPort, Supplier<String> credentialSupplier);

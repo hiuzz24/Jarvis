@@ -274,11 +274,9 @@ public class AgentConnections extends TextWebSocketHandler {
                 return false;
             }
             try {
-                // Do not send a new field to older strict protocol readers.
-                Message wire=message;
-                if(message instanceof ToolProtocol.Execute command && command.task()!=null
-                        && !connection.capabilities.contains(ToolProtocol.TASK_SCOPE_CAPABILITY))
-                    wire=new ToolProtocol.Execute(command.requestId(),command.toolCode(),command.arguments(),command.expiresAt());
+                Message wire = message instanceof ToolProtocol.Execute command
+                        ? forCapabilities(command, connection.capabilities) : message;
+                if (wire == null) return false;
                 String payload = json.writeValueAsString(wire);
                 if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > AgentProtocol.MAX_MESSAGE_BYTES)
                     throw new IllegalArgumentException("Agent frame too large");
@@ -288,6 +286,16 @@ public class AgentConnections extends TextWebSocketHandler {
                 throw new IOException("Agent socket closed during dispatch", closing);
             }
         }
+    }
+
+    static ToolProtocol.Execute forCapabilities(ToolProtocol.Execute command, Set<String> capabilities) {
+        if (command.task() == null) return command;
+        boolean tasks = capabilities.contains(ToolProtocol.TASK_SCOPE_CAPABILITY);
+        // Legacy task metadata can be omitted. Never downgrade an Owner's single-window restriction.
+        if (command.task().windowAnchor() != null
+                && (!tasks || !capabilities.contains(ToolProtocol.WINDOW_SCOPE_CAPABILITY))) return null;
+        return tasks ? command : new ToolProtocol.Execute(command.requestId(), command.toolCode(),
+                command.arguments(), command.expiresAt());
     }
 
     public String haltSession(UUID device, UUID connectionId) {

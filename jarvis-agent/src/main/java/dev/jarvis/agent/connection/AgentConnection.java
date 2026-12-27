@@ -84,7 +84,8 @@ public final class AgentConnection {
                         dev.jarvis.shared.protocol.VoiceAudio.CAPABILITY,
                         ApplicationProtocol.CAPABILITY, ApplicationProtocol.BROWSER_CAPABILITY,
                         dev.jarvis.shared.protocol.ToolCatalog.BROWSER_NAVIGATION, dev.jarvis.shared.protocol.ToolCatalog.BROWSER_MODES,
-                        dev.jarvis.shared.protocol.ToolProtocol.TASK_SCOPE_CAPABILITY)).toList();
+                        dev.jarvis.shared.protocol.ToolProtocol.TASK_SCOPE_CAPABILITY,
+                        dev.jarvis.shared.protocol.ToolProtocol.WINDOW_SCOPE_CAPABILITY)).toList();
     }
 
     private static Hello withDefaultBrowser(Hello hello) {

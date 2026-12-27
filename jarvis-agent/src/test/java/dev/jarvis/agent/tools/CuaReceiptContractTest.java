@@ -182,6 +182,112 @@ class CuaReceiptContractTest {
         return backend;
     }
 
+    private static ToolProtocol.Execute scoped(UUID taskId, String anchor, String code, String app) {
+        var task = new ToolProtocol.ExecutionTask(taskId, "2026-12-27T00:00:00Z", anchor);
+        return new ToolProtocol.Execute(UUID.randomUUID(), code, Map.of("app",app), "2026-12-27T00:01:00Z", task);
+    }
+
+    private static WindowCandidate reader(long hwnd, int pid, long start, String title) {
+        return new WindowCandidate(hwnd, pid, start, "C:\\Apps\\Reader.exe", title, true, false, false, false, false);
+    }
+
+    private static final String FIRST = "win_0000000000000001";
+    private static final String SID = "uia_0000000000000001";
+
+    private static ExistingWindowScope pin(CuaDesktopBackend backend, UUID task) {
+        var scope = new ExistingWindowScope(task);
+        backend.restrictNativeProcesses(scope::matches);
+        var request = scoped(task, ToolProtocol.ACQUIRE_WINDOW, "uia_snapshot", "reader");
+        backend.prepareForApprovedRequest(request.task());
+        assertTrue(scope.accepts(request));
+        assertFalse(scope.accepts(scoped(task, ToolProtocol.ACQUIRE_WINDOW, "window_vision_read", "reader")));
+        backend.rememberObservationForTest(new CuaDesktopBackend.WindowRecord(241, 75, 91, "reader", "Initial",
+                new Bounds(0,0,100,80),1,100,80,100,80,FIRST,SID,"UIA_REF","",Instant.now(),List.of("u1")));
+        scope.observe(JSON.createObjectNode().put("status","OK").put("bindingId",FIRST).put("snapshotId",SID), backend);
+        backend.prepareForApprovedRequest(scoped(task,FIRST,"uia_snapshot","reader").task());
+        return scope;
+    }
+
+    @Test void existingWindowKeepsOriginalAcrossTitleChangesAndRejectsAnotherWindowInSameProcess() throws Exception {
+        var sdk = new ScriptedSdk();
+        var windows = new ManyWindows();
+        windows.extra.add(reader(241,75,91,"Initial"));
+        var task = UUID.randomUUID();
+        try (var backend = backend(sdk,windows)) {
+            var scope = pin(backend, task);
+            windows.extra.set(0,reader(241,75,91,"Page changed"));
+            windows.extra.add(reader(242,75,91,"Page changed"));
+            var found = backend.findMatchingWindows("reader");
+            assertEquals(List.of(241L), found.stream().map(w->w.path("window_id").asLong()).toList());
+            assertTrue(scope.matches(reader(241,75,91,"Title changed")));
+            assertFalse(scope.matches(reader(241,75,92,"Initial")));
+            assertFalse(scope.matches(reader(241,76,91,"Initial")));
+            for (String tool : List.of("window_input_action","uia_snapshot","window_vision_read"))
+                assertTrue(scope.accepts(scoped(task,FIRST,tool,"reader")));
+            for (String tool : List.of("open_application","browser_open_in","list_open_windows","surface_pointer"))
+                assertFalse(scope.accepts(scoped(task,FIRST,tool,"reader")));
+            for (String app : List.of("DESKTOP","desktop_shell"," DESKTOP_SHELL "))
+                assertFalse(scope.accepts(scoped(task,FIRST,"uia_snapshot",app)));
+            assertFalse(scope.accepts(scoped(task,ToolProtocol.ACQUIRE_WINDOW,"uia_snapshot","reader")));
+            assertFalse(scope.accepts(scoped(task,null,"uia_snapshot","reader")));
+            assertFalse(scope.accepts(scoped(UUID.randomUUID(),FIRST,"uia_snapshot","reader")));
+            assertFalse(new ExistingWindowScope(task).accepts(scoped(task,FIRST,"uia_snapshot","reader")));
+            windows.extra.removeFirst();
+            windows.fg=242;
+            assertTrue(backend.findMatchingWindows("reader").isEmpty());
+            var noTarget = backend.uiaSnapshot("reader",0,16,()->true);
+            assertFalse(noTarget.has("foreground"));
+            assertEquals("NOT_FOUND",noTarget.path("status").asText());
+            assertEquals("NOT_FOUND",backend.windowVisionRead("reader","ref",0,false,()->true).path("status").asText());
+            var inputs = Map.of("binding_id",FIRST,"snapshot_id",SID,"ref","u1","action","scroll",
+                    "effect_class","LOCAL_UI","permit_id","inp_"+"1".repeat(32));
+            assertEquals("STALE_TARGET",backend.windowInputAction(inputs,()->true,()->true).path("status").asText());
+            assertTrue(sdk.calls.isEmpty(), "no SDK fallback, capture or input after loss");
+        }
+    }
+
+    @Test void losingTheWindowAfterOneWheelDispatchStopsTheRestWithoutReplaying() throws Exception {
+        var sdk = new ScriptedSdk();
+        var windows = new ManyWindows();
+        windows.extra.add(reader(241,75,91,"Initial"));
+        try (var backend = backend(sdk,windows)) {
+            pin(backend,UUID.randomUUID());
+            sdk.replies.put("scroll",args -> {
+                windows.extra.set(0,reader(242,75,91,"Initial"));
+                return new ScriptedSdk.Reply(0,"{}","");
+            });
+            // Coordinates must come from a separate fresh image binding. No actual desktop UIA in this test.
+            String bid = "win_0000000000000002", sid = "uia_0000000000000002";
+            backend.rememberObservationForTest(new CuaDesktopBackend.WindowRecord(241,75,91,"reader","Initial",
+                    new Bounds(0,0,100,80),1,100,80,100,80,bid,sid,"IMAGE_PIXELS","",Instant.now(),List.of("u1")));
+            backend.useUiaActionForTest((target,ref,pattern,value,direction,allowed)->false);
+            var input = Map.of("binding_id",bid,"snapshot_id",sid,"ref","u1","action","scroll",
+                    "effect_class","LOCAL_UI","permit_id","inp_"+"3".repeat(32),"x","10","y","10","text","down","steps","15");
+            var result = backend.windowInputAction(input,()->true,()->true);
+            assertEquals("UNKNOWN",result.path("status").asText(),result::toString);
+            assertEquals(List.of("scroll(pid)"),sdk.calls);
+            assertTrue(ToolCatalog.validOutput("window_input_action",result),result::toString);
+        }
+    }
+
+    @Test void changedWindowDuringCaptureCannotBeUploaded() throws Exception {
+        var sdk = new ScriptedSdk();
+        var windows = new ManyWindows();
+        windows.extra.add(reader(241,75,91,"Initial"));
+        var image = frame(64,64);
+        try (var backend = backend(sdk, windows)) {
+            pin(backend,UUID.randomUUID());
+            sdk.replies.put("get_window_state", args -> {
+                windows.extra.set(0,reader(241,75,99,"Initial"));
+                return new ScriptedSdk.Reply(0,image,"");
+            });
+            backend.configureUploaderForTest((ref,jpeg,permitted)->fail("never upload after process reuse"));
+            var failure = assertThrows(ToolFailure.class,()->backend.windowVisionRead("reader","ref",0,false,()->true));
+            assertEquals(ToolProtocol.Error.ACCESS_DENIED,failure.code);
+            assertEquals(List.of("get_window_state(pid)"),sdk.calls);
+        }
+    }
+
     private static CuaDesktopBackend.WindowRecord taskbarRecord() {
         return new CuaDesktopBackend.WindowRecord(TASKBAR, EXPLORER_PID, 77L, "explorer.exe", "",
                 new Bounds(0, 1040, 1920, 40), 1.0, 1920, 40, 1920, 40, "win_0000000000000001", "uia_0000000000000001",

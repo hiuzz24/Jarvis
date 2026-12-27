@@ -51,6 +51,20 @@ class LoopCoordinatorTest {
         }
     }
 
+    @Test void explicitOwnerScopeDoesNotFollowAQuotedDraftOrOrdinaryWindowMention() {
+        for (var command : List.of("Chỉ dùng cửa sổ Microsoft Edge InPrivate đang mở.",
+                "Chỉ sử dụng cửa sổ này", "Chỉ thao tác trên cửa sổ hiện tại",
+                "Dùng duy nhất cửa sổ có sẵn", "Không mở cửa sổ nào khác", "Use the open window only.",
+                "Giữ nguyên, không mở cửa sổ khác.", "Đừng mở thêm cửa sổ.",
+                "Only use the existing browser window.", "Use only this window.",
+                "Don't open another window", "DO NOT OPEN A NEW WINDOW"))
+            assertTrue(ExistingWindowIntent.requested(command),command);
+        for (var command : List.of("Mở một cửa sổ mới", "Tìm cửa sổ đang mở rồi mở thêm cửa sổ thứ hai",
+                "Gõ ‘chỉ dùng cửa sổ này’ vào bản nháp.", "Dịch câu \"don't open another window\".",
+                "Không chỉ dùng cửa sổ này, mở thêm một cửa sổ", "Mở app Reader", "Open a new window"))
+            assertFalse(ExistingWindowIntent.requested(command),command);
+    }
+
     private List<LoopStore.Call> navigation(String... actions) {
         var entries=new ArrayList<LoopStore.Call>();
         for(String name:actions){
