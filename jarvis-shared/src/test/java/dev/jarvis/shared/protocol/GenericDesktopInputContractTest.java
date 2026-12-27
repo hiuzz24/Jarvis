@@ -6,6 +6,44 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GenericDesktopInputContractTest {
+    @Test void transitionMustBeDerivedFromTheDeviceEvidenceAndNeverAuthorizesDispatch() {
+        var out=AgentProtocol.mapper().createObjectNode().put("bindingId","win_1111222233334444")
+                .put("snapshotId","uia_1111222233334444").put("action","click").put("effectClass","LOCAL_UI")
+                .put("ref","u1").put("status","SENT_UNVERIFIED").put("effectOccurred","unknown").put("verification","UNVERIFIED");
+        assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,out));
+        for (String state:List.of("GONE","LOST_FOREGROUND","OWNED_MODAL","TRACKED","UNAVAILABLE")) {
+            var receipt=out.deepCopy().put("targetState",state);
+            assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,receipt));
+            receipt.put("transition",WindowTransition.receipt(receipt).name());
+            assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,receipt));
+            assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,receipt.put("transition","EXPECTED")));
+        }
+        assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,out.deepCopy().put("transition","PAGE_CHANGED")));
+        assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,out.deepCopy().put("transition","NO_CHANGE")));
+        assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,out.deepCopy().put("transition","UNKNOWN").put("targetState","SPOOF")));
+        assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,out.deepCopy().put("transition",true)));
+        var verified=out.deepCopy().put("status","VERIFIED").put("effectOccurred","true")
+                .put("verification","UIA_STATE_CHANGED").put("transition","EXPECTED");
+        assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,verified));
+        assertFalse(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,verified.put("action","scroll")));
+    }
+
+    @Test void windowEvidenceIsValidOnlyOnADifferentSuccessfulSnapshot() {
+        var view=AgentProtocol.mapper().createObjectNode().put("status","OK").put("app","Reader").put("title","Report")
+                .put("bindingId","win_1111222233334444").put("snapshotId","uia_1111222233334444").put("truncated",false);
+        view.putArray("refs");
+        view.putArray("candidates");
+        var proof=view.putObject("reactionTo").put("snapshotId","uia_aaaabbbbccccdddd").put("relation","FOREGROUND");
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",view));
+        proof.put("relation","REOPEN_BY_TITLE");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",view));
+        proof.put("relation","DIFFERENT").put("hwnd",123);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",view));
+        proof.remove("hwnd");
+        proof.put("snapshotId","uia_1111222233334444");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",view));
+    }
+
     ObjectNode args(String action, String text) {
         return AgentProtocol.mapper().createObjectNode()
                 .put("binding_id", "win_1111222233334444")

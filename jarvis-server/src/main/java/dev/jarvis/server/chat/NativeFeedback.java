@@ -1,0 +1,271 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.WindowTransition;
+
+import java.util.List;
+import java.util.Set;
+
+/** Reconstruct from this run's completed device calls, including after a reconnect. No permissions live here. */
+record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.Call action,
+                      LoopStore.Call before, LoopStore.Call after) {
+    private static final Set<String> READS=Set.of("uia_snapshot","window_vision_read");
+    private static final Set<String> RECEIPTS=Set.of("VERIFIED","SENT_UNVERIFIED","UNKNOWN",
+            "FOCUS_CHANGED","STALE_TARGET","TARGET_MISMATCH");
+
+    static NativeFeedback latest(List<LoopStore.Call> calls) {
+        for (int i=calls.size()-1;i>=0;i--) {
+            var step=calls.get(i);
+            if (!finished(step)) continue;
+            if (Set.of("open_application","browser_open_in").contains(step.code())) return null;
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(step.code())) continue;
+            var output=data(step);
+            if (!RECEIPTS.contains(output.path("status").asText())) return null;
+            if (!output.hasNonNull("bindingId")) return null; // no device binding in a legacy summary
+            if (!WindowTransition.consistent(output)
+                    || !output.path("bindingId").equals(step.arguments().path("binding_id"))
+                    || !output.path("snapshotId").equals(step.arguments().path("snapshot_id"))
+                    || !output.path("action").equals(step.arguments().path("action"))
+                    || !output.path("ref").equals(step.arguments().path("ref")))
+                return waitFor(WindowTransition.UNKNOWN,step,null,null);
+            var before=boundView(calls,i,step);
+            var kind=WindowTransition.receipt(output);
+            if (step.result().hasNonNull("matchedLinkHostHash") && kind==WindowTransition.UNKNOWN)
+                kind=WindowTransition.PAGE_CHANGED; // validated at ingress, raw host fields already removed
+            if (before==null) return waitFor(WindowTransition.UNKNOWN,step,null,null);
+            LoopStore.Call after=null;
+            for (int n=i+1;n<calls.size();n++) {
+                var read=calls.get(n);
+                if (!finished(read) || !READS.contains(read.code())) continue;
+                // A picture can add detail after a checked UIA read. It cannot displace an
+                // unreadable, stale or mismatched tree, or substitute for a host check.
+                if (after==null || "uia_snapshot".equals(read.code()) || !"uia_snapshot".equals(after.code()))
+                    after=read;
+            }
+            if (after==null || !verifiedRead(after) || !freshId(calls,after))
+                return waitFor(kind,step,before,null);
+            return compare(kind,step,before,after,calls);
+        }
+        return null;
+    }
+
+    private static NativeFeedback compare(WindowTransition kind, LoopStore.Call step, LoopStore.Call before,
+                                          LoopStore.Call after,List<LoopStore.Call> calls) {
+        var output=data(step);
+        var previous=data(before);
+        var current=data(after);
+        var proof=current.path("reactionTo");
+        String relation=proof.path("relation").asText("");
+        boolean sameApp=!previous.path("app").asText("").isBlank()
+                && previous.path("app").asText().equalsIgnoreCase(current.path("app").asText(""));
+        boolean refused="failed".equals(step.result().path("status").asText())
+                && step.result().path("effectOccurred").isBoolean() && !step.result().path("effectOccurred").asBoolean();
+        if (kind==WindowTransition.WINDOW_GONE) return waitFor(kind,step,before,after);
+        if (output.has("targetState") || !proof.isMissingNode()) {
+            if (!proof.path("snapshotId").equals(output.path("snapshotId")) || relation.isEmpty()
+                    || "UNKNOWN".equals(relation))
+                return waitFor(kind==WindowTransition.DIALOG ? kind : WindowTransition.UNKNOWN,step,before,after);
+            if ("OWNED_MODAL".equals(relation))
+                return new NativeFeedback(WindowTransition.DIALOG,false,step,before,after);
+            if (kind==WindowTransition.DIALOG) return waitFor(kind,step,before,after);
+            if ("DIFFERENT".equals(relation) && !previous.has("surfaceRole"))
+                return waitFor(WindowTransition.UNKNOWN,step,before,after);
+            if ("BACKGROUND".equals(relation) && kind==WindowTransition.FOCUS_LOST)
+                return waitFor(WindowTransition.FOCUS_LOST,step,before,after);
+        }
+        if (previous.has("surfaceRole") && "uia_snapshot".equals(after.code())
+                && (!sameApp || !previous.path("surfaceRole").equals(current.path("surfaceRole"))))
+            return new NativeFeedback(WindowTransition.PAGE_CHANGED,false,step,before,after);
+        if (!sameApp) return waitFor(WindowTransition.UNKNOWN,step,before,after);
+        if ("OTHER_PROCESS".equals(current.path("focus").asText())
+                && !"OTHER_PROCESS".equals(previous.path("focus").asText()))
+            return waitFor(WindowTransition.FOCUS_LOST,step,before,after);
+        if (kind==WindowTransition.FOCUS_LOST) {
+            boolean back="FOREGROUND".equals(relation) || !output.has("targetState")
+                    && Set.of("MATCHED","CONTAINED").contains(current.path("focus").asText());
+            return new NativeFeedback(kind,!back,step,before,after);
+        }
+        if (refused) {
+            // A refusal with proven zero effect needs a new observation, not a blanket grant.
+            // Use the normal repeat check even when the fresh read looks identical.
+            if (pageChanged(previous,current)) kind=WindowTransition.PAGE_CHANGED;
+            else if (WindowTransition.sameVisibleState(previous,current)
+                    || "window_vision_read".equals(after.code()) && !previous.path("title").asText("").isBlank()
+                    && previous.path("title").equals(current.path("title"))) kind=WindowTransition.NO_CHANGE;
+            return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN,step,before,after);
+        }
+        if (!"uia_snapshot".equals(after.code())) return waitFor(kind,step,before,after);
+        if ("window_vision_read".equals(before.code())) {
+            if (LoopCoordinator.boundImage(step,calls)==null)
+                return waitFor(WindowTransition.UNKNOWN,step,before,after);
+            if (pageChanged(previous,current))
+                return new NativeFeedback(WindowTransition.PAGE_CHANGED,false,step,before,after);
+            previous=earlierTree(calls,before);
+            if (previous==null) return waitFor(kind,step,before,after);
+        }
+        if (pageChanged(previous,current)) kind=WindowTransition.PAGE_CHANGED;
+        else if (WindowTransition.sameVisibleState(previous,current)) kind=WindowTransition.NO_CHANGE;
+        else if (observedReaction(step,previous,current)) kind=WindowTransition.EXPECTED;
+        return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN,step,before,after);
+    }
+
+    private static boolean pageChanged(JsonNode a,JsonNode b) {
+        return a.hasNonNull("pageHostHash") && b.hasNonNull("pageHostHash")
+                && !a.path("pageHostHash").equals(b.path("pageHostHash"))
+                || !a.path("title").asText("").isBlank() && !b.path("title").asText("").isBlank()
+                && !a.path("title").equals(b.path("title"));
+    }
+
+    /** An image and tree have separate refs. A prior tree can supply comparisons only, never bindings. */
+    private static JsonNode earlierTree(List<LoopStore.Call> calls,LoopStore.Call picture) {
+        for (var c:calls.reversed()) {
+            if (c.ordinal()>=picture.ordinal() || !finished(c)) continue;
+            if (!verifiedRead(c)) return null;
+            if ("uia_snapshot".equals(c.code())) {
+                if (!c.arguments().path("app").equals(picture.arguments().path("app"))
+                        || !data(c).path("app").equals(data(picture).path("app"))
+                        || !data(c).path("title").equals(data(picture).path("title"))) return null;
+                return data(c);
+            }
+        }
+        return null;
+    }
+
+    private static boolean observedReaction(LoopStore.Call step, JsonNode before, JsonNode after) {
+        if (!Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText())) return false;
+        if (before.path("offset").asInt()!=after.path("offset").asInt()) return false;
+        var args=step.arguments();
+        var action=args.path("action").asText();
+        if ("type".equals(action)) {
+            String typed=args.path("text").asText("");
+            return !typed.isBlank() && contains(after,typed) && !contains(before,typed);
+        }
+        if ("scroll".equals(action)) return scrolled(args,before,after);
+        if (!Set.of("click","double_click","hotkey").contains(action)) return false;
+        var target=ref(before,args.path("ref").asText(""));
+        boolean byPoint=args.hasNonNull("x");
+        if (!byPoint && target!=null && "click".equals(action) && selectedButtonChanged(before,after,target))
+            return true;
+        for (var row:after.path("refs")) {
+            if (!row.path("f").asBoolean(false)) continue;
+            if (!byPoint && !"hotkey".equals(action) && (target==null || !sameControl(row,target))) continue;
+            boolean wasFocused=false;
+            for (var old:before.path("refs"))
+                if (old.path("f").asBoolean(false) && sameControl(row,old)) wasFocused=true;
+            if (!wasFocused) return true;
+        }
+        return false;
+    }
+
+    /** Some controls replace their caption instead of exposing a toggle state. Only the
+     * selected button may have changed, in an otherwise identical, complete ordered list. */
+    private static boolean selectedButtonChanged(JsonNode before,JsonNode after,JsonNode target) {
+        if (!"button".equals(target.path("k").asText()) || target.path("n").asText().isBlank()
+                || before.path("truncated").asBoolean(true) || after.path("truncated").asBoolean(true)) return false;
+        var left=before.path("refs");
+        var right=after.path("refs");
+        if (!left.isArray() || !right.isArray() || left.size()!=right.size()) return false;
+        boolean replaced=false;
+        for (int i=0;i<left.size();i++) {
+            var a=left.get(i);
+            var b=right.get(i);
+            if (sameControl(b,target)) return false;
+            if (a==target) {
+                if (!a.path("k").equals(b.path("k")) || !a.path("p").equals(b.path("p"))
+                        || b.path("n").asText().isBlank() || !a.path("consequence").equals(b.path("consequence")))
+                    return false;
+                replaced=true;
+            } else if (!sameControl(a,b) || !a.path("p").equals(b.path("p"))) return false;
+        }
+        return replaced;
+    }
+
+    private static boolean contains(JsonNode view,String typed) {
+        for (var text:view.path("texts")) if (typed.equals(text.textValue())) return true;
+        return false;
+    }
+
+    private static JsonNode ref(JsonNode view,String id) {
+        for (var row:view.path("refs")) if (id.equals(row.path("r").asText())) return row;
+        return null;
+    }
+
+    private static boolean sameControl(JsonNode a,JsonNode b) {
+        return a.path("k").isTextual() && a.path("k").equals(b.path("k")) && a.path("n").equals(b.path("n"));
+    }
+
+    private static boolean scrolled(JsonNode args,JsonNode before,JsonNode after) {
+        String direction=args.path("text").asText("");
+        if (!Set.of("up","down","left","right").contains(direction)) return false;
+        String axis=Set.of("up","down").contains(direction) ? "verticalPercent" : "horizontalPercent";
+        var target=args.hasNonNull("x") ? null : ref(before,args.path("ref").asText());
+        // An input over a child may scroll its container. Multiple eligible containers are ambiguous.
+        var prior=uniqueScroller(before,axis,target!=null && target.path("scroll").has(axis) ? target : null);
+        if (prior==null) return false;
+        var next=uniqueScroller(after,axis,prior);
+        if (next==null) return false;
+        double delta=next.path("scroll").path(axis).asDouble()-prior.path("scroll").path(axis).asDouble();
+        return Set.of("down","right").contains(direction) ? delta>0 : delta<0;
+    }
+
+    private static JsonNode uniqueScroller(JsonNode view,String axis,JsonNode selected) {
+        JsonNode found=null;
+        for (var item:view.path("refs")) {
+            if (!item.path("scroll").path(axis).isNumber() || selected!=null && !sameControl(item,selected)) continue;
+            if (found!=null) return null;
+            found=item;
+        }
+        return found;
+    }
+
+    boolean repeats(JsonNode next) {
+        return transition==WindowTransition.NO_CHANGE && before!=null && after!=null
+                && NativeNavigationCycle.equivalent(data(before),action.arguments(),data(after),next);
+    }
+
+    boolean permits(String code) {
+        return !needsRead || READS.contains(code) || "list_open_windows".equals(code)
+                && (transition==WindowTransition.WINDOW_GONE || transition==WindowTransition.DIALOG);
+    }
+
+    private static NativeFeedback waitFor(WindowTransition kind,LoopStore.Call step,
+                                           LoopStore.Call before,LoopStore.Call after) {
+        return new NativeFeedback(kind,true,step,before,after);
+    }
+
+    private static JsonNode data(LoopStore.Call call) { return call.result().path("data"); }
+    private static boolean finished(LoopStore.Call c) {
+        return c.request()!=null && "FINAL".equals(c.state()) && c.result()!=null;
+    }
+    private static boolean verifiedRead(LoopStore.Call c) {
+        return finished(c) && "verified".equals(c.result().path("status").asText())
+                && "AGENT_READBACK".equals(c.result().path("code").asText())
+                && data(c).path("bindingId").asText().matches("win_[0-9a-f]{16}")
+                && data(c).path("snapshotId").asText().matches("uia_[0-9a-f]{16}")
+                && ("uia_snapshot".equals(c.code()) && "OK".equals(data(c).path("status").asText())
+                || "window_vision_read".equals(c.code()) && "VERIFIED".equals(data(c).path("status").asText())
+                && "IMAGE_PIXELS".equals(data(c).path("coordinateSpace").asText()));
+    }
+
+    private static boolean freshId(List<LoopStore.Call> calls,LoopStore.Call read) {
+        for (var c:calls) {
+            if (c.ordinal()>=read.ordinal()) break;
+            if (READS.contains(c.code()) && finished(c) && data(c).path("snapshotId").equals(data(read).path("snapshotId")))
+                return false;
+        }
+        return true;
+    }
+
+    private static LoopStore.Call boundView(List<LoopStore.Call> calls,int at,LoopStore.Call action) {
+        for (int i=at-1;i>=0;i--) {
+            var c=calls.get(i);
+            if (!finished(c)) continue;
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) return null;
+            if (!READS.contains(c.code())) continue;
+            return verifiedRead(c) && data(c).path("bindingId").equals(action.arguments().path("binding_id"))
+                    && data(c).path("snapshotId").equals(action.arguments().path("snapshot_id")) ? c : null;
+        }
+        return null;
+    }
+}

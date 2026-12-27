@@ -331,6 +331,222 @@ class LoopCoordinatorTest {
         return path;
     }
 
+
+    private static ObjectNode facts(List<LoopStore.Call> path,int step) {
+        return (ObjectNode)path.get(step).result().path("data");
+    }
+
+    private List<LoopStore.Call> tracked(String state,String relation) {
+        var path=samePageAction(true);
+        var out=facts(path,1).put("targetState",state);
+        out.put("transition",dev.jarvis.shared.protocol.WindowTransition.receipt(out).name());
+        facts(path,2).putObject("reactionTo").put("snapshotId",out.path("snapshotId").asText()).put("relation",relation);
+        return path;
+    }
+
+    private static NativeFeedback checkReaction(List<LoopStore.Call> path,String kind,boolean needsRead) {
+        var result=NativeFeedback.latest(path);
+        assertNotNull(result);
+        assertEquals(kind,result.transition().name());
+        assertEquals(needsRead,result.needsRead());
+        assertEquals(!needsRead,result.permits("window_input_action"));
+        assertTrue(result.permits("uia_snapshot"));
+        if (needsRead) {
+            assertFalse(result.permits("open_application"));
+            assertFalse(result.permits("browser_open_in"));
+            assertFalse(result.permits("surface_pointer"));
+        }
+        return result;
+    }
+
+    @Test void replacementOfTheSelectedButtonCanConfirmAReactionButUnrelatedChangesCannot() {
+        var path=tracked("TRACKED","FOREGROUND");
+        for (int i:new int[]{0,2}) {
+            var view=facts(path,i).put("truncated",false);
+            ((ObjectNode)view.at("/refs/0")).put("k","button");
+        }
+        var old=facts(path,0).at("/refs/0/n").asText();
+        var selected=(ObjectNode)facts(path,2).at("/refs/0");
+        var unrelated=(ObjectNode)facts(path,2).at("/refs/1");
+        selected.put("n","Replacement");
+        checkReaction(path,"EXPECTED",false);
+        facts(path,2).put("truncated",true);
+        checkReaction(path,"UNKNOWN",true);
+        facts(path,2).put("truncated",false);
+        unrelated.put("n","Unrelated control changed");
+        checkReaction(path,"UNKNOWN",true);
+        selected.put("n",old);
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void expectedOnlyForFreshFocusOnTheIntendedControl() {
+        var path=tracked("TRACKED","FOREGROUND");
+        ((ObjectNode)facts(path,2).at("/refs/0")).put("f",true);
+        checkReaction(path,"EXPECTED",false);
+        ((ObjectNode)facts(path,2).at("/refs/0")).remove("f");
+        ((ObjectNode)facts(path,2).at("/refs/1")).put("f",true);
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void expectedScrollRequiresTheSameAxisInTheRightDirectionOnOneControl() {
+        var path=tracked("TRACKED","FOREGROUND");
+        ((ObjectNode)path.get(1).arguments()).put("action","scroll").put("text","down").put("steps",3);
+        facts(path,1).put("action","scroll");
+        ((ObjectNode)facts(path,0).at("/refs/0")).putObject("scroll").put("verticalPercent",10);
+        var percent=((ObjectNode)facts(path,2).at("/refs/0")).putObject("scroll").put("verticalPercent",12);
+        checkReaction(path,"EXPECTED",false);
+        percent.put("verticalPercent",8);
+        checkReaction(path,"UNKNOWN",true);
+        percent.remove("verticalPercent");
+        percent.put("horizontalPercent",75);
+        checkReaction(path,"UNKNOWN",true);
+        percent.put("verticalPercent",12);
+        var duplicate=facts(path,2).at("/refs/0").deepCopy();
+        ((com.fasterxml.jackson.databind.node.ArrayNode)facts(path,2).path("refs")).add((JsonNode)duplicate);
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void noChangeDespiteRenewedOpaqueIdsNeverReplaysTheSameAction() {
+        var path=tracked("TRACKED","FOREGROUND");
+        var feedback=checkReaction(path,"NO_CHANGE",false);
+        var next=((ObjectNode)path.get(1).arguments()).deepCopy()
+                .put("binding_id",facts(path,2).path("bindingId").asText())
+                .put("snapshot_id",facts(path,2).path("snapshotId").asText()).put("ref","u3");
+        assertTrue(feedback.repeats(next));
+        assertFalse(feedback.repeats(next.put("ref","u4")));
+    }
+
+    @Test void noChangeOnAnUnnamedControlStillPreventsAnIdenticalReplay() {
+        var path=tracked("TRACKED","FOREGROUND");
+        for(int i:new int[]{0,2}) ((ObjectNode)facts(path,i).at("/refs/0")).put("n","");
+        var next=((ObjectNode)path.get(1).arguments()).deepCopy()
+                .put("binding_id",facts(path,2).path("bindingId").asText())
+                .put("snapshot_id",facts(path,2).path("snapshotId").asText()).put("ref","u3");
+        assertTrue(checkReaction(path,"NO_CHANGE",false).repeats(next));
+    }
+
+    @Test void pageChangeNeedsAnActualTitleChangeAndAValidMatchingWindow() {
+        var path=tracked("TRACKED","FOREGROUND");
+        facts(path,2).put("title","Details");
+        checkReaction(path,"PAGE_CHANGED",false);
+        ((ObjectNode)facts(path,2).path("reactionTo")).put("relation","DIFFERENT");
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void differentHostDigestMeansPageChangeAfterTheIndependentHostCheck() {
+        var path=tracked("TRACKED","FOREGROUND");
+        facts(path,2).put("pageHostHash","b".repeat(64));
+        checkReaction(path,"PAGE_CHANGED",false);
+        facts(path,2).put("snapshotId",facts(path,0).path("snapshotId").asText());
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void foreignFocusRequiresReadbackAndNeverAllowsTypingInTheMeantime() {
+        var path=tracked("TRACKED","BACKGROUND");
+        facts(path,0).put("focus","MATCHED");
+        facts(path,2).put("focus","OTHER_PROCESS");
+        checkReaction(path,"FOCUS_LOST",true);
+        assertFalse(checkReaction(path,"FOCUS_LOST",true).permits("list_open_windows"));
+    }
+
+    @Test void afterLosingForegroundOnlyAFreshReturnToTheSameWindowUnblocksInput() {
+        var path=tracked("LOST_FOREGROUND","BACKGROUND");
+        checkReaction(path.subList(0,2),"FOCUS_LOST",true);
+        checkReaction(path,"FOCUS_LOST",true);
+        ((ObjectNode)facts(path,2).path("reactionTo")).put("relation","FOREGROUND");
+        checkReaction(path,"FOCUS_LOST",false);
+    }
+
+    @Test void modalIsReadOnlyUntilADeviceReadConfirmsTheOwnedChild() {
+        var path=tracked("OWNED_MODAL","FOREGROUND");
+        assertTrue(checkReaction(path,"DIALOG",true).permits("list_open_windows"));
+        ((ObjectNode)facts(path,2).path("reactionTo")).put("relation","OWNED_MODAL");
+        checkReaction(path,"DIALOG",false);
+    }
+
+    @Test void lateModalEvidenceOutweighsAnUnchangedPageTitle() {
+        var path=tracked("TRACKED","OWNED_MODAL");
+        checkReaction(path,"DIALOG",false);
+        ((ObjectNode)facts(path,2).path("reactionTo")).put("snapshotId","uia_1212121212121212");
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void aClosedWindowCannotBeReacquiredByItsOldTitle() {
+        var path=tracked("GONE","DIFFERENT");
+        assertTrue(checkReaction(path,"WINDOW_GONE",true).permits("list_open_windows"));
+        assertEquals(facts(path,2).path("title"),facts(path,0).path("title"));
+    }
+
+    @Test void disappearanceWinsEvenOverAReportedUiStateChange() {
+        var path=tracked("GONE","FOREGROUND");
+        facts(path,1).put("status","VERIFIED").put("effectOccurred","true").put("verification","UIA_STATE_CHANGED");
+        ((ObjectNode)path.get(1).result()).put("status","verified").put("effectOccurred",true);
+        checkReaction(path,"WINDOW_GONE",true);
+    }
+
+    @Test void neverReuseAnOldSnapshotEvenWithNewBindingsAndChangedTitle() {
+        var path=samePageAction(true);
+        facts(path,2).put("title","Next").put("snapshotId",facts(path,0).path("snapshotId").asText());
+        checkReaction(path,"UNKNOWN",true);
+        ((ObjectNode)path.get(2).result()).put("status","unknown");
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void aClaimUnrelatedTextOrAnUnboundProofDoesNotUnlockTheNextAction() {
+        var path=tracked("TRACKED","FOREGROUND");
+        facts(path,1).put("transition","EXPECTED");
+        checkReaction(path,"UNKNOWN",true);
+        facts(path,1).put("transition","UNKNOWN");
+        facts(path,2).putArray("texts").add("Arbitrary unrelated text");
+        checkReaction(path,"UNKNOWN",true);
+        facts(path,2).remove("reactionTo");
+        facts(path,2).put("title","Next");
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    private List<LoopStore.Call> samePageAction(boolean after) {
+        var path=repeatedRoute();
+        var read=path.getFirst();
+        ((ObjectNode)read.arguments()).put("app","Reader");
+        ((ObjectNode)read.result()).put("code","AGENT_READBACK");
+        var receipt=(ObjectNode)path.get(1).result().path("data");
+        receipt.put("effectOccurred","unknown").put("verification","UNVERIFIED")
+                .put("action","click").put("ref","u1")
+                .put("bindingId","win_0000000000000001").put("snapshotId","uia_0000000000000001");
+        if (!after) return path.subList(0,2);
+        ((ObjectNode)path.get(2).arguments()).put("app","Reader");
+        ((ObjectNode)path.get(2).result()).put("code","AGENT_READBACK");
+        var before=(ObjectNode)read.result().path("data");
+        var next=before.deepCopy().put("bindingId","win_0000000000000003").put("snapshotId","uia_0000000000000003");
+        ((ObjectNode)next.path("refs").get(0)).put("r","u3");
+        ((ObjectNode)next.path("refs").get(1)).put("r","u4");
+        ((ObjectNode)path.get(2).result()).set("data",next);
+        return path.subList(0,3);
+    }
+
+    @Test void pendingInputExposesOnlyObservationAndTheUnchangedPageRefusesAnExactReplay() throws Exception {
+        for (boolean observed:List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            var path=samePageAction(observed);
+            h.calls.addAll(path);
+            var expected=observed?"NO_CHANGE":"UNKNOWN";
+            var args=(ObjectNode)path.get(1).arguments().deepCopy();
+            if (observed) args.put("binding_id","win_0000000000000003")
+                    .put("snapshot_id","uia_0000000000000003").put("ref","u3");
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                List<NativeMessage> messages=inv.getArgument(0);
+                var text=messages.getLast().content();
+                assertEquals(expected,json.readTree(text.substring(text.indexOf('\n')+1)).path("transition").asText());
+                Set<String> offered=inv.getArgument(1);
+                if(!observed) assertFalse(offered.contains("window_input_action"));
+                return new NativeReply(null,List.of(h.tc("retry","window_input_action",args)),new AiProvider.Usage(5,5),"tool_calls");
+            });
+            h.coordinator.process(h.runId);
+            assertTrue(h.toolViews.isEmpty());
+            assertTrue(h.calls.stream().filter(c->c.id().equals("retry")).noneMatch(c->c.request()!=null));
+        }
+    }
+
     @Test void repeatedPathIsBlockedBeforeAnyToolEvenWithFreshIdentifiers() throws Exception {
         var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
         var path=repeatedRoute();

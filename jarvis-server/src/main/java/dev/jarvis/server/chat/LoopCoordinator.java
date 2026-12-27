@@ -623,11 +623,17 @@ import java.util.*;
         boolean currentCommandAtTail = OwnerWebLaunch.endsWithCommand(allMessages, row.input())
                 && OwnerWebLaunch.endsWithCommand(messages, row.input());
         var runCalls=loops.calls(id);
+        var feedback=NativeFeedback.latest(runCalls);
         var cycle=NativeNavigationCycle.detect(runCalls);
         if (cycle != null) LOG.info("NEXA possible navigation cycle run={} kind={} first={} repeat={} period={} request={}",
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
         boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(row.input());
         var offered = r.tools();
+        if (feedback!=null && feedback.needsRead()) {
+            var permittedReads=new TreeSet<>(offered);
+            permittedReads.removeIf(tool -> !feedback.permits(tool));
+            offered=Set.copyOf(permittedReads);
+        }
         if (requiresReadback(r,runCalls) || NativeNavigationCycle.readOnly(runCalls)) {
             var reads = new TreeSet<>(offered);
             reads.retainAll(RESUME_OBSERVATIONS);
@@ -642,7 +648,7 @@ import java.util.*;
         }
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls));
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback);
         return reserveWork(r, row, messages, offered, currentCommandAtTail, null);
     }
 
@@ -841,6 +847,11 @@ import java.util.*;
             terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
             return;
         }
+        var feedback=NativeFeedback.latest(old);
+        if (feedback!=null && batch.stream().anyMatch(c->!feedback.permits(c.name()))) {
+            terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
+            return;
+        }
         boolean blockedCycle=false;
         boolean chain=false;
         String chainRefused=null;
@@ -972,7 +983,8 @@ import java.util.*;
             }
             if (index==0 && chainRefused==null && schemaErr==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
-                    && NativeNavigationCycle.wouldRepeat(old,c.arguments())) blockedCycle=true;
+                    && (NativeNavigationCycle.wouldRepeat(old,c.arguments())
+                    || feedback!=null && feedback.repeats(c.arguments()))) blockedCycle=true;
             if(isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
                 // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
@@ -1174,9 +1186,12 @@ import java.util.*;
                 }
                 var checked=check.get().result();
                 var fresh=checked!=null&&"verified".equals(checked.path("status").asText())?checked.path("data"):null;
+                var feedback=NativeFeedback.latest(calls);
+                if (feedback!=null && !feedback.permits(c.code())) {diverge(r,c,"REACTION_UNCONFIRMED");return;}
                 var m=MultiStepPlan.remap(chain.observed(),fresh,c.arguments().path("ref").asText());
                 if(!m.ok()){diverge(r,c,m.reason());return;}
                 var rebound=MultiStepPlan.rebound(c.arguments(),fresh,m.ref());
+                if (feedback!=null && feedback.repeats(rebound)) {diverge(r,c,"NO_CHANGE");return;}
                 if(!loops.rebind(id,c.id(),rebound,fingerprint(c.code(),rebound,r.device()))){diverge(r,c,"CHECK_REBIND_FAILED");return;}
                 LOG.info("NEXA multistep continue run={} step={} of={}",id,step+1,chain.steps().size());
                 if(step==chain.steps().size()-1)chains.remove(id);
@@ -1362,6 +1377,25 @@ import java.util.*;
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && !OwnerWebLaunch.projectLinkEvidence(result,v.arguments())) {
             stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
             return;
+        }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt) {
+            var kind=dev.jarvis.shared.protocol.WindowTransition.receipt(result.path("data"));
+            if (receipt.hasNonNull("matchedLinkHostHash") && kind==dev.jarvis.shared.protocol.WindowTransition.UNKNOWN)
+                kind=dev.jarvis.shared.protocol.WindowTransition.PAGE_CHANGED;
+            receipt.put("transition",kind.name());
+        }
+        if ("uia_snapshot".equals(c.code()) && result instanceof ObjectNode receipt
+                && "verified".equals(receipt.path("status").asText())) {
+            var completed=new java.util.ArrayList<LoopStore.Call>();
+            for (var prior:calls) if (prior.ordinal()<c.ordinal()) completed.add(prior);
+            completed.add(new LoopStore.Call(c.id(),c.ordinal(),c.code(),c.arguments(),c.fingerprint(),c.target(),
+                    "FINAL",c.request(),receipt));
+            var feedback=NativeFeedback.latest(completed);
+            if (feedback!=null) {
+                receipt.put("transition",feedback.transition().name()).put("requiresObservation",feedback.needsRead());
+                LOG.info("NEXA reaction run={} input={} read={} transition={} requiresObservation={}",
+                        id,feedback.action().ordinal(),c.ordinal(),feedback.transition(),feedback.needsRead());
+            }
         }
         String inputIssue = result.path("data").path("reason").asText("");
         if (OwnerWebLaunch.LINK_ASK.equals(inputIssue)) {
@@ -2680,6 +2714,9 @@ import java.util.*;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
         var calls = loops.calls(r.id());
         var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
+        var feedback=NativeFeedback.latest(calls);
+        if (feedback!=null && (!feedback.permits(code)
+                || ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && args!=null && feedback.repeats(args))) return false;
         if (ownerCommand.isEmpty() || (requiresReadback(r,calls) || NativeNavigationCycle.readOnly(calls))
                 && !RESUME_OBSERVATIONS.contains(code)) return false;
         if ((r.windowAnchor() != null || ExistingWindowIntent.requested(ownerCommand.get()))

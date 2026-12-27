@@ -183,6 +183,17 @@ final class WindowsTools implements AutoCloseable {
             if (action == null) throw new ToolFailure(Error.UNSUPPORTED_TOOL);
             var output = action.run(request.arguments(), permitted);
             if (limited != null && "uia_snapshot".equals(request.toolCode())) limited.observe(output, backend);
+            var witness=lastInput;
+            if (witness!=null && "uia_snapshot".equals(request.toolCode())
+                    && output instanceof com.fasterxml.jackson.databind.node.ObjectNode view
+                    && "OK".equals(view.path("status").asText()) && permitted.getAsBoolean() && sessionActive.getAsBoolean()) {
+                try {
+                    var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
+                    output=witness.readback(view,target,uia.reactionSource());
+                } catch (RuntimeException | LinkageError unavailable) {
+                    // Do not lose the authorized observation. The Server will not infer a matching window.
+                }
+            }
             return new Result(id, new Output(output), null);
         } catch (ToolFailure failure) {
             return new Result(id, null, failure.code);
@@ -228,6 +239,37 @@ final class WindowsTools implements AutoCloseable {
 
     private JsonNode desktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
                                    BooleanSupplier sessionActive) throws Exception {
+        lastInput=null;
+        WindowReaction before=null;
+        if (!"GUIDE".equals(mode) && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
+            try {
+                var bound=backend instanceof NexaNativeDesktopBackend && args.containsKey("x") && args.containsKey("y")
+                        ? uia.visualTarget(args.get("binding_id"),args.get("snapshot_id"),
+                                Integer.parseInt(args.get("x")),Integer.parseInt(args.get("y")))
+                                .map(WindowsUiaInspector.VisualTarget::window).orElse(null)
+                        : backend.observedWindow(args.get("binding_id"),args.get("snapshot_id"));
+                before=WindowReaction.begin(args.get("snapshot_id"),bound,uia.reactionSource());
+            } catch (RuntimeException | LinkageError unavailable) {
+                // Normal backend checks are still mandatory. A failed witness provides no authority.
+            }
+        }
+        var result=sendDesktopAction(args,mode,permitted,sessionActive);
+        String state="UNAVAILABLE";
+        if (result!=null && java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
+                && before!=null && before.snapshot().equals(result.path("snapshotId").asText())
+                && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
+            try {
+                state=before.state(uia.reactionSource());
+                lastInput=before;
+            } catch (RuntimeException | LinkageError unavailable) {
+                state="UNAVAILABLE";
+            }
+        }
+        return WindowReaction.receipt(result,state);
+    }
+
+    private JsonNode sendDesktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
+                                       BooleanSupplier sessionActive) throws Exception {
         if ("DRIVE".equals(mode)) backend.pointerObserver(pointerOverlay.begin(() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()));
         if (!args.containsKey("link_policy") || !"DRIVE".equals(mode))
             return backend.windowInputAction(args,permitted,sessionActive);
@@ -263,12 +305,14 @@ final class WindowsTools implements AutoCloseable {
     void revokeOverlay() { annotator.revokePermission(); }
 
     private java.util.UUID currentExecutionTask;
+    private volatile WindowReaction lastInput;
     private ExistingWindowScope existingWindow;
     boolean prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
         if (!emergencyStop.readyForNewTask() || emergencyStop.isStopped() && !emergencyStop.reset()) return false;
         java.util.UUID next=task==null?null:task.id();
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
             backend.resetObservationState();
+            lastInput=null;
             currentExecutionTask = next;
             boolean wasLimited = existingWindow != null;
             existingWindow = ExistingWindowScope.start(task, existingWindow);
@@ -279,6 +323,7 @@ final class WindowsTools implements AutoCloseable {
     }
 
     DesktopControlBackend.StopOutcome emergencyStop(String reason) {
+        lastInput=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         annotator.clear(reason == null ? "EMERGENCY_STOP" : reason);

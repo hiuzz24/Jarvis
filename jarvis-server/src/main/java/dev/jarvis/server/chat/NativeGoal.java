@@ -3,6 +3,7 @@ package dev.jarvis.server.chat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.WindowTransition;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
@@ -64,6 +65,19 @@ final class NativeGoal {
         if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(effect.code())) {
             return ("browser_open_in".equals(effect.code()) || "open_application".equals(effect.code()))
                     && look.id().startsWith(LoopCoordinator.LOOK_PREFIX);
+        }
+        // A matching app name and text in a *different* window are not goal evidence.
+        var receipt=effect.result().path("data");
+        if (receipt.has("targetState") || current.has("reactionTo")) {
+            var proof=current.path("reactionTo");
+            if (!WindowTransition.consistent(receipt)
+                    || !Set.of("FOREGROUND","BACKGROUND").contains(proof.path("relation").asText())
+                    || !proof.path("snapshotId").equals(effect.arguments().path("snapshot_id"))
+                    || !receipt.path("snapshotId").equals(effect.arguments().path("snapshot_id"))
+                    || !receipt.path("bindingId").equals(effect.arguments().path("binding_id"))
+                    || !receipt.path("ref").equals(effect.arguments().path("ref"))
+                    || !receipt.path("action").equals(effect.arguments().path("action"))
+                    || Set.of("GONE","OWNED_MODAL").contains(receipt.path("targetState").asText())) return false;
         }
         for (int i=lastEffect-1;i>=0;i--) {
             var before=calls.get(i);

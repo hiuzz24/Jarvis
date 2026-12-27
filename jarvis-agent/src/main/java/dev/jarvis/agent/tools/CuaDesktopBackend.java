@@ -1203,7 +1203,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (scrolled != null && scrollTarget != null && Set.of("up", "down").contains(text)) {
                     boolean sent;
                     try {
+                        // Emit the route before calling the transport. On interruption there may be no return.
+                        System.out.println("NEXA scroll phase=BEGIN route=UIA_SCROLL utc=" + Instant.now());
                         sent = uiaAction.send(scrollTarget, scrolled, "scroll", args.getOrDefault("steps", "1"), text, permitted);
+                        System.out.println("NEXA scroll phase=RETURN route=UIA_SCROLL handled=" + sent + " utc=" + Instant.now());
                     } catch (ToolFailure slow) {
                         if (slow.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw slow;
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "DEADLINE_EXCEEDED");
@@ -1298,6 +1301,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             }
         } else {
             showPointer(shownPoint, true);
+            if ("scroll".equals(action))
+                System.out.println("NEXA scroll phase=BEGIN route=SDK_WHEEL utc=" + Instant.now());
             res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
             if (pointerClick && backgroundUnavailable(res) && permitted.getAsBoolean()
                     && (sessionActive == null || sessionActive.getAsBoolean())) {
@@ -1320,10 +1325,12 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
                     }
                     cuaArgs.put("amount", Math.min(5, left));
+                    System.out.println("NEXA scroll phase=CONTINUE route=SDK_WHEEL utc=" + Instant.now());
                     var more = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
                     if (!more.ok() || more.resultJson().path("isError").asBoolean(false)) break;
                     res = more;
                 }
+                System.out.println("NEXA scroll phase=RETURN route=SDK_WHEEL utc=" + Instant.now());
             } else if (pointerClick) {
                 System.out.println("NEXA pointer=VIRTUAL route=SDK_BACKGROUND action=" + action + " hwnd=" + rec.hwnd());
             }

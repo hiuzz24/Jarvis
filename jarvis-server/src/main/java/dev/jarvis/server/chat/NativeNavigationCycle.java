@@ -102,15 +102,21 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
         return ((com.fasterxml.jackson.databind.node.ObjectNode)node.deepCopy()).without("r");
     }
 
-    static boolean sameVisibleState(JsonNode a, JsonNode b) {
-        for (String k : List.of("app","status","title","pageHostHash","texts","sliders","surfaceRole",
-                "truncated","offset","nextOffset","foreground","focus","consequence"))
-            if (!a.path(k).equals(b.path(k))) return false;
-        var left=a.path("refs");
-        var right=b.path("refs");
-        if (!left.isArray() || !right.isArray() || left.size()!=right.size()) return false;
-        for (int i=0;i<left.size();i++) if (!withoutId(left.get(i)).equals(withoutId(right.get(i)))) return false;
-        return true;
+    static boolean equivalent(JsonNode first,JsonNode action,JsonNode current,JsonNode next) {
+        if (!sameAction(action,next)) return false;
+        var target=target(first,action);
+        if (!sameVisibleState(first,current)) return false;
+        if (target!=null) return target.equals(target(current,next));
+        // An unnamed or repeated label is not identity. In an identical ordered view an
+        // unchanged position is enough to refuse a replay, never to authorize one.
+        for (int i=0;i<first.path("refs").size();i++)
+            if (first.path("refs").get(i).path("r").equals(action.path("ref"))
+                    && current.path("refs").get(i).path("r").equals(next.path("ref"))) return true;
+        return false;
+    }
+
+    static boolean sameVisibleState(JsonNode a,JsonNode b) {
+        return dev.jarvis.shared.protocol.WindowTransition.sameVisibleState(a,b);
     }
 
     static NativeNavigationCycle detect(List<LoopStore.Call> calls) {

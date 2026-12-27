@@ -1,0 +1,65 @@
+package dev.jarvis.shared.protocol;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.Set;
+
+/** An input receipt and the observed reaction are distinct. A reaction cannot grant permission. */
+public enum WindowTransition {
+    EXPECTED, NO_CHANGE, PAGE_CHANGED, FOCUS_LOST, DIALOG, WINDOW_GONE, UNKNOWN;
+
+    private static final Set<String> LOST_FOCUS = Set.of(
+            "FOREGROUND_CHANGED", "FOREGROUND_ACTIVATION_FAILED", "APPROVAL_FOCUS_RETURN_FAILED");
+
+    /** Only a same-device observation can set targetState. Ignore the claimed transition, recompute it. */
+    public static WindowTransition receipt(JsonNode output) {
+        if (output==null || !output.isObject()) return UNKNOWN;
+        String status=output.path("status").asText("");
+        if ("FOCUS_CHANGED".equals(status) && LOST_FOCUS.contains(output.path("reason").asText("")))
+            return FOCUS_LOST;
+        if (!Set.of("SENT_UNVERIFIED","VERIFIED").contains(status)) return UNKNOWN;
+        return switch (output.path("targetState").asText("")) {
+            case "GONE" -> WINDOW_GONE;
+            case "OWNED_MODAL" -> DIALOG;
+            case "LOST_FOREGROUND" -> FOCUS_LOST;
+            default -> {
+                JsonNode link=output.path("linkTransition");
+                if (link.path("from").isTextual() && link.path("actual").isTextual()
+                        && !BrowserLinkPolicy.sameHost(link.path("from").asText(),link.path("actual").asText()))
+                    yield PAGE_CHANGED;
+                if ("VERIFIED".equals(status) && "true".equals(output.path("effectOccurred").asText())
+                        && Set.of("UIA_STATE_CHANGED","APP_STATE_CHANGED").contains(output.path("verification").asText()))
+                    yield EXPECTED;
+                yield UNKNOWN;
+            }
+        };
+    }
+
+    public static boolean consistent(JsonNode out) {
+        if (out.has("targetState") && (!out.path("targetState").isTextual()
+                || !Set.of("GONE","OWNED_MODAL","LOST_FOREGROUND","TRACKED","UNAVAILABLE").contains(out.path("targetState").asText())
+                || !Set.of("VERIFIED","SENT_UNVERIFIED").contains(out.path("status").asText()) || !out.has("transition"))) return false;
+        return !out.has("transition") || out.path("transition").isTextual()
+                && receipt(out).name().equals(out.path("transition").textValue());
+    }
+
+    /** Identifiers change on each observation. Compare only the evidence, never untrusted labels as instructions. */
+    public static boolean sameVisibleState(JsonNode a, JsonNode b) {
+        for (String k : List.of("app","status","title","pageHostHash","texts","sliders","surfaceRole",
+                "truncated","offset","nextOffset","foreground","focus","consequence"))
+            if (!a.path(k).equals(b.path(k))) return false;
+        var left=a.path("refs");
+        var right=b.path("refs");
+        if (!left.isArray() || !right.isArray() || left.size()!=right.size()) return false;
+        for (int i=0;i<left.size();i++) {
+            if (!left.get(i).isObject() || !right.get(i).isObject()
+                    || !withoutId(left.get(i)).equals(withoutId(right.get(i)))) return false;
+        }
+        return true;
+    }
+    private static JsonNode withoutId(JsonNode node) {
+        return ((ObjectNode)node.deepCopy()).without("r");
+    }
+}

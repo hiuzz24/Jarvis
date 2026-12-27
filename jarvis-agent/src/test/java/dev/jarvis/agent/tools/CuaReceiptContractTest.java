@@ -1409,4 +1409,54 @@ class CuaReceiptContractTest {
             assertNotEquals("SENT_UNVERIFIED",receipt.path("status").asText());
         }
     }
+
+    @Test void closedAndRecycledHandlesAreGoneButAQueryFailureIsNotAClosure() {
+        var fake=new FakeWindows();
+        var witness=WindowReaction.begin("uia_1111222233334444",fake.taskbar,fake);
+        assertNotNull(witness);
+        assertEquals("TRACKED",witness.state(fake));
+        assertEquals("GONE",witness.state(new FakeWindows(){
+            @Override public boolean destroyed(long handle){ return handle==TASKBAR; }
+        }));
+        assertEquals("GONE",witness.state(new FakeWindows(){
+            @Override public Optional<WindowCandidate> findWindow(long h){
+                return Optional.of(reader(h,taskbar.pid(),taskbar.processStartEpochMs()+1,taskbar.title()));
+            }
+        }));
+        assertEquals("GONE",witness.state(new FakeWindows(){
+            @Override public Optional<WindowCandidate> findWindow(long h){
+                return Optional.of(reader(h,taskbar.pid()+1,taskbar.processStartEpochMs(),taskbar.title()));
+            }
+        }));
+        assertEquals("UNAVAILABLE",witness.state(new FakeWindows(){
+            @Override public Optional<WindowCandidate> findWindow(long h){ return Optional.empty(); }
+        }));
+        assertNull(WindowReaction.begin("uia_1111222233334444",null,fake));
+    }
+
+    @Test void activeOwnedModalAndForeignFocusAreDifferentFromExistingBackgroundInput() {
+        var fake=new FakeWindows();
+        var other=new FakeWindows(){ @Override public long foregroundHwnd(){ return 99L; } };
+        var modal=new FakeWindows(){
+            @Override public long foregroundHwnd(){ return 99L; }
+            @Override public boolean ownedModal(long owner,long current,int pid){
+                return owner==TASKBAR && current==99L && pid==taskbar.pid();
+            }
+        };
+        var witness=WindowReaction.begin("uia_1111222233334444",fake.taskbar,fake);
+        assertEquals("LOST_FOREGROUND",witness.state(other));
+        assertEquals("OWNED_MODAL",witness.state(modal));
+        assertEquals("TRACKED",WindowReaction.begin(witness.snapshot(),fake.taskbar,other).state(other));
+        var out=JSON.createObjectNode().put("status","OK").put("app","Reader").put("title","Report")
+                .put("bindingId","win_0000000000000002").put("snapshotId","uia_0000000000000002").put("truncated",false);
+        out.putArray("refs"); out.putArray("candidates");
+        assertEquals("BACKGROUND",witness.readback(out,fake.taskbar,other).at("/reactionTo/relation").asText());
+        assertEquals("FOREGROUND",witness.readback(out,fake.taskbar,fake).at("/reactionTo/relation").asText());
+        var child=reader(99L,fake.taskbar.pid(),fake.taskbar.processStartEpochMs(),"Report");
+        assertEquals("OWNED_MODAL",witness.readback(out,child,modal).at("/reactionTo/relation").asText());
+        assertEquals("DIFFERENT",witness.readback(out,child,other).at("/reactionTo/relation").asText());
+        var imposter=reader(99L,fake.taskbar.pid(),fake.taskbar.processStartEpochMs()+1,"Report");
+        assertEquals("DIFFERENT",witness.readback(out,imposter,modal).at("/reactionTo/relation").asText());
+        assertFalse(out.has("reactionTo"));
+    }
 }

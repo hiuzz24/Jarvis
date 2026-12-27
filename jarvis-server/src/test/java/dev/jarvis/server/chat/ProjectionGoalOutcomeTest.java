@@ -92,6 +92,34 @@ class ProjectionGoalOutcomeTest {
         assertFalse(verified(List.of(before,action,after,call("window_input_action",SENT)),"title:Chapter 9"));
     }
 
+    @Test void theSameAppAndExactTextInASiblingWindowDoNotProveTheGoal() throws Exception {
+        var before=call("uia_snapshot",OBSERVED);
+        var action=call("window_input_action",SENT);
+        var after=call("uia_snapshot",OBSERVED);
+        var calls=List.of(before,action,after);
+        String sid="uia_0000000000000001",bid="win_0000000000000001";
+        for (var c:List.of(before,after)) {
+            node(c.arguments()).put("app","reader");
+            node(c.result().path("data")).put("app","reader").put("title","Same title")
+                    .put("bindingId",bid).put("snapshotId",c==before?sid:"uia_0000000000000002");
+        }
+        node(action.arguments()).put("binding_id",bid).put("snapshot_id",sid).put("action","click").put("ref","u1");
+        var receipt=node(action.result()).putObject("data").put("snapshotId",sid).put("bindingId",bid)
+            .put("status","SENT_UNVERIFIED").put("action","click").put("ref","u1")
+            .put("targetState","TRACKED").put("transition","UNKNOWN");
+        var view=node(after.result().path("data"));
+        view.putArray("texts").add("Exact result");
+        assertFalse(verified(calls,"text:Exact result"),"missing window evidence");
+        var proof=view.putObject("reactionTo").put("snapshotId",sid).put("relation","DIFFERENT");
+        assertFalse(verified(calls,"text:Exact result"));
+        proof.put("relation","FOREGROUND").put("snapshotId","uia_fedcba9876543210");
+        assertFalse(verified(calls,"text:Exact result"));
+        proof.put("snapshotId",sid);
+        assertTrue(verified(calls,"text:Exact result"));
+        receipt.put("targetState","GONE").put("transition","WINDOW_GONE");
+        assertFalse(verified(calls,"text:Exact result"));
+    }
+
     @Test void goalFieldIsBoundedOptionalAndUnavailableOnInput() throws Exception {
         var args=JSON.createObjectNode().put("app","reader");
         assertNull(NativeToolSchema.validationError("uia_snapshot",args));

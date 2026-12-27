@@ -856,7 +856,16 @@ public final class ToolCatalog {
         if ("uia_snapshot".equals(code)) {
             if (!Set.of("OK", "AMBIGUOUS", "NOT_FOUND", "UNAVAILABLE", "PAIRED_BROWSER", "PRIVATE", "UAC_SECURE_DESKTOP").contains(status)) return false;
             var required = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated");
-            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts","pageHostHash","localCitation","sliders");
+            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts","pageHostHash","localCitation","sliders","reactionTo");
+            if (output.has("reactionTo")) {
+                var proof=output.path("reactionTo");
+                var fields=Set.of("snapshotId","relation");
+                if (!"OK".equals(status) || !exactAllowedKeys(proof,fields,fields)
+                        || !UIA_SNAPSHOT_ID.matcher(proof.path("snapshotId").asText()).matches()
+                        || proof.path("snapshotId").equals(output.path("snapshotId"))
+                        || !Set.of("FOREGROUND","BACKGROUND","OWNED_MODAL","DIFFERENT","UNKNOWN")
+                                .contains(proof.path("relation").asText())) return false;
+            }
             if (output.has("sliders")) {
                 JsonNode readings = output.path("sliders");
                 if (!"OK".equals(status) || !readings.isArray() || readings.isEmpty() || readings.size() > 8) return false;
@@ -1007,7 +1016,8 @@ public final class ToolCatalog {
             if (!output.get("reason").isTextual() || !REASON_CODE.matcher(output.get("reason").asText()).matches()) return false;
         }
         var required = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification");
-        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition");
+        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState");
+        if (!WindowTransition.consistent(output)) return false;
         if (output.has("linkTransition")) {
             JsonNode link = output.path("linkTransition");
             if (!"click".equals(output.path("action").asText())

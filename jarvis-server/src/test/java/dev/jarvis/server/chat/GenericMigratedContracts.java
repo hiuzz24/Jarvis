@@ -32,12 +32,17 @@ final class GenericMigratedContracts {
  }
  static void read(Phase11RealPathVerificationTest.Scenario s,String id,String... labels)throws Exception{
   propose(s,id,"uia_snapshot",s.json.createObjectNode().put("app","SyntheticSurface"));
-  s.finishActive(ToolState.SUCCEEDED,snapshot(s,"OK",labels));s.coordinator.reconcile();
+  var data=snapshot(s,"OK",labels);
+  long readNumber=s.calls.stream().filter(c->c.code().equals("uia_snapshot")).count();
+  if (readNumber>1) data.put("snapshotId","uia_%016x".formatted(readNumber));
+  s.finishActive(ToolState.SUCCEEDED,data);s.coordinator.reconcile();
   var c=s.calls.getLast();assertEquals("verified",c.result().path("status").asText());assertFalse(c.result().path("effectOccurred").asBoolean());
   assertEquals(s.device+":uia",c.target());assertNotNull(LoopCoordinator.latestVerifiedUiaSnapshot(s.calls));
  }
  static ObjectNode inputArgs(Phase11RealPathVerificationTest.Scenario s,String action){
-  return s.json.createObjectNode().put("binding_id",B).put("snapshot_id",S).put("ref",action.equals("type")?"u2":"u1")
+  String latest=s.calls.reversed().stream().filter(c->"uia_snapshot".equals(c.code()) && c.result()!=null
+      && "verified".equals(c.result().path("status").asText())).map(c->c.result().at("/data/snapshotId").asText()).findFirst().orElse(S);
+  return s.json.createObjectNode().put("binding_id",B).put("snapshot_id",latest).put("ref",action.equals("type")?"u2":"u1")
     .put("action",action).put("effect_class",action.equals("type")?"SUBMIT_OR_WRITE":"LOCAL_UI").put("text",action.equals("type")?"Synthetic query":"");
  }
  static void input(Phase11RealPathVerificationTest.Scenario s,String id,String action)throws Exception{
@@ -48,7 +53,7 @@ final class GenericMigratedContracts {
   assertTrue(s.permits.isActiveFor(permit,s.owner,s.device,s.runId,id,s.device+":uia",s.runRef.get().epoch()));
  }
  static ObjectNode inputResult(Phase11RealPathVerificationTest.Scenario s,String action,String status){
-  return s.json.createObjectNode().put("status",status).put("bindingId",B).put("snapshotId",S).put("ref",action.equals("type")?"u2":"u1")
+  return s.json.createObjectNode().put("status",status).put("bindingId",B).put("snapshotId",s.calls.getLast().arguments().path("snapshot_id").asText(S)).put("ref",action.equals("type")?"u2":"u1")
    .put("action",action).put("effectClass",action.equals("type")?"SUBMIT_OR_WRITE":"LOCAL_UI")
    .put("effectOccurred",status.equals("VERIFIED")?"true":status.equals("UNKNOWN")?"unknown":"false")
    .put("verification",status.equals("VERIFIED")?"UIA_STATE_CHANGED":"NONE");
@@ -121,7 +126,9 @@ final class GenericMigratedContracts {
  static void waitingUserStopsBatch()throws Exception{privacyAndResume();}
  static void freshRefsAcrossActions()throws Exception{
   var s=scenario();read(s,"first");input(s,"type","type");applied(s,"type");
-  read(s,"new","Synthetic query");input(s,"click","click");applied(s,"click");
+  read(s,"new","Synthetic query");
+  assertNotEquals(S,s.calls.getLast().result().at("/data/snapshotId").asText());
+  input(s,"click","click");applied(s,"click");
   read(s,"result","Hà Nội");completed(s,"Cửa sổ đang hiển thị kết quả Hà Nội.");
   assertEquals(2,s.calls.stream().filter(c->c.code().equals("window_input_action")).count());
  }

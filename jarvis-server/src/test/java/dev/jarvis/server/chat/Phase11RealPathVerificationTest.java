@@ -198,7 +198,9 @@ class Phase11RealPathVerificationTest {
             when(provider.requestNative(anyList(), anySet())).thenReturn(
                     new NativeReply(null, List.of(tc(callId, "uia_snapshot", json.createObjectNode().put("app", "NexaContinuationFixture.exe"))), null, "tool_calls"));
             coordinator.process(runId);
-            var out = json.createObjectNode().put("status", "OK").put("bindingId", BINDING).put("snapshotId", SNAP)
+            long readNumber=calls.stream().filter(c->"uia_snapshot".equals(c.code())).count();
+            String observed=readNumber==1 ? SNAP : "uia_%016x".formatted(readNumber);
+            var out = json.createObjectNode().put("status", "OK").put("bindingId", BINDING).put("snapshotId", observed)
                     .put("app", "NexaContinuationFixture").put("title", "NEXA Continuation Fixture").put("truncated", false);
             var refs = out.putArray("refs");
             refs.addObject().put("r", "u1").put("k", "button").put("n", "Count 0").putArray("p").add("invoke");
@@ -319,11 +321,15 @@ class Phase11RealPathVerificationTest {
         );
 
         var seenPermits = new HashSet<String>();
+        var seenSnapshots = new HashSet<String>();
         for (var step : steps) {
             if (!seenPermits.isEmpty()) {
                 assertNull(LoopCoordinator.latestVerifiedUiaSnapshot(s.calls));
                 s.snapshotFixture("observe_before_" + step.getKey());
             }
+            String observed=s.calls.getLast().result().at("/data/snapshotId").asText();
+            assertTrue(seenSnapshots.add(observed));
+            step.getValue().put("snapshot_id",observed);
             when(s.provider.requestNative(anyList(), anySet())).thenReturn(
                     new NativeReply(null, List.of(s.tc(step.getKey(), ToolCatalog.WINDOW_INPUT_ACTION, step.getValue())), null, "tool_calls"));
             s.coordinator.process(s.runId);
@@ -333,7 +339,7 @@ class Phase11RealPathVerificationTest {
             assertTrue(seenPermits.add(pid), "Each action must get a unique single-use permit");
 
             var okOut = s.json.createObjectNode()
-                    .put("status", "VERIFIED").put("bindingId", BINDING).put("snapshotId", SNAP)
+                    .put("status", "VERIFIED").put("bindingId", BINDING).put("snapshotId", observed)
                     .put("ref", step.getValue().path("ref").asText())
                     .put("action", step.getValue().path("action").asText())
                     .put("effectClass", step.getValue().path("effect_class").asText())
@@ -348,15 +354,17 @@ class Phase11RealPathVerificationTest {
         // next single-use permit, without weakening the UNKNOWN stop oracle.
         assertNull(LoopCoordinator.latestVerifiedUiaSnapshot(s.calls));
         s.snapshotFixture("s_after_enter");
+        String current=s.calls.getLast().result().at("/data/snapshotId").asText();
+        assertTrue(seenSnapshots.add(current));
 
         // Next action (distinct fingerprint) returns UNKNOWN -> stops batch permanently, never replays
-        var unknownArgs = s.json.createObjectNode().put("binding_id", BINDING).put("snapshot_id", SNAP)
+        var unknownArgs = s.json.createObjectNode().put("binding_id", BINDING).put("snapshot_id", current)
                 .put("ref", "u2").put("action", "hotkey").put("effect_class", "LOCAL_UI").put("text", "ctrl+a");
         when(s.provider.requestNative(anyList(), anySet())).thenReturn(
                 new NativeReply(null, List.of(s.tc("c_unk", ToolCatalog.WINDOW_INPUT_ACTION, unknownArgs)), null, "tool_calls"));
         s.coordinator.process(s.runId);
-        var unkOut = s.json.createObjectNode().put("status", "UNKNOWN").put("bindingId", BINDING).put("snapshotId", SNAP)
-                .put("ref", "u1").put("action", "click").put("effectClass", "LOCAL_UI")
+        var unkOut = s.json.createObjectNode().put("status", "UNKNOWN").put("bindingId", BINDING).put("snapshotId", current)
+                .put("ref", "u2").put("action", "hotkey").put("effectClass", "LOCAL_UI")
                 .put("effectOccurred", "unknown").put("verification", "NONE").put("reason", "DISPATCH_INTERRUPTED");
         s.finishActive(ToolState.SUCCEEDED, unkOut);
         s.coordinator.reconcile();

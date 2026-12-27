@@ -180,6 +180,8 @@ final class WindowsUiaInspector {
         List<WindowCandidate> listTopLevelWindows();
         Optional<WindowCandidate> findWindow(long hwnd);
         long foregroundHwnd();
+        default boolean destroyed(long handle) { return false; }
+        default boolean ownedModal(long owner,long foreground,int pid) { return false; }
         default ShellRole desktopShellRole(WindowCandidate candidate) { return ShellRole.NONE; }
         default ShellRole desktopShellIdentity(WindowCandidate candidate){return desktopShellRole(candidate);}
         default long windowAtPoint(int x,int y){return 0;}
@@ -233,6 +235,7 @@ final class WindowsUiaInspector {
     private volatile java.util.function.Predicate<WindowCandidate> windowScope=w->true;
     void restrictWindows(java.util.function.Predicate<WindowCandidate> scope){windowScope=java.util.Objects.requireNonNull(scope);invalidateAll();}
     private final WindowSource windowSource;
+    WindowSource reactionSource() { return windowSource; }
     private final UiaBackend backend;
     private final BooleanSupplier unlocked;
     private final Supplier<List<String>> pairedBrowsers;
@@ -951,6 +954,20 @@ final class WindowsUiaInspector {
             return new WindowCandidate(info.hwnd(),info.pid(),started,info.exePath()==null?"":info.exePath(),info.title()==null?"":info.title(),info.visible(),info.iconic(),info.toolWindow(),info.owned(),info.exePath()==null||info.exePath().isBlank()||started<0);
         }
         @Override public Optional<WindowCandidate> findWindow(long hwnd){return natives.windowInfo(hwnd).map(this::candidate);}
+        @Override public boolean destroyed(long handle) {
+            return handle!=0 && !User32.INSTANCE.IsWindow(new HWND(Pointer.createConstant(handle)));
+        }
+        @Override public boolean ownedModal(long owner,long foreground,int pid) {
+            if (owner==0 || foreground==0 || owner==foreground || pid<=0) return false;
+            var api=User32.INSTANCE;
+            var parent=new HWND(Pointer.createConstant(owner));
+            var dialog=new HWND(Pointer.createConstant(foreground));
+            var actual=new com.sun.jna.ptr.IntByReference();
+            if (!api.IsWindow(parent) || api.IsWindowEnabled(parent) || !api.IsWindowVisible(dialog)
+                    || api.GetWindowThreadProcessId(dialog,actual)==0 || actual.getValue()!=pid) return false;
+            var found=api.GetWindow(dialog,new WinDef.DWORD(com.sun.jna.platform.win32.WinUser.GW_OWNER));
+            return found!=null && Pointer.nativeValue(found.getPointer())==owner && foregroundHwnd()==foreground;
+        }
         @Override public List<String> hostedExePaths(WindowCandidate window){
             var pids=new java.util.LinkedHashSet<Integer>();int[] seen={0};
             User32.INSTANCE.EnumChildWindows(new HWND(Pointer.createConstant(window.hwnd())),(child,data)->{

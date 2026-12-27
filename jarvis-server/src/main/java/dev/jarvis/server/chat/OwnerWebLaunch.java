@@ -258,7 +258,8 @@ final class OwnerWebLaunch {
             return false;
         String newHost = BrowserDestination.hostDigest(link.path("to").textValue());
         if (newHost == null) return false;
-        envelope.set("data", receipt.deepCopy().without("linkTransition"));
+        // The outer envelope retains the recomputed transition. Its raw host proof must not reach the model.
+        envelope.set("data", receipt.deepCopy().without(List.of("linkTransition","transition")));
         envelope.put("matchedLinkHostHash",newHost);
         return true;
     }
