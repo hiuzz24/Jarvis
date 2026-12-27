@@ -159,6 +159,14 @@ import java.util.*;
     void append(UUID id,String role,String content,JsonNode calls,String callId) {
         jdbc.sql("INSERT INTO loop_messages(request_id,ordinal,role,content,tool_calls,tool_call_id) VALUES (?,(SELECT coalesce(max(ordinal),-1)+1 FROM loop_messages WHERE request_id=?),?,?,CAST(? AS jsonb),?)").params(id,id,role).param(content).param(calls==null?null:calls.toString()).param(callId).update();
     }
+    /** Match the first persisted call of this run, never a later self-reported outcome or prior context. */
+    String firstGoal(UUID id, String firstCall) {
+        return jdbc.sql("""
+                SELECT coalesce(tool_calls->0->'arguments'->>'goal_check','') FROM loop_messages
+                WHERE request_id=? AND role='assistant' AND tool_calls->0->>'id'=?
+                ORDER BY ordinal DESC LIMIT 1
+                """).params(id,firstCall).query(String.class).optional().orElse(null);
+    }
     List<NativeMessage> messages(UUID id) {
         return jdbc.sql("SELECT * FROM loop_messages WHERE request_id=? ORDER BY ordinal").param(id).query((r,n)->new NativeMessage(r.getString("role"),r.getString("content"),parseCalls(r.getString("tool_calls")),r.getString("tool_call_id"))).list();
     }

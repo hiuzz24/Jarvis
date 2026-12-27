@@ -26,7 +26,7 @@ class DirectLaunchTest {
  private static ApplicationProtocol.Entry app(){return new ApplicationProtocol.Entry(ID,"Calculator","","Microsoft.WindowsCalculator_8wekyb3d8bbwe!App","AUMID","PACKAGED_REGISTRATION",PRINT,true,false,"","");}
  @Test void theModelNamesTheAppAndTheServerBindsTheExactProgram()throws Exception {
   when(catalog.resolveInstalled(s.owner,s.device,"Calculator")).thenReturn(app());
-  model("open_application","appKey","Calculator");
+  model("open_application","appKey","Calculator","goal_check","open");
   assertEquals(s.json.createObjectNode().put("applicationId",ID).put("fingerprint",PRINT),s.calls.getFirst().arguments());
   s.finishActive(ToolState.SUCCEEDED,s.json.createObjectNode().put("applicationId",ID).put("name","Calculator").put("started",true).put("processId",7).put("windowVerified",true));
   s.coordinator.reconcile();
@@ -35,7 +35,8 @@ class DirectLaunchTest {
   s.coordinator.process(s.runId);
   assertEquals("COMPLETED",s.runRef.get().state());verify(s.provider,times(2)).requestNative(anyList(),anySet());
   assertEquals("Đã mở Calculator và xác nhận cửa sổ đang hiển thị.",LoopCoordinator.summary(s.calls,null));
-  var projection=CoordinatorProjection.fromRun(s.runRef.get(),null,s.calls,"DRIVE");
+  assertFalse(CoordinatorProjection.fromRun(s.runRef.get(),null,s.calls,"DRIVE").goalVerified());
+  var projection=CoordinatorProjection.fromRun(s.runRef.get(),null,s.calls,"DRIVE",false,"open");
   assertTrue(projection.goalVerified(), "an installed app observed by the Agent should reach the Orb");
   assertEquals("VERIFIED",projection.outcome());
  }

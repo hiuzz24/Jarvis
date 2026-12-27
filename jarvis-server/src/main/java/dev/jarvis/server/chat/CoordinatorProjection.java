@@ -58,6 +58,12 @@ public record CoordinatorProjection(
             List<LoopStore.Call> calls,
             String mode,
             boolean fencePending) {
+        return fromRun(run, chatRow, calls, mode, fencePending, null);
+    }
+
+    static CoordinatorProjection fromRun(
+            LoopStore.Run run, ChatStore.Row chatRow, List<LoopStore.Call> calls,
+            String mode, boolean fencePending, String goal) {
         if (run == null) {
             return idle(chatRow == null ? null : chatRow.conversation(), mode);
         }
@@ -94,6 +100,7 @@ public record CoordinatorProjection(
                 && !fencePending
                 && !stopFailed;
         String summary = chatRow != null && chatRow.reply() != null ? chatRow.reply() : "";
+        String outcome = outcome(run, calls, goal);
         return new CoordinatorProjection(
                 SCHEMA_VERSION,
                 run.id(),
@@ -111,8 +118,8 @@ public record CoordinatorProjection(
                 approvalPending,
                 reason,
                 summary,
-                OUTCOME_VERIFIED.equals(outcome(run, calls)),
-                outcome(run, calls));
+                OUTCOME_VERIFIED.equals(outcome),
+                outcome);
     }
 
     static final String OUTCOME_ANSWERED = "ANSWERED";
@@ -124,20 +131,19 @@ public record CoordinatorProjection(
     private static final Set<String> FAILED_OBSERVATION_STATUSES = Set.of(
             "NOT_FOUND", "AMBIGUOUS", "OCCLUDED", "UNAVAILABLE", "PRIVATE", "UAC_SECURE_DESKTOP", "PAIRED_BROWSER");
 
-    /**
-     * Completion as the Orb may show it. Null until the run is COMPLETED. ANSWERED: no call had an effect on the
-     * device. VERIFIED: every effect was followed by a successful read-only observation of the target before the
-     * reply, so the reply was written from what the screen showed. UNVERIFIED: the last effect was never observed
-     * (a receipt such as SENT_UNVERIFIED alone). This is evidence of observation, not a model-declared goal check.
-     */
+    /** Seeing the target again alone is not evidence of reaching the initial goal. */
     static String outcome(LoopStore.Run run, List<LoopStore.Call> calls) {
+        return outcome(run, calls, null);
+    }
+
+    private static String outcome(LoopStore.Run run, List<LoopStore.Call> calls, String goal) {
         if (run == null || !"COMPLETED".equals(run.state())) return null;
         int[] marks = effectAndObservation(calls);
         if (marks[0] < 0) return OUTCOME_ANSWERED;
-        if (marks[1] > marks[0]) return OUTCOME_VERIFIED;
+        if (NativeGoal.reached(goal, calls, marks[0], marks[1])) return OUTCOME_VERIFIED;
         // LaunchObservation checks the process window after activation, within the same tool call.
         // Its readback proves only this opening, never a page load or another step of a larger task.
-        if (calls.size() == 1 && observedApplicationOpen(calls.getFirst())) return OUTCOME_VERIFIED;
+        if ("open".equals(goal) && calls.size() == 1 && observedApplicationOpen(calls.getFirst())) return OUTCOME_VERIFIED;
         return OUTCOME_UNVERIFIED;
     }
 

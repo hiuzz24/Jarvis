@@ -83,7 +83,10 @@ import java.util.*;
         var calls = run == null ? List.<LoopStore.Call>of() : loops.calls(run.id());
         boolean fencePending = executionFence != null && run != null && run.device() != null
                 && executionFence.hasPendingUncertain(run.device());
-        return CoordinatorProjection.fromRun(run, chatRow, calls, mode, fencePending);
+        String goal = run != null && "COMPLETED".equals(run.state()) && !calls.isEmpty()
+                && NativeGoal.accepts(calls.getFirst().code()) && calls.getFirst().request() != null
+                ? loops.firstGoal(run.id(), calls.getFirst().id()) : null;
+        return CoordinatorProjection.fromRun(run, chatRow, calls, mode, fencePending, goal);
     }
     void steerActiveRun(UUID activeRunId, UUID owner) {
         tx.executeWithoutResult(s -> steerActiveRunInTx(activeRunId, owner));
@@ -884,6 +887,13 @@ import java.util.*;
                 return;
             }
             String schemaErr=NativeToolSchema.validationError(c.name(),c.arguments());
+            // Keep the declaration in the original assistant message. Never send it to the
+            // Agent, include it in permit arguments or let it change a repeated action fingerprint.
+            if (NativeGoal.accepts(c.name()) && c.arguments().has(NativeGoal.FIELD)) {
+                var stripped=NativeGoal.toolArgs(c.name(),c.arguments());
+                c=new NativeToolCall(c.id(), c.name(), stripped.toString(), stripped, c.validationError());
+                batch.set(index,c);
+            }
             if (schemaErr == null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(),
                             c.arguments(), activeUiaData(old))) {

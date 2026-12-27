@@ -321,7 +321,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.65",NativePrompt.VERSION);
+        assertEquals("native-v1.66",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("LOOP_BLOCKED"));
         assertTrue(NativePrompt.SYSTEM.contains("An automatic read cannot supply a sourceRef"));
         assertTrue(NativePrompt.SYSTEM.contains("search with words and click an observed link"));
@@ -352,7 +352,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.51",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.52",NativeToolSchema.VERSION);
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),
             json.convertValue(NativeToolSchema.function("system_info").at("/function/parameters/properties/action/enum"),List.class));

@@ -489,14 +489,19 @@ class VisionAutoApprovalIntegrationTest {
     }
 
     private UUID observedRun(com.fasterxml.jackson.databind.JsonNode snap) throws Exception {
+        return observedRun(snap,null);
+    }
+    private UUID observedRun(com.fasterxml.jackson.databind.JsonNode snap,String goal) throws Exception {
         UUID id = run();
         var obsArgs = json.createObjectNode().put("app", "any-app");
+        if (goal!=null) obsArgs.put("goal_check",goal);
         when(provider.requestNative(anyList(), anySet())).thenReturn(
                 new NativeReply("Obs", List.of(new NativeToolCall("obs1", "uia_snapshot", obsArgs.toString(), obsArgs, null)),
                         new AiProvider.Usage(5, 5), "tool_calls"));
         loop.process(id);
         UUID obsReq = currentReq(id);
         runDispatcherTick();
+        assertFalse(history.get(OWNER,obsReq).arguments().has("goal_check"));
         answer(obsReq, snap);
         return id;
     }
@@ -739,7 +744,10 @@ class VisionAutoApprovalIntegrationTest {
     }
 
     private UUID clickedWithCua(String bid, String sid) throws Exception {
-        UUID id = observedRun(uiaSnap(bid, sid, "button", "Equals", "u1"));
+        return clickedWithCua(bid,sid,null);
+    }
+    private UUID clickedWithCua(String bid, String sid, String goal) throws Exception {
+        UUID id = observedRun(uiaSnap(bid, sid, "button", "Equals", "u1"),goal);
         var click = clickArgs(bid, sid, "u1");
         when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply("Click",
                 List.of(new NativeToolCall("click1", "window_input_action", click.toString(), click, null)), new AiProvider.Usage(5, 5), "tool_calls"));
@@ -829,7 +837,7 @@ class VisionAutoApprovalIntegrationTest {
     }
 
     @Test
-    void anUnverifiedClickFollowedByAFreshObservationCompletesAndIsShownAsDone() throws Exception {
+    void anUnverifiedClickFollowedByAFreshObservationOnlyShowsThatWeLooked() throws Exception {
         UUID id = clickedWithCua("win_00000000000000e5", "uia_00000000000000e5");
         UUID look = currentReq(id);
         runDispatcherTick();
@@ -839,9 +847,26 @@ class VisionAutoApprovalIntegrationTest {
         var run = store.find(id).orElseThrow();
         assertEquals("COMPLETED", run.state());
         var projection = loop.projection(OWNER, conversation);
-        assertEquals("VERIFIED", projection.outcome());
-        assertTrue(projection.goalVerified());
-        record("CUA_SENT_UNVERIFIED_THEN_OBSERVED completed=true outcome=VERIFIED");
+        assertEquals("UNVERIFIED", projection.outcome());
+        assertFalse(projection.goalVerified());
+        record("CUA_SENT_UNVERIFIED_THEN_OBSERVED completed=true outcome=UNVERIFIED");
+    }
+
+    @Test void onlyTheFirstToolCanDeclareAnObjectiveAndTheAgentNeverReceivesIt() throws Exception {
+        UUID id = clickedWithCua("win_00000000000000b1", "uia_00000000000000b1","text:Confirmed");
+        UUID look=currentReq(id);
+        runDispatcherTick();
+        assertEquals("text:Confirmed",store.firstGoal(id,"obs1"));
+        assertTrue(store.calls(id).stream().noneMatch(c->c.arguments().has("goal_check")));
+        var observed=uiaSnap("win_00000000000000b2","uia_00000000000000b2","button","Close","u1");
+        observed.putArray("texts").add("Confirmed");
+        answer(look,observed);
+        finalClaim();
+        loop.process(id);
+        assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        assertEquals("VERIFIED",loop.projection(OWNER,conversation).outcome());
+        assertTrue(loop.projection(OWNER,conversation).goalVerified());
+        record("CUA_SENT_UNVERIFIED_THEN_EXACT_GOAL completed=true outcome=VERIFIED");
     }
 
     @Test
