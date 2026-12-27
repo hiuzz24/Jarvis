@@ -359,6 +359,81 @@ class LoopCoordinatorTest {
         return result;
     }
 
+    private List<LoopStore.Call> submittedSearch() {
+        var path=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        for (int i:List.of(0,2)) {
+            var view=facts(path,i).put("focus","MATCHED").put("offset",0);
+            var editor=(ObjectNode)view.at("/refs/0");
+            editor.put("k","edit").put("n","Find").put("f",true).putArray("p").add("value");
+            view.putArray("texts").add("Library");
+        }
+        ((ObjectNode)path.get(1).arguments()).put("action","type_and_submit").put("text","Mưa sao");
+        facts(path,1).put("action","type_and_submit").put("typedStatus","COMPLETE").put("submitStatus","SENT");
+        facts(path,2).withArray("texts").add("Mưa sao");
+        return path;
+    }
+
+    @Test void submitCanRevealAMatchingResultWithoutChangingTitleOrHost() {
+        for (String kind:List.of("link","listitem")) {
+            var path=submittedSearch();
+            checkReaction(path,"UNKNOWN",true);
+            var fresh=anotherReading(path.getLast(),3);
+            path.add(fresh);
+            var hit=(ObjectNode)facts(path,3).at("/refs/1");
+            hit.put("k",kind).put("n","Thư mục – MƯA SAO băng");
+            var observed=checkReaction(path,"EXPECTED",false);
+            assertEquals("SENT_UNVERIFIED",observed.action().result().path("code").asText());
+            assertFalse(NativeGoal.reached("text:Verified second source",path,1,3));
+            var replay=((ObjectNode)path.get(1).arguments()).deepCopy().put("ref","u3")
+                    .put("binding_id",facts(path,3).path("bindingId").asText())
+                    .put("snapshot_id",facts(path,3).path("snapshotId").asText());
+            assertTrue(observed.repeats(replay));
+            assertFalse(observed.repeats(replay.put("text","Another question")));
+        }
+    }
+
+    @Test void queryEchoAndUnrelatedChangesDoNotProveSubmission() {
+        var path=submittedSearch();
+        var view=facts(path,2);
+        view.withArray("texts").add("Mưa sao băng").add("More entries").add("Another update");
+        var row=(ObjectNode)view.at("/refs/1");
+        for(String label:List.of("Mưa sao","Mưa saox","xMưa sao băng","sao Mưa","Weather")) {
+            row.put("n",label);
+            checkReaction(path,"UNKNOWN",true);
+        }
+        row.put("n","Mưa sao băng").put("k","edit");
+        checkReaction(path,"UNKNOWN",true);
+        row.put("k","link");
+        ((ObjectNode)facts(path,0).at("/refs/1")).put("n","mưa SAO băng");
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void matchingResultNeedsACompleteBoundSubmitAndFreshForegroundTree() {
+        for(String fault:List.of("miss","partial","send","window","proof","focus","stale","off","host","url","role")) {
+            var path=submittedSearch();
+            var after=facts(path,2);
+            var result=(ObjectNode)after.at("/refs/1");
+            result.put("n","Mưa sao – bản tin");
+            switch(fault) {
+                case "miss" -> ((ObjectNode)facts(path,0).at("/refs/0")).put("f",false);
+                case "partial" -> facts(path,1).put("typedStatus","PARTIAL");
+                case "send" -> facts(path,1).put("submitStatus","UNKNOWN");
+                case "window" -> facts(path,1).put("targetState","UNAVAILABLE");
+                case "proof" -> ((ObjectNode)after.path("reactionTo")).put("relation","BACKGROUND");
+                case "focus" -> ((ObjectNode)after.path("reactionTo")).put("snapshotId","uia_eee0000000000000");
+                case "stale" -> after.put("snapshotId",facts(path,0).path("snapshotId").asText());
+                case "off" -> after.put("offset",2);
+                case "host" -> after.remove("pageHostHash");
+                case "url" -> {
+                    ((ObjectNode)path.get(1).arguments()).put("text","https://example.org/");
+                    result.put("n","Details for https://example.org/");
+                }
+                case "role" -> ((ObjectNode)facts(path,0).at("/refs/0")).put("k","link");
+            }
+            checkReaction(path,"UNKNOWN",true);
+        }
+    }
+
     @Test void replacementOfTheSelectedButtonCanConfirmAReactionButUnrelatedChangesCannot() {
         var path=tracked("TRACKED","FOREGROUND");
         for (int i:new int[]{0,2}) {

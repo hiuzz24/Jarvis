@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import dev.jarvis.shared.protocol.WindowTransition;
 
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import java.util.Set;
 
 /** Reconstruct from this run's completed device calls, including after a reconnect. No permissions live here. */
@@ -142,6 +145,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             String typed=args.path("text").asText("");
             return !typed.isBlank() && contains(after,typed) && !contains(before,typed);
         }
+        if ("type_and_submit".equals(action)) return freshResult(step,before,after);
         if ("scroll".equals(action)) return scrolled(args,before,after);
         if (!Set.of("click","double_click","hotkey").contains(action)) return false;
         var target=ref(before,args.path("ref").asText(""));
@@ -165,6 +169,42 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (!wasFocused) return true;
         }
         return false;
+    }
+
+    /** A submitted query can replace results in-place. Require a new, non-echo result on
+     * the same foreground surface. This proves a reaction only, never a citation or goal. */
+    private static boolean freshResult(LoopStore.Call step,JsonNode before,JsonNode after) {
+        var receipt=data(step);
+        var args=step.arguments();
+        if (!"TRACKED".equals(receipt.path("targetState").asText())
+                || !"COMPLETE".equals(receipt.path("typedStatus").asText())
+                || !"SENT".equals(receipt.path("submitStatus").asText())
+                || !provesWindow(step,after) || !"FOREGROUND".equals(after.at("/reactionTo/relation").asText())
+                || before.path("title").asText("").isBlank() || !before.path("title").equals(after.path("title"))
+                || !before.path("pageHostHash").equals(after.path("pageHostHash"))
+                || !before.path("surfaceRole").equals(after.path("surfaceRole"))
+                || args.hasNonNull("x") || args.hasNonNull("y") || OwnerWebLaunch.submittedToken(args)!=null) return false;
+        var editor=ref(before,args.path("ref").asText(""));
+        if (editor==null || !editor.path("f").asBoolean()
+                || !Set.of("edit","combo").contains(editor.path("k").asText())) return false;
+        String query=normalized(args.path("text").asText(""));
+        if (query.codePoints().noneMatch(Character::isLetterOrDigit)) return false;
+        String word="[\\p{L}\\p{M}\\p{N}_]";
+        var phrase=Pattern.compile("(?<!"+word+")"+Pattern.quote(query)+"(?!"+word+")");
+        var previous=new java.util.HashSet<String>();
+        for (var row:before.path("refs")) previous.add(normalized(row.path("n").asText("")));
+        for (var row:after.path("refs")) {
+            if (!Set.of("link","listitem").contains(row.path("k").asText())) continue;
+            var name=normalized(row.path("n").asText(""));
+            var match=phrase.matcher(name);
+            if (!previous.contains(name) && match.find()
+                    && match.replaceAll("").codePoints().anyMatch(Character::isLetterOrDigit)) return true;
+        }
+        return false;
+    }
+
+    private static String normalized(String label) {
+        return Normalizer.normalize(label,Normalizer.Form.NFC).strip().toLowerCase(Locale.ROOT).replaceAll("(?U)\\s+"," ");
     }
 
     /** Some controls replace their caption instead of exposing a toggle state. Only the
@@ -239,8 +279,16 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     }
 
     boolean repeats(JsonNode next) {
-        return transition==WindowTransition.NO_CHANGE && before!=null && after!=null
-                && NativeNavigationCycle.equivalent(data(before),action.arguments(),data(after),next);
+        if (before==null || after==null) return false;
+        var args=action.arguments();
+        if (transition==WindowTransition.NO_CHANGE)
+            return NativeNavigationCycle.equivalent(data(before),args,data(after),next);
+        if (transition!=WindowTransition.EXPECTED || !"type_and_submit".equals(args.path("action").asText())
+                || !next.path("action").equals(args.path("action")) || !next.path("text").equals(args.path("text"))
+                || !freshResult(action,data(before),data(after))) return false;
+        var now=ref(data(after),next.path("ref").asText(""));
+        return now!=null && now.path("f").asBoolean()
+                && sameControl(now,ref(data(before),args.path("ref").asText("")));
     }
 
     boolean permits(String code) {
