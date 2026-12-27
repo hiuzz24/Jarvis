@@ -140,6 +140,16 @@ export class ChatService {
     return this.auth.mutate<{ mode: DesktopExecutionMode }>('PUT', '/api/v1/ai/execution-mode', { mode });
   }
 
+  pause(id: string, deviceId: string) {
+    return this.auth.mutate<import('../skydive/skydive-projection').CoordinatorProjection>(
+      'POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/pause', { deviceId });
+  }
+
+  resume(id: string, deviceId: string, key: string, cloudConsent: boolean) {
+    return this.auth.mutate<Turn>('POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/resume',
+      { deviceId, cloudConsent }, { 'Idempotency-Key': key });
+  }
+
   cancel(id: string) {
     return this.auth.mutate<Turn>('POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/cancel');
   }

@@ -32,6 +32,11 @@ public class ToolRequests {
         this.executionFence = executionFence;
     }
 
+    public boolean readyToContinue(UUID device) {
+        return device != null && agents != null && agents.online(device)
+                && executionFence != null && !hasPendingUncertainOnDevice(device);
+    }
+
     public boolean hasPendingUncertainOnDevice(UUID deviceId) {
         if (deviceId == null) return false;
         if (executionFence != null && executionFence.hasPendingUncertain(deviceId)) {

@@ -46,6 +46,42 @@ class AiTurns {
     }
     @Transactional public ChatStore.Turn send(UUID owner,UUID conversation,UUID key,String input,String providerId,
             String model,UUID device,boolean consent) {
+        return submit(owner,conversation,key,input,providerId,model,device,consent,null);
+    }
+
+    private ChatStore.Row boundControl(UUID owner, UUID id, UUID device) {
+        if (device == null || !store.ownsDevice(owner,device))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Task not found");
+        store.lockOwner(owner);
+        var row = store.find(id).filter(r -> owner.equals(r.owner()) && device != null && device.equals(r.device()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"Task not found"));
+        if (!store.ownsDevice(owner,device) || loop == null || !loop.handles(id))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Task not found");
+        return row;
+    }
+
+    @Transactional public CoordinatorProjection pause(UUID owner, UUID id, UUID device) {
+        var row = boundControl(owner,id,device);
+        loop.pauseByOwner(row);
+        return loop.projection(owner,row.conversation());
+    }
+
+    @Transactional public ChatStore.Turn resume(UUID owner, UUID id, UUID device, UUID key, boolean consent) {
+        var row = boundControl(owner,id,device);
+        var replay = store.replay(row.conversation(),key);
+        if (replay.isPresent()) {
+            if (!loop.isContinuation(replay.get().id(),id))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Different operation for idempotency key");
+            return store.view(replay.get());
+        }
+        if (!loop.canContinue(row) || !consents.valid(id) || store.busy(row.conversation()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Task cannot resume");
+        // No replacement command. Re-authorize the provider and preserve the exact original instruction.
+        return submit(owner,row.conversation(),key,row.input(),row.provider(),row.model(),device,consent,id);
+    }
+
+    private ChatStore.Turn submit(UUID owner,UUID conversation,UUID key,String input,String providerId,
+            String model,UUID device,boolean consent,UUID continuation) {
         store.lockOwner(owner); store.requireConversation(owner,conversation);
         input=input.strip();
         if(ChatText.containsCredential(input)||deepseek.containsConfiguredKey(input))
@@ -75,13 +111,18 @@ class AiTurns {
                 controlTarget = activeTarget;
             }
         }
+        // A WAITING_USER loop is not busy, but its chat row can still occupy the unique active
+        // conversation slot. Retire only that chat row under the lock before the replacement insert.
+        // The loop and its receipts remain available for carryover. A failed send rolls back both changes.
+        if (controlTarget == null && superseded == null && loop != null) loop.releaseWaitingSlot(owner,conversation);
         if(store.pending(owner)>=8) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Too many AI turns are queued.");
         UUID id=store.enqueue(conversation,key,provider.id(),provider.model(),device,input,consent,controlTarget);
         if(grant!=null) consents.bind(id,grant.revision());
         if(controlTarget==null) {
             if(loop==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Native execution unavailable.");
             var current = store.find(id).orElseThrow();
-            if (superseded == null) loop.create(current);
+            if (continuation != null) loop.continuePaused(current,continuation);
+            else if (superseded == null) loop.create(current);
             else loop.create(current, superseded);
         }
         store.changed(owner,conversation);
@@ -92,7 +133,9 @@ class AiTurns {
         var row=store.find(id).filter(item->owner.equals(item.owner()))
                 .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"AI turn not found."));
         if(loop!=null&&loop.handles(id)) {
-            loop.cancelByOwner(row); return store.view(store.find(id).orElseThrow());
+            var target = loop.stopTarget(row);
+            loop.cancelByOwner(target);
+            return store.view(store.find(target.id()).orElseThrow());
         }
         if(row.status()==QUEUED||row.status()==RUNNING||row.status()==CANCELLED) {
             if(row.status()!=CANCELLED) store.state(row,CANCELLED,null,row.tool());

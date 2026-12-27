@@ -159,7 +159,33 @@ import java.util.*;
     void create(ChatStore.Row row) {
         create(row, null);
     }
+    void releaseWaitingSlot(UUID owner, UUID conversation) {
+        loops.findWaitingUserInConversation(owner,conversation).flatMap(run -> chats.find(run.id()))
+                .filter(row -> owner.equals(row.owner()) && conversation.equals(row.conversation())
+                        && (row.status() == ChatStore.State.WAITING_TOOL || row.status() == ChatStore.State.RUNNING))
+                .ifPresent(row -> chats.state(row,ChatStore.State.CANCELLED,row.error(),row.tool()));
+    }
+
+    void continuePaused(ChatStore.Row row, UUID priorId) {
+        create(row,null,priorId);
+        loops.linkContinuation(row.id(),priorId);
+    }
+
+    boolean isContinuation(UUID id, UUID prior) {
+        return loops.isContinuation(id,prior);
+    }
+
+    ChatStore.Row stopTarget(ChatStore.Row row) {
+        if (row.status() != ChatStore.State.CANCELLED || row.device() == null) return row;
+        return loops.liveContinuation(row).flatMap(chats::find)
+                .filter(next -> TaskCarryover.sameScope(row,next)).orElse(row);
+    }
+
     void create(ChatStore.Row row, LoopStore.Run superseded) {
+        create(row,superseded,null);
+    }
+
+    private void create(ChatStore.Row row, LoopStore.Run superseded, UUID continuation) {
         if(row.nexaTarget()!=null||!"deepseek".equals(row.provider()))return;
         String initialUser = row.input();
         String handoffReason = null;
@@ -180,13 +206,21 @@ import java.util.*;
             if (previous == null && Objects.equals(prior.device(), row.device())
                     && TaskCarryover.sameScope(priorChat, row) && OffsetDateTime.now().isBefore(prior.deadline())) {
                 previous = prior;
-                initialUser = NativeGuidancePolicy.buildResumeUserMessage(row.input(), prior);
+                initialUser = continuation == null ? NativeGuidancePolicy.buildResumeUserMessage(row.input(), prior)
+                        : "[Owner cho làm tiếp. Quan sát lại trước khi hành động. Giữ mọi sửa đổi thủ công. "
+                        + "Không phát lại bước cũ. Lệnh hiện tại của Owner]\\n" + row.input();
                 handoffReason = prior.handoffReason();
                 clarificationCount = "CLARIFICATION".equals(prior.handoffReason()) ? prior.clarificationCount() : 0;
                 resumedFromId = prior.id();
             }
         }
+        if (continuation != null && !continuation.equals(resumedFromId))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                    "Paused task changed");
         String inherited = previous == null ? null : previous.windowAnchor();
+        // V57 tasks predate the persisted pin. A missing migration value cannot release their original restriction.
+        if (previous != null && inherited == null && ExistingWindowIntent.requested(chats.find(previous.id()).orElseThrow().input()))
+            inherited = ExistingWindowIntent.anchor(loops.calls(previous.id()));
         String scope = ExistingWindowIntent.initial(row.input(), inherited);
         if (previous != null) {
             var context = TaskCarryover.history(previous, row, loops, chats, consents);
@@ -591,6 +625,11 @@ import java.util.*;
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
         boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(row.input());
         var offered = r.tools();
+        if (requiresReadback(r,runCalls)) {
+            var reads = new TreeSet<>(offered);
+            reads.retainAll(RESUME_OBSERVATIONS);
+            offered = Set.copyOf(reads);
+        }
         if (windowOnly) {
             var subset = new TreeSet<>(offered);
             subset.retainAll(dev.jarvis.shared.protocol.DesktopInteractionPolicy.WINDOW_TOOLS);
@@ -821,6 +860,10 @@ import java.util.*;
             var c=batch.get(index);
             if(c.id()==null||!c.id().matches("[A-Za-z0-9_-]{1,160}")||MultiStepPlan.isCheckId(c.id())||c.id().startsWith(LOOK_PREFIX)||!ids.add(c.id())||c.arguments()==null||sensitive(c.arguments().toString())) {
                 terminal(r,"FAILED","NATIVE_CALL_INVALID");
+                return;
+            }
+            if (requiresReadback(r,old) && !RESUME_OBSERVATIONS.contains(c.name())) {
+                terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
                 return;
             }
             if (!r.tools().contains(c.name()) || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(c.name())
@@ -1481,6 +1524,48 @@ import java.util.*;
         }
         return true;
     }
+    private static final Set<String> RESUME_OBSERVATIONS = Set.of("uia_snapshot","window_vision_read","surface_snapshot");
+
+    private static boolean requiresReadback(LoopStore.Run r, List<LoopStore.Call> calls) {
+        if (r.resumedFromId() == null || !NativeGuidancePolicy.isHandoffCode(r.handoffReason())) return false;
+        return calls.stream().noneMatch(c -> c.request() != null && "FINAL".equals(c.state())
+                && RESUME_OBSERVATIONS.contains(c.code()) && c.result() != null
+                && "verified".equals(c.result().path("status").asText())
+                && Set.of("OK","CAPTURED").contains(c.result().path("data").path("status").asText()));
+    }
+
+    boolean canContinue(ChatStore.Row row) {
+        var r = loops.findWaitingUserInConversation(row.owner(),row.conversation()).orElse(null);
+        if (r == null || !r.id().equals(row.id()) || !r.stop() || !valid(r)
+                || !requests.readyToContinue(row.device())) return false;
+        var current = projection(row.owner(),row.conversation());
+        return r.id().equals(current.runId()) && "PAUSED_OWNER".equals(current.state()) && current.canResume();
+    }
+
+    void pauseByOwner(ChatStore.Row row) {
+        var r = locked(row.id());
+        if (r == null || r.terminal() || !r.owner().equals(row.owner()) || !Objects.equals(r.device(),row.device()))
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT,"Task is no longer active");
+        // A weaker Pause may not replace an Owner takeover, private handoff, or Stop.
+        if (r.stop() || "WAITING_USER".equals(r.state())) return;
+        if (row.status() == ChatStore.State.RUNNING || row.status() == ChatStore.State.WAITING_TOOL)
+            requests.interruptDrive(row.owner(),row.device(),row.id());
+        haltSteps(r,"OWNER_PAUSED",false);
+        clearInFlight(r);
+        loops.stop(r.id());
+        loops.releaseTargets(r.id());
+        if (payloads != null) payloads.revokeForRun(r.id());
+        if (permits != null) permits.revokeForRun(r.id());
+        loops.transition(r,"WAITING_USER","OWNER_PAUSED",r.clarificationCount());
+        latencyMetrics.finishAndRemove(r.id());
+        chats.decision(r.id(),"HANDOFF");
+        // V4 requires an actual tool id for WAITING_TOOL. A pause while thinking has none.
+        // It is owned by WAITING_USER in the native loop, never queued or claimed by the chat worker.
+        chats.state(row,row.tool() == null ? ChatStore.State.RUNNING : ChatStore.State.WAITING_TOOL,
+                "OWNER_PAUSED",row.tool());
+    }
+
     void cancelByOwner(ChatStore.Row row) {
         // AiTurns verified the Owner under lock. Stop wins even if durable cleanup is slow.
         if (row.device() != null && (row.status() == ChatStore.State.RUNNING || row.status() == ChatStore.State.WAITING_TOOL))
@@ -1512,36 +1597,45 @@ import java.util.*;
     }
     void fail(UUID id,String code) {
         tx.executeWithoutResult(s-> {
-            var r=locked(id);if(r!=null&&!r.terminal())abort(r,"FAILED",code);
+            var r=locked(id);
+            // A late provider interruption must not turn a committed pause into failure.
+            if (r != null && !r.terminal() && !("WAITING_USER".equals(r.state()) && r.stop()))
+                abort(r,"FAILED",code);
         });
     }
     private void abort(LoopStore.Run r,String state,String code) {
+        haltSteps(r,code,true);
+        terminal(r,state,code);
+    }
+    private void haltSteps(LoopStore.Run r,String code,boolean clearOverlay) {
         var allCalls=loops.calls(r.id());
         for(var c:allCalls) {
             if(!c.state().equals("FINAL")) {
                 Boolean effect=false;
                 if(c.request()!=null) {
                     boolean safe=requests.cancelRunStep(r.owner(),c.request());
-                    if(!safe)effect=null;
+                    if(!safe || history.get(r.owner(),c.request()).status() == ToolState.SUCCEEDED)effect=null;
                 }
                 loops.finish(r.id(),c,envelope(effect==null?"unknown":"cancelled",code,effect,false));
-            } else if(r.device()!=null && ToolCatalog.SCREEN_ANNOTATE.equals(c.code())
+            } else if(clearOverlay && r.device()!=null && ToolCatalog.SCREEN_ANNOTATE.equals(c.code())
                     && "show".equals(c.arguments().path("action").asText()) && c.request()!=null) {
                 requests.cancelOverlay(r.device(), c.request());
             }
         }
-        terminal(r,state,code);
     }
     private void cancelObservationLeases(LoopStore.Run r) {
         for(var c:loops.calls(r.id()))if(c.request()!=null && "window_vision_read".equals(c.code()) && c.arguments().path("observe_ms").asInt(0)>0)
             requests.cancelObservationLease(r.owner(),c.request());
     }
-    private void terminal(LoopStore.Run r,String state,String code) {
+    private void clearInFlight(LoopStore.Run r) {
         chains.remove(r.id());
         lookAfter.remove(r.id());
         unanswered.remove(r.id());
         pendingBriefs.remove(r.id());
         cancelObservationLeases(r);
+    }
+    private void terminal(LoopStore.Run r,String state,String code) {
+        clearInFlight(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);
         else loops.transition(r,state);
@@ -2509,7 +2603,7 @@ import java.util.*;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
         var calls = loops.calls(r.id());
         var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
-        if (ownerCommand.isEmpty()) return false;
+        if (ownerCommand.isEmpty() || requiresReadback(r,calls) && !RESUME_OBSERVATIONS.contains(code)) return false;
         if ((r.windowAnchor() != null || ExistingWindowIntent.requested(ownerCommand.get()))
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;

@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
  */
 final class NativeGuidancePolicy {
     static final int MAX_CLARIFICATIONS = 2;
-    static final Set<String> HANDOFF_REASONS = Set.of("PRIVATE", "WAITING_USER", "UAC_SECURE_DESKTOP");
+    static final Set<String> HANDOFF_REASONS = Set.of("PRIVATE", "WAITING_USER", "UAC_SECURE_DESKTOP", "OWNER_PAUSED");
 
     private static final Pattern STEP_ONE = Pattern.compile("(?m)^\\s*1[.)]\\s+\\S");
     private static final Pattern STEP_TWO = Pattern.compile("(?m)^\\s*2[.)]\\s+\\S");

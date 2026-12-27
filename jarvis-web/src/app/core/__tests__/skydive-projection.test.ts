@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyProjection,
+  pauseAction,
   type CoordinatorProjection,
   captionFades,
   orbModeFromProjection,
@@ -76,4 +77,20 @@ test('only captions of a finished run fade; an unconfirmed Stop and Owner prompt
   for (const state of ['EXECUTING', 'WAIT_APPROVAL', 'WAIT_USER', 'STOPPING', 'FAILED', 'BLOCKED'] as const) assert.equal(captionFades(proj({ state }), true, false), false);
   assert.equal(captionFades(proj({ state: 'STOPPED' }), true, true), false);
   assert.equal(captionFades(proj({ state: 'STOPPED' }), false, false), false);
+});
+
+test('pause and resume stay bound to the latest live run and never replace Stop', () => {
+  for (const state of ['OBSERVING','DECIDING','EXECUTING','VERIFYING','WAIT_APPROVAL'] as const) {
+    assert.equal(pauseAction(proj({ state }), 'run-1', true, false), 'pause');
+  }
+  const paused = proj({ state: 'PAUSED_OWNER', canResume: true, reasonCode: 'OWNER_PAUSED' });
+  assert.equal(pauseAction(paused,'run-1',true,false), 'resume');
+  assert.equal(whisperCaptionFromState(paused, true, ''), 'Đã tạm dừng.');
+  assert.equal(pauseAction(paused,'run-2',true,false), null);
+  assert.equal(pauseAction(paused,'run-1',false,false), null);
+  assert.equal(pauseAction(paused,'run-1',true,true), null);
+  assert.equal(pauseAction({ ...paused, canResume: false },'run-1',true,false), null);
+  assert.equal(pauseAction({ ...paused, approvalPending: true },'run-1',true,false), null);
+  for (const state of ['WAIT_USER','STOPPING','STOPPED','BLOCKED','FAILED','IDLE','COMPLETED'] as const)
+    assert.equal(pauseAction({ ...paused, state },'run-1',true,false), null);
 });

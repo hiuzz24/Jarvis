@@ -116,6 +116,15 @@ class SteeringOverlapConcurrencyTest {
                 .thenAnswer(c -> json.createObjectNode().set("messages", json.valueToTree(c.getArgument(0))));
     }
 
+    @AfterEach
+    void releaseSyntheticRuns() {
+        // The schema has exactly one Owner. Do not carry unfinished work into a later test's quota.
+        for (UUID id : jdbc.sql("""
+                SELECT request_id FROM loop_runs WHERE owner_id=? AND device_id IN (?,?)
+                    AND state IN ('QUEUED','THINKING','VALIDATING','EXECUTING','WAITING_APPROVAL','WAITING_USER')
+                """).params(OWNER,deviceA,deviceB).query(UUID.class).list()) loop.cancel(id);
+    }
+
     private void log(String event) {
         TIMELINE.add(Instant.now() + " " + event);
     }
@@ -217,6 +226,137 @@ class SteeringOverlapConcurrencyTest {
         assertTrue(latest.contains("window_input_action") && latest.contains("type") && latest.contains("verified"),
                 "the first verified edit was lost");
         assertFalse(latest.contains("synthetic-draft-never-copy") || latest.contains("synthetic-editor-never-copy"));
+    }
+
+    @Test
+    void newInstructionAfterHandoffDoesNotCollideWithThePausedRequest() throws Exception {
+        UUID old = submitOwnerCommand("Chỉ dùng cửa sổ Reader đang mở. Đọc chương một.");
+        replyUia("waiting_step","reader");
+        loop.process(old);
+        var req = currentReq(old);
+        assertEquals(ChatStore.State.WAITING_TOOL,chats.find(old).orElseThrow().status());
+        tx.executeWithoutResult(s -> {
+            chats.lockOwner(OWNER);
+            assertTrue(requests.cancelRunStep(OWNER,req));
+            store.finish(old,store.calls(old).getFirst(),json.createObjectNode().put("status","waiting_user")
+                    .put("code","WAITING_USER").put("effectOccurred",false));
+            store.stop(old);
+            store.releaseTargets(old);
+            store.transition(store.find(old).orElseThrow(),"WAITING_USER","WAITING_USER",0);
+        });
+        UUID next = submitOwnerCommand("Đổi sang chương hai.");
+        assertEquals(old,store.find(next).orElseThrow().resumedFromId());
+        assertEquals(ChatStore.State.CANCELLED,chats.find(old).orElseThrow().status());
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,store.find(next).orElseThrow().windowAnchor());
+        assertTrue(store.messages(next).getLast().content().contains("Đọc chương một."));
+        assertEquals("Đổi sang chương hai.",chats.find(next).orElseThrow().input());
+    }
+
+    @Test
+    void pauseAndResumeKeepExactCommandScopeAndRequireReadbackEvenWithoutAnExistingTool() throws Exception {
+        String goal = "Chỉ dùng cửa sổ đang mở. Đọc https://example.org/one?a=2 và giữ trang này.";
+        UUID old = submitOwnerCommand(goal);
+        var paused = turns.pause(OWNER,old,deviceA);
+        assertEquals("PAUSED_OWNER",paused.state());
+        assertEquals("OWNER_PAUSED",paused.reasonCode());
+        assertTrue(paused.canResume());
+        assertEquals("WAITING_USER",store.find(old).orElseThrow().state());
+        assertTrue(store.find(old).orElseThrow().stop());
+        assertEquals(paused.revision(),turns.pause(OWNER,old,deviceA).revision());
+        loop.fail(old, "NATIVE_INTERRUPTED");
+        assertEquals("WAITING_USER",store.find(old).orElseThrow().state());
+        UUID key = UUID.randomUUID();
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> turns.resume(OWNER,old,deviceA,key,false),"per-turn consent remains mandatory");
+        UUID resumed = turns.resume(OWNER,old,deviceA,key,true).id();
+        assertEquals(resumed,turns.resume(OWNER,old,deviceA,key,true).id());
+        var replacement = store.find(resumed).orElseThrow();
+        assertEquals(old,replacement.resumedFromId());
+        assertNull(replacement.supersededId());
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,replacement.windowAnchor());
+        assertEquals(goal,chats.find(resumed).orElseThrow().input());
+        assertNotNull(OwnerWebLaunch.entrySource(goal,"https://example.org/one?a=2"));
+        var packet = store.messages(resumed);
+        assertTrue(packet.getLast().content().contains("Owner cho làm tiếp"));
+        assertFalse(OwnerWebLaunch.endsWithCommand(packet,goal));
+        replyUia("resume-observation","reader");
+        loop.process(resumed);
+        verify(provider).requestNative(anyList(),eq(Set.of("uia_snapshot")));
+        assertEquals("uia_snapshot",store.calls(resumed).getFirst().code());
+        assertEquals("CANCELLED",store.find(old).orElseThrow().state());
+    }
+
+    @Test
+    void ownerPauseKeepsTheFenceUntilAgentDrainAndNeverReplaysTheOutstandingCall() throws Exception {
+        UUID id = submitOwnerCommand("Đọc một tài liệu");
+        replyUia("first","reader");
+        loop.process(id);
+        UUID req = currentReq(id);
+        markDispatched(req,connectionA);
+        var waiting = turns.pause(OWNER,id,deviceA);
+        assertEquals("STOPPING",waiting.state());
+        assertFalse(waiting.canResume());
+        assertTrue(fence.hasPendingUncertain(deviceA));
+        assertEquals("unknown",store.calls(id).getFirst().result().path("status").asText());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> turns.resume(OWNER,id,deviceA,UUID.randomUUID(),true));
+        assertTrue(results.receive(deviceA,connectionA,new ToolProtocol.Result(req,null,ToolProtocol.Error.CANCELLED)));
+        assertFalse(fence.hasPendingUncertain(deviceA));
+        var fresh = loop.projection(OWNER,conversation);
+        assertEquals("PAUSED_OWNER",fresh.state());
+        assertTrue(fresh.canResume());
+        UUID next = turns.resume(OWNER,id,deviceA,UUID.randomUUID(),true).id();
+        assertTrue(store.messages(next).getLast().content().contains("phải quan sát, không làm lại"));
+        assertTrue(store.calls(next).isEmpty());
+        assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(deviceA).query(Integer.class).single());
+    }
+
+    @Test
+    void pauseAndContinueDoNotCrossDeviceOrOwnerAndStopCannotResume() {
+        UUID id=submitOwnerCommand("Sửa bản nháp");
+        UUID stranger=UUID.randomUUID();
+        Class<org.springframework.web.server.ResponseStatusException> rejected=org.springframework.web.server.ResponseStatusException.class;
+        assertThrows(rejected,() -> turns.pause(OWNER,id,deviceB));
+        assertThrows(rejected,() -> turns.pause(stranger,id,deviceA));
+        turns.pause(OWNER,id,deviceA);
+        assertThrows(rejected,() -> turns.resume(stranger,id,deviceA,UUID.randomUUID(),true));
+        assertThrows(rejected,() -> turns.resume(OWNER,id,deviceB,UUID.randomUUID(),true));
+        when(agents.online(deviceA)).thenReturn(false);
+        assertThrows(rejected,() -> turns.resume(OWNER,id,deviceA,UUID.randomUUID(),true));
+        when(agents.online(deviceA)).thenReturn(true);
+        turns.cancel(OWNER,id);
+        assertThrows(rejected,() -> turns.resume(OWNER,id,deviceA,UUID.randomUUID(),true));
+        assertThrows(rejected,() -> turns.pause(OWNER,id,deviceA));
+        assertEquals("STOPPED",loop.projection(OWNER,conversation).state());
+    }
+
+    @Test
+    void racingContinueClicksCreateOneRunAndRacingStopFollowsOnlyThatRun() throws Exception {
+        UUID original=submitOwnerCommand("Tiếp tục đọc trong cửa sổ này");
+        turns.pause(OWNER,original,deviceA);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var barrier = new CyclicBarrier(2);
+            Callable<UUID> click = () -> {
+                barrier.await(5,TimeUnit.SECONDS);
+                try { return turns.resume(OWNER,original,deviceA,UUID.randomUUID(),true).id(); }
+                catch (org.springframework.web.server.ResponseStatusException conflict) {
+                    assertEquals(409,conflict.getStatusCode().value());
+                    return null;
+                }
+            };
+            var a = pool.submit(click);
+            var b = pool.submit(click);
+            var newIds = java.util.stream.Stream.of(a.get(12,TimeUnit.SECONDS),b.get(12,TimeUnit.SECONDS))
+                    .filter(Objects::nonNull).toList();
+            assertEquals(1,newIds.size());
+            assertEquals(1,jdbc.sql("SELECT count(*) FROM loop_runs WHERE resumed_from_id=?")
+                    .param(original).query(Integer.class).single());
+            assertEquals(newIds.getFirst(),turns.cancel(OWNER,original).id());
+            assertEquals("CANCELLED",store.find(newIds.getFirst()).orElseThrow().state());
+            UUID separate = submitOwnerCommand("Việc hoàn toàn khác");
+            turns.cancel(OWNER,original);
+            assertEquals("QUEUED",store.find(separate).orElseThrow().state());
+        }
     }
 
     private UUID steerThroughOwner(UUID prior, String correction, boolean uncertain) {

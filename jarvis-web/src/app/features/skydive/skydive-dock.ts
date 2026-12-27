@@ -29,6 +29,7 @@ import {
 import {
   completionShownAsDone,
   orbModeFromProjection,
+  pauseAction,
   shouldDisplayTurnNote,
   captionFades,
   whisperCaptionFromState,
@@ -71,7 +72,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
       <div
         class="skydive-stage"
         [class.is-orb-mode]="!textMode()"
-        [class.controls-open]="hoverControlsOpen() || working()"
+        [class.controls-open]="hoverControlsOpen() || working() || !!pauseAction()"
         (mouseenter)="onStageEnter()"
         (mouseleave)="onStageLeave()">
         <div
@@ -114,7 +115,10 @@ import { UniversalOverlayComponent } from './universal-overlay';
               autocomplete="off"
               spellcheck="false" />
 
-            @if (working()) { <ng-container [ngTemplateOutlet]="stopButton" /> }
+            @if (working() || pauseAction()) {
+              <ng-container [ngTemplateOutlet]="pauseButton" />
+              <ng-container [ngTemplateOutlet]="stopButton" />
+            }
             <button
               type="button"
               class="mic-btn"
@@ -133,6 +137,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
         @if (!textMode()) {
           <div class="orb-hover-controls" (mouseenter)="onStageEnter()" (mouseleave)="onStageLeave()">
             <ng-container [ngTemplateOutlet]="stopButton" />
+            <ng-container [ngTemplateOutlet]="pauseButton" />
             <button
               type="button"
               class="micro-glass-btn type-btn"
@@ -148,7 +153,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
         }
       </div>
 
-      @if (!activeApproval() && !showOneTimeConsent() && shownCaption(); as caption) {
+      @if (!activeApproval() && !resumeConsent() && !showOneTimeConsent() && shownCaption(); as caption) {
         <div class="whisper-caption" role="status" aria-live="polite">{{ caption }}</div>
       }
 
@@ -160,6 +165,13 @@ import { UniversalOverlayComponent } from './universal-overlay';
           [busy]="deciding()"
           (approve)="decideApproval(req.id, true)"
           (deny)="decideApproval(req.id, false)" />
+      } @else if (resumeConsent()) {
+        <nexa-skydive-approval-card
+          summary="Cho phép gửi lệnh và tiến độ tới DeepSeek để tiếp tục lần này?"
+          approveLabel="Cho phép lần này"
+          denyLabel="Để sau"
+          (approve)="confirmResume()"
+          (deny)="resumeConsent.set(null)" />
       } @else if (showOneTimeConsent()) {
         <nexa-skydive-approval-card
           summary="Cho phép gửi yêu cầu tới trợ lý AI đám mây trong lần thiết lập này?"
@@ -169,6 +181,30 @@ import { UniversalOverlayComponent } from './universal-overlay';
           (deny)="dismissFirstTimeConsent()" />
       }
     </div>
+
+    <ng-template #pauseButton>
+      @if (pauseAction(); as action) {
+        <button
+          type="button"
+          class="micro-glass-btn pause-btn"
+          [class.resume-btn]="action === 'resume'"
+          [disabled]="controlBusy() || sending() || !!resumeConsent()"
+          [attr.title]="action === 'pause' ? 'Tạm dừng' : 'Tiếp tục'"
+          [attr.aria-label]="action === 'pause' ? 'Tạm dừng' : 'Tiếp tục'"
+          (pointerdown)="onPauseAction($event)"
+          (mousedown)="$event.preventDefault()"
+          (click)="onPauseAction($event)">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            @if (action === 'pause') {
+              <rect x="3" y="2" width="3.5" height="12" rx="1" />
+              <rect x="9.5" y="2" width="3.5" height="12" rx="1" />
+            } @else {
+              <path d="M4 2.5a.8.8 0 0 1 1.2-.7l9 5.5a.8.8 0 0 1 0 1.4l-9 5.5a.8.8 0 0 1-1.2-.7z" />
+            }
+          </svg>
+        </button>
+      }
+    </ng-template>
 
     <!-- Stop keeps page focus where it is on mousedown: a focus change ends the SDK's typing before Stop arrives. -->
     <ng-template #stopButton>
@@ -327,7 +363,12 @@ import { UniversalOverlayComponent } from './universal-overlay';
       right: calc(100% + 8px);
       transform: translateY(-50%) translateX(4px);
     }
-    /* The window is centred on the orb, so the two buttons sit on either side of it. */
+    /* Anchor Stop beside the Orb. The pause/play icon takes the same slot in either state. */
+    .dock-anchor.snap-right .orb-hover-controls .pause-btn { order: -1; }
+    .pause-btn { color: #334155; }
+    .resume-btn { color: #036453; }
+    .pause-btn:disabled { cursor: wait; opacity: .56; }
+    .micro-glass-btn:focus-visible { outline: 2px solid #0369a1; outline-offset: 2px; }
     .dock-anchor.snap-center .type-btn {
       position: absolute;
       right: calc(100% + 64px);
@@ -427,6 +468,15 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
   readonly sending = signal(false);
   readonly deciding = signal(false);
   readonly stopStatusMessage = signal('');
+  readonly controlBusy = signal(false);
+  readonly resumeConsent = signal<{ turnId: string; deviceId: string; epoch: number } | null>(null);
+  private resumePress: string | null = null;
+  readonly pauseAction = computed(() => {
+    const current = this.state.coordinatorProjection();
+    const id = this.state.latestTurn()?.id ?? null;
+    if (!id || !this.state.selectedDeviceId() || current?.conversationId !== this.state.activeConversationId()) return null;
+    return pauseAction(current, id, this.feed.connected(), !!this.stopStatusMessage() || this.stopModel.wasTurnCancelled(id));
+  });
   readonly isDragging = signal(false);
   readonly dragX = signal<number | null>(null);
   readonly gazeX = signal(0);
@@ -503,6 +553,12 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       onCleanup(() => clearTimeout(timer));
     });
 
+    effect(() => {
+      const pending = this.resumeConsent();
+      if (pending && (this.pauseAction() !== 'resume' || this.state.selectedDeviceId() !== pending.deviceId ||
+          this.state.coordinatorProjection()?.runId !== pending.turnId)) this.resumeConsent.set(null);
+    });
+
     // Refresh Coordinator projection on every chat update / reconnect.
     effect(() => {
       this.feed.chatChange();
@@ -537,9 +593,10 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       if (!this.state.isDesktopShell() || !this.state.owner()) return;
       this.dragSettledRevision();
       const text = this.textMode();
-      const hasCard = !!this.activeApproval() || this.showOneTimeConsent();
+      const hasCard = !!this.activeApproval() || !!this.resumeConsent() || this.showOneTimeConsent();
       const caption = this.shownCaption();
-      const w = hasCard || text ? 420 : caption ? 264 : this.state.dockPosition() === 'center' ? 128 : 144;
+      const w = hasCard || text ? 420 : caption ? 264 : this.pauseAction() ? 204 :
+        this.state.dockPosition() === 'center' ? 128 : 144;
       const h = hasCard ? 320 : caption.length > 38 ? 110 : caption ? 94 : 72; // over 38 characters wraps to a second line
       this.state.resizeDockWindow(w, h, this.state.dockPosition());
     });
@@ -605,6 +662,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
     if (event.key === 'Enter' && this.draft().trim()) {
       event.preventDefault();
       const text = this.draft().trim();
+      this.resumeConsent.set(null);
       this.sessionHistory.push(text);
       if (this.sessionHistory.length > 10) this.sessionHistory.shift();
       this.draft.set('');
@@ -649,18 +707,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
           finalize(() => this.sending.set(false)),
         )
         .subscribe({
-          next: (turn) => {
-            if (this.stopModel.shouldCancelLateTurn(sendEpoch)) {
-              const epoch = this.stopModel.currentEpoch();
-              if (this.stopModel.recordLateTurnCancel(epoch)) {
-                this.stopStatusMessage.set(this.stopModel.snapshot().message);
-                this.chat.cancel(turn.id).pipe(takeUntilDestroyed(this.destroy)).subscribe({
-                  next: () => this.stopStatusMessage.set(this.stopModel.recordAck(epoch, true).message),
-                  error: () => this.stopStatusMessage.set(this.stopModel.recordAck(epoch, false).message),
-                });
-              }
-            }
-          },
+          next: turn => this.cancelIfStoppedWhileSending(sendEpoch, turn.id),
           error: () => {
             if (!this.stopModel.shouldCancelLateTurn(sendEpoch)) {
               this.overlay.showAnswerNote('Chưa thể thực hiện yêu cầu lúc này.');
@@ -741,6 +788,81 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       });
   }
 
+  onPauseAction(event: MouseEvent): void {
+    event.stopPropagation();
+    const action = this.pauseAction();
+    const id = this.state.coordinatorProjection()?.runId;
+    const deviceId = this.state.selectedDeviceId();
+    if (!id || !deviceId || !action || this.controlBusy() || this.sending() || this.resumeConsent()) return;
+    if (event.type === 'pointerdown') {
+      this.resumePress = null;
+      if (!activatesStop(event)) return;
+      if (action === 'resume') { this.resumePress = id; return; }
+    } else if (event.detail !== 0) {
+      // The click completing a Pause press must never continue a task that just became paused.
+      const held = this.resumePress;
+      this.resumePress = null;
+      if (action !== 'resume' || held !== id) return;
+    }
+    if (action === 'pause') {
+      this.controlBusy.set(true);
+      this.chat.pause(id, deviceId).pipe(takeUntilDestroyed(this.destroy), finalize(() => {
+        this.controlBusy.set(false);
+        this.state.refreshProjection();
+      })).subscribe({
+        error: () => this.overlay.showAnswerNote('Chưa xác nhận tạm dừng.'),
+      });
+      return;
+    }
+    const provider = providerForModel(this.state.selectedModel());
+    const mode = this.cloudConsents.values().find(item => item.provider === provider)?.mode;
+    if (mode === 'NEVER' || !mode) {
+      this.cloudConsents.refresh();
+      this.overlay.showAnswerNote('Chưa có quyền dùng AI đám mây.');
+      return;
+    }
+    if (!this.cloudConsents.always(provider)) {
+      this.resumeConsent.set({ turnId: id, deviceId, epoch: this.stopModel.currentEpoch() });
+      return;
+    }
+    this.continueTask(id, deviceId, false);
+  }
+
+  confirmResume(): void {
+    const consent = this.resumeConsent();
+    this.resumeConsent.set(null);
+    if (!consent || consent.epoch !== this.stopModel.currentEpoch()) return;
+    this.continueTask(consent.turnId, consent.deviceId, true);
+  }
+
+  private continueTask(id: string, deviceId: string, consent: boolean): void {
+    if (this.pauseAction() !== 'resume' || this.state.coordinatorProjection()?.runId !== id ||
+        this.state.selectedDeviceId() !== deviceId || this.controlBusy() || this.activeApproval() ||
+        this.sending() || this.stopModel.wasTurnCancelled(id)) return;
+    const epoch = this.stopModel.beginSend();
+    this.controlBusy.set(true);
+    this.chat.resume(id, deviceId, crypto.randomUUID(), consent).pipe(
+      takeUntilDestroyed(this.destroy),
+      finalize(() => { this.controlBusy.set(false); this.state.refreshProjection(); }),
+    ).subscribe({
+      next: turn => this.cancelIfStoppedWhileSending(epoch, turn.id),
+      error: () => {
+        if (!this.stopModel.shouldCancelLateTurn(epoch)) this.overlay.showAnswerNote('Chưa thể tiếp tục. Hãy kiểm tra cửa sổ và kết nối.');
+      },
+    });
+  }
+
+  private cancelIfStoppedWhileSending(sendEpoch: number, id: string): void {
+    if (!this.stopModel.shouldCancelLateTurn(sendEpoch)) return;
+    const epoch = this.stopModel.currentEpoch();
+    if (!this.stopModel.recordLateTurnCancel(epoch)) return;
+    this.stopStatusMessage.set(this.stopModel.snapshot().message);
+    this.chat.cancel(id).pipe(takeUntilDestroyed(this.destroy)).subscribe({
+      next: () => this.stopStatusMessage.set(this.stopModel.recordAck(epoch, true).message),
+      error: () => this.stopStatusMessage.set(this.stopModel.recordAck(epoch, false).message),
+    });
+  }
+
   onStopActivation(event: MouseEvent): void {
     event.stopPropagation();
     if (!activatesStop(event)) return;
@@ -750,6 +872,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
 
   emergencyStop(source: StopSource = 'ui', event?: Event): void {
     event?.stopPropagation();
+    this.resumeConsent.set(null);
     // Fence visible approvals locally; Stop does not fabricate a server DENIED receipt.
     this.stoppedApprovalIds.update(ids => new Set([...ids, ...this.pendingApprovals().map(req => req.id)]));
     this.sending.set(false);
@@ -757,6 +880,10 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       .turns()
       .filter((t) => t.status === 'QUEUED' || t.status === 'RUNNING' || t.status === 'WAITING_TOOL')
       .map((t) => t.id);
+    const projected = this.state.coordinatorProjection();
+    if (projected?.canStop && projected.runId && projected.conversationId === this.state.activeConversationId()) {
+      activeTurnIds.push(projected.runId);
+    }
     const deviceId = this.state.selectedDeviceId();
     const stopPlan = this.stopModel.beginStop(activeTurnIds, Boolean(deviceId));
     this.stopStatusMessage.set(this.stopModel.snapshot().message);
@@ -896,6 +1023,11 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       if (req) {
         event.preventDefault();
         this.decideApproval(req.id, false);
+        return;
+      }
+      if (this.resumeConsent()) {
+        event.preventDefault();
+        this.resumeConsent.set(null);
         return;
       }
       if (this.showOneTimeConsent()) {

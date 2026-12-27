@@ -33,7 +33,7 @@ public record CoordinatorProjection(
     private static final Set<String> OBSERVE_TOOLS = Set.of(
             "list_open_windows", "uia_snapshot", "window_vision_read");
     private static final Set<String> OWNER_PAUSE_REASONS = Set.of(
-            "USER_INTERVENED", "OWNER_YIELD", "OWNER_INPUT_DURING_DISPATCH", "OWNER_INPUT_DURING_VERIFICATION");
+            "OWNER_PAUSED", "USER_INTERVENED", "OWNER_YIELD", "OWNER_INPUT_DURING_DISPATCH", "OWNER_INPUT_DURING_VERIFICATION");
     private static final Set<String> BLOCKED_REASONS = Set.of(
             "PRIVATE", "UAC_SECURE_DESKTOP", "BACKGROUND_UNSUPPORTED", "PAIRED_BROWSER", "CLOUD_CONSENT_REVOKED");
 
@@ -205,7 +205,8 @@ public record CoordinatorProjection(
                 yield "EXECUTING";
             }
             case "WAITING_USER" -> {
-                if (reason != null && OWNER_PAUSE_REASONS.contains(reason)) yield "PAUSED_OWNER";
+                if (stopFailed) yield "FAILED";
+                if (reason != null && OWNER_PAUSE_REASONS.contains(reason)) yield fencePending ? "STOPPING" : "PAUSED_OWNER";
                 if (reason != null && BLOCKED_REASONS.contains(reason)) yield "BLOCKED";
                 yield "WAIT_USER";
             }

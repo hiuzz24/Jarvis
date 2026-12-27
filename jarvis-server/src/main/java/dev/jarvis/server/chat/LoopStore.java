@@ -121,6 +121,35 @@ import java.util.*;
     void stop(UUID id) {
         jdbc.sql("UPDATE loop_runs SET stop_execution=true WHERE request_id=?").param(id).update();
     }
+    void linkContinuation(UUID id, UUID prior) {
+        int changed = jdbc.sql("""
+                UPDATE loop_runs l SET continuation_root=coalesce(p.continuation_root, p.request_id)
+                FROM loop_runs p WHERE p.request_id=? AND l.request_id=? AND l.resumed_from_id=p.request_id
+                    AND p.state='CANCELLED' AND l.state='QUEUED' AND l.continuation_root IS NULL
+                    AND l.owner_id=p.owner_id AND l.device_id=p.device_id
+                """).params(prior,id).update();
+        if (changed != 1) throw new IllegalStateException("Continuation predecessor changed");
+    }
+
+    boolean isContinuation(UUID id, UUID prior) {
+        return jdbc.sql("SELECT EXISTS(SELECT 1 FROM loop_runs WHERE request_id=? AND resumed_from_id=? AND continuation_root IS NOT NULL)")
+                .params(id,prior).query(Boolean.class).single();
+    }
+
+    // A Stop can race the response to a Continue click. A new instruction, even on the same device,
+    // is a distinct lineage, so an old UI receipt can never cancel an unrelated task.
+    Optional<UUID> liveContinuation(ChatStore.Row from) {
+        return jdbc.sql("""
+                SELECT l.request_id FROM loop_runs p JOIN loop_runs l
+                    ON l.continuation_root=coalesce(p.continuation_root,p.request_id)
+                JOIN ai_requests a ON a.id=l.request_id
+                WHERE p.request_id=? AND p.owner_id=? AND p.device_id=? AND a.conversation_id=?
+                    AND l.owner_id=p.owner_id AND l.device_id=p.device_id
+                    AND l.state IN ('QUEUED','THINKING','VALIDATING','EXECUTING','WAITING_APPROVAL','WAITING_USER')
+                """).param(from.id()).param(from.owner()).param(from.device()).param(from.conversation())
+                .query(UUID.class).optional();
+    }
+
     void cancel(Run r) {
         jdbc.sql("UPDATE loop_runs SET state='CANCELLED',epoch=epoch+1,revision=revision+1 WHERE request_id=? AND revision=?").params(r.id(),r.revision()).update();
     }

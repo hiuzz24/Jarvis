@@ -77,6 +77,21 @@ export function applyProjection(
   return { projection: incoming, accepted: true, needsSnapshotResync: gap };
 }
 
+export type PauseAction = 'pause' | 'resume';
+
+export function pauseAction(
+  projection: CoordinatorProjection | null,
+  turnId: string | null,
+  connected: boolean,
+  cancelled: boolean,
+): PauseAction | null {
+  if (!connected || cancelled || !turnId || projection?.schemaVersion !== 'projection-v1' ||
+      projection.runId !== turnId || !projection.canStop) return null;
+  if (projection.state === 'PAUSED_OWNER') return projection.canResume && !projection.approvalPending ? 'resume' : null;
+  return ['OBSERVING', 'DECIDING', 'EXECUTING', 'VERIFYING', 'WAIT_APPROVAL'].includes(projection.state)
+    ? 'pause' : null;
+}
+
 export function orbModeFromProjection(
   projection: CoordinatorProjection | null,
   hasApprovalCard: boolean,
@@ -119,7 +134,7 @@ export function whisperCaptionFromState(
     case 'WAIT_USER':
       return 'Cần bạn hướng dẫn thêm.';
     case 'PAUSED_OWNER':
-      return 'Bạn vừa tiếp quản; tôi đã dừng.';
+      return projection.reasonCode === 'OWNER_PAUSED' ? 'Đã tạm dừng.' : 'Bạn đang điều khiển.';
     case 'STOPPING':
       return 'Đang dừng thao tác…';
     case 'STOPPED':

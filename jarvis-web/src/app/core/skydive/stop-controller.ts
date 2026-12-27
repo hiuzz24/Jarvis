@@ -33,7 +33,6 @@ export class StopCoordinatorModel {
   private status: StopStatus = 'idle';
   private pendingAcks = 0;
   private failedAcks = 0;
-  private autoResumeAllowed = false;
   private readonly cancelledTurnIds = new Set<string>();
 
   beginSend(): number {
@@ -57,7 +56,6 @@ export class StopCoordinatorModel {
     stopSpeech: boolean;
   } {
     this.stopEpoch++;
-    this.autoResumeAllowed = false;
     const uniqueTurns = [...new Set(turnIdsToCancel.filter(Boolean))];
     for (const id of uniqueTurns) this.cancelledTurnIds.add(id);
     this.pendingAcks = uniqueTurns.length + (stopSpeech ? 1 : 0);
@@ -88,7 +86,8 @@ export class StopCoordinatorModel {
   }
 
   canAutoResume(): boolean {
-    return this.autoResumeAllowed;
+    // Stop never grants automatic continuation. Only the Coordinator can release an Owner yield.
+    return false;
   }
 
   wasTurnCancelled(turnId: string): boolean {
