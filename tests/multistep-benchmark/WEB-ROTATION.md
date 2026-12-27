@@ -21,3 +21,9 @@ Dừng ngay khi hook gặp sự kiện không có cờ mô phỏng. `input_timin
 Không suy ra người thao tác từ handle hoặc sự trùng thời điểm. Bàn di có thể tạo raw input với handle bằng 0. Nếu có tín hiệu trước hoặc trong lúc đo, ca đó không tính. Đối chiếu thêm log Agent và xác nhận với Owner. Chạy kiểm logic ngoại tuyến bằng `python -B test_input_timing.py`.
 
 Tham khảo Microsoft về [RAWINPUTHEADER](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [MSLLHOOKSTRUCT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) và [thời gian tin nhắn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagetime).
+
+### Đọc tiến độ khi đang đo trên Windows
+
+Mỗi ca có một bộ ghi. Sau khi đã kiểm thư mục còn trống, khởi tạo `ProgressWriter(evidence, case)` từ `orb_progress.py` trước khi gửi đề. Mỗi lượt đọc được dữ liệu đã lọc từ DB, gọi `publish(snapshot)` trong khối xử lý lỗi của bộ đo. Tệp được đóng và chuyển sang tên mới ở `<case>-progress/00000001.json` và các số tiếp theo. Giữ nguyên tệp đã công bố dù có trình đọc đang mở. Khi đang đo, dùng `latest_progress(evidence, case)` để theo dõi. Trả về `None` khi chưa có tệp hoàn chỉnh.
+
+Tệp tạm, bản tiến độ và cờ đã thoát đều không chứng minh ca hoàn tất. Chỉ dùng biên nhận cuối và quan sát độc lập để chấm. Lỗi ghi hoặc đổi tên vẫn phải dừng đợt. Chạy `python -B test_orb_progress.py` để kiểm đồng thời hai phía trên Windows mà không cần mở Orb.
