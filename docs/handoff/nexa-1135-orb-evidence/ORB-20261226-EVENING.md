@@ -158,3 +158,15 @@ V01 có Ctrl+C và Ctrl+V. Không đọc clipboard. Bước 21, 27, 31 và 35 nh
 **Số đo.** Đến mẫu cuối là 8,418 giây, hai lần đọc UIA cộng 4,755 giây, mở trình duyệt 449 ms, ba lượt model cộng 2,761 giây. 23.351 token vào (21.376 hit, 1.975 miss), 281 ra. Sổ 3.447 → 3.450/6.000. Đã trả chuột, không đổi bố cục màn hình. Dọn tiến trình và DB thử. Giữ nguyên 1134. Dữ liệu cục bộ ở `1135-fixes/4f6cb4d/live/runtime/evidence/i02-*` và `codex/web-metrics-4.json`.
 
 **Suy ra và chưa biết.** Lệnh mở chỉ gắn chương trình và URL, thiếu phạm vi cửa sổ. Server đã cho model lựa chọn mở mới trong tác vụ này. Không thể xác định riêng nhánh nội bộ của bộ theo dõi gây ngắt từ mã `SCOPE_LOST`. Chưa đo tiếp được lỗi sau điều hướng ở mục 44. Đã gửi 4/16 đề. Đề mới bắt đầu tại `--submitted 4`. Tái hiện I02 tách khỏi điểm vòng.
+
+## Kiểm lại I02 riêng trên 1135 85bcf40 · 27/12/2026
+
+**Đã kiểm.** Hai commit `45–46 đã qua G5. Java Windows 1.156 đạt, 63 bỏ qua, 0 lỗi trong 1.219 bài. Node 99, giao diện 141, Rust 17, TypeScript và 98/98 tệp gói đạt. Desktop GUI, G4 bật, Cua, DeepSeek thật. Chỉ gửi nguyên lệnh I02 một lần qua Orb. Hai màn luôn bật, Edge InPrivate riêng trên màn lớn. Run `d2fb77eb` dùng native-v1.62 và native-tools-v1.50. 7/7 mẫu thuộc cùng cửa sổ InPrivate, khớp HWND Agent giữ. Server loại cả hai công cụ mở mới khỏi danh sách của run. Không có lệnh mở app hoặc mở cửa sổ khác. Sau `WINDOW_NOT_FOUND` đầu tiên, NEXA tự quan sát lại, nhập địa chỉ, bấm, cuộn và bấm. Hai lần bấm và một lần cuộn có ràng buộc host đúng, không còn lỗi `RUN_FENCE_REJECTED` trong ca này.
+
+**Mục tiêu chưa đạt.** UIA độc lập thấy trang chủ, danh sách tải và đường dẫn nhật ký thay đổi. Lượt đọc sau cú bấm cuối có host `docs.python.org` khác `www.python.org`. Server kết thúc `BROWSER_DOMAIN_CHANGED` trước khi chuyển nội dung sang model. Không có hành động tiếp theo. NEXA báo dừng, thiếu ngày, thay đổi và nguồn trong câu trả lời. Lượt này chưa ghi địa chỉ đích UIA trước khi bấm nên chưa phân biệt được liên kết trực tiếp với chuyển hướng.
+
+**Số đo.** 25,459 giây, 10 bước gồm 6 quan sát, 4 thao tác. 6 lượt model chiếm 6,607 giây, 55.381 token vào, 1.176 token ra. Sổ 3.450 → 3.456/6.000. Chuột đã trả, không ghi nhận input người dùng, không còn DB tạm hoặc tiến trình thử. Bằng chứng tại `1135-fixes/85bcf40/codex/i02-window-recheck.json` và `live/runtime/evidence/i02-*`. Tái hiện không cộng điểm. Vòng chính vẫn ở 4/16, tiếp theo V03 và I03.
+
+## Lượt đầu đo nút Dừng trên Orb 1135 85bcf40 · 27/12/2026
+
+**Chưa thực hiện được Stop.** `s1798353651`, model loopback, màn laptop, hai màn cùng hoạt động. Một `uia_snapshot` tới đúng một cửa sổ. `OTHER_PROCESS`, 0 ô có focus. Không có `window_input_action`, 0 ký tự, 0 lần bấm Dừng, không có ACK. Mã `SUCCEEDED` là kết thúc hội thoại của stub. Bộ đo trả `MISSING_OR_AMBIGUOUS_OBSERVATION` và 0/1, chưa có số đo độ trễ. Chuột và màn đúng trạng thái cũ, DB và các tiến trình đã dọn, 0 request DeepSeek. Bằng chứng tại `1135-fixes/85bcf40-stop-1/live/runtime/evidence/s1798353651-*`.

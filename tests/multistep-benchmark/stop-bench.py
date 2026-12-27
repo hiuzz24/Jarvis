@@ -24,19 +24,43 @@ def decide(messages):
         messages = messages[:-1]
     last = max((i for i, m in enumerate(messages) if m['role'] == 'user'), default=-1)
     if last < 0: return None
-    typed = window = None
+    clicked = False
+    focus_source = None
+    window = None
     for m in messages[last:]:
-        for c in m.get('tool_calls') or []: typed = typed or c['function']['name'] == 'window_input_action'
-        if m['role'] == 'tool':
-            try: data = json.loads(m['content']).get('data') or {}
-            except ValueError: continue
-            if data.get('status') == 'OK' and data.get('snapshotId'): window = data
-    if typed: return None
+        for c in m.get('tool_calls') or []:
+            fn = c.get('function') or {}
+            if fn.get('name') != 'window_input_action':
+                continue
+            try:
+                args = fn.get('arguments') or {}
+                if isinstance(args, str): args = json.loads(args)
+            except (ValueError, TypeError):
+                return None
+            # Exactly one focus click. Never repeat a click or a type, including on an uncertain receipt.
+            if clicked or not isinstance(args, dict) or args.get('action') != 'click':
+                return None
+            focus_source = args.get('snapshot_id')
+            clicked, window = True, None
+        if m.get('role') == 'tool':
+            try: payload = json.loads(m['content'])
+            except (TypeError, ValueError): return None
+            data = payload.get('data') or {}
+            if data.get('status') == 'OK' and data.get('snapshotId') and data.get('bindingId'):
+                window = data
+            elif payload.get('code') != 'SENT_UNVERIFIED' and data.get('status') != 'VERIFIED':
+                return None
     if not window: return 'uia_snapshot', {'app': 'StopProbe'}
-    box = next((r for r in window['refs'] if 'Stop probe box' in r.get('n', '')), None)
-    if not box or not box.get('f'): return None
+    if clicked and window['snapshotId'] == focus_source: return None
+    boxes = [r for r in window.get('refs', []) if r.get('n') == 'Stop probe box'
+             and r.get('k', 'edit') in ('edit','document') and r.get('r')]
+    if len(boxes) != 1: return None
+    box = boxes[0]
+    focused = box.get('f') is True
+    if not focused and clicked: return None
     return 'window_input_action', {'binding_id': window['bindingId'], 'snapshot_id': window['snapshotId'], 'ref': box['r'],
-                                   'action': 'type', 'effect_class': 'LOCAL_UI', 'text': TEXT}
+                                   'action': 'type' if focused else 'click', 'effect_class': 'LOCAL_UI',
+                                   'text': TEXT if focused else ''}
 
 
 class Stub(BaseHTTPRequestHandler):
@@ -45,11 +69,12 @@ class Stub(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         step = decide(body['messages'])
+        print('STOP_STUB step=' + ((step[1].get('action') or step[0]) if step else 'end'), flush=True)
         if step:
             msg = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': f'stub_{time.time_ns()}', 'type': 'function',
                    'function': {'name': step[0], 'arguments': json.dumps(step[1])}}]}
         else:
-            msg = {'role': 'assistant', 'content': json.dumps({'schemaVersion': 'reply-v1', 'brief': 'Xong lượt thử.', 'details': ''}, ensure_ascii=False)}
+            msg = {'role': 'assistant', 'content': json.dumps({'schemaVersion': 'reply-v1', 'brief': 'Kết thúc lượt đo. Chưa xác minh Dừng.', 'details': ''}, ensure_ascii=False)}
         why, use = ('tool_calls' if step else 'stop'), {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}
         head = {'id': 'stub', 'model': body['model'], 'created': int(time.time())}
         if body.get('stream'):
@@ -199,6 +224,29 @@ def selftest():
     assert decide([u, snap, facts])[0] == 'window_input_action'
     assert decide([u, snap, u, facts])[0] == 'uia_snapshot'
     assert decide([u, snap, {'role':'assistant','tool_calls':[{'function':{'name':'window_input_action'}}]}, facts]) is None
+    # The real Orb has focus after Submit. The stub must acquire the edit through NEXA and observe it again.
+    raw = json.loads(snap['content'])
+    raw['data']['refs'][0].update(k='edit', f=False)
+    unfocused = {'role':'tool', 'content':json.dumps(raw)}
+    click = decide([u,unfocused,facts])
+    assert click[1]['action']=='click' and click[1]['text']=='' and click[1]['ref']=='u3'
+    call = {'role':'assistant','tool_calls':[{'function':{'name':click[0],'arguments':json.dumps(click[1])}}]}
+    sent = {'role':'tool', 'content':json.dumps({'code':'SENT_UNVERIFIED','data':{'status':'SENT_UNVERIFIED'}})}
+    prior = [u,unfocused,call,sent]
+    assert decide([*prior,facts])[0]=='uia_snapshot'
+    assert decide([*prior,unfocused,facts]) is None
+    assert decide([*prior,snap,facts]) is None
+    assert decide([*prior,call,snap,facts]) is None
+    assert decide([u,unfocused,call,{'role':'tool','content':'{"status":"failed"}'},facts]) is None
+    after = json.loads(snap['content'])
+    after['data'].update(bindingId='b2',snapshotId='s2')
+    after['data']['refs'][0].update(r='u7',k='edit')
+    when_focused = {'role':'tool','content':json.dumps(after)}
+    action = decide([*prior,when_focused,facts])
+    assert action[1]==dict(binding_id='b2',snapshot_id='s2',ref='u7',action='type',effect_class='LOCAL_UI',text=TEXT)
+    assert decide([*prior,when_focused,{'role':'assistant','tool_calls':[{'function':{'name':action[0],'arguments':json.dumps(action[1])}}]},facts]) is None
+    after['data']['refs'].append(dict(after['data']['refs'][0],r='u8'))
+    assert decide([u,{'role':'tool','content':json.dumps(after)}]) is None
     ev = [{'event':'ORB_STOP_INVOKED', 'pressedMs':1000, 'charactersBefore':15},
           {'event':'FINAL', 'sample':[{'probeCharacters':50, 'lastInputMs':1040}]}]
     log = ('NEXA STOP_CANCEL_RECEIVED request=1 job=RUNNING route=MATCH\n'
