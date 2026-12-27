@@ -88,10 +88,11 @@ import java.util.*;
     void steerActiveRun(UUID activeRunId, UUID owner) {
         tx.executeWithoutResult(s -> steerActiveRunInTx(activeRunId, owner));
     }
-    void steerActiveRunInTx(UUID activeRunId, UUID owner) {
+    LoopStore.Run steerActiveRunInTx(UUID activeRunId, UUID owner) {
         var r = locked(activeRunId);
-        if (r == null || r.terminal() || !owner.equals(r.owner())) return;
+        if (r == null || r.terminal() || !owner.equals(r.owner())) return null;
         abort(r, "CANCELLED", "SUPERSEDED_BY_STEERING");
+        return r;
     }
     private String managedReadUrl(List<NativeMessage> messages,String tab) {
         String latest=null;
@@ -156,7 +157,42 @@ import java.util.*;
     }
 
     void create(ChatStore.Row row) {
+        create(row, null);
+    }
+    void create(ChatStore.Row row, LoopStore.Run superseded) {
         if(row.nexaTarget()!=null||!"deepseek".equals(row.provider()))return;
+        String initialUser = row.input();
+        String handoffReason = null;
+        int clarificationCount = 0;
+        UUID resumedFromId = null;
+        var previous = superseded;
+        if (previous != null && !TaskCarryover.sameScope(chats.find(previous.id()).orElse(null), row))
+            throw new IllegalStateException("Steering scope changed");
+        var priorOpt = loops.findWaitingUserInConversation(row.owner(), row.conversation());
+        if (priorOpt.isPresent()) {
+            var prior = priorOpt.get();
+            loops.cancel(prior);
+            loops.releaseTargets(prior.id());
+            var priorChat = chats.find(prior.id()).orElse(null);
+            if (priorChat != null && priorChat.status() == ChatStore.State.WAITING_TOOL) {
+                chats.state(priorChat, ChatStore.State.CANCELLED, prior.handoffReason(), priorChat.tool());
+            }
+            if (previous == null && Objects.equals(prior.device(), row.device())
+                    && TaskCarryover.sameScope(priorChat, row) && OffsetDateTime.now().isBefore(prior.deadline())) {
+                previous = prior;
+                initialUser = NativeGuidancePolicy.buildResumeUserMessage(row.input(), prior);
+                handoffReason = prior.handoffReason();
+                clarificationCount = "CLARIFICATION".equals(prior.handoffReason()) ? prior.clarificationCount() : 0;
+                resumedFromId = prior.id();
+            }
+        }
+        String inherited = previous == null ? null : previous.windowAnchor();
+        String scope = ExistingWindowIntent.initial(row.input(), inherited);
+        if (previous != null) {
+            var context = TaskCarryover.history(previous, row, loops, chats, consents);
+            initialUser = TaskCarryover.summarize(context, scope != null,
+                    executionModes == null ? "BACKGROUND" : executionModes.get(row.owner())) + initialUser;
+        }
         var tools=new TreeSet<String>();
         // Generic capabilities only; probe existing permissions, never grant them.
         if (row.device()!=null) {
@@ -174,31 +210,11 @@ import java.util.*;
                     .put("style","box").put("color","cyan").put("label","").put("step",0).put("duration_seconds",8));
             for(var probe:probes.entrySet())
                 if(requests.validateProposal(row.owner(),row.device(),probe.getKey(),probe.getValue())==null)tools.add(probe.getKey());
-            if (ExistingWindowIntent.requested(row.input())) {
+            if (scope != null) {
                 tools.retainAll(dev.jarvis.shared.protocol.DesktopInteractionPolicy.WINDOW_TOOLS);
             } else {
                 for(String launch:LAUNCHES)if(applicationCatalog!=null&&requests.permitted(row.owner(),row.device(),launch))tools.add(launch);
                 if(tools.contains("open_application"))applicationCatalog.warm(row.device());
-            }
-        }
-        String initialUser = row.input();
-        String handoffReason = null;
-        int clarificationCount = 0;
-        UUID resumedFromId = null;
-        var priorOpt = loops.findWaitingUserInConversation(row.owner(), row.conversation());
-        if (priorOpt.isPresent()) {
-            var prior = priorOpt.get();
-            loops.cancel(prior);
-            loops.releaseTargets(prior.id());
-            var priorChat = chats.find(prior.id()).orElse(null);
-            if (priorChat != null && priorChat.status() == ChatStore.State.WAITING_TOOL) {
-                chats.state(priorChat, ChatStore.State.CANCELLED, prior.handoffReason(), priorChat.tool());
-            }
-            if (Objects.equals(prior.device(), row.device()) && OffsetDateTime.now().isBefore(prior.deadline())) {
-                initialUser = NativeGuidancePolicy.buildResumeUserMessage(row.input(), prior);
-                handoffReason = prior.handoffReason();
-                clarificationCount = "CLARIFICATION".equals(prior.handoffReason()) ? prior.clarificationCount() : 0;
-                resumedFromId = prior.id();
             }
         }
         if(executionModes!=null&&"BACKGROUND".equals(executionModes.get(row.owner())))
@@ -218,7 +234,10 @@ import java.util.*;
         if (ctx.compacted()) {
             loops.saveEpoch(row.owner(), row.conversation(), ctx.nextEpoch());
         }
-        if (ctx.messages().size() == 1 && ctx.epoch() == 1) {
+        if (previous != null) {
+            loops.create(row, tools, ctx.messages(), handoffReason, clarificationCount, resumedFromId, ctx.epoch(),
+                    superseded == null ? null : superseded.id(), scope);
+        } else if (ctx.messages().size() == 1 && ctx.epoch() == 1) {
             loops.create(row, tools, ctx.messages().getFirst().content(), handoffReason, clarificationCount, resumedFromId);
         } else {
             loops.create(row, tools, ctx.messages(), handoffReason, clarificationCount, resumedFromId, ctx.epoch());
@@ -570,7 +589,7 @@ import java.util.*;
         var cycle=NativeNavigationCycle.detect(runCalls);
         if (cycle != null) LOG.info("NEXA possible navigation cycle run={} kind={} first={} repeat={} period={} request={}",
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
-        boolean windowOnly = ExistingWindowIntent.requested(row.input());
+        boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(row.input());
         var offered = r.tools();
         if (windowOnly) {
             var subset = new TreeSet<>(offered);
@@ -795,7 +814,8 @@ import java.util.*;
         var batchFingerprints=new HashSet<String>();
         var activeSnap = latestVerifiedSnapshot(old);
         var activeUia = latestVerifiedUiaSnapshot(old);
-        boolean windowOnly = ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input());
+        boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input());
+        // Even a pinned window requires an observation in THIS run before any input.
         String anchor = windowOnly ? ExistingWindowIntent.anchor(old) : null;
         for(int index=0;index<batch.size();index++) {
             var c=batch.get(index);
@@ -835,7 +855,7 @@ import java.util.*;
                 var command = chats.find(r.id()).orElseThrow().input();
                 var source = OwnerWebLaunch.source(command, c.arguments(),
                         // A question the model never answered is not a turn.
-                        r.requests() - unanswered.getOrDefault(r.id(), 0) == 1 && old.isEmpty() && r.resumedFromId() == null
+                        r.requests() - unanswered.getOrDefault(r.id(), 0) == 1 && old.isEmpty() && r.resumedFromId() == null && r.supersededId() == null
                                 && work.currentCommandAtTail());
                 if (source == null) schemaErr = OwnerWebLaunch.REFUSAL;
                 else if (!r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(old.size(),2))
@@ -1214,7 +1234,7 @@ import java.util.*;
             launchReceipt.put("browserHostOnly", OwnerWebLaunch.restrictLaunchedSite(c, loops.messages(id)));
         if ("uia_snapshot".equals(v.toolCode()) && result instanceof ObjectNode receipt
                 && "WINDOW_NOT_FOUND".equals(receipt.path("data").path("reason").asText())
-                && ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input())) {
+                && (r.windowAnchor() != null || ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input()))) {
             receipt.put("nextStep", "Existing window only. Use a precise selector for the requested window or report that it is unavailable. Never open another window.");
         }
         if ("uia_snapshot".equals(c.code()) && !"waiting_user".equals(result.path("status").asText())) {
@@ -2472,7 +2492,10 @@ import java.util.*;
     @Override public Optional<dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask> executionTask(UUID request) {
         return loops.runForTool(request).map(id->{
             var row=chats.find(id).orElseThrow();
-            String anchor = ExistingWindowIntent.requested(row.input()) ? ExistingWindowIntent.anchor(loops.calls(id)) : null;
+            // Scope uses the original Agent pin across task changes. Action validation above
+            // uses observations from this task only. A prior binding never authorizes stale input.
+            String anchor = loops.find(id).map(LoopStore.Run::windowAnchor).orElseGet(() ->
+                    ExistingWindowIntent.requested(row.input()) ? ExistingWindowIntent.anchor(loops.calls(id)) : null);
             return new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(id, row.createdAt().toInstant().toString(), anchor);
         });
     }
@@ -2487,7 +2510,7 @@ import java.util.*;
         var calls = loops.calls(r.id());
         var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
         if (ownerCommand.isEmpty()) return false;
-        if (ExistingWindowIntent.requested(ownerCommand.get())
+        if ((r.windowAnchor() != null || ExistingWindowIntent.requested(ownerCommand.get()))
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;
         return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{

@@ -216,6 +216,47 @@ class CuaReceiptContractTest {
         return scope;
     }
 
+    @Test void correctionKeepsWindowIdentityButRequiresFreshObservationAndRejectsLostPins() throws Exception {
+        var windows = new ManyWindows();
+        windows.extra.add(reader(241,75,91,"Initial"));
+        var current = UUID.randomUUID();
+        var next = UUID.randomUUID();
+        try (var backend = backend(new ScriptedSdk(), windows)) {
+            var old = pin(backend, current);
+            var observe = scoped(next, FIRST, "uia_snapshot", "reader");
+            var input = scoped(next, FIRST, "window_input_action", "reader");
+            var retained = ExistingWindowScope.start(observe.task(), old);
+            assertTrue(retained.accepts(observe));
+            assertTrue(retained.matches(reader(241,75,91,"New title")));
+            assertFalse(retained.matches(reader(242,75,91,"Initial")));
+            assertFalse(retained.matches(reader(241,76,91,"Initial")));
+            assertFalse(retained.matches(reader(241,75,92,"Initial")));
+            assertFalse(retained.accepts(input));
+            assertFalse(retained.accepts(scoped(current, FIRST, "uia_snapshot", "reader")));
+            assertThrows(ToolFailure.class, () -> retained.observe(JSON.createObjectNode().put("status","OK")
+                    .put("bindingId","win_0000000000000002").put("snapshotId",SID), backend));
+            assertFalse(retained.accepts(input));
+            backend.resetObservationState();
+            backend.restrictNativeProcesses(retained::matches);
+            backend.prepareForApprovedRequest(observe.task());
+            backend.rememberObservationForTest(new CuaDesktopBackend.WindowRecord(241,75,91,"reader","New title",
+                    new Bounds(0,0,100,80),1,100,80,100,80,"win_0000000000000002","uia_0000000000000002",
+                    "UIA_REF","",Instant.now(),List.of("u1")));
+            retained.observe(JSON.createObjectNode().put("status","OK")
+                    .put("bindingId","win_0000000000000002").put("snapshotId","uia_0000000000000002"), backend);
+            assertTrue(retained.accepts(input));
+            assertFalse(retained.accepts(scoped(next,"win_0000000000000002","window_input_action","reader")));
+            assertFalse(retained.accepts(scoped(next,FIRST,"open_application","reader")));
+            var missing = ExistingWindowScope.start(observe.task(), null);
+            assertFalse(missing.accepts(observe));
+            assertFalse(missing.matches(reader(241,75,91,"New title")));
+            assertFalse(missing.accepts(scoped(next,ToolProtocol.ACQUIRE_WINDOW,"uia_snapshot","reader")));
+            var wrong = ExistingWindowScope.start(scoped(next,"win_0000000000000003","uia_snapshot","reader").task(),old);
+            assertFalse(wrong.accepts(observe));
+            assertFalse(wrong.matches(reader(241,75,91,"Initial")));
+        }
+    }
+
     @Test void existingWindowKeepsOriginalAcrossTitleChangesAndRejectsAnotherWindowInSameProcess() throws Exception {
         var sdk = new ScriptedSdk();
         var windows = new ManyWindows();

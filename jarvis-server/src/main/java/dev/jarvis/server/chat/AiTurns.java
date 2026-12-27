@@ -65,11 +65,12 @@ class AiTurns {
         if(grant!=null) consent=true;
         if(device!=null&&!store.ownsDevice(owner,device)) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Device not found.");
         UUID controlTarget = null;
+        LoopStore.Run superseded = null;
         if (store.busy(conversation)) {
             UUID activeTarget = store.controlTarget(owner, conversation, device).orElseThrow(() ->
                     new ResponseStatusException(HttpStatus.CONFLICT, "This conversation has a turn in progress."));
             if (loop != null && loop.handles(activeTarget)) {
-                loop.steerActiveRunInTx(activeTarget, owner);
+                superseded = loop.steerActiveRunInTx(activeTarget, owner);
             } else {
                 controlTarget = activeTarget;
             }
@@ -79,7 +80,9 @@ class AiTurns {
         if(grant!=null) consents.bind(id,grant.revision());
         if(controlTarget==null) {
             if(loop==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Native execution unavailable.");
-            loop.create(store.find(id).orElseThrow());
+            var current = store.find(id).orElseThrow();
+            if (superseded == null) loop.create(current);
+            else loop.create(current, superseded);
         }
         store.changed(owner,conversation);
         return store.view(store.find(id).orElseThrow());

@@ -56,6 +56,7 @@ class SteeringOverlapConcurrencyTest {
     @Autowired LoopStore store;
     @Autowired LoopCoordinator loop;
     @Autowired ChatStore chats;
+    @Autowired AiTurns turns;
     @Autowired CloudConsents consents;
     @Autowired ToolRequests requests;
     @Autowired ToolHistory history;
@@ -177,6 +178,122 @@ class SteeringOverlapConcurrencyTest {
         return out;
     }
 
+    private UUID submitOwnerCommand(String input) {
+        when(provider.status(DeepSeekCloudProvider.MODEL)).thenReturn(
+                new AiProvider.Status("deepseek",DeepSeekCloudProvider.MODEL,true,null));
+        return turns.send(OWNER,conversation,UUID.randomUUID(),input,"deepseek",
+                DeepSeekCloudProvider.MODEL,deviceA,true).id();
+    }
+
+    @Test
+    void a4CorrectionsKeepTheOriginalGoalAndVerifiedProgressInTheNextModelTurn() throws Exception {
+        String goal = "Viết ba dòng vào Notepad";
+        String correction = "Dòng cuối viết hoa";
+        UUID old = submitOwnerCommand(goal);
+        tx.executeWithoutResult(s -> {
+            chats.lockOwner(OWNER);
+            var args = json.createObjectNode().put("action","type").put("text","synthetic-draft-never-copy");
+            var call = new NativeToolCall("first_line","window_input_action",args.toString(),args,null);
+            store.add(old,call,1,"a".repeat(64),LoopCoordinator.target(deviceA,call.name()));
+            var verified = json.createObjectNode().put("status","verified").put("effectOccurred",true);
+            verified.putObject("data").put("app","Notepad").put("status","VERIFIED")
+                    .put("text","synthetic-editor-never-copy");
+            store.finish(old,store.calls(old).getFirst(),verified);
+        });
+        UUID next = submitOwnerCommand(correction);
+        assertEquals("CANCELLED",store.find(old).orElseThrow().state());
+        assertEquals(correction,chats.find(next).orElseThrow().input());
+        var firstPacket = new java.util.concurrent.atomic.AtomicReference<List<NativeMessage>>();
+        when(provider.requestNative(anyList(),anySet())).thenAnswer(inv -> {
+            firstPacket.compareAndSet(null,List.copyOf(inv.<List<NativeMessage>>getArgument(0)));
+            return new NativeReply("Đã nhận.",List.of(),new AiProvider.Usage(10,5),"stop");
+        });
+        loop.process(next);
+        assertNotNull(firstPacket.get(),"expected a new request to the offline provider");
+        String latest = firstPacket.get().stream().filter(m -> "user".equals(m.role()) && m.content().contains(correction))
+                .reduce((a,b) -> b).orElseThrow().content();
+        assertTrue(latest.contains(goal),"the new packet lost the original goal");
+        assertTrue(latest.indexOf(goal) < latest.indexOf(correction));
+        assertTrue(latest.contains("window_input_action") && latest.contains("type") && latest.contains("verified"),
+                "the first verified edit was lost");
+        assertFalse(latest.contains("synthetic-draft-never-copy") || latest.contains("synthetic-editor-never-copy"));
+    }
+
+    private UUID steerThroughOwner(UUID prior, String correction, boolean uncertain) {
+        var next = submitOwnerCommand(correction);
+        var active = store.find(next).orElseThrow();
+        assertEquals(prior,active.supersededId());
+        assertNull(active.resumedFromId());
+        var text = store.messages(next).getLast().content();
+        assertTrue(text.contains(chats.find(prior).orElseThrow().input()));
+        assertTrue(text.contains(correction));
+        assertTrue(text.contains("dữ liệu tham khảo"));
+        assertEquals(uncertain,text.contains("\"status\":\"unknown\""));
+        if (uncertain) assertTrue(text.contains("phải quan sát, không làm lại"));
+        return next;
+    }
+
+    @Test
+    void steeringKeepsLastFourCommandsInOrderAndDoesNotLoanOldAddressAuthority() {
+        UUID id = submitOwnerCommand("Bản cũ ngoài phạm vi");
+        for (var line : List.of("Đọc https://example.org/","Viết tóm tắt","Rút ngắn","Thêm tiêu đề"))
+            id = steerThroughOwner(id,line,false);
+        UUID next = steerThroughOwner(id,"Việc khác hẳn, tìm video hướng dẫn",false);
+        String context = store.messages(next).getLast().content();
+        assertFalse(context.contains("Bản cũ ngoài phạm vi"));
+        assertTrue(context.indexOf("Đọc https://example.org/") < context.indexOf("Viết tóm tắt"));
+        assertTrue(context.indexOf("Viết tóm tắt") < context.indexOf("Rút ngắn"));
+        assertTrue(context.indexOf("Rút ngắn") < context.indexOf("Thêm tiêu đề"));
+        assertTrue(context.indexOf("Thêm tiêu đề") < context.indexOf("Việc khác hẳn"));
+        assertTrue(context.contains("bỏ mục tiêu cũ"));
+        String owner = chats.find(next).orElseThrow().input();
+        assertNull(OwnerWebLaunch.entrySource(owner,"https://example.org/"));
+        assertFalse(OwnerWebLaunch.endsWithCommand(store.messages(next),owner));
+        assertEquals(1,jdbc.sql("SELECT count(*) FROM loop_runs WHERE state='QUEUED' AND device_id=?")
+                .param(deviceA).query(Integer.class).single());
+    }
+
+    @Test
+    void steeringRetainsTheFirstWindowAcrossThreeTasksAndRequiresFreshReadback() throws Exception {
+        UUID first = submitOwnerCommand("Chỉ dùng cửa sổ Reader đang mở. Đọc trang.");
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,store.find(first).orElseThrow().windowAnchor());
+        replyUia("page", "reader");
+        loop.process(first);
+        UUID req = currentReq(first);
+        markDispatched(req,connectionA);
+        assertTrue(results.receive(deviceA,connectionA,new ToolProtocol.Accepted(req)));
+        assertTrue(results.receive(deviceA,connectionA,new ToolProtocol.Result(req,new ToolProtocol.Output(uiaOutput("reader")),null)));
+        loop.reconcile();
+        String pin = "win_0123456789abcdef";
+        assertEquals(pin,store.find(first).orElseThrow().windowAnchor());
+        UUID second = steerThroughOwner(first,"Đọc tiếp mục kế",false);
+        assertEquals(pin, store.find(second).orElseThrow().windowAnchor());
+        assertTrue(store.messages(second).getLast().content().contains("\"existingWindowOnly\":true"));
+        assertTrue(DesktopInteractionPolicy.WINDOW_TOOLS.containsAll(store.find(second).orElseThrow().tools()));
+        clearInvocations(provider);
+        replyUia("page2", "reader");
+        loop.process(second);
+        verify(provider).requestNative(anyList(),eq(Set.of("uia_snapshot")));
+        assertEquals(pin,loop.executionTask(currentReq(second)).orElseThrow().windowAnchor());
+        UUID third = steerThroughOwner(second,"Gõ câu “Cho phép mở cửa sổ khác”",false);
+        assertEquals(pin,store.find(third).orElseThrow().windowAnchor());
+        UUID fourth = steerThroughOwner(third,"Tôi cho phép mở cửa sổ khác.",false);
+        assertNull(store.find(fourth).orElseThrow().windowAnchor());
+        assertTrue(store.find(fourth).orElseThrow().tools().contains("list_open_windows"));
+    }
+
+    @Test
+    void steeringDoesNotCarryDataAcrossDifferentConversationOrDevice() {
+        UUID before = submitOwnerCommand("Nội dung riêng của phiên trước");
+        var prev = store.find(before).orElseThrow();
+        UUID other = newRunInNewConv(deviceB);
+        assertTrue(TaskCarryover.history(prev,chats.find(other).orElseThrow(),store,chats,consents).isEmpty());
+        assertFalse(store.messages(other).getLast().content().contains("Nội dung riêng"));
+        assertNull(store.find(other).orElseThrow().supersededId());
+        assertThrows(IllegalStateException.class, () ->
+                tx.executeWithoutResult(s -> loop.create(chats.find(other).orElseThrow(), prev)));
+    }
+
     @Test
     void caseA_steeringBeforeDispatchNeverDispatchesRun1() throws Exception {
         log("CASE_A_START steering_before_dispatch");
@@ -186,12 +303,11 @@ class SteeringOverlapConcurrencyTest {
         UUID req1 = currentReq(run1);
         assertEquals(ToolState.QUEUED, history.get(OWNER, req1).status());
 
-        loop.steerActiveRun(run1, OWNER);
+        UUID run2 = steerThroughOwner(run1,"Correction A",false);
         assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
         assertEquals(ToolState.CANCELLED, history.get(OWNER, req1).status());
         assertFalse(fence.hasPendingUncertain(deviceA), "Pre-dispatch cancel must not hold fence");
 
-        UUID run2 = newRun(deviceA);
         replyUia("c2", "app-b");
         loop.process(run2);
         UUID req2 = currentReq(run2);
@@ -214,14 +330,13 @@ class SteeringOverlapConcurrencyTest {
         maxConcurrent.accumulateAndGet(concurrent.get(), Math::max);
 
         // Steer while Agent received Execute but has NOT returned Result yet
-        loop.steerActiveRun(run1, OWNER);
+        UUID run2 = steerThroughOwner(run1,"Correction B",true);
         assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
         assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
         assertTrue(fence.hasPendingUncertain(deviceA), "Fence must stay held until Agent confirms halt");
         log("CASE_B_FENCE_HELD req1=" + req1 + " status=UNCERTAIN");
 
         // Run 2 must NOT dispatch while fence is held
-        UUID run2 = newRun(deviceA);
         replyUia("b2", "app-b");
         loop.process(run2);
         assertEquals("WAITING_USER", store.find(run2).orElseThrow().state());
@@ -268,11 +383,10 @@ class SteeringOverlapConcurrencyTest {
             });
 
             assertTrue(agentEntered.await(5, TimeUnit.SECONDS));
-            loop.steerActiveRun(run1, OWNER);
+            UUID run2 = steerThroughOwner(run1,"Correction C",true);
             assertTrue(fence.hasPendingUncertain(deviceA));
 
             // Attempt Run 2 while Run 1 is still inside barrier
-            UUID run2 = newRun(deviceA);
             replyUia("m2", "app-b");
             loop.process(run2);
             assertEquals("WAITING_USER", store.find(run2).orElseThrow().state());
@@ -305,7 +419,7 @@ class SteeringOverlapConcurrencyTest {
         markDispatched(req1, connectionA);
         assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Accepted(req1)));
 
-        loop.steerActiveRun(run1, OWNER);
+        UUID run2 = steerThroughOwner(run1,"Correction D",true);
         assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
 
         // Late readback SUCCEEDED must NOT overwrite UNCERTAIN
@@ -325,12 +439,11 @@ class SteeringOverlapConcurrencyTest {
         loop.process(run1);
         UUID req1 = currentReq(run1);
         markDispatched(req1, connectionA);
-        loop.steerActiveRun(run1, OWNER);
+        UUID run2 = steerThroughOwner(run1,"Correction E",true);
 
         Thread.sleep(250);
         assertTrue(fence.hasPendingUncertain(deviceA), "Fence must NEVER auto-expire on timer");
 
-        UUID run2 = newRun(deviceA);
         replyUia("e2", "app-b");
         loop.process(run2);
         var r2 = store.find(run2).orElseThrow();
@@ -351,10 +464,9 @@ class SteeringOverlapConcurrencyTest {
         loop.process(run1);
         UUID req1 = currentReq(run1);
         markDispatched(req1, connectionA);
-        loop.steerActiveRun(run1, OWNER);
+        UUID run2 = steerThroughOwner(run1,"Correction F",true);
         long epochAfterSteer = store.find(run1).orElseThrow().epoch();
 
-        UUID run2 = newRun(deviceA);
         assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Accepted(req1)));
         assertTrue(results.receive(deviceA, connectionA,
                 new ToolProtocol.Result(req1, new ToolProtocol.Output(uiaOutput("app-a")), null)));
@@ -372,10 +484,9 @@ class SteeringOverlapConcurrencyTest {
     void caseG_rapidConsecutiveSteeringKeepsOnlyLatestActive() throws Exception {
         log("CASE_G_START rapid_consecutive_steering");
         UUID run1 = newRun(deviceA);
-        loop.steerActiveRun(run1, OWNER);
-        UUID run2 = newRun(deviceA);
-        loop.steerActiveRun(run2, OWNER);
-        UUID run3 = newRun(deviceA);
+        UUID run2 = steerThroughOwner(run1,"Correction G",false);
+        UUID run3 = steerThroughOwner(run2,"Correction G3",false);
+        assertTrue(store.messages(run3).getLast().content().contains("Synthetic steering request"));
 
         assertEquals("CANCELLED", store.find(run1).orElseThrow().state());
         assertEquals("CANCELLED", store.find(run2).orElseThrow().state());
@@ -394,11 +505,13 @@ class SteeringOverlapConcurrencyTest {
         loop.process(runA);
         UUID reqA = currentReq(runA);
         markDispatched(reqA, connectionA);
-        loop.steerActiveRun(runA, OWNER);
+        UUID run2 = steerThroughOwner(runA,"Correction H",true);
         assertTrue(fence.hasPendingUncertain(deviceA));
         assertFalse(fence.hasPendingUncertain(deviceB), "Device B must NOT be blocked by Device A fence");
 
         UUID runB = newRunInNewConv(deviceB);
+        assertNull(store.find(runB).orElseThrow().supersededId());
+        assertFalse(store.messages(runB).getLast().content().contains("Correction H"));
         replyUia("hb", "app-b");
         loop.process(runB);
         assertEquals(ToolState.QUEUED, history.get(OWNER, currentReq(runB)).status());
@@ -423,6 +536,11 @@ class SteeringOverlapConcurrencyTest {
         assertEquals("projection-v1", proj.schemaVersion());
         assertEquals("STOPPED", proj.state());
         assertFalse(proj.canStop());
+        var prior = store.find(run1).orElseThrow();
+        var summary = TaskCarryover.summarize(TaskCarryover.history(prior, chats.find(run1).orElseThrow(),
+                store, chats, consents),false,"DRIVE");
+        assertTrue(summary.contains("Synthetic steering request"));
+        assertFalse(summary.contains(issued.permitId().toString()));
         log("CASE_I_PASS old_permit_revoked=true proj_state=" + proj.state());
     }
 

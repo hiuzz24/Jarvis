@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/** Explicit scope in the current Owner command. Never infer it from a tool, a page, a draft or previous turns. */
+/** Only the Owner can impose or explicitly lift a window restriction. Retain it across corrections. */
 final class ExistingWindowIntent {
     private static final Pattern QUOTED = Pattern.compile(
             "\"[^\"]*\"|“[^”]*”|‘[^’]*’|`[^`]*`|(?<!\\w)'[^']*'(?!\\w)");
@@ -21,25 +21,43 @@ final class ExistingWindowIntent {
             + "|\\b(?:only (?:use|work in|interact with)|use only) (?:the )?(?:this|that|current|existing|(?:already )?open) [^.,;!?\\n]{0,100}\\bwindow\\b"
             + "|\\b(?:this|current|existing|open) window only\\b");
 
+    // An explicit, standalone Owner authorization. A quote, a conditional or a request to
+    // type these words is not permission. A simultaneous restriction takes precedence.
+    private static final Pattern RELEASE = Pattern.compile(
+            "^(?:(?:toi )?cho phep (?:ban |nexa )?mo (?:them |mot )?cua so (?:moi|khac)"
+            + "|(?:you may|i allow you to) open (?:another|a new) window)[.!]?$");
+
+    static String initial(String command, String inherited) {
+        if (inherited == null) return requested(command) ? ToolProtocol.ACQUIRE_WINDOW : null;
+        if (command == null || requested(command) || !RELEASE.matcher(normalize(command)).matches()) return inherited;
+        return null;
+    }
+
+    private static String normalize(String text) {
+        return Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").replace('đ','d').replace('’','\'').replaceAll("[\\t\\p{Z}]+"," ").strip();
+    }
+
     static boolean requested(String command) {
         if (command == null || command.isBlank()) return false;
-        String text = QUOTED.matcher(command).replaceAll(" ");
-        text = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "").replace('đ','d').replace('’','\'').replaceAll("[\\t\\p{Z}]+"," ").strip();
-        return LIMIT.matcher(text).find();
+        return LIMIT.matcher(normalize(QUOTED.matcher(command).replaceAll(" "))).find();
+    }
+
+    static String verifiedAnchor(com.fasterxml.jackson.databind.JsonNode result) {
+        if (result == null || !"verified".equals(result.path("status").asText())) return null;
+        var data = result.path("data");
+        String binding = data.path("bindingId").asText();
+        return "OK".equals(data.path("status").asText()) && binding.matches("win_[0-9a-f]{16}")
+                && data.path("snapshotId").asText().matches("uia_[0-9a-f]{16}") ? binding : null;
     }
 
     /** Earliest verified UIA result in the durable run, even after later reads, input or history compaction.
      * The opaque anchor correlates the Agent's local identity. It never authorizes reuse of a stale input ref. */
     static String anchor(List<LoopStore.Call> calls) {
         for (var call : calls) {
-            if (!"uia_snapshot".equals(call.code()) || call.request() == null || call.result() == null
-                    || !"verified".equals(call.result().path("status").asText())) continue;
-            var data = call.result().path("data");
-            if (!"OK".equals(data.path("status").asText())) continue;
-            String binding = data.path("bindingId").asText();
-            if (binding.matches("win_[0-9a-f]{16}") && data.path("snapshotId").asText().matches("uia_[0-9a-f]{16}"))
-                return binding;
+            if (!"uia_snapshot".equals(call.code()) || call.request() == null) continue;
+            String binding = verifiedAnchor(call.result());
+            if (binding != null) return binding;
         }
         return ToolProtocol.ACQUIRE_WINDOW;
     }

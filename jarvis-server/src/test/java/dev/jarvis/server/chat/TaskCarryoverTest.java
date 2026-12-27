@@ -1,0 +1,89 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class TaskCarryoverTest {
+    private final ObjectMapper json = new ObjectMapper();
+
+    private LoopStore.Call edit(String text, String status, String effect, String app) {
+        var args = json.createObjectNode().put("action","type").put("text", text)
+                .put("permit_id","must-not-cross-tasks").put("ref","u0123");
+        var receipt = json.createObjectNode().put("status",status).put("effectOccurred",effect);
+        receipt.putObject("data").put("app",app).put("title","secret-editor-title")
+                .put("text","secret-editor-body").put("url","https://untrusted.example");
+        return new LoopStore.Call("test",1,"window_input_action",args,"fp","target","FINAL", UUID.randomUUID(),receipt);
+    }
+
+    private JsonNode summary(String data) throws Exception {
+        assertTrue(ChatText.bytes(data) <= 4096);
+        return json.readTree(data.substring(data.indexOf('{')));
+    }
+
+    @Test void summaryIsMetadataOnlyAndNeverCarriesTypedTextOrSecrets() throws Exception {
+        var data = TaskCarryover.summarize(List.of(
+                new TaskCarryover.Turn("Không chép mật khẩu: passphrase",List.of()),
+                new TaskCarryover.Turn("token=prior-value",List.of()),
+                new TaskCarryover.Turn("private api_key=old-value",List.of()),
+                new TaskCarryover.Turn("Gõ đoạn ABC-DRAFT rồi kiểm tra",List.of(
+                        edit("ABC-DRAFT","verified","true","Editor"),
+                        edit("NEVER-REPLAY","unknown","unknown","https://example.org/")))),true,"DRIVE");
+        for (String secret : List.of("passphrase","prior-value","old-value","ABC-DRAFT","NEVER-REPLAY",
+                "must-not-cross-tasks","u0123","secret-editor","https://"))
+            assertFalse(data.contains(secret),secret);
+        assertTrue(data.contains("phải quan sát, không làm lại"));
+        var obj = summary(data);
+        assertEquals(1,obj.path("goal").size());
+        assertEquals(1,obj.path("done").size());
+        assertEquals(4,obj.path("done").get(0).size());
+        assertEquals("Editor",obj.path("done").get(0).path("app").asText());
+        assertEquals("type",obj.path("unknown").get(0).path("action").asText());
+        assertTrue(obj.path("limits").path("existingWindowOnly").asBoolean());
+        assertEquals("DRIVE",obj.path("limits").path("executionMode").asText());
+    }
+
+    @Test void largeHistoryKeepsOrderedRecentGoalsAndUnknownEffectsWithoutBreakingJson() throws Exception {
+        var calls = new ArrayList<LoopStore.Call>();
+        for (int i=0;i<20;i++) {
+            calls.add(edit("x","verified","true","X".repeat(48)));
+            calls.add(edit("y","waiting_user","unknown","Z".repeat(48)));
+        }
+        var turns = new ArrayList<TaskCarryover.Turn>();
+        for (int i=0;i<8;i++) turns.add(new TaskCarryover.Turn(i+"🎵".repeat(400),calls));
+        var data = TaskCarryover.summarize(turns,false,"invalid");
+        assertFalse(data.contains("\uFFFD"));
+        var o = summary(data);
+        assertTrue(o.path("truncated").asBoolean());
+        assertTrue(o.path("done").size() <= 12);
+        assertTrue(o.path("unknown").size() >= 1);
+        assertTrue(o.path("goal").size() <= 4);
+        assertTrue(o.path("goal").get(o.path("goal").size()-1).asText().startsWith("7"));
+        assertEquals("BACKGROUND",o.path("limits").path("executionMode").asText());
+    }
+
+    @Test void cancelledOrDeniedBeforeEffectIsNotReportedAsCompleted() throws Exception {
+        var o = summary(TaskCarryover.summarize(List.of(new TaskCarryover.Turn("Sửa nháp",List.of(
+                edit("v","cancelled","false","Writer"), edit("w","failed","false","Writer")))),false,"GUIDE"));
+        assertTrue(o.path("done").isEmpty());
+        assertTrue(o.path("unknown").isEmpty());
+    }
+
+    @Test void oldWindowLimitCanOnlyBeLiftedByTheOwnerExplicitly() {
+        String anchor = "win_0123456789abcdef";
+        for (String msg : List.of("Đổi tiêu đề","Không cho phép mở cửa sổ khác","Cho phép mở cửa sổ khác?",
+                "Gõ: Tôi cho phép mở cửa sổ khác.", "Nếu tôi cho phép mở cửa sổ khác", "“You may open another window”",
+                "Chỉ dùng cửa sổ hiện tại. Cho phép mở cửa sổ khác.")) {
+            assertEquals(anchor,ExistingWindowIntent.initial(msg,anchor),msg);
+        }
+        assertNull(ExistingWindowIntent.initial("You may open another window.",anchor));
+        assertNull(ExistingWindowIntent.initial("Tôi cho phép mở cửa sổ khác.",anchor));
+        assertEquals("acquire",ExistingWindowIntent.initial("Chỉ dùng cửa sổ đang mở.", null));
+    }
+}

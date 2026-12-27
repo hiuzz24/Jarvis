@@ -20,7 +20,14 @@ import java.util.*;
         this.jdbc=jdbc;
         this.json=json;
     }
-    record Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls, OffsetDateTime deadline,Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion,String handoffReason,int clarificationCount,UUID resumedFromId,int historyEpoch) {
+    record Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls, OffsetDateTime deadline,Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion,String handoffReason,int clarificationCount,UUID resumedFromId,int historyEpoch,
+               UUID supersededId,String windowAnchor) {
+        Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls,OffsetDateTime deadline,
+            Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion,String handoffReason,
+            int clarificationCount,UUID resumedFromId,int historyEpoch) {
+            this(id,owner,device,state,revision,epoch,requests,calls,deadline,tools,repairs,stop,promptVersion,schemaVersion,
+                    handoffReason,clarificationCount,resumedFromId,historyEpoch,null,null);
+        }
         Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls, OffsetDateTime deadline,Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion) {
             this(id,owner,device,state,revision,epoch,requests,calls,deadline,tools,repairs,stop,promptVersion,schemaVersion,null,0,null,1);
         }
@@ -34,14 +41,14 @@ import java.util.*;
     record Call(String id,int ordinal,String code,JsonNode arguments,String fingerprint,String target,String state,UUID request,JsonNode result) {
     }
     Optional<Run> find(UUID id) {
-        return jdbc.sql("SELECT * FROM loop_runs WHERE request_id=?").param(id).query((r,n)->new Run(id, r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"))).optional();
+        return jdbc.sql("SELECT * FROM loop_runs WHERE request_id=?").param(id).query((r,n)->new Run(id, r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"),r.getObject("superseded_id",UUID.class),r.getString("window_anchor"))).optional();
     }
     Optional<Run> findWaitingUserInConversation(UUID owner, UUID conversation) {
         return jdbc.sql("""
                 SELECT l.* FROM loop_runs l JOIN ai_requests r ON r.id = l.request_id
                 WHERE l.owner_id=? AND r.conversation_id=? AND l.state='WAITING_USER'
                 ORDER BY l.updated_at DESC LIMIT 1
-                """).params(owner, conversation).query((r,n)->new Run(r.getObject("request_id",UUID.class), r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"))).optional();
+                """).params(owner, conversation).query((r,n)->new Run(r.getObject("request_id",UUID.class), r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"),r.getObject("superseded_id",UUID.class),r.getString("window_anchor"))).optional();
     }
     NativeConversationContext.EpochState loadEpoch(UUID owner, UUID conversation) {
         return jdbc.sql("SELECT epoch, anchor_created_at, summary_text FROM loop_conversation_epochs WHERE conversation_id=? AND owner_id=?")
@@ -72,9 +79,19 @@ import java.util.*;
         create(row, tools, List.of(NativeMessage.user(initialUserContent)), handoffReason, clarificationCount, resumedFromId, 1);
     }
     void create(ChatStore.Row row,Set<String> tools,List<NativeMessage> initialMessages,String handoffReason,int clarificationCount,UUID resumedFromId,int historyEpoch) {
-        jdbc.sql("INSERT INTO loop_runs(request_id,owner_id,device_id,prompt_version,schema_version,tools,handoff_reason,clarification_count,resumed_from_id,history_epoch) VALUES (?,?,?,?,?,CAST(? AS jsonb),?,?,?,?)")
+        create(row,tools,initialMessages,handoffReason,clarificationCount,resumedFromId,historyEpoch,null,
+                ExistingWindowIntent.initial(row.input(), null));
+    }
+    void create(ChatStore.Row row, Set<String> tools, List<NativeMessage> initialMessages, String handoffReason,
+                int clarificationCount, UUID resumedFromId, int historyEpoch, UUID supersededId, String windowAnchor) {
+        jdbc.sql("""
+                INSERT INTO loop_runs(request_id,owner_id,device_id,prompt_version,schema_version,tools,
+                    handoff_reason,clarification_count,resumed_from_id,history_epoch,superseded_id,window_anchor)
+                VALUES (?,?,?,?,?,CAST(? AS jsonb),?,?,?,?,?,?)
+                """)
                 .params(row.id(),row.owner()).param(row.device()).params(NativePrompt.VERSION,NativeToolSchema.VERSION).param(write(tools))
-                .param(handoffReason).param(clarificationCount).param(resumedFromId).param(Math.max(1, historyEpoch)).update();
+                .param(handoffReason).param(clarificationCount).param(resumedFromId).param(Math.max(1, historyEpoch))
+                .param(supersededId).param(windowAnchor).update();
         for (NativeMessage msg : initialMessages) {
             JsonNode callsNode = msg.toolCalls() == null || msg.toolCalls().isEmpty() ? null : json.valueToTree(msg.toolCalls());
             append(row.id(), msg.role(), msg.content(), callsNode, msg.toolCallId());
@@ -150,6 +167,13 @@ import java.util.*;
     }
     void finish(UUID id,Call c,JsonNode result) {
         int changed=jdbc.sql("UPDATE loop_calls SET state='FINAL',result=CAST(? AS jsonb) WHERE request_id=? AND tool_call_id=? AND state<>'FINAL'").params(result.toString(),id,c.id()).update();
+        if (changed == 1 && "uia_snapshot".equals(c.code()) && c.request() != null) {
+            String anchor = ExistingWindowIntent.verifiedAnchor(result);
+            if (anchor != null) {
+                jdbc.sql("UPDATE loop_runs SET window_anchor=? WHERE request_id=? AND window_anchor='acquire'")
+                        .params(anchor, id).update();
+            }
+        }
         // A G4 self-check observation has no model tool_call, so it gets no tool message either.
         if(changed==1&&!MultiStepPlan.isCheckId(c.id()))append(id,"tool",result.toString(),null,c.id());
     }

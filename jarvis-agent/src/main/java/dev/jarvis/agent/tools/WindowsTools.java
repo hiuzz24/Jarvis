@@ -271,7 +271,7 @@ final class WindowsTools implements AutoCloseable {
             backend.resetObservationState();
             currentExecutionTask = next;
             boolean wasLimited = existingWindow != null;
-            existingWindow = task != null && task.windowAnchor() != null ? new ExistingWindowScope(next) : null;
+            existingWindow = ExistingWindowScope.start(task, existingWindow);
             if (wasLimited || existingWindow != null) refreshWindowFilter();
         }
         backend.prepareForApprovedRequest(task);
