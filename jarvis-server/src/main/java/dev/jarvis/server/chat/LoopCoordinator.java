@@ -624,7 +624,8 @@ import java.util.*;
                 && OwnerWebLaunch.endsWithCommand(messages, row.input());
         var runCalls=loops.calls(id);
         var feedback=NativeFeedback.latest(runCalls);
-        var cycle=NativeNavigationCycle.detect(runCalls);
+        var readCycle=NativeReadCycle.find(runCalls,feedback);
+        var cycle=readCycle==null ? NativeNavigationCycle.detect(runCalls) : readCycle.warning();
         if (cycle != null) LOG.info("NEXA possible navigation cycle run={} kind={} first={} repeat={} period={} request={}",
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
         boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(row.input());
@@ -870,7 +871,8 @@ import java.util.*;
             terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
             return;
         }
-        boolean blockedCycle=false;
+        var readCycle=NativeReadCycle.find(old,feedback);
+        String blockedId=null;
         boolean chain=false;
         String chainRefused=null;
         if (batch.size()>1 && batch.stream().anyMatch(c -> ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) || "surface_pointer".equals(c.name()))) {
@@ -1009,8 +1011,10 @@ import java.util.*;
             if (index==0 && chainRefused==null && schemaErr==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
                     && (NativeNavigationCycle.wouldRepeat(old,c.arguments())
-                    || feedback!=null && feedback.repeats(c.arguments()))) blockedCycle=true;
-            if(isNoProgressDuplicate(old,c.name(),fp)) {
+                    || feedback!=null && feedback.repeats(c.arguments()))) blockedId=c.id();
+            boolean repeatedRead=schemaErr==null && readCycle!=null && readCycle.repeats(c.name(),c.arguments(),feedback.after());
+            if (repeatedRead && blockedId==null) blockedId=c.id();
+            if(!repeatedRead && isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
                 // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
                 if(Set.of("uia_snapshot","window_vision_read").contains(c.name())
@@ -1063,15 +1067,19 @@ import java.util.*;
             repair=true;
             loops.repair(r.id(),CHAIN_REFUSED);
         }
+        if (blockedId!=null && invalid==null && NativeNavigationCycle.readOnly(old)) {
+            terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
+            return;
+        }
         // Assistant and complete batch are durable before the first request can become dispatchable.
         loops.append(r.id(),"assistant",reply.content(),json.valueToTree(reply.toolCalls()),null);
         // Gaps are allowed; a chain leaves one free ordinal before each later step for its self-check observation.
         int ordinal=old.stream().mapToInt(LoopStore.Call::ordinal).max().orElse(-1)+1;
         for(var c:batch){loops.add(r.id(),c,ordinal,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));ordinal+=chain?2:1;}
-        if (blockedCycle && invalid==null) {
+        if (blockedId!=null && invalid==null) {
             int blocked=NativeNavigationCycle.blocks(old)+1;
             for (var item:loops.calls(r.id())) if ("PENDING".equals(item.state())) {
-                if (!item.id().equals(batch.getFirst().id())) {
+                if (!item.id().equals(blockedId)) {
                     loops.finish(r.id(),item,envelope("cancelled","NOT_EXECUTED",false,false));
                     continue;
                 }
@@ -2589,7 +2597,8 @@ import java.util.*;
             boolean verified = "verified".equals(c.result().path("status").asText());
             var data = c.result().path("data");
             if (Set.of("uia_snapshot","window_vision_read").contains(c.code())) {
-                if (c.request() == null && "INVALID_ARGUMENTS".equals(c.result().path("code").asText())) continue;
+                if (c.request() == null && ("INVALID_ARGUMENTS".equals(c.result().path("code").asText())
+                        || NativeNavigationCycle.blocked(c))) continue;
                 ActiveUiaSnapshot seen = null;
                 if (verified && Set.of("OK","VERIFIED").contains(data.path("status").asText())) {
                     String bid = data.path("bindingId").asText();

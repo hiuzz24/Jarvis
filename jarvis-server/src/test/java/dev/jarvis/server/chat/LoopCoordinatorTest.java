@@ -666,6 +666,110 @@ class LoopCoordinatorTest {
         assertEquals("QUEUED",h.runRef.get().state());
     }
 
+    private LoopStore.Call pictureOf(List<LoopStore.Call> path) {
+        var i=path.size();
+        var result=json.createObjectNode().put("status","verified").put("code","AGENT_READBACK");
+        result.putObject("data").put("status","VERIFIED").put("coordinateSpace","IMAGE_PIXELS")
+                .put("bindingId","win_%016x".formatted(i+1)).put("snapshotId","uia_%016x".formatted(i+1))
+                .put("app","Reader").put("title","Search list").put("width",760).put("height",500);
+        var args=json.createObjectNode().put("app","Reader").put("question","Which list is visible?").put("observe_ms",0);
+        return new LoopStore.Call("pic"+i,i,"window_vision_read",args,"vision"+i,
+                "t","FINAL",UUID.randomUUID(),result);
+    }
+
+    private static NativeReadCycle stalled(List<LoopStore.Call> path) {
+        return NativeReadCycle.find(path,NativeFeedback.latest(path));
+    }
+
+    @Test void onlyMatchingSettledTreesAreStaleAndUsefulReadsRemainAvailable() {
+        var path=submittedSearch();
+        var args=json.createObjectNode().put("app","Reader");
+        assertNull(stalled(path));
+        facts(path,2).put("truncated",true);
+        var read=anotherReading(path.getLast(),3);
+        path.add(read);
+        var cycle=stalled(path);
+        assertNotNull(cycle);
+        assertTrue(cycle.repeats("uia_snapshot",args,read));
+        assertFalse(cycle.repeats("uia_snapshot",args.deepCopy().put("app","Reader #2"),read));
+        assertFalse(cycle.repeats("uia_snapshot",args.deepCopy().put("offset",25),read));
+        assertFalse(cycle.repeats("uia_snapshot",args.deepCopy().put("limit",100),read));
+        assertFalse(cycle.repeats("uia_snapshot",args.deepCopy().put("citation_for","source"),read));
+        assertFalse(cycle.repeats("window_vision_read",args,read));
+        path.add(pictureOf(path));
+        var seen=stalled(path);
+        assertNotNull(seen);
+        assertFalse(seen.repeats("uia_snapshot",args,read));
+        assertTrue(seen.repeats("window_vision_read",args,read));
+        var check=anotherReading(read,5);
+        path.add(check);
+        assertTrue(stalled(path).repeats("uia_snapshot",args,check));
+        facts(path,5).withArray("texts").add("New paragraph");
+        assertNull(stalled(path));
+    }
+
+    @Test void differentEvidenceAndMissingBindingsBreakTheReadCycle() {
+        for(String change:List.of("focus","scroll","page","proof","sameId","ref","state","other","value","offset")) {
+            var path=submittedSearch();
+            path.add(anotherReading(path.getLast(),3));
+            var fresh=facts(path,3);
+            switch (change) {
+                case "focus" -> fresh.put("focus","CONTAINED");
+                case "scroll" -> ((ObjectNode)fresh.at("/refs/1")).putObject("scroll").put("verticalPercent",20);
+                case "page" -> fresh.put("title","Another page");
+                case "proof" -> fresh.remove("reactionTo");
+                case "sameId" -> fresh.set("snapshotId",facts(path,2).path("snapshotId"));
+                case "ref" -> ((ObjectNode)fresh.at("/refs/1")).put("n","Another line");
+                case "state" -> ((ObjectNode)fresh.at("/refs/1")).put("selected",true);
+                case "other" -> ((ObjectNode)fresh.path("reactionTo")).put("relation","DIFFERENT");
+                case "value" -> fresh.putArray("sliders").addObject().put("value",19);
+                case "offset" -> fresh.put("offset",1);
+            }
+            assertNull(stalled(path),change);
+        }
+    }
+
+    @Test void alternatingPicturesAndUnchangedTreesStopAfterTwoRefusalsWithoutAnotherDispatch() throws Exception {
+        for(boolean ignore:List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            h.calls.addAll(submittedSearch());
+            h.calls.add(anotherReading(h.calls.getLast(),3));
+            h.calls.add(pictureOf(h.calls));
+            h.calls.add(anotherReading(h.calls.get(3),5));
+            var turn=new java.util.concurrent.atomic.AtomicInteger();
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                int i=turn.incrementAndGet();
+                List<NativeMessage> packet=inv.getArgument(0);
+                var facts=packet.getLast().content();
+                assertTrue(facts.contains("UNCHANGED_READBACK"));
+                assertFalse(facts.contains("Mưa sao"));
+                assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+                if(i==3) {
+                    assertTrue(facts.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
+                    if (!ignore) return new NativeReply("Còn thiếu nguồn thứ hai.",List.of(),new AiProvider.Usage(9,5),"stop");
+                }
+                var args=json.createObjectNode().put("app","Reader");
+                var code=i==2 ? "window_vision_read" : "uia_snapshot";
+                if (i==2) args.put("question","Please look again.").put("observe_ms",0);
+                return new NativeReply(null,List.of(h.tc("again"+i,code,args)),new AiProvider.Usage(9,5),"tool_calls");
+            });
+            for(int i=1;i<=2;i++) {
+                h.coordinator.process(h.runId);
+                assertEquals(i,NativeNavigationCycle.blocks(h.calls));
+                var refusal=h.calls.getLast();
+                assertNull(refusal.request());
+                assertFalse(refusal.result().path("effectOccurred").asBoolean(true));
+                assertEquals("QUEUED",h.runRef.get().state());
+            }
+            h.coordinator.process(h.runId);
+            assertEquals(3,turn.get());
+            assertEquals(2,NativeNavigationCycle.blocks(h.calls));
+            assertTrue(h.toolViews.isEmpty());
+            if(!ignore) assertTrue(h.replies.getLast().contains("thiếu nguồn thứ hai"));
+            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+        }
+    }
+
     @Test void blockedStepsPersistAcrossDecisionsThenAllowOnlyReadAndPartialReply() throws Exception {
         var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action","open_application"));
         var path=repeatedRoute();

@@ -10,7 +10,7 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
     NativeNavigationCycle {
         recentInputs = List.copyOf(recentInputs);
     }
-    enum Kind { OBSERVED_VIEWS, INPUT_SEQUENCE }
+    enum Kind { OBSERVED_VIEWS, INPUT_SEQUENCE, UNCHANGED_READBACK }
     private record Visit(String title, String host) {}
     private record Step(String action, String argument, int scrollDirection) {
         // This is the only projection of a step into fresh runtime facts. No argument strings,
@@ -32,7 +32,8 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
 
     static boolean blocked(LoopStore.Call call) {
         return call.request()==null && "FINAL".equals(call.state())
-                && ToolCatalog.WINDOW_INPUT_ACTION.equals(call.code()) && call.result()!=null
+                && Set.of(ToolCatalog.WINDOW_INPUT_ACTION,"uia_snapshot","window_vision_read").contains(call.code())
+                && call.result()!=null
                 && BLOCKED.equals(call.result().path("code").asText())
                 && call.result().path("effectOccurred").isBoolean() && !call.result().path("effectOccurred").booleanValue();
     }
