@@ -822,6 +822,140 @@ class LoopCoordinatorTest {
         checkReaction(path,"UNKNOWN",true);
     }
 
+    // I05 changed two text rows between successive tree reads. That is new evidence.
+    // Repeated image questions alone still cannot settle a prior click on this window.
+    private List<LoopStore.Call> dynamicReadback() {
+        var path=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        facts(path,2).putArray("texts").add("Opening hours").add("Event A").add("Image A");
+        for(int i=0;i<2;i++) {
+            path.add(anotherReading(path.get(2),path.size()));
+            facts(path,path.size()-1).putArray("texts").add("Opening hours").add("Event "+i).add("Image "+i);
+            path.add(pictureOf(path));
+        }
+        return path;
+    }
+
+    @Test void imageQuestionsCannotReplaceThePendingWindowReadbackOnAnUpdatingPage() {
+        var calls=dynamicReadback();
+        var proposal=json.createObjectNode().put("app","Reader").put("question","Another angle?").put("observe_ms",0);
+        var lastTree=calls.get(5);
+        assertNull(stalled(calls),"allow a different question when a fresh tree has arrived");
+        calls.add(pictureOf(calls));
+        ((ObjectNode)calls.getLast().arguments()).put("question","Which field is open?");
+        var cycle=stalled(calls);
+        assertNotNull(cycle);
+        assertEquals("IMAGES_WITHOUT_READBACK",cycle.warning().kind().name());
+        assertTrue(cycle.repeats("window_vision_read",proposal,lastTree));
+        assertFalse(cycle.repeats("window_vision_read",proposal.deepCopy().put("app","Viewer"),lastTree));
+        assertFalse(cycle.repeats("window_vision_read",proposal.deepCopy().put("observe_ms",800),lastTree));
+        assertFalse(cycle.repeats("uia_snapshot",json.createObjectNode().put("app","Reader"),lastTree));
+        checkReaction(calls,"UNKNOWN",true);
+        calls.add(anotherReading(lastTree,calls.size()));
+        facts(calls,calls.size()-1).putArray("texts").add("New text from the document");
+        assertNull(stalled(calls));
+        checkReaction(calls,"UNKNOWN",true);
+    }
+
+    @Test void renewedWindowEvidenceIsRequiredBeforeRepeatedPhotosCanBeCompared() {
+        for (String difference:List.of("title","app","selector","size","lease","snapshot","binding","unverified","background","otherWindow")) {
+            var path=dynamicReadback();
+            path.add(pictureOf(path));
+            var later=facts(path,7);
+            switch (difference) {
+                case "title" -> later.put("title","Other title");
+                case "app" -> later.put("app","Other app");
+                case "selector" -> ((ObjectNode)path.get(7).arguments()).put("app","Reader #2");
+                case "size" -> later.put("width",860);
+                case "lease" -> ((ObjectNode)path.get(7).arguments()).put("observe_ms",300);
+                case "snapshot" -> later.set("snapshotId",facts(path,6).path("snapshotId"));
+                case "binding" -> later.remove("bindingId");
+                case "unverified" -> later.put("status","PRIVATE");
+                case "background" -> ((ObjectNode)facts(path,5).path("reactionTo")).put("relation","BACKGROUND");
+                case "otherWindow" -> ((ObjectNode)facts(path,5).path("reactionTo")).put("snapshotId","uia_1111111111111111");
+            }
+            assertNull(stalled(path),difference);
+        }
+    }
+
+    @Test void repeatedImageOnlyPathIsBlockedBeforeCaptureWithoutClaimingSuccess() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+        h.calls.addAll(dynamicReadback());
+        h.calls.add(pictureOf(h.calls));
+        var turn=new java.util.concurrent.atomic.AtomicInteger();
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+            int i=turn.incrementAndGet();
+            List<NativeMessage> messages=inv.getArgument(0);
+            var runtime=messages.getLast().content();
+            assertTrue(runtime.contains("IMAGES_WITHOUT_READBACK"));
+            assertTrue(runtime.contains("READ_UIA_OR_REPORT_VERIFIED_PART"));
+            assertFalse(runtime.contains("Event 1"));
+            assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+            if(i==3) {
+                assertTrue(runtime.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
+                return new NativeReply("Chưa xác minh được bảng nhập.",List.of(),new AiProvider.Usage(9,5),"stop");
+            }
+            var args=json.createObjectNode().put("app","Reader").put("question","Read it again "+i).put("observe_ms",0);
+            return new NativeReply(null,List.of(h.tc("peek"+i,"window_vision_read",args)),new AiProvider.Usage(9,5),"tool_calls");
+        });
+        for(int i=1;i<=2;i++) {
+            h.coordinator.process(h.runId);
+            assertEquals(i,NativeNavigationCycle.blocks(h.calls));
+            assertNull(h.calls.getLast().request());
+            assertFalse(h.calls.getLast().result().path("effectOccurred").asBoolean(true));
+        }
+        h.coordinator.process(h.runId);
+        assertEquals(3,turn.get());
+        assertTrue(h.toolViews.isEmpty());
+        verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+    }
+
+    @Test void clickCanBeConfirmedByTheSameControlExpandingOrCollapsingOnTheBoundWindow() {
+        for(boolean expanded:List.of(true,false)) {
+            var path=tracked("TRACKED","FOREGROUND");
+            for(int i:List.of(0,2)) {
+                facts(path,i).put("truncated",false);
+                ((ObjectNode)facts(path,i).at("/refs/0")).put("expanded",i==0?!expanded:expanded);
+            }
+            facts(path,2).putArray("texts").add("Other changing content");
+            checkReaction(path,"EXPECTED",false);
+            assertFalse(NativeGoal.reached("text:Verified answer",path,1,2));
+        }
+    }
+
+    @Test void expansionEvidenceCannotComeFromADifferentOrUnverifiedControl() {
+        for(String fault:List.of("ambiguous","missing","empty","other","notBoolean","notBound","background","cropped","role","same","otherProcess","redacted","paged","surface","hiddenDuplicate","point","moved")) {
+            var path=tracked("TRACKED","FOREGROUND");
+            for(int i:List.of(0,2)) {
+                facts(path,i).put("truncated",false);
+                ((ObjectNode)facts(path,i).at("/refs/0")).put("expanded",i!=0);
+            }
+            var before=(ObjectNode)facts(path,0).at("/refs/0");
+            var next=(ObjectNode)facts(path,2).at("/refs/0");
+            var after=facts(path,2);
+            after.putArray("texts").add("Other changing content");
+            switch(fault) {
+                case "ambiguous" -> after.withArray("refs").add(next.deepCopy().put("r","u18"));
+                case "missing" -> before.remove("expanded");
+                case "empty" -> { before.put("n","");next.put("n",""); }
+                case "other" -> next.put("n","Other label");
+                case "role" -> next.put("k","button");
+                case "notBoolean" -> next.put("expanded","true");
+                case "notBound" -> after.remove("reactionTo");
+                case "background" -> ((ObjectNode)after.path("reactionTo")).put("relation","BACKGROUND");
+                case "cropped" -> after.put("truncated",true);
+                case "same" -> next.put("expanded",false);
+                case "redacted" -> { before.put("n","[đã ẩn]");next.put("n","[đã ẩn]"); }
+                case "paged" -> { facts(path,0).put("offset",10);after.put("offset",10); }
+                case "surface" -> after.put("surfaceRole","SEARCH");
+                case "hiddenDuplicate" -> facts(path,0).put("truncated",true);
+                case "point" -> ((ObjectNode)path.get(1).arguments()).put("x",12).put("y",32);
+                case "moved" -> ((ObjectNode)after.path("reactionTo")).put("snapshotId","uia_0000000000000002");
+                case "otherProcess" -> after.put("focus","OTHER_PROCESS");
+            }
+            checkReaction(path,"otherProcess".equals(fault)?"FOCUS_LOST":"UNKNOWN",true);
+        }
+    }
+
     @Test void alternatingPicturesAndUnchangedTreesStopAfterTwoRefusalsWithoutAnotherDispatch() throws Exception {
         for(boolean ignore:List.of(false,true)) {
             var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));

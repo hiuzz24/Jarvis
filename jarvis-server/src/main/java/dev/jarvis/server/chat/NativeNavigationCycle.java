@@ -10,7 +10,7 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
     NativeNavigationCycle {
         recentInputs = List.copyOf(recentInputs);
     }
-    enum Kind { OBSERVED_VIEWS, INPUT_SEQUENCE, UNCHANGED_READBACK }
+    enum Kind { OBSERVED_VIEWS, INPUT_SEQUENCE, UNCHANGED_READBACK, IMAGES_WITHOUT_READBACK }
     private record Visit(String title, String host) {}
     private record Step(String action, String argument, int scrollDirection) {
         // This is the only projection of a step into fresh runtime facts. No argument strings,

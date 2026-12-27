@@ -92,11 +92,11 @@ final class WindowsUiaInspector {
             boolean elevated) {}
 
     record RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
-                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected, boolean noBounds) {
+                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected, boolean noBounds, Boolean expanded) {
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
                Double horizontalScrollPercent,Double verticalScrollPercent,Boolean toggled,Boolean selected) {
             this(runtimeId,kind,name,patterns,focused,consequence,containerId,horizontalScrollPercent,verticalScrollPercent,
-                    toggled,selected,false);
+                    toggled,selected,false,null);
         }
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
                Double horizontalScrollPercent,Double verticalScrollPercent) {
@@ -488,6 +488,7 @@ final class WindowsUiaInspector {
             item.put("n", label);
             if(ref.focused())item.put("f",true);
             if(ref.noBounds())item.put("noBounds",true);
+            if(ref.expanded()!=null)item.put("expanded",ref.expanded());
             if (validPatterns.contains("toggle") && ref.toggled()!=null) item.put("toggled",ref.toggled());
             if (validPatterns.contains("select") && ref.selected()!=null) item.put("selected",ref.selected());
             var refConsequence = dev.jarvis.shared.protocol.WindowInputSafety.parseConsequence(ref.consequence());
@@ -1116,7 +1117,8 @@ final class WindowsUiaInspector {
                             scrollPercent(item.path("scroll").path("verticalPercent")),
                             item.path("toggled").isBoolean() ? item.path("toggled").booleanValue() : null,
                             item.path("selected").isBoolean() ? item.path("selected").booleanValue() : null,
-                            item.path("noBounds").isBoolean() && item.path("noBounds").booleanValue()));
+                            item.path("noBounds").isBoolean() && item.path("noBounds").booleanValue(),
+                            item.path("expanded").isBoolean() ? item.path("expanded").booleanValue() : null));
                 }
             }
             // Always overwrite, so an older script's missing field never leaves the previous window's evidence behind.

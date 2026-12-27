@@ -761,6 +761,37 @@ class VisionAutoApprovalIntegrationTest {
         return id;
     }
 
+    @Test void expandingTheClickedControlSettlesOneInputOnlyAfterBoundReadback() throws Exception {
+        String bid="win_0000000000000f01",sid="uia_0000000000000f01";
+        var initial=uiaSnap(bid,sid,"button","More options","u1");
+        ((ObjectNode)initial.at("/refs/0")).put("expanded",false);
+        UUID id=observedRun(initial);
+        replyChain(clickArgs(bid,sid,"u1"));
+        loop.process(id);
+        UUID click=currentReq(id);
+        runDispatcherTick();
+        var args=history.get(OWNER,click).arguments();
+        assertFalse(args.has("expanded"));
+        answer(click,clickSentUnverified(args).put("targetState","TRACKED").put("transition","UNKNOWN"));
+        var read=awaitAutoRead(id);
+        assertTrue(NativeFeedback.latest(store.calls(id)).needsRead());
+        runDispatcherTick();
+        var next=uiaSnap("win_0000000000000f02","uia_0000000000000f02","button","More options","u3","button","Export","u4");
+        ((ObjectNode)next.at("/refs/0")).put("expanded",true);
+        next.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
+        answer(read,next);
+        var calls=store.calls(id);
+        assertEquals(1,calls.stream().filter(c->"window_input_action".equals(c.code())).count());
+        assertEquals(1,dispatched(click).size());
+        assertEquals(1,dispatched(read).size());
+        assertTrue(calls.getLast().result().at("/data/refs/0/expanded").asBoolean());
+        assertEquals("EXPECTED",calls.getLast().result().path("transition").asText());
+        assertFalse(NativeFeedback.latest(calls).needsRead());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        assertFalse(store.find(id).orElseThrow().terminal());
+        loop.cancel(id);
+    }
+
     // V05. The refusal occurred before the pointer dispatch. The window still needs
     // to be witnessed twice before a different input can be proposed.
     @Test void refusedClickNeedsTwoFreshReadbacksBeforeADifferentControlCanBeDispatched() throws Exception {

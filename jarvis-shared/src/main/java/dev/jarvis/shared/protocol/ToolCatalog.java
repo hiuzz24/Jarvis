@@ -910,7 +910,7 @@ public final class ToolCatalog {
             if (!refs.isArray() || refs.size() > 4096 || (!ok && !refs.isEmpty())) return false;
             var seenRefs = new java.util.HashSet<String>();
             for (JsonNode ref : refs) {
-                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll","toggled","selected","noBounds"))
+                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll","toggled","selected","noBounds","expanded"))
                         ||(ref.has("noBounds")&&(!ref.path("noBounds").isBoolean()||!ref.path("noBounds").booleanValue()))||(ref.has("f")&&!ref.path("f").isBoolean())||(ref.has("consequence")&&(!ref.path("consequence").isTextual()||!Set.of("NONE","DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","SENSITIVE_TRANSFER","DANGEROUS_SYSTEM").contains(ref.path("consequence").asText()))))return false;
                 String r = ref.path("r").asText();
                 String k = ref.path("k").asText();
@@ -924,6 +924,7 @@ public final class ToolCatalog {
                     if (!pat.isTextual() || !UIA_PATTERNS.contains(pat.asText()) || !seenP.add(pat.asText())) return false;
                 }
                 if (ref.has("scroll") && (!seenP.contains("scroll") || !validUiaScrollPercentages(ref.get("scroll")))) return false;
+                if (ref.has("expanded") && !ref.path("expanded").isBoolean()) return false;
                 if (ref.has("selected") && (!ref.path("selected").isBoolean() || !seenP.contains("select"))) return false;
                 if (ref.has("toggled") && (!ref.path("toggled").isBoolean() || !seenP.contains("toggle"))) return false;
             }

@@ -352,12 +352,14 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.69",NativePrompt.VERSION);
+        assertEquals("native-v1.70",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
         assertTrue(NativePrompt.SYSTEM.contains("UNKNOWN never permits replay or Undo"));
         assertTrue(NativePrompt.SYSTEM.contains("LOOP_BLOCKED"));
+        assertTrue(NativePrompt.SYSTEM.contains("IMAGES_WITHOUT_READBACK"));
+        assertTrue(NativeToolSchema.function("uia_snapshot").toString().contains("expanded is read-only evidence"));
         assertTrue(NativePrompt.SYSTEM.contains("An automatic read cannot supply a sourceRef"));
         assertTrue(NativePrompt.SYSTEM.contains("search with words and click an observed link"));
         assertTrue(NativePrompt.SYSTEM.contains("Check a fresh slider reading"));
@@ -387,7 +389,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.54",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.55",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());

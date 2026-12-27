@@ -40,7 +40,8 @@ final class NativeRuntimeContext {
                 .put("repeatOrdinal", cycle.repeatOrdinal()).put("period", cycle.period());
         var actions = hint.putArray("recentInputs");
         cycle.recentInputs().forEach(actions::add);
-        hint.put("nextDecision", "CHANGE_APPROACH_OR_REPORT_VERIFIED_PART");
+        hint.put("nextDecision", cycle.kind()==NativeNavigationCycle.Kind.IMAGES_WITHOUT_READBACK
+                ? "READ_UIA_OR_REPORT_VERIFIED_PART" : "CHANGE_APPROACH_OR_REPORT_VERIFIED_PART");
         return ",\"possibleNavigationCycle\":" + hint;
     }
     private NativeRuntimeContext(){}

@@ -43,6 +43,33 @@ class CuaReceiptContractTest {
         assertEquals(CuaDesktopBackend.RefGap.PRIVATE,CuaDesktopBackend.pointGap(data.deepCopy().put("pw",true)));
     }
 
+    @Test void expansionIsOptionalStrictlyBooleanAndDoesNotGrantInputPatterns() throws Exception {
+        var inspector=new WindowsUiaInspector.PowerShellUiaBackend();
+        var script=new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(0,"""
+                {"private":false,"refs":[
+                {"runtimeId":"x1","name":"More","patterns":["invoke"],"kind":"link","expanded":true},
+                {"runtimeId":"x2","name":"Folders","patterns":["invoke"],"kind":"button","expanded":false},
+                {"runtimeId":"x3","name":"Files","patterns":["invoke"],"kind":"button","expanded":2},
+                {"runtimeId":"x4","name":"Status","patterns":["invoke"],"kind":"button"}]}
+                """);
+        var output=WindowsUiaInspector.pack("win_0123456789abcdef","uia_0123456789abcdef",
+                "Viewer","Guide",ShellRole.NONE,inspector.parseSnapshot(script),0,ref -> true).out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",output));
+        assertTrue(output.at("/refs/0/expanded").booleanValue());
+        assertTrue(output.at("/refs/1/expanded").isBoolean());
+        assertFalse(output.at("/refs/1/expanded").booleanValue());
+        for(int i=2;i<4;i++) assertTrue(output.at("/refs/"+i+"/expanded").isMissingNode());
+        assertEquals(1,output.at("/refs/0/p").size());
+        assertEquals("invoke",output.at("/refs/0/p/0").asText());
+        var link=(ObjectNode)output.at("/refs/0");
+        link.put("expanded","true");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+        link.put("expanded",1);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+        link.putNull("expanded");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",output));
+    }
+
     @Test void geometryHintPreservesKeyboardFocusWithoutPublishingAnyCoordinates() throws Exception {
         var engine=new WindowsUiaInspector.PowerShellUiaBackend();
         var script=new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(0,"""

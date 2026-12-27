@@ -201,6 +201,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         var target=ref(before,args.path("ref").asText(""));
         boolean byPoint=args.hasNonNull("x");
         if (!byPoint && "click".equals(action) && target!=null) {
+            if (expansionChanged(step,before,after,target)) return true;
             for (var field:List.of("toggled","selected")) {
                 if (!target.path(field).isBoolean()) continue;
                 var prior=uniqueState(before,target,field);
@@ -219,6 +220,23 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (!wasFocused) return true;
         }
         return false;
+    }
+
+    /** Compare explicit states on complete trees. A new paragraph, a new ref id or
+     * a different set of visible children is not evidence that the target expanded. */
+    private static boolean expansionChanged(LoopStore.Call step,JsonNode before,JsonNode after,JsonNode target) {
+        if (!target.path("expanded").isBoolean() || target.path("n").asText("").isBlank()
+                || target.path("n").asText().contains("[đã ẩn]") || step.arguments().hasNonNull("y")
+                || !"TRACKED".equals(data(step).path("targetState").asText()) || !provesWindow(step,after)
+                || !"FOREGROUND".equals(after.at("/reactionTo/relation").asText())
+                || before.path("truncated").asBoolean(true) || after.path("truncated").asBoolean(true)
+                || before.path("offset").asInt()!=0 || before.path("title").asText("").isBlank()
+                || !before.path("title").equals(after.path("title"))
+                || !before.path("pageHostHash").equals(after.path("pageHostHash"))
+                || !before.path("surfaceRole").equals(after.path("surfaceRole"))) return false;
+        var prior=uniqueState(before,target,"expanded");
+        var next=uniqueState(after,target,"expanded");
+        return prior!=null && next!=null && !prior.equals(next);
     }
 
     /** A submitted query can replace results in-place. Require a new, non-echo result on
