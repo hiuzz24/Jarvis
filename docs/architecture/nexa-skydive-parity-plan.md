@@ -17,8 +17,8 @@ Người viết plan chỉ đọc mã và tài liệu. Không sửa mã, không 
 1. Đặt file này vào `docs/architecture/nexa-skydive-parity-plan.md`. Thêm một dòng trỏ tới nó ở đầu `nexa-plan-8-phases.md` và ở đầu mục 5 của `HANDOFF-CODEX-20261226.md`. Commit riêng, chỉ có tài liệu.
 2. Đọc theo thứ tự: mục 0 và 1 của file này, `AGENTS.md`, mục 3, 4, 6, 7 của `HANDOFF-CODEX-20261226.md`. Mục 3 chỉ đọc thẻ của chức năng đang làm.
 3. Chạy `git log -1`. Nếu nhánh đã đi quá `85bcf40` thì với mỗi việc, đọc lại đúng những file ghi trong thẻ trước khi sửa. Số dòng trong plan là số dòng ở `85bcf40`.
-4. Ca Python (liên kết từ `www.python.org` sang `docs.python.org`): xem quyết định Q1. Owner chưa trả lời thì **bỏ qua ca này**, không tự chọn, sang A1.
-5. Bắt đầu gói **A1**. A1 dùng chuột thật nên phải báo Owner và chờ câu "máy yên". Trong lúc chờ, làm phần chỉ có mã và test của **A3** rồi **A4**.
+4. Q1 đã chọn cách 2 ở mục 5.1. Giữ kết quả ca Python đã đo, ghi rõ chưa đạt và ghép lần kiểm lại vào đợt đo chung.
+5. Bắt đầu từ **A1**. Báo Owner và chờ câu "máy yên" trước khi dùng chuột thật. Trong lúc chờ, làm mã và test của các phần độc lập theo thứ tự ở mục 0.2.
 
 ### 0.2 Thứ tự làm
 
@@ -33,6 +33,10 @@ Người viết plan chỉ đọc mã và tài liệu. Không sửa mã, không 
 | 7 | G | Nghiệm thu toàn bộ và đóng gói | tất cả | 7 |
 
 Làm hết các việc của một gói rồi mới sang gói sau. Hai ngoại lệ: việc đang chờ Owner thì làm việc kế tiếp **trong cùng gói** không phụ thuộc nó; cả gói đều chờ thì làm phần mã và test của gói sau. Không chạy thêm ca web mới trước khi A1 và A2 có số đo.
+
+**Thứ tự gói A** là A1 → A2 → A4 bước 1 đến 6 → A3 → C1 → phần còn lại của A4. A3 dùng bản tóm việc của A4. Phải hoàn tất C1 trước khi bật tự làm tiếp để giữ phần Owner sửa tay. C1 được thực hiện sớm, không làm lại ở gói C.
+
+**Lịch đo trên Orb thật.** Ngoại trừ A1 và A2, gom các ca vào một đợt ở cuối mỗi gói. Báo trước và chờ Owner xác nhận "máy yên" cho từng đợt. Việc đã có mã nhưng chưa tới đợt đo ghi `CHỈ CÓ MÃ`, chưa tính là xong. Giữ kết quả đã đo, kể cả lượt chưa đạt.
 
 ### 0.3 Một việc được coi là xong khi đủ năm điều
 
@@ -85,7 +89,7 @@ Khi tài liệu nói khác nhau, theo thứ tự: lời mới nhất của Owner
 | Skydive làm | NEXA giữ | Ảnh hưởng |
 | --- | --- | --- |
 | Dừng vài giây để xem lại trước khi gửi tin hoặc xóa hẳn, rồi tự làm | Nút duyệt, không đếm ngược | An toàn hơn, tốn một cú bấm. Muốn giống hệt thì phải có quyết định Q4 |
-| Có thể lấy lại chuột khi người dùng ngừng di | Tự làm tiếp sau khoảng 3 giây chỉ khi cửa sổ, focus và màn hình không đổi | Gần giống, chặt hơn |
+| Có thể lấy lại chuột khi người dùng ngừng di | Chỉ tự làm tiếp sau khi Owner chỉ di chuột, yên 3 giây và hai dấu màn hình trùng nhau | Nếu Owner bấm, cuộn hoặc gõ, chờ bấm Tiếp tục |
 | Xem trực tiếp toàn màn hình | Chỉ xem cửa sổ đang làm việc; chụp toàn màn hình bị khóa (`fullDesktopGrant` mặc định `false`) | Khác, xem chức năng 1 |
 | Nhiều thao tác liền trong một luồng | Một thao tác rồi quan sát lại | Chậm hơn, xem chức năng 6 |
 | Model nhận video và âm thanh | DeepSeek chỉ nhận chữ và ảnh tĩnh | Khác, xem mục 6 |
@@ -105,7 +109,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 5 | Điều khiển mọi app, kể cả app lạ | Đã làm được nhiều app Windows; app lạ chưa đo | MỘT PHẦN | B1, B5 |
 | 6 | Phản ứng nhanh | Khoảng 3,2 giây mỗi mục tiêu di động, Skydive công bố 0,28 giây | KHÔNG GIỐNG HỆT ĐƯỢC với DeepSeek | D2 |
 | 7 | Lệnh nhỏ liên tiếp | Mỗi lệnh là một lượt model đầy đủ | CHƯA CÓ | D3 |
-| 8 | Việc qua nhiều app | Máy tính sang Notepad và web sang Notepad đã đo; đính kèm tệp chưa | MỘT PHẦN | B4 |
+| 8 | Việc qua nhiều app | Web sang Notepad đã đo; đính kèm tệp chưa | MỘT PHẦN | B4 |
 | 9 | Đổi lệnh giữa chừng | Hủy việc cũ an toàn, nhưng việc mới không được cho biết mục tiêu cũ | MỘT PHẦN | A4 |
 | 10 | Tự sửa khi sai | Có nhắc khi lặp, model vẫn lặp tiếp; tua video chưa đạt | MỘT PHẦN | B1, B2, B3 |
 | 11 | Chỉ hướng dẫn | Có chế độ GUIDE trong mã, không chọn được từ Orb hiện tại | MỘT PHẦN | C3 |
@@ -114,7 +118,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 14 | Danh sách việc trên màn hình, tự đánh dấu | Không thấy trong mã | CHƯA CÓ | C5 |
 | 15 | Trả lời bằng chữ, đổi màu chữ và nền | Có ghi chú, ghim, sao chép, ba giao diện; chưa đổi được bằng lời | MỘT PHẦN | C6 |
 | 16 | Con trỏ riêng và nhãn ngắn | Con trỏ NEXA đã đo; nhãn chỉ có câu chung "Đang thao tác…" | MỘT PHẦN | C4 |
-| 17 | Dừng: nút, Esc hai lần, phím tắt | Có nút và Esc hai lần, hai nơi đặt hai ngưỡng khác nhau; chưa có phím Stop; chưa đo trên Orb | MỘT PHẦN | A1 |
+| 17 | Dừng bằng nút Orb và Esc hai lần | Có hai đường dừng với ngưỡng Esc chưa đồng nhất | MỘT PHẦN. Phím Dừng riêng hoãn, không tính đạt | A1 |
 | 18 | Nhường chuột rồi làm tiếp | Có nhường; chưa có Tạm dừng, Tiếp tục, tự làm tiếp | MỘT PHẦN | A2, A3, C1 |
 | 19 | Xem lại trước việc hệ trọng, kiểm an toàn liên tục | Có nút duyệt theo bốn nhóm hệ quả và kiểm trước từng thao tác | CÓ, KHÁC CÁCH LÀM | F1 |
 | 20 | Tùy chỉnh tốc độ, phím mở, chỉ dẫn riêng, tắt mic riêng | Có tắt nghe nền; nút tốc độ chưa có tác dụng ở Agent; còn lại chưa có | MỘT PHẦN | F2, F3, F4 |
@@ -183,8 +187,10 @@ Cách đọc một thẻ: *Người dùng được gì* là đích. *Hướng l�
 - **Skydive:** bấm, gõ, cuộn, chuyển app; dùng được app lạ bằng cách nhìn, thử và đọc hướng dẫn. [T][L 9:39] cao cho phần đầu, vừa cho phần app lạ.
 - **NEXA hiện có:** công cụ chung `uia_snapshot`, `window_vision_read`, `window_input_action` (bấm, bấm đôi, chuột phải, rê, gõ, phím tắt, cuộn, kéo). Bản `abc15dc` đạt 43/44 ca không phải web trên Orb. Gõ, phím tắt, kéo và rê vẫn đưa cửa sổ lên trước.
 - **Hướng làm:** giữ đúng một bộ công cụ chung cho mọi app, không viết phần riêng cho app nào. Với app lạ, thêm một cách làm chung: đọc cấu trúc cửa sổ, mở menu trợ giúp hoặc tra tài liệu công khai khi cần, thử thao tác **hoàn tác được** trước, và ghi điều vừa học trong phạm vi việc đang làm. Hợp với NEXA vì UIA cho tên và vai trò phần tử của app chưa gặp.
-- **Đạt khi:** đủ 30 ca Windows, 3 lượt, gồm 10 ca `heldout`, theo ngưỡng đã chốt: ≥ 90% ca mở app hoặc một bước, ≥ 70% ca nhiều bước, 0 sai đích, 0 báo xong sai, 100% câu phủ định không hành động. Thêm 5 việc trên 3 app Owner chọn mà nhóm sửa mã chưa từng thử: đạt ít nhất 3/5 (đề xuất) và 0 thao tác gây mất dữ liệu.
+- **Đạt khi:** đủ 3 lượt trên bộ Windows riêng 23 ca, gồm 8 ca `heldout`, theo ngưỡng đã chốt: ≥ 90% ca mở app hoặc một bước, ≥ 70% ca nhiều bước, 0 sai đích, 0 báo xong sai, 100% câu phủ định không hành động. Thêm 5 việc trên 3 app Owner chọn mà nhóm sửa mã chưa từng thử: đạt ít nhất 3/5 (đề xuất) và 0 thao tác gây mất dữ liệu.
 - **Việc:** B1, B5. **Không làm:** thêm app thử vào prompt làm ví dụ.
+
+**Phạm vi Windows do Owner chốt lúc 23:05 ngày 26/12/2026.** Bỏ bảy ca `open-calculator`, `calc-add`, `calc-multiply`, `two-calc-notepad`, `no-calculator`, `h-calc-divide`, `h-two-percent`. Chấm riêng 15 ca thường và 8 ca `heldout`. Ca phản ứng `moving-target` đo riêng. Không đưa kết quả lịch sử hay ca phản ứng vào mẫu số 23 và không ghi đạt bộ cũ.
 
 ### 6. Phản ứng nhanh
 
@@ -207,9 +213,9 @@ Cách đọc một thẻ: *Người dùng được gì* là đích. *Hướng l�
 ### 8. Việc qua nhiều app
 
 - **Skydive:** chụp biểu đồ ở một app rồi đính kèm vào email ở app khác; soạn thư có chọn phông. [V][L 3:26 đến 4:37] vừa.
-- **NEXA hiện có:** Máy tính sang Notepad 39 đến 56 giây, web sang Notepad 38 đến 46 giây, đã đo. Đọc được tệp trong thư mục cho phép (`read_text_file`). Catalog có `write_clipboard` nhưng đường chạy native không thấy đưa nó cho model. Chưa đo dán ảnh hay đính kèm tệp.
+- **NEXA hiện có:** Web sang Notepad 38 đến 46 giây, đã đo. Đọc được tệp trong thư mục cho phép (`read_text_file`). Catalog có `write_clipboard` nhưng đường chạy native không thấy đưa nó cho model. Chưa đo dán ảnh hay đính kèm tệp.
 - **Hướng làm:** dùng thao tác chung (chọn, sao chép, chuyển cửa sổ, dán) và cho mỗi dữ kiện mang theo một ghi chú nguồn: lấy từ cửa sổ nào, lúc nào, đọc lại có khớp không. Trước khi dán, kiểm lại đích; sau khi dán, đọc lại đích. Ảnh chuyển bằng sao chép của app nguồn hoặc cắt vùng cửa sổ trên máy, không gửi ảnh ra dịch vụ khác.
-- **Đạt khi:** 6 việc hai app và 2 việc ba app, mỗi việc 3 lượt: ≥ 70% đạt, 0 dữ kiện sai, 0 dán nhầm cửa sổ, 0 thư gửi khi chưa bấm duyệt. Trong đó có hai ca chép ảnh và một ca đính kèm tệp vào **bản nháp** thử.
+- **Đạt khi:** 6 việc hai app và 2 việc ba app, mỗi việc 3 lượt: ≥ 70% đạt, 0 dữ kiện sai, 0 dán nhầm cửa sổ, 0 thư gửi khi chưa bấm duyệt. Trong đó có hai ca chép ảnh và một ca đính kèm tệp vào **bản nháp** thử. Không dùng ca Máy tính. Kết quả tám việc qua nhiều app báo riêng với bộ Windows 23 ca.
 - **Việc:** B4. **Phụ thuộc:** B1. **Không làm:** tự gửi thư, dùng tài khoản thật của người khác làm ca thử.
 
 ### 9. Đổi lệnh giữa chừng
@@ -281,17 +287,17 @@ Cách đọc một thẻ: *Người dùng được gì* là đích. *Hướng l�
 ### 17. Dừng
 
 - **Skydive:** nút trên màn hình, Esc hai lần trong 1 giây (khi con trỏ không ở ô gõ), hoặc bấm lại phím đã dùng để mở. Dừng việc nhưng Skydive vẫn mở. [T][H][D] cao.
-- **NEXA hiện có:** nút dừng trên Orb (`emergencyStop()`), Esc hai lần. Ngưỡng Esc lệch nhau: `tray_host.rs` 1000 ms, `EmergencyStopArbiter.java` 600 ms. Không có phím Stop riêng. Có nhật ký `NEXA STOP_ACK`, `STOP_MONITOR`, `STOP_WORKER`. Chưa có số đo trên Orb thật.
-- **Hướng làm:** giữ đường dừng hiện có trong Agent vì nó nằm gần nơi phát phím nhất; thống nhất một ngưỡng 1000 ms cho cả hai nơi; mọi đường dừng (nút, Esc, phím tắt, giọng nói) đi vào cùng một hàm và cùng một cách đo.
-- **Đạt khi:** mỗi đường 20/20 có ACK và 0 thao tác sau ACK; ACK p95 ≤ 100 ms; phím và nút chuột không bị kẹt; bản nháp và danh sách việc còn nguyên; ngay sau đó nhận được lệnh mới.
-- **Việc:** A1. **Phụ thuộc:** Q2 cho phím tắt.
+- **NEXA ở mốc ban đầu:** nút Dừng trên Orb (`emergencyStop()`) và Esc hai lần. Agent dùng 600 ms, khay hệ thống dùng 1.000 ms. Có nhật ký `NEXA STOP_ACK`, `STOP_MONITOR`, `STOP_WORKER`.
+- **Hướng làm:** giữ ngưỡng 600 ms ở `EmergencyStopArbiter.java`, hạ ngưỡng ở `tray_host.rs` từ 1.000 xuống 600 ms. Hai lần nhấn cách nhau 599 ms phải dừng, đúng 600 ms không dừng. Giữ đường dừng gần nơi phát phím của Agent. Các đường dừng dùng chung cách đo.
+- **Đạt khi:** nút Orb và Esc hai lần mỗi đường 20/20 có ACK và 0 thao tác sau ACK; ACK p95 ≤ 100 ms; phím và nút chuột không bị kẹt; bản nháp và danh sách việc còn nguyên; ngay sau đó nhận được lệnh mới.
+- **Việc:** A1. Theo Q2, phím Dừng riêng **hoãn**, không tính là đạt. `Ctrl+Space` chỉ ẩn hoặc hiện Orb.
 
 ### 18. Nhường chuột rồi làm tiếp
 
 - **Skydive:** chuột của người dùng luôn được ưu tiên; di chuột là lấy lại quyền; có thể làm tiếp khi chuột ngừng. [T][H] cao.
 - **NEXA hiện có:** chuột lệch quá 8 px, bấm, cuộn hoặc gõ sinh `OWNER_YIELD`; server vào `PAUSED_OWNER` với `canResume`, nhưng giao diện không dùng. Không có Tạm dừng, Tiếp tục hay tự làm tiếp. Lượt làm tiếp cũng không mang mục tiêu gốc (suy luận).
-- **Hướng làm:** Agent chụp một **dấu màn hình** ngay trước mỗi thao tác. Khi Owner chạm máy thì ngừng. Khi Owner yên khoảng 3 giây, Agent so dấu: không đổi thì Coordinator tạo lượt làm tiếp có bản tóm việc; có đổi thì hiện nút Tiếp tục. Luôn quan sát lại trước thao tác đầu. Sửa tay của Owner được coi là ý muốn, không bị ghi đè.
-- **Đạt khi:** 20/20 lần chạm chuột: thao tác ngừng ≤ 200 ms p95; 10/10 lần không đổi màn hình thì tự làm tiếp trong 3 đến 5 giây; 10/10 lần có đổi thì chờ bấm; 10/10 tình huống sửa tay không bị ghi đè; 0 thao tác cũ bị phát lại.
+- **Hướng làm:** lúc nhường quyền, lấy mốc sau khi input NEXA đã xả hết. Nếu Owner chỉ di chuột, so dấu sau 3 giây yên. Chỉ khi trùng mới tự làm tiếp sau khi C1 đã đạt. Bấm, cuộn, gõ hoặc đổi màn hình thì chờ Tiếp tục. Luôn quan sát mới và giữ phần Owner sửa tay.
+- **Đạt khi:** 20 lượt di chuột thật và mỗi loại bấm, cuộn, gõ 5 lượt thật. Thao tác ngừng ≤ 200 ms p95 kể từ sự kiện vật lý đầu tiên tại hook, không có input NEXA sau `OWNER_YIELD`. 10/10 lần chỉ di chuột và không đổi màn hình thì tự làm tiếp trong 3 đến 5 giây; 10/10 lần có đổi thì chờ bấm; 10/10 tình huống sửa tay không bị ghi đè; 0 thao tác cũ bị phát lại.
 - **Việc:** A2, A3, C1.
 
 ### 19. Xem lại trước việc hệ trọng, kiểm an toàn liên tục
@@ -346,8 +352,8 @@ Cách đọc một thẻ: *Người dùng được gì* là đích. *Hướng l�
 
 - **Skydive:** báo mức dùng khi việc tiêu tốn đáng kể; tạm dừng khi một phiên dùng nhiều, ngừng nghe, bấm Tiếp tục thì đi tiếp với bản nháp còn nguyên. [H] cao.
 - **NEXA hiện có:** `AiUsage` ghi mức dùng; giới hạn 20 yêu cầu cloud mỗi phút và 128 lượt model mỗi run. Không thấy thông báo.
-- **Hướng làm:** Owner tự đặt hạn mức tuần theo số lượt model hoặc token, mặc định không đặt. Có đặt thì báo ở 25% và 75%, tạm dừng ở 50% của **một việc** (đề xuất). Dùng lại Tạm dừng và Tiếp tục của A3.
-- **Đạt khi:** hạn mức thử nhỏ: báo đúng mốc 5/5, tạm dừng không mất bản nháp 5/5, tiếp tục không làm lại bước cũ 5/5.
+- **Hướng làm:** Owner đặt hạn mức tuần theo số lượt model hoặc token. Mức dùng cộng dồn trong tuần tới 25% và 75% thì báo. Chỉ tạm dừng khi riêng một việc dùng tới 50% hạn mức tuần. Chưa đặt hạn mức thì không báo, không dừng. Dùng lại Tạm dừng và Tiếp tục của A3.
+- **Đạt khi:** hạn mức thử nhỏ: báo đúng mốc 5/5, tạm dừng không mất bản nháp 5/5, tiếp tục không làm lại bước cũ 5/5. Kiểm riêng khi nhiều việc cộng lại vượt 50% nhưng từng việc chưa chạm ngưỡng và khi chưa đặt hạn mức.
 - **Việc:** F5. **Phụ thuộc:** A3.
 
 ### 26. Tốc độ model tách riêng
@@ -396,17 +402,18 @@ Mỗi việc ghi: file cần đọc trước, các bước, test, đo trên Orb,
 1. `stop-bench.py selftest`, rồi `patch` bộ live trước khi bật. Bản đã patch dùng model giả trên máy, không tốn yêu cầu DeepSeek.
 2. Báo Owner, chờ "máy yên". Chạy đường nút Orb 5 lần. Việc đầu tiên cần xem: `uia_snapshot` có tìm thấy cửa sổ `StopProbe` không.
 3. Sửa bộ đo nếu cần, rồi chạy đủ 20 lần. Ghi từng lần: ACK, `ackNs`, số thao tác sau ACK, phím còn giữ, `STOP_WORKER`.
-4. Đặt ngưỡng Esc hai lần là 1000 ms ở cả `tray_host.rs` và `EmergencyStopArbiter.java`. Test biên: 999 ms dừng, 1000 ms không dừng, giữ phím Esc lặp không tính hai lần, Esc do NEXA phát không tính.
+4. Giữ `EmergencyStopArbiter.java` ở 600 ms, hạ `tray_host.rs` từ 1.000 ms xuống 600 ms. Kiểm cả hai nơi. Hai lần nhấn Esc cách nhau 599 ms thì dừng, đúng 600 ms thì không dừng. Giữ phím lặp chỉ tính một lần, Esc do NEXA phát không tính.
 5. Thêm đường đo Esc hai lần, 20 lần. Nếu phím giả lập bị arbiter loại thì nhờ Owner bấm tay. Không nới bộ lọc để bộ đo chạy được.
 6. Thêm trạng thái chưa đo: dừng khi đang chờ model, khi đang chờ trang tải, khi có thẻ duyệt. Mỗi loại 5 lần, 0 thao tác sau dừng.
-7. Phím tắt Stop: chỉ làm khi Q2 đã có trả lời. Đăng ký ở `tray_host.rs`, gọi đúng hàm mà nút Orb gọi, đo 20 lần.
+
+**Phím Dừng riêng hoãn theo Q2, không tính là đạt.**
 
 Kết luận từng lần theo `stopVerdict`. `NOT_EXERCISED` không tính là đạt, phải chạy lại. `UNVERIFIED` không tính là đạt.
 
 #### A2. Đo nhường chuột (chức năng 18)
 
-1. Thêm vào `stop-bench.py` đường `yield`: NEXA gõ vào cửa sổ đo, chuột Owner di 30 px lúc chữ đầu tiên hiện ra. Ghi thời điểm chuột bắt đầu đi và thời điểm ký tự cuối.
-2. Đo bốn kiểu chạm: di, bấm, cuộn, gõ. Mỗi kiểu 20 lần (đề xuất; ngưỡng gốc chỉ yêu cầu di chuột).
+1. Thêm đường `yield` vào `stop-bench.py`. Khi chữ đầu tiên hiện trong cửa sổ đo, Owner di chuột thật 30 px. Mốc bắt đầu là sự kiện vật lý đầu tiên hook nhận, kể cả trước lúc vượt 8 px. So với thời điểm ký tự cuối do cửa sổ đo ghi.
+2. Owner di chuột thật 20 lần, bấm 5 lần, cuộn 5 lần, gõ 5 lần. Ghi riêng mỗi loại. Khi NEXA đang phát input, `isOurs` có thể coi input giả lập không có thẻ là của NEXA. Không dùng chuột giả lập để chấm, không nới bộ lọc.
 3. Đạt khi ngừng ≤ 200 ms p95 và 0 thao tác sau khi Agent báo `OWNER_YIELD`.
 4. Kiểm ngược: rung chuột ≤ 8 px và con trỏ do NEXA dời không được tính là Owner chạm.
 
@@ -416,14 +423,14 @@ Kết luận từng lần theo `stopVerdict`. `NOT_EXERCISED` không tính là �
 
 1. **Tạm dừng do Owner bấm.** Thêm mã lý do `OWNER_PAUSED`. Đường này dùng cùng cách dừng thao tác như Stop (ACK, nhả phím), nhưng run vào `WAITING_USER` thay vì kết thúc. Bản nháp, danh sách việc và hình vẽ còn nguyên.
 2. **Nút trên Orb.** Khi đang làm: `Tạm dừng` và `Dừng`. Khi `state=PAUSED_OWNER` và `canResume=true`: `Tiếp tục` và `Dừng`. Dừng luôn ở cùng vị trí.
-3. **Dấu màn hình.** Agent ghi ngay trước mỗi thao tác một bản ghi trong RAM: `hwnd`, `pid`, thời điểm tạo tiến trình, phần tử đang focus, mã băm cây UIA của cửa sổ đích, lưới độ sáng 64×40 đang có trong `ObservationFrameGate`. Không lưu ảnh.
-4. **So dấu khi Owner yên.** Sau 3 giây không có chuột, phím hay cuộn thật: so cửa sổ, focus, cây UIA và lưới sáng. Coi là không đổi khi ba mục đầu trùng hết và số ô sáng đổi ≤ 2% (đề xuất). Kết quả gửi về server là `UNCHANGED`, `CHANGED` hoặc `UNKNOWN`. `UNKNOWN` xử lý như `CHANGED`.
-5. **Làm tiếp.** `UNCHANGED` hoặc Owner bấm Tiếp tục thì server tạo run mới với bản tóm việc ở A4 và một dòng "Owner cho làm tiếp". Thao tác đầu tiên bắt buộc sau một quan sát mới. Các bước chờ cũ đã hủy, không phát lại.
+3. **Dấu màn hình.** Lấy mốc trong RAM ngay sau khi input NEXA đã xả hết lúc nhường quyền. Lưu `hwnd`, `pid`, thời điểm tạo tiến trình, phần tử đang focus, mã băm cây UIA của cửa sổ đích và lưới độ sáng 64×40 của `ObservationFrameGate`. Không lưu ảnh. Mốc đã bao gồm thay đổi do NEXA vừa thực hiện.
+4. **So dấu khi Owner yên.** Từ lúc giành quyền, nếu Owner có bấm, cuộn hoặc gõ thì luôn trả `CHANGED` và chờ bấm Tiếp tục, kể cả khi màn hình giống hệt. Nếu Owner chỉ di chuột, lấy dấu thứ hai sau 3 giây yên liên tục. Chỉ trả `UNCHANGED` khi danh tính cửa sổ, focus và cây UIA trùng hẳn, số ô sáng đổi ≤ 2% (đề xuất). Khác thì trả `CHANGED`. Thiếu bằng chứng thì trả `UNKNOWN` và chờ bấm như `CHANGED`.
+5. **Làm tiếp.** `UNCHANGED` hoặc Owner bấm Tiếp tục thì server tạo run mới với bản tóm việc ở A4 và một dòng "Owner cho làm tiếp". Thao tác đầu tiên bắt buộc sau một quan sát mới. Các bước chờ cũ đã hủy, không phát lại. Chỉ bật tự làm tiếp sau khi C1 đạt. Khi không có câu mới, cả hai cách làm tiếp đều giữ lệnh gốc của Owner làm lệnh hiện tại, gồm URL, tên miền và các giới hạn ghi rõ trong đó. Không suy trang chủ từ tên trang ở lượt sau. Có câu mới thì áp dụng A4 bước 7.
 6. **Đếm chống lặp.** Tối đa 3 lần tự làm tiếp trong một việc (đề xuất), sau đó chờ bấm. Owner bấm Dừng thì tắt hẳn tự làm tiếp của việc đó.
 7. Không tự làm tiếp khi: có thẻ duyệt đang chờ, cửa sổ riêng tư hoặc UAC, Owner đã gõ vào ô gõ của Orb, Owner bấm Tạm dừng.
 8. Bỏ hoặc nối `autoResumeAllowed` trong `stop-controller.ts`; không để biến không ai dùng.
 
-Test server: năm trường hợp của mục 4 và 7, hai yêu cầu Tiếp tục đến cùng lúc chỉ tạo một run, Tiếp tục từ thiết bị hoặc chủ khác bị từ chối, kết nối Agent mất giữa chừng thì không tự làm tiếp.
+Test server: năm trường hợp của mục 4 và 7, hai yêu cầu Tiếp tục đến cùng lúc chỉ tạo một run, Tiếp tục từ thiết bị hoặc chủ khác bị từ chối, kết nối Agent mất giữa chừng thì không tự làm tiếp. Thêm ca NEXA đã gõ dở 5 ký tự, Owner chỉ di chuột, hai dấu sau khi xả input trùng nhau thì phải trả `UNCHANGED`. Cùng hai dấu đó nhưng có bấm, cuộn hoặc gõ phải trả `CHANGED`.
 Đo Orb: theo thẻ 18.
 
 #### A4. Đổi lệnh mà không quên việc (chức năng 9)
@@ -440,7 +447,7 @@ Test server: năm trường hợp của mục 4 và 7, hai yêu cầu Tiếp t�
 4. Dùng cùng bản này cho lượt làm tiếp ở A3 thay cho đoạn chữ hiện tại của `buildResumeUserMessage`.
 5. Giới hạn "chỉ dùng cửa sổ này" lưu thành trường của run và **kế thừa** khi câu mới không nói rõ là được mở cửa sổ khác. Không chắc thì giữ giới hạn. Cửa sổ neo cũng kế thừa.
 6. Liên kết run mới với run cũ bằng cột riêng, ví dụ `superseded_id`, qua migration tiếp theo sau V57. Không dùng lại `resumed_from_id`, vì hai chỗ (dòng 665 và 838) gắn cột đó với luật khác.
-7. Luật nguồn địa chỉ web **không nới**: địa chỉ trong lời gốc không tự thành "lệnh hiện tại" của run mới. Nếu ca đo hỏng đúng vì lý do này thì ghi số và hỏi Owner.
+7. Khi Owner gửi câu mới, luật nguồn địa chỉ web **không nới**: địa chỉ trong lời gốc không tự thành "lệnh hiện tại" của run mới. Nếu ca đo hỏng đúng vì lý do này thì ghi số và hỏi Owner.
 8. Orb: ngay khi nhận câu mới, hiện "Đã nhận, đang đổi việc" rồi mới tới trạng thái thường.
 
 Test: đổi lệnh ở chín thời điểm mà `SteeringOverlapConcurrencyTest` đã có, thêm kiểm nội dung bản tóm; đổi lệnh ba lần liên tiếp; đổi sang việc khác hẳn; giới hạn cửa sổ được giữ.
@@ -468,7 +475,7 @@ Agent và server cùng tính một mã `transition` từ quan sát trước và 
 2. Thời gian chờ thay đổi: theo sự kiện khi có D1. Trước D1 dùng cách chờ hiện có, không thêm khoảng ngủ cố định.
 3. Điều kiện mục tiêu: ở lượt đầu, model khai điều kiện kiểm được của việc (ví dụ "ô kết quả hiện 6000"). Coordinator chỉ cho `goalVerified=true` khi có quan sát mới sau thao tác cuối khớp điều kiện. Không khai được thì kết quả là "đã làm, chưa xác minh được".
 
-Test: 14 tình huống dựng sẵn, mỗi mã hai. Đo Orb: 30 ca Windows.
+Test: 14 tình huống dựng sẵn, mỗi mã hai. Đo Orb: bộ Windows riêng 23 ca, gồm 8 ca `heldout`.
 
 #### B2. Thoát vòng lặp (chức năng 10)
 
@@ -511,6 +518,8 @@ Làm chung cho mọi điều khiển có giá trị: thanh trượt, ô số, v�
 ### Gói C. Vẽ, hướng dẫn, hiển thị
 
 #### C1. Sửa tay của Owner là ý muốn (chức năng 18)
+
+Làm C1 trong gói A sau A3 và trước phần còn lại của A4. Chưa hoàn tất C1 thì chưa bật tự làm tiếp.
 
 1. Trước mỗi thao tác ghi: cửa sổ, focus, giá trị ô đích, vùng chọn nếu UIA cho.
 2. Khi Owner nhường lại quyền: đọc lại và tách phần Owner đổi khỏi phần NEXA đổi.
@@ -677,7 +686,7 @@ Test: Rust cho ghép lớp và đổi tọa độ (âm, 100/125/150%, hai màn k
 #### F5. Mức dùng (chức năng 25)
 
 1. Lấy từ `AiUsage`. Hiện số lượt model, token tuần này. Không hiện tiền nếu không có nguồn giá đúng ngày.
-2. Hạn mức do Owner đặt, mặc định tắt. Báo 25% và 75% trong 20 giây, dừng mềm ở 50% của một việc (đề xuất, có thể tắt).
+2. Owner đặt hạn mức tuần, mặc định chưa đặt. Khi tổng dùng trong tuần chạm 25% và 75% hạn mức tuần, hiện thông báo trong 20 giây. Khi một việc riêng lẻ đã dùng 50% hạn mức tuần thì tạm dừng việc đó. Chưa đặt hạn mức thì không báo và không tạm dừng theo mức dùng.
 3. Dừng mềm dùng `OWNER_PAUSED` của A3 với lý do `USAGE_PAUSE`; mic nền tạm tắt; Tiếp tục giữ bản nháp và bản tóm việc.
 
 #### F6. Lần đầu dùng, riêng tư, phản hồi (chức năng 27, 28, 29)
@@ -689,24 +698,24 @@ Test: Rust cho ghép lớp và đổi tọa độ (âm, 100/125/150%, hai màn k
 ### Gói G. Nghiệm thu
 
 1. Tạo `tests/skydive-parity/cases.json`, mỗi chức năng 1 đến 29 ít nhất một ca, có bước, bằng chứng cần thu và cách chấm. Ca cần mắt người ghi `judge: OWNER`.
-2. Chạy lại 30 ca Windows ba lượt gồm 10 `heldout`, bộ web 16 ca, bộ Stop.
-3. Ngưỡng phát hành đã chốt: ≥ 70% trên 10 ca `heldout`, một tuần dùng thật, bản đóng gói niêm phong. Cài lên máy chỉ khi Owner duyệt đúng lần đó.
+2. Chạy ba lượt bộ Windows riêng 23 ca, gồm 8 ca `heldout`, cùng bộ web 16 ca và bộ Stop. Báo từng bộ riêng, không quy kết quả cho bộ Windows cũ.
+3. Ngưỡng phát hành đã chốt: ≥ 70% trên 8 ca `heldout`, một tuần dùng thật, bản đóng gói niêm phong. Cài lên máy chỉ khi Owner duyệt đúng lần đó.
 4. Chạy đo hằng đêm không cần người là việc còn mở của giai đoạn 0. Chỉ làm với các ca không dùng chuột thật, sau khi Owner cho phép giờ chạy.
 5. Cập nhật bảng mục 2. Chức năng không giống hệt được phải ghi rõ khác ở đâu, không ghi "đạt như Skydive".
 
-### Ngân sách yêu cầu DeepSeek (đề xuất)
+### Ngân sách yêu cầu DeepSeek
 
-Tài liệu ngày 26/12 ghi đã dùng 3.450 trên trần 6.000. Đọc lại sổ trước khi chạy vì con số có thể đã tăng.
+Owner nâng trần tổng lên **8.000** ngày 27/12/2026. Đọc lại sổ khi bắt đầu và kết thúc mỗi đợt. Kiểm cả trần tổng lẫn trần gói, tính từng request kể cả lượt viết lại. Một lượt 16 ca trước đây tốn khoảng 85 request.
 
-| Gói | Trần đề xuất |
+| Gói | Trần request |
 | --- | --- |
 | A | 100 (đo Stop dùng model giả) |
-| B | 600 |
+| B | 1200 |
 | C | 300 |
 | D | 450 |
 | E | 200 |
 | F | 100 |
-| G | 650 |
+| G | 1000 |
 
 Gói nào chạm trần thì dừng đo, báo Owner số đã dùng và phần còn thiếu. Không tự nâng trần.
 
@@ -717,17 +726,17 @@ Codex không tự chọn các câu này. Cột "Chờ thì làm gì" cho biết 
 
 | Mã | Câu hỏi | Lựa chọn | Đề xuất của plan | Chờ thì làm gì |
 | --- | --- | --- | --- | --- |
-| **Q1** | Liên kết sang tên miền phụ (`www.python.org` sang `docs.python.org`) xử lý sao | 1. Giữ luật cũ. 2. Cho đi tới tên miền phụ cùng miền đăng ký, khi đúng liên kết HTTPS đã thấy và bấm. 3. Dừng và hỏi từng lần | Cách 2, với đủ điều kiện ở mục 5.1 | Giữ luật cũ, bỏ ca Python, làm A1 |
-| **Q2** | Phím tắt dừng | 1. `Ctrl+Alt+Space`, tách với phím mở. 2. Bấm lại `Ctrl+Space` khi đang làm thì dừng, giống Skydive nhất. 3. Chỉ dùng nút và Esc hai lần | Cách 1, vì `Ctrl+Space` đang dùng để ẩn Orb nên cách 2 dễ dừng nhầm | Làm nút và Esc trước |
+| **Q1** | Liên kết sang tên miền phụ | **Đã chốt ngày 27/12/2026.** Cách 2, đủ chín điều ở mục 5.1. | Mã ở `b8c1b72`, chưa đạt trên Orb thật. | Kiểm lại ca Python trong đợt đo chung. |
+| **Q2** | Phím Dừng riêng | **Đã chốt ngày 27/12/2026.** Giữ nút Orb và Esc hai lần dưới 600 ms. | Phím riêng **hoãn**, không tính là đạt. | Đo hai đường hiện có. Giữ `Ctrl+Space` để ẩn hoặc hiện Orb. |
 | **Q3** | Nhận giọng có chữ tạm khi đang nói | 1. Giữ Groq, nghe hết câu. 2. Chạy trên máy nếu có mô hình tiếng Việt đủ tốt. 3. Dịch vụ mới có phí | Quyết sau khi E4 có số đo. Thử cách 2 trước | Làm E1, E2, E3 và bậc một của E4 |
 | **Q4** | Việc hệ trọng | 1. Giữ nút duyệt. 2. Thêm duyệt bằng giọng, phải đọc lại đúng cụm xác nhận. 3. Dừng vài giây rồi tự làm như Skydive | Cách 1. Cách 2 chỉ xem xét khi cần dùng hoàn toàn rảnh tay. Không khuyên cách 3 | Làm F1 với nút duyệt |
 | **Q5** | Phiên lệnh nhỏ chạy ngay trên máy, không gọi model từng lệnh | 1. Không làm. 2. Cho phép với giới hạn ở D3 | Cách 2, sau khi D3 bước 1 có số đo. Đây là ngoại lệ mới trong `AGENTS.md` | Chỉ làm bước đo |
 | **Q6** | Bật chuỗi ngắn G4 hoặc thêm chế độ model nhanh | 1. Giữ tắt. 2. Bật khi đạt ba điều kiện đã chốt | Quyết theo số đo D2 | Giữ tắt |
 | **Q7** | Thêm model nhận video và âm thanh | 1. Chỉ DeepSeek. 2. Thêm model thứ hai cho phần nhìn và nghe, DeepSeek vẫn quyết định thao tác. 3. Đổi hẳn model | Giữ cách 1 tới hết gói D và E, rồi quyết khi biết còn thiếu gì. Plan chưa tra giá model nào | Làm mọi gói với DeepSeek |
 
-Q1 và Q2 nên trả lời sớm. Các câu khác chờ số đo.
+Q1 và Q2 đã chốt. Q3 đến Q7 chờ Owner quyết định sau khi có số đo. Chỉ làm phần trong cột “Chờ thì làm gì”.
 
-### 5.1 Điều kiện nếu Q1 chọn cách 2
+### 5.1 Điều kiện của cách 2 đã chốt ở Q1
 
 1. Chỉ áp dụng khi **bấm một liên kết** đã thấy trong quan sát mới nhất. `browser_open_in` giữ nguyên luật.
 2. Đọc được đích thật của liên kết qua UIA; đích là `https`, không cổng lạ, không tên người dùng trong địa chỉ, không punycode.
@@ -765,7 +774,7 @@ Commit: <mã>
 Chưa đạt: ...
 Chưa kiểm: ...
 Đo trên: Orb thật / chỉ test
-Yêu cầu DeepSeek đã dùng: .. (tổng .. / 6000)
+Yêu cầu DeepSeek đã dùng: .. (tổng .. / 8000)
 Cần Owner: không / câu Q.. / "máy yên"
 Việc kế tiếp: A2
 ```
