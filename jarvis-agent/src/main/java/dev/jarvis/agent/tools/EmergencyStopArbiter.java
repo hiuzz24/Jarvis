@@ -245,7 +245,7 @@ final class EmergencyStopArbiter {
                     return Decision.NONE;
                 }
                 escHeld = true;
-                if (lastEscDownMs != Long.MIN_VALUE && (nowMs - lastEscDownMs) <= doubleEscWindowMs && (nowMs - lastEscDownMs) >= 0) {
+                if (lastEscDownMs != Long.MIN_VALUE && (nowMs - lastEscDownMs) < doubleEscWindowMs && (nowMs - lastEscDownMs) >= 0) {
                     lastEscDownMs = Long.MIN_VALUE;
                     stopped = true;
                     lastDecision = escalate(lastDecision, Decision.EMERGENCY_STOP);

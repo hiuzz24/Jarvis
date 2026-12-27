@@ -22,11 +22,13 @@ test('top-edge dock snap splits viewport into left / center / right thirds', () 
   assert.equal(computeDockSnap(100, 0), 'center');
 });
 
-test('double-Esc emergency stop triggers only within 1000ms window', () => {
+test('double-Esc emergency stop triggers strictly inside the 600ms window', () => {
   assert.equal(isDoubleEscape(500, null), false);
   assert.equal(isDoubleEscape(500, 0), false);
   assert.equal(isDoubleEscape(1400, 1000), true);
-  assert.equal(isDoubleEscape(1999, 1000), true);
+  assert.equal(isDoubleEscape(1599, 1000), true);
+  assert.equal(isDoubleEscape(1600, 1000), false);
+  assert.equal(isDoubleEscape(1999, 1000), false);
   assert.equal(isDoubleEscape(2000, 1000), false);
   assert.equal(isDoubleEscape(3000, 1000), false);
   assert.equal(isDoubleEscape(900, 1000), false);

@@ -136,7 +136,7 @@ export function computeDockSnap(clientX: number, viewportWidth: number): DockPos
   return 'center';
 }
 
-export function isDoubleEscape(nowMs: number, lastMs: number | null, windowMs = 1000): boolean {
+export function isDoubleEscape(nowMs: number, lastMs: number | null, windowMs = 600): boolean {
   if (lastMs === null || lastMs <= 0 || nowMs < lastMs) return false;
   return nowMs - lastMs < windowMs;
 }

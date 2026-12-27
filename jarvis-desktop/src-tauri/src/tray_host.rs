@@ -15,18 +15,47 @@ use windows_sys::Win32::{
             CallNextHookEx, GetMessageW, GetWindowDisplayAffinity, PeekMessageW,
             PostThreadMessageW, SetWindowDisplayAffinity, SetWindowsHookExW, UnhookWindowsHookEx,
             HHOOK, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, WDA_NONE, WH_KEYBOARD_LL,
-            WM_HOTKEY, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+            LLKHF_INJECTED, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
 
 const VK_D: u32 = 0x44;
-pub const DOUBLE_ESC_WINDOW_MS: u64 = 1000;
+pub const DOUBLE_ESC_WINDOW_MS: u64 = 600;
 
 static PINNED: AtomicBool = AtomicBool::new(false);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 static HOTKEY_THREAD: AtomicU32 = AtomicU32::new(0);
-static LAST_ESC_MS: AtomicU64 = AtomicU64::new(0);
+const NEXA_INJECTED_TAG: usize = 0x4e455841;
+#[derive(Default)]
+struct EscapePair {
+    held: bool,
+    previous: u64,
+}
+
+impl EscapePair {
+    fn accepts(&mut self, down: bool, flags: u32, extra: usize, now: u64) -> bool {
+        if flags & LLKHF_INJECTED != 0 || extra == NEXA_INJECTED_TAG {
+            return false;
+        }
+        if !down {
+            self.held = false;
+            return false;
+        }
+        if self.held {
+            return false;
+        }
+        self.held = true;
+        let stop = is_double_escape(now, self.previous);
+        self.previous = if stop { 0 } else { now };
+        stop
+    }
+}
+
+// The listener is owned by the single message thread. No locks or OS calls in the classifier.
+thread_local! {
+    static ESCAPES: std::cell::RefCell<EscapePair> = std::cell::RefCell::new(EscapePair::default());
+}
 static HOOK_APP: OnceLock<AppHandle<Wry>> = OnceLock::new();
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -41,16 +70,18 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Listen-only WH_KEYBOARD_LL callback: watches ONLY VK_ESCAPE key-down and immediately
-/// passes every event to CallNextHookEx without blocking or modifying user input.
+/// Listen only. Auto-repeat and synthetic events cannot form or release an Owner press.
 unsafe extern "system" fn esc_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
-    if code >= 0 && (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize) {
+    let down = wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize;
+    let up = wparam == WM_KEYUP as usize || wparam == WM_SYSKEYUP as usize;
+    if code >= 0 && (down || up) {
         let info = lparam as *const KBDLLHOOKSTRUCT;
         if !info.is_null() && (*info).vkCode == VK_ESCAPE as u32 {
-            let now = now_epoch_ms();
-            let prev = LAST_ESC_MS.swap(now, Ordering::AcqRel);
-            if is_double_escape(now, prev) {
-                LAST_ESC_MS.store(0, Ordering::Release);
+            let stop = ESCAPES.with(|pair| {
+                pair.borrow_mut()
+                    .accepts(down, (*info).flags, (*info).dwExtraInfo, now_epoch_ms())
+            });
+            if stop {
                 if let Some(app) = HOOK_APP.get() {
                     let handle = app.clone();
                     // Never block inside the OS keyboard hook callback.
@@ -242,13 +273,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn double_escape_triggers_within_one_second_only() {
+    fn double_escape_stops_strictly_before_six_hundred_ms() {
         assert!(!is_double_escape(500, 0));
         assert!(is_double_escape(1500, 1000));
-        assert!(is_double_escape(1999, 1000));
+        assert!(is_double_escape(1599, 1000));
+        assert!(!is_double_escape(1600, 1000));
+        assert!(!is_double_escape(1999, 1000));
         assert!(!is_double_escape(2000, 1000));
         assert!(!is_double_escape(2500, 1000));
         assert!(!is_double_escape(900, 1000));
+    }
+
+    #[test]
+    fn only_distinct_owner_presses_can_trigger_stop() {
+        let mut p = EscapePair::default();
+        assert!(!p.accepts(true, 0, 0, 1000));
+        assert!(!p.accepts(false, LLKHF_INJECTED, 0, 1001));
+        assert!(!p.accepts(true, 0, 0, 1002));
+        assert!(!p.accepts(false, 0, 0, 1003));
+        assert!(!p.accepts(true, 0, NEXA_INJECTED_TAG, 1004));
+        assert!(!p.accepts(true, LLKHF_INJECTED, 0, 1005));
+        assert!(p.accepts(true, 0, 0, 1599));
+        assert!(!p.accepts(true, 0, 0, 1600));
+        assert!(!p.accepts(false, 0, 0, 1610));
+        assert!(!p.accepts(true, 0, 0, 1620));
+        assert!(!p.accepts(false, 0, 0, 1630));
+        assert!(!p.accepts(true, 0, 0, 2220));
     }
 
     #[test]

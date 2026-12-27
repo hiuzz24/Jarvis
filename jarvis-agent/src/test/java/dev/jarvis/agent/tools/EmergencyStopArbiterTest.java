@@ -17,6 +17,21 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EmergencyStopArbiterTest {
+    @Test
+    void twoPhysicalKeyDownsMustBeStrictlyLessThanSixHundredMillisecondsApart() {
+        for (long gap : new long[] {599L,600L,601L}) {
+            var a = new EmergencyStopArbiter();
+            assertEquals(Decision.NONE, a.onKeyEvent(27,true,0,false,1000));
+            assertEquals(Decision.NONE, a.onKeyEvent(27,true,0,false,1010)); // autorepeat
+            assertEquals(Decision.NONE, a.onKeyEvent(27,false,EmergencyStopArbiter.NEXA_INJECTED_TAG,true,1020));
+            assertEquals(Decision.NONE, a.onKeyEvent(27,true,0,false,1030));
+            a.onKeyEvent(27,false,0,false,1050);
+            assertEquals(Decision.NONE,a.onKeyEvent(27,true,EmergencyStopArbiter.NEXA_INJECTED_TAG,true,1100));
+            assertEquals(gap < 600 ? Decision.EMERGENCY_STOP : Decision.NONE,
+                    a.onKeyEvent(27,true,0,false,1000+gap), "gap "+gap);
+        }
+    }
+
 
     @Test
     void doubleEscapeWithinWindowTriggersEmergencyStopAndIgnoresAutoRepeatOrSlowPresses() {

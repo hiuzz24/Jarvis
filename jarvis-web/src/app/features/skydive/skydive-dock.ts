@@ -883,6 +883,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       return;
     }
     if (event.key === 'Escape') {
+      if (event.repeat) return;
       const req = this.activeApproval();
       if (req) {
         event.preventDefault();
@@ -898,6 +899,8 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
         this.setTextMode(false);
         return;
       }
+      // Only the native hook can distinguish injected keys from a physical Esc in WebView2.
+      if (this.state.trayHost || !event.isTrusted) return;
       const now = Date.now();
       if (isDoubleEscape(now, this.lastEscMs)) {
         this.lastEscMs = null;
