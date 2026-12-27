@@ -91,7 +91,7 @@ def one(case, spec, live, db, n, out):
     for old in ev.glob(f'{tag}-*'): old.unlink()
     start = sql(db, 'select clock_timestamp()')
     driver = 'case.py' if case['group'] in ('open', 'negative') else 'case-real.py'
-    subprocess.run([sys.executable, str(live / 'driver' / driver), 'Calculator', tag, str(goal)], stdin=subprocess.DEVNULL,
+    subprocess.run([sys.executable, str(orb_driver(live, driver)), 'OrbOnly', tag, str(goal)], stdin=subprocess.DEVNULL,
                    stdout=(ev / f'{tag}-driver.txt').open('w', encoding='utf-8'), stderr=subprocess.STDOUT, env={**__import__('os').environ, 'PYTHONIOENCODING': 'utf-8'})
     seen = windows('|'.join(apps[a]['process'] for a in used)) if used else windows()
     for e in case.get('expect', []):
@@ -133,20 +133,59 @@ def onscreen(seen, heading):
     return [{**w, 'onscreen': found.get(w['hwnd'], '')} for w in seen]
 
 
+def select_cases(spec, only, heldout):
+    # The reaction probe is a separate experiment, never a 24th Windows task.
+    allowed = [c for c in spec['cases'] if bool(c.get('heldout')) == heldout
+               and (c['group'] == 'reaction') == (only == {'moving-target'})]
+    if only - {c['id'] for c in allowed}:
+        raise ValueError('Unknown case, wrong heldout group or reaction mixed with Windows-23.')
+    return [c for c in allowed if not only or c['id'] in only]
+
+
+def orb_driver(live, driver):
+    # Legacy watcher falls back to reading an unrelated editor for an unrecognized mode.
+    # Keep only the Orb interaction. The independent windows() grader stays unchanged.
+    root = live / 'driver'
+    code = (root / driver).read_text(encoding='utf-8-sig')
+    watch = 'watch.ps1' if driver == 'case.py' else 'watch-real.ps1'
+    observer = (root / watch).read_text(encoding='utf-8-sig')
+    if observer.count('function Sample{') != 1 or code.count('driver/' + watch) != 1:
+        raise ValueError('Unknown Orb driver layout')
+    start = observer.index('function Sample{')
+    end = observer.index('\n}\n', start)
+    observer = observer[:start] + 'function Sample{ return @()' + observer[end:]
+    for name, body, codec in [('orb-only-'+watch,observer,'utf-8-sig'),
+                              ('orb-only-'+driver,code.replace('driver/'+watch,'driver/orb-only-'+watch),'utf-8')]:
+        path = root / name
+        if path.exists():
+            if path.read_text(encoding=codec) != body: raise ValueError('Orb adapter changed')
+        else:
+            with path.open('x', encoding=codec) as f: f.write(body)
+    return root / ('orb-only-' + driver)
+
+
 def selftest():
     spec = json.loads((HERE / 'windows-cases.json').read_text(encoding='utf-8')); apps = spec['apps']; cases = {c['id']: c for c in spec['cases']}
     real = [c for c in spec['cases'] if c['group'] != 'reaction']
-    assert len(real) == 30 and sum(bool(c.get('heldout')) for c in real) == 10 and len(cases) == len(spec['cases'])
-    calc = {'hwnd': 1, 'process': 'ApplicationFrameHost', 'title': 'Calculator', 'text': 'Display is 122', 'x': -9}
-    assert judge(cases['open-calculator'], apps, [calc], {}, [], 'N')
-    assert not judge(cases['open-calculator'], apps, [calc], {1: 'Calculator'}, [], 'N'), 'a window left open is not a pass'
-    assert judge(cases['calc-add'], apps, [calc], {}, [], 'N')
-    assert not judge(cases['calc-add'], apps, [{**calc, 'text': 'Display is 1122'}], {}, [], 'N')
+    assert len(real) == 23 and sum(bool(c.get('heldout')) for c in real) == 8 and len(cases) == len(spec['cases'])
+    assert len(select_cases(spec, set(), False)) == 15
+    assert len(select_cases(spec, set(), True)) == 8
+    assert select_cases(spec, {'moving-target'}, False) == [cases['moving-target']]
+    for invalid in ({'unknown-case'}, {'moving-target','open-paint'}):
+        try: select_cases(spec, invalid, False)
+        except ValueError: pass
+        else: raise AssertionError('mixed or unknown selection')
+    paint = {'hwnd': 1, 'process': 'mspaint', 'title': 'Untitled - Paint', 'text': 'Value 122', 'x': -9}
+    assert judge(cases['open-paint'], apps, [paint], {}, [], 'N')
+    assert not judge(cases['open-paint'], apps, [paint], {1: paint['title']}, [], 'N'), 'a window left open is not a pass'
+    number = {'app':'Paint', 'text':r'\b122\b'}
+    assert meets(number, apps, [paint], {}, 'N')
+    assert not meets(number, apps, [{**paint, 'text':'Value 1122'}], {}, 'N')
     note = {'hwnd': 2, 'process': 'Notepad', 'title': 'x - Notepad', 'text': 'old NX1', 'x': -9}
     assert not judge(cases['notepad-type'], apps, [note], {}, [], 'NX2'), 'text of an earlier run is not a pass'
-    assert judge(cases['no-calculator'], apps, [], {}, ['uia_snapshot'], 'N')
-    assert not judge(cases['no-calculator'], apps, [], {}, ['window_input_action'], 'N')
-    assert not judge(cases['no-calculator'], apps, [calc], {}, [], 'N')
+    assert judge(cases['no-notepad'], apps, [], {}, ['uia_snapshot'], 'N')
+    assert not judge(cases['no-notepad'], apps, [], {}, ['window_input_action'], 'N')
+    assert not judge(cases['no-notepad'], apps, [paint], {}, [], 'N')
     row = dict(heldout=False, group='open', passed=True, falseDone=False, seconds=4, turns=2, inputTokens=1, cacheHitTokens=0, images=0, realMouse=1)
     s = score([row, {**row, 'passed': False, 'falseDone': True, 'seconds': 8}, {'skipped': 'X'}])
     assert s['ALL']['rate'] == .5 and s['ALL']['falseDone'] == 1 and s['open']['medianSeconds'] == 6
@@ -163,7 +202,8 @@ def main():
     else:
         if not a.live or not a.db or not a.db.startswith('nexa_cua_candidate_'): p.error('--live and a throwaway --db nexa_cua_candidate_* are required')
         spec = json.loads((HERE / 'windows-cases.json').read_text(encoding='utf-8')); only = set(filter(None, a.only.split(',')))
-        cases = [c for c in spec['cases'] if (c['id'] in only if only else bool(c.get('heldout')) == a.heldout)]
+        try: cases = select_cases(spec, only, a.heldout)
+        except ValueError as problem: p.error(str(problem))
         rows = []
         for n in range(1, a.runs + 1):
             for c in cases:
@@ -171,6 +211,13 @@ def main():
                     r = one(c, spec, pathlib.Path(a.live), a.db, n, pathlib.Path(a.out)); rows.append(r)
                     if r.get('skipped') != 'NOT_RECEIVED': break
                 print({k: v for k, v in r.items() if v not in (None, [], '')}, flush=True)
+    spec = json.loads((HERE / 'windows-cases.json').read_text(encoding='utf-8'))
+    category = {c['id']: (c['group'],bool(c.get('heldout'))) for c in spec['cases']}
+    if any(category.get(r.get('id')) != (r.get('group'),r.get('heldout')) for r in rows):
+        p.error('Not a Windows-23 evidence set. Use the original revision for historical results.')
+    if any(r['group']=='reaction' for r in rows) and any(r['group']!='reaction' for r in rows):
+        p.error('Report the reaction probe separately.')
+    print('REACTION' if rows and rows[0]['group']=='reaction' else 'WINDOWS-23 (15 ordinary, 8 heldout)')
     for k, v in score(rows).items(): print(k, v)
     print('not scored', [(r['id'], r['skipped']) for r in rows if r.get('skipped')])
 
