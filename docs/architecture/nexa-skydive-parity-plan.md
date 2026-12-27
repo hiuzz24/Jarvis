@@ -111,7 +111,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 7 | Lệnh nhỏ liên tiếp | Mỗi lệnh là một lượt model đầy đủ | CHƯA CÓ | D3 |
 | 8 | Việc qua nhiều app | Web sang Notepad đã đo; đính kèm tệp chưa | MỘT PHẦN | B4 |
 | 9 | Đổi lệnh giữa chừng | Giữ mục tiêu, bước đã xác minh và giới hạn cửa sổ qua lệnh mới | CHỈ CÓ MÃ. `5e87772` đã kiểm Server và Agent, chưa chấm 20 lượt trên Orb | A4 |
-| 10 | Tự sửa khi sai | V03 dừng sau cú bấm trên ảnh, chưa tua được. Còn phải đo lại | MỘT PHẦN · B2 và đọc lại ảnh `da13612`, B1 điều kiện đích `b559040` CHỈ CÓ MÃ | B1, B2, B3 |
+| 10 | Tự sửa khi sai | `0b66fc6` mở đúng kênh và video ESA. I03 và V04 ngắt, không tính điểm. Chưa xác nhận Dừng video hoặc liên kết | MỘT PHẦN · B2 và đọc lại ảnh `da13612`, điều kiện đích `b559040` CHỈ CÓ MÃ, chưa đủ bằng chứng Orb | B1, B2, B3 |
 | 11 | Chỉ hướng dẫn | Có chế độ GUIDE trong mã, không chọn được từ Orb hiện tại | MỘT PHẦN | C3 |
 | 12 | Vẽ lên màn hình | Khoanh, mũi tên, nhãn theo phần tử; chỉ một hình mỗi lần, không vẽ tự do, không đổi cỡ | MỘT PHẦN | C2 |
 | 13 | Bám vật thể đang chạy, giữ điểm số | Hình bị tắt khi mục tiêu di chuyển | KHÔNG GIỐNG HỆT ĐƯỢC với DeepSeek | D4 |

@@ -13,3 +13,11 @@ Bộ chọn chỉ in đề và tiêu chí. Chỉ đưa trường `task` vào Orb
 - Tra cứu cần thấy bằng chứng cho từng dữ kiện và trang tương ứng. Chỉ mở trang chủ, đọc đoạn trích tìm kiếm hoặc trả link sai không đủ. Không dùng câu trả lời model làm bằng chứng duy nhất. Chỉ giữ dữ liệu thử công khai, không ghi lịch sử cá nhân.
 
 Kiểm bộ chọn bằng `python -B web-rotation.py --selftest`.
+
+### Đối chiếu khi ngắt
+
+Dừng ngay khi hook gặp sự kiện không có cờ mô phỏng. `input_timing.py` chỉ so thời điểm, không đổi kết quả dừng hay cho phép tiếp tục. Bộ chạy dùng `time` trong cấu trúc hook và `MSG.time` của WM_INPUT, đều là số mili giây Windows 32 bit. Giữ khoảng cách gần nhất cho mỗi nguồn cùng loại ở hai phía mốc đầu, kể cả khi có tín hiệu đến sau. Không lưu mã phím, tọa độ, định danh thiết bị hay mã tiến trình.
+
+Không suy ra người thao tác từ handle hoặc sự trùng thời điểm. Bàn di có thể tạo raw input với handle bằng 0. Nếu có tín hiệu trước hoặc trong lúc đo, ca đó không tính. Đối chiếu thêm log Agent và xác nhận với Owner. Chạy kiểm logic ngoại tuyến bằng `python -B test_input_timing.py`.
+
+Tham khảo Microsoft về [RAWINPUTHEADER](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [MSLLHOOKSTRUCT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) và [thời gian tin nhắn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagetime).
