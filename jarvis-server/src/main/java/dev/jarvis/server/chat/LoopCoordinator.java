@@ -625,7 +625,7 @@ import java.util.*;
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
         boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(row.input());
         var offered = r.tools();
-        if (requiresReadback(r,runCalls)) {
+        if (requiresReadback(r,runCalls) || NativeNavigationCycle.readOnly(runCalls)) {
             var reads = new TreeSet<>(offered);
             reads.retainAll(RESUME_OBSERVATIONS);
             offered = Set.copyOf(reads);
@@ -639,7 +639,7 @@ import java.util.*;
         }
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly);
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls));
         return reserveWork(r, row, messages, offered, currentCommandAtTail, null);
     }
 
@@ -714,6 +714,13 @@ import java.util.*;
             var citationCheck = WebSearchCitations.verify(text, runCalls);
             if(!citationCheck.valid()) {
                 terminal(r,"FAILED","NATIVE_CITATION_INVALID");
+                return;
+            }
+            if (NativeNavigationCycle.readOnly(runCalls)) {
+                String part = ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text)
+                        ? null : WebSearchCitations.formatWithSources(text, citationCheck.citedSources());
+                if (part != null) part=LocalPageCitations.display(part,r.owner(),r.device(),runCalls,history);
+                terminal(r,"FAILED",NativeNavigationCycle.PARTIAL,part!=null&&!sensitive(part)?part:null);
                 return;
             }
             boolean hasFreshVerified = runCalls.stream().anyMatch(c->c.result()!=null&&c.result().path("status").asText().equals("verified"));
@@ -827,6 +834,11 @@ import java.util.*;
         chains.remove(r.id());
         lookAfter.remove(r.id());
         var old=loops.calls(r.id());
+        if (NativeNavigationCycle.readOnly(old) && batch.stream().anyMatch(c->!RESUME_OBSERVATIONS.contains(c.name()))) {
+            terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
+            return;
+        }
+        boolean blockedCycle=false;
         boolean chain=false;
         String chainRefused=null;
         if (batch.size()>1 && batch.stream().anyMatch(c -> ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) || "surface_pointer".equals(c.name()))) {
@@ -948,6 +960,9 @@ import java.util.*;
                 if(invalid==null){invalid=c.id();invalidPath=REPEATED_TEXT_PATH;repair=true;}
                 continue;
             }
+            if (index==0 && chainRefused==null && schemaErr==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
+                    && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
+                    && NativeNavigationCycle.wouldRepeat(old,c.arguments())) blockedCycle=true;
             if(isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
                 // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
@@ -1006,6 +1021,23 @@ import java.util.*;
         // Gaps are allowed; a chain leaves one free ordinal before each later step for its self-check observation.
         int ordinal=old.stream().mapToInt(LoopStore.Call::ordinal).max().orElse(-1)+1;
         for(var c:batch){loops.add(r.id(),c,ordinal,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));ordinal+=chain?2:1;}
+        if (blockedCycle && invalid==null) {
+            int blocked=NativeNavigationCycle.blocks(old)+1;
+            for (var item:loops.calls(r.id())) if ("PENDING".equals(item.state())) {
+                if (!item.id().equals(batch.getFirst().id())) {
+                    loops.finish(r.id(),item,envelope("cancelled","NOT_EXECUTED",false,false));
+                    continue;
+                }
+                var result=envelope("failed",NativeNavigationCycle.BLOCKED,false,false);
+                result.put("blockedAttempts",blocked).put("nextStep",blocked>=NativeNavigationCycle.MAX_BLOCKS
+                        ? "Read only. Report the verified part and what is missing. The goal is incomplete."
+                        : "No input was sent. Change approach or report the verified part and what remains.");
+                loops.finish(r.id(),item,result);
+            }
+            LOG.info("NEXA navigation run={} code=LOOP_BLOCKED count={} effectOccurred=false",r.id(),blocked);
+            queue(loops.find(r.id()).orElseThrow());
+            return;
+        }
         if(chain&&invalid==null)chains.put(r.id(),new Chain(batch.stream().map(NativeToolCall::id).toList(),activeUiaData(old)));
         r=loops.find(r.id()).orElseThrow();
         if(invalid!=null) {
@@ -1042,9 +1074,38 @@ import java.util.*;
             String family=acted.arguments().path("browser").asText();
             return "edge".equals(family)?"msedge":family;
         }
-        for(var c:calls)if("uia_snapshot".equals(c.code())&&c.result()!=null
-                &&acted.arguments().path("binding_id").asText("-").equals(c.result().path("data").path("bindingId").asText()))
-            return c.arguments().path("app").asText(null);
+        // A scoped picture has its own binding and snapshot IDs. Read the window requested for
+        // that exact capture. Never use an image description, a title or a different window as a selector.
+        for(var c:calls.reversed()) {
+            if (c.ordinal() >= acted.ordinal() || c.result()==null || !"uia_snapshot".equals(c.code())) continue;
+            var data = c.result().path("data");
+            if (acted.arguments().path("binding_id").asText("-").equals(data.path("bindingId").asText())
+                    && acted.arguments().path("snapshot_id").equals(data.path("snapshotId")))
+                return c.arguments().path("app").asText(null);
+        }
+        var image = boundImage(acted, calls);
+        return image == null ? null : image.arguments().path("app").textValue();
+    }
+
+    static LoopStore.Call boundImage(LoopStore.Call input, List<LoopStore.Call> calls) {
+        if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(input.code())) return null;
+        var args=input.arguments();
+        for (var c : calls.reversed()) {
+            if (c.ordinal() >= input.ordinal() || !"window_vision_read".equals(c.code())) continue;
+            if (c.request()==null || !"FINAL".equals(c.state()) || c.result()==null
+                    || !"verified".equals(c.result().path("status").asText())
+                    || !"AGENT_READBACK".equals(c.result().path("code").asText())) return null;
+            var data=c.result().path("data");
+            String selector=c.arguments().path("app").asText("").strip();
+            return "VERIFIED".equals(data.path("status").asText())
+                    && "IMAGE_PIXELS".equals(data.path("coordinateSpace").asText())
+                    && !data.path("app").asText("").isBlank()
+                    && !selector.isBlank() && !"DESKTOP".equalsIgnoreCase(selector) && !"DESKTOP_SHELL".equalsIgnoreCase(selector)
+                    && "u1".equals(data.path("ref").asText()) && data.path("ref").equals(args.path("ref"))
+                    && data.path("bindingId").asText().matches("win_[0-9a-f]{16}") && data.path("bindingId").equals(args.path("binding_id"))
+                    && data.path("snapshotId").asText().matches("uia_[0-9a-f]{16}") && data.path("snapshotId").equals(args.path("snapshot_id"))
+                    ? c : null;
+        }
         return null;
     }
     /**
@@ -1635,6 +1696,9 @@ import java.util.*;
         cancelObservationLeases(r);
     }
     private void terminal(LoopStore.Run r,String state,String code) {
+        terminal(r,state,code,null);
+    }
+    private void terminal(LoopStore.Run r,String state,String code,String partialReply) {
         clearInFlight(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);
@@ -1661,7 +1725,8 @@ import java.util.*;
         if(state.equals("COMPLETED"))loops.append(r.id(),"assistant",observed!=null?"Đã quan sát lại sau thao tác cuối; kết quả nằm trong lần đọc đó.":text,null,null);
         if(observed!=null&&!sensitive(observed))text=observed;
         chats.taskSummary(r.id(),row.conversation(),text);
-        chats.controlReply(row,text);
+        chats.controlReply(row,NativeNavigationCycle.PARTIAL.equals(code) && partialReply!=null
+                ? text+"\n\n"+partialReply : text);
         chats.state(row,state.equals("COMPLETED")?ChatStore.State.SUCCEEDED:state.equals("CANCELLED")?ChatStore.State.CANCELLED:ChatStore.State.FAILED,code,row.tool());
     }
     private static final String CHAIN_REFUSED="CHAIN_REFUSED";
@@ -1750,6 +1815,8 @@ import java.util.*;
         if("SENT_UNVERIFIED".equals(code)||"UNKNOWN".equals(code))return evidence+"Tín hiệu chuột/phím có thể đã được gửi nhưng chưa xác minh được thay đổi trạng thái UIA. NEXA đã dừng và không tự bấm lại.";
         if (EditHistoryIntent.BLOCKED.equals(code))
             return "Chưa xác minh được thay đổi. NEXA đã dừng để tránh hoàn tác hoặc làm lại nhầm.";
+        if (NativeNavigationCycle.PARTIAL.equals(code))
+            return "Chưa hoàn tất. NEXA đã ngừng thao tác vì cùng một đường đi lặp lại mà không có thông tin mới.";
         if ("NATIVE_NO_PROGRESS".equals(code)) {
             boolean ambiguous=calls.stream().anyMatch(c -> c.result()!=null &&
                     "AMBIGUOUS".equals(c.result().path("data").path("status").asText()));
@@ -2460,7 +2527,7 @@ import java.util.*;
             } else if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
                 // Every dispatched input consumes its observation, including typing and selection.
                 boolean rejectedBeforeDispatch = c.request() == null
-                        && "INVALID_ARGUMENTS".equals(c.result().path("code").asText())
+                        && ("INVALID_ARGUMENTS".equals(c.result().path("code").asText()) || NativeNavigationCycle.blocked(c))
                         && c.result().path("effectOccurred").isBoolean()
                         && !c.result().path("effectOccurred").asBoolean();
                 if (!rejectedBeforeDispatch) uia = vision = null;
@@ -2526,7 +2593,7 @@ import java.util.*;
         int lastIdx = -1;
         for (int i = 0; i < old.size(); i++) {
             var prior = old.get(i);
-            if (prior.fingerprint().equals(fp) && prior.result() != null
+            if (prior.fingerprint().equals(fp) && prior.result() != null && !NativeNavigationCycle.blocked(prior)
                     && !prior.result().path("code").asText().equals("NOT_EXECUTED")) {
                 lastIdx = i;
             }
@@ -2603,7 +2670,8 @@ import java.util.*;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
         var calls = loops.calls(r.id());
         var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
-        if (ownerCommand.isEmpty() || requiresReadback(r,calls) && !RESUME_OBSERVATIONS.contains(code)) return false;
+        if (ownerCommand.isEmpty() || (requiresReadback(r,calls) || NativeNavigationCycle.readOnly(calls))
+                && !RESUME_OBSERVATIONS.contains(code)) return false;
         if ((r.windowAnchor() != null || ExistingWindowIntent.requested(ownerCommand.get()))
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;

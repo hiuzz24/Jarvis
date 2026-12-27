@@ -297,6 +297,26 @@ final class OwnerWebLaunch {
     }
 
     static String checkReadback(List<LoopStore.Call> calls, LoopStore.Call read, JsonNode result) {
+        // A pixel click is not an inspected link. It inherits the previous host pin and cannot
+        // change it, even if the selector used for the picture differs from the first observation.
+        for (var click : calls.reversed()) {
+            if (click.ordinal() >= read.ordinal()) continue;
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(click.code()) || !delivered(click)
+                    || !"click".equals(click.arguments().path("action").asText())) break;
+            var image=LoopCoordinator.boundImage(click,calls);
+            if (image==null) break;
+            var before=image.result().path("data");
+            String pinned=expectedHost(calls.stream().filter(c->c.ordinal()<click.ordinal()).toList(),before);
+            if (pinned==null) break;
+            var now=result.path("data");
+            if (!"verified".equals(result.path("status").asText()) || !"OK".equals(now.path("status").asText())
+                    || !before.path("app").asText().equalsIgnoreCase(now.path("app").asText())
+                    || !LargePayloadProtocol.validSha256(now.path("pageHostHash").textValue())) return UNREADABLE;
+            if (!pinned.equals(now.path("pageHostHash").textValue())) return REDIRECT;
+            org.slf4j.LoggerFactory.getLogger(OwnerWebLaunch.class)
+                    .info("NEXA browser readback tool={} source=IMAGE_PIXELS matched=true",click.request());
+            return null;
+        }
         for (int i = calls.size()-1; i>=0; i--) {
             var launch = calls.get(i);
             if (launch.ordinal() >= read.ordinal()) continue;

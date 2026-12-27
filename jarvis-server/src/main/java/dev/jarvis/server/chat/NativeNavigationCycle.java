@@ -5,7 +5,7 @@ import dev.jarvis.shared.protocol.ToolCatalog;
 import dev.jarvis.shared.protocol.KeyboardChord;
 import java.util.*;
 
-/** Advisory only. Refreshed observations have new IDs even when the same path has been traversed. */
+/** Warn on a repeated path. Block only an attempted repetition against unchanged observations. */
 record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int period, List<String> recentInputs) {
     NativeNavigationCycle {
         recentInputs = List.copyOf(recentInputs);
@@ -26,6 +26,93 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
         @Override public String toString() { return "Step[redacted]"; }
     }
 
+    static final String BLOCKED = "LOOP_BLOCKED";
+    static final String PARTIAL = "NATIVE_LOOP_BLOCKED";
+    static final int MAX_BLOCKS = 2;
+
+    static boolean blocked(LoopStore.Call call) {
+        return call.request()==null && "FINAL".equals(call.state())
+                && ToolCatalog.WINDOW_INPUT_ACTION.equals(call.code()) && call.result()!=null
+                && BLOCKED.equals(call.result().path("code").asText())
+                && call.result().path("effectOccurred").isBoolean() && !call.result().path("effectOccurred").booleanValue();
+    }
+
+    static int blocks(List<LoopStore.Call> calls) {
+        return (int) calls.stream().filter(NativeNavigationCycle::blocked).count();
+    }
+
+    static boolean readOnly(List<LoopStore.Call> calls) {
+        return blocks(calls)>=MAX_BLOCKS;
+    }
+
+    /** Check only a step of a cycle already included in the model's runtime facts.
+     * The snapshot and its target must match the earlier visit, except for renewable opaque IDs.
+     * A different visible paragraph, scroll percentage, focus, range, control or page is progress. */
+    static boolean wouldRepeat(List<LoopStore.Call> history, JsonNode proposal) {
+        if (proposal==null || proposal.hasNonNull("x") || proposal.hasNonNull("y")) return false;
+        var calls=history.stream().filter(c -> !blocked(c)).toList();
+        var cycle=detect(calls);
+        if (cycle==null || calls.isEmpty()) return false;
+        var last=calls.getLast();
+        if (!"uia_snapshot".equals(last.code())) return false;
+        var now=last.result().path("data");
+        var proposedTarget=target(now,proposal);
+        if (proposedTarget==null) return false;
+        for (int i=0; i+1<calls.size(); ++i) {
+            var read=calls.get(i);
+            if (read.ordinal()<cycle.firstOrdinal()-1 || !"uia_snapshot".equals(read.code()) || read.result()==null
+                    || !"verified".equals(read.result().path("status").asText())) continue;
+            var then=read.result().path("data");
+            var action=calls.get(i+1);
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(action.code()) || action.result()==null
+                    || issued(action.arguments(),action.result(),action.result().path("data"))==null
+                    || !sameAction(action.arguments(),proposal)) continue;
+            var previous=target(then,action.arguments());
+            if (previous!=null && previous.equals(proposedTarget) && sameVisibleState(then,now)) return true;
+        }
+        return false;
+    }
+
+    private static boolean sameAction(JsonNode old, JsonNode next) {
+        // Ignore caller IDs, never ignore a changed input, link classification or consequence.
+        if (old.hasNonNull("x") || old.hasNonNull("y")) return false;
+        for (String k : List.of("action","text","steps","direction","effect_class","consequence","link_kind"))
+            if (!old.path(k).equals(next.path(k))) return false;
+        return true;
+    }
+
+    private static JsonNode target(JsonNode view,JsonNode action) {
+        if (!"OK".equals(view.path("status").asText()) || !view.path("refs").isArray()
+                || !view.path("bindingId").isTextual() || !view.path("snapshotId").isTextual()
+                || !view.path("bindingId").equals(action.path("binding_id"))
+                || !view.path("snapshotId").equals(action.path("snapshot_id"))) return null;
+        JsonNode selected=null;
+        for (var ref:view.path("refs")) if (ref.path("r").equals(action.path("ref"))) {
+            if (selected!=null || ref.path("n").asText("").isBlank() || ref.path("k").asText("").isBlank()) return null;
+            selected=ref;
+        }
+        if (selected==null) return null;
+        for (var ref:view.path("refs")) if (ref!=selected && ref.path("n").equals(selected.path("n"))
+                && ref.path("k").equals(selected.path("k"))) return null;
+        return withoutId(selected);
+    }
+
+    private static JsonNode withoutId(JsonNode node) {
+        if (!node.isObject()) return node;
+        return ((com.fasterxml.jackson.databind.node.ObjectNode)node.deepCopy()).without("r");
+    }
+
+    static boolean sameVisibleState(JsonNode a, JsonNode b) {
+        for (String k : List.of("app","status","title","pageHostHash","texts","sliders","surfaceRole",
+                "truncated","offset","nextOffset","foreground","focus","consequence"))
+            if (!a.path(k).equals(b.path(k))) return false;
+        var left=a.path("refs");
+        var right=b.path("refs");
+        if (!left.isArray() || !right.isArray() || left.size()!=right.size()) return false;
+        for (int i=0;i<left.size();i++) if (!withoutId(left.get(i)).equals(withoutId(right.get(i)))) return false;
+        return true;
+    }
+
     static NativeNavigationCycle detect(List<LoopStore.Call> calls) {
         var visits = new ArrayList<Visit>();
         var visitIds = new ArrayList<Integer>();
@@ -36,6 +123,7 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
         Visit currentView = null;
         int sameViewStart = 0;
         for (var c : calls) {
+            if (blocked(c)) continue; // a server refusal cannot count as progress or reset the trail
             var result = c.result();
             if (!"FINAL".equals(c.state()) || result == null) return null;
             var data = result.path("data");

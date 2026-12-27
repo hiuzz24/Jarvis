@@ -219,7 +219,7 @@ public record CoordinatorProjection(
             case "EXPIRED", "FAILED" -> {
                 if (stopFailed) yield "FAILED";
                 if ("UNKNOWN".equals(resultStatus) || "SENT_UNVERIFIED".equals(resultStatus)) yield "UNKNOWN";
-                if ("PARTIAL".equals(resultStatus) || "NATIVE_BATCH_STOPPED".equals(reason)) yield "PARTIAL";
+                if ("PARTIAL".equals(resultStatus) || "NATIVE_BATCH_STOPPED".equals(reason) || NativeNavigationCycle.PARTIAL.equals(reason)) yield "PARTIAL";
                 if (reason != null && BLOCKED_REASONS.contains(reason)) yield "BLOCKED";
                 yield "UNKNOWN";
             }

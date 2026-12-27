@@ -321,7 +321,8 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.64",NativePrompt.VERSION);
+        assertEquals("native-v1.65",NativePrompt.VERSION);
+        assertTrue(NativePrompt.SYSTEM.contains("LOOP_BLOCKED"));
         assertTrue(NativePrompt.SYSTEM.contains("An automatic read cannot supply a sourceRef"));
         assertTrue(NativePrompt.SYSTEM.contains("search with words and click an observed link"));
         assertTrue(NativePrompt.SYSTEM.contains("Check a fresh slider reading"));

@@ -753,6 +753,73 @@ class VisionAutoApprovalIntegrationTest {
         return id;
     }
 
+    // V03. The accessibility ref is gone, so the next input uses a fresh, scoped image.
+    // This exercises the durable store, dispatch policy and receipt path. It sends no OS input.
+    @Test void pixelClickReadsBackPinnedHostAndRejectsRedirectWithoutReplaying() throws Exception {
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        String first="win_0000000000000a01", firstSnap="uia_0000000000000a01";
+        UUID id=observedRun(uiaSnap(first,firstSnap,"button","Details","u1").put("pageHostHash",host));
+        replyChain(clickArgs(first,firstSnap,"u1"));
+        loop.process(id);
+        UUID firstClick=currentReq(id);
+        runDispatcherTick();
+        assertEquals(host,history.get(OWNER,firstClick).arguments().path("expected_host_hash").asText());
+        answer(firstClick,clickSentUnverified(history.get(OWNER,firstClick).arguments()));
+        UUID observed=awaitAutoRead(id);
+        runDispatcherTick();
+        answer(observed,uiaSnap("win_0000000000000a02","uia_0000000000000a02","button","Search","u1").put("pageHostHash",host));
+
+        replyVision("view3","any-app","What is shown?");
+        loop.process(id);
+        UUID image=currentReq(id);
+        runDispatcherTick();
+        String ref=history.get(OWNER,image).arguments().path("payload_ref").asText();
+        byte[] jpeg=tinyJpeg();
+        String sha=LargePayloadProtocol.sha256Hex(jpeg);
+        payloads.receive(device,OWNER,ref,"image/jpeg",sha,jpeg.length,new ByteArrayInputStream(jpeg),()->false);
+        String bid="win_0000000000000a03", sid="uia_0000000000000a03";
+        var capture=json.createObjectNode().put("status","CAPTURED").put("bindingId",bid)
+                .put("snapshotId",sid).put("ref","u1").put("coordinateSpace","IMAGE_PIXELS")
+                .put("payloadRef",ref).put("sha256",sha).put("sizeBytes",jpeg.length)
+                .put("width",32).put("height",24).put("app","any-app").put("title","Wizard");
+        capture.putArray("candidates");
+        when(provider.describeImage(eq("What is shown?"),any(byte[].class)))
+                .thenReturn(new DeepSeekCloudProvider.Description("A visible search field.",new AiProvider.Usage(50,10)));
+        answer(image,capture);
+        loop.reconcile();
+        var pixel=clickArgs(bid,sid,"u1").put("x",12).put("y",11);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Select",
+                List.of(new NativeToolCall("pixel1","window_input_action",pixel.toString(),pixel,null)),new AiProvider.Usage(4,3),"tool_calls"));
+        loop.process(id);
+        UUID click=currentReq(id);
+        runDispatcherTick();
+        var bound=history.get(OWNER,click).arguments();
+        assertEquals(host,bound.path("expected_host_hash").asText());
+        assertFalse(bound.hasNonNull("link_policy"));
+        answer(click,clickSentUnverified(bound));
+        UUID read=awaitAutoRead(id);
+        assertEquals("any-app",history.get(OWNER,read).arguments().path("app").asText());
+        runDispatcherTick();
+        answer(read,uiaSnap("win_0000000000000a04","uia_0000000000000a04","button","Different","u1")
+                .put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("elsewhere.org")));
+        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals(OwnerWebLaunch.REDIRECT,chats.find(id).orElseThrow().error());
+        assertFalse(store.calls(id).getLast().result().toString().contains("Different"));
+        assertEquals(1,dispatched(click).size());
+        assertEquals(1,dispatched(read).size());
+        assertFalse(loop.allows(click,OWNER,device,"window_input_action",bound));
+    }
+
+    private UUID awaitAutoRead(UUID id) throws Exception {
+        long end=System.nanoTime()+5_000_000_000L;
+        while(!store.find(id).orElseThrow().terminal() && store.calls(id).getLast().request()==null && System.nanoTime()<end) {
+            Thread.sleep(50);
+            loop.reconcile();
+        }
+        assertEquals("uia_snapshot",store.calls(id).getLast().code(),"a verified selector is required for the auto-read");
+        return currentReq(id);
+    }
+
     private void finalClaim() throws Exception {
         String brief = "Đã mở ứng dụng Máy tính và tính được 56.";
         assertTrue(ChatText.claimsDeviceAction(brief));

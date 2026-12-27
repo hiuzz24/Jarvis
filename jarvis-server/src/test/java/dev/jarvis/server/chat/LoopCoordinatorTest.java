@@ -88,6 +88,51 @@ class LoopCoordinatorTest {
     }
 
 
+    @Test void aBoundImageClickMustReadTheSameWindowBeforeAnyFurtherInput() {
+        var path=navigation("type_and_submit:https://example.org/","click");
+        var imageArgs=json.createObjectNode().put("app","Reader").put("question","What control is visible?");
+        var imageResult=json.createObjectNode().put("status","verified").put("code","AGENT_READBACK");
+        var data=imageResult.putObject("data").put("app","Reader").put("status","VERIFIED").put("ref","u1")
+            .put("bindingId","win_0123456789abcdef").put("snapshotId","uia_fedcba9876543210")
+            .put("coordinateSpace","IMAGE_PIXELS").put("width",1100).put("height",640);
+        var picture=new LoopStore.Call("image",2,"window_vision_read",imageArgs,"fp2","t","FINAL",UUID.randomUUID(),imageResult);
+        path.set(2,picture);
+        var click=path.getLast();
+        var args=((ObjectNode)click.arguments()).put("binding_id",data.path("bindingId").asText())
+            .put("snapshot_id",data.path("snapshotId").asText()).put("ref","u1").put("x",400).put("y",140);
+        var expected=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        assertEquals(expected,OwnerWebLaunch.clickHost(path,click,data));
+        assertEquals("Reader",LoopCoordinator.actedOn(click,path),"V03 lost the verified image selector");
+        var look=new LoopStore.Call("auto",4,"uia_snapshot",json.createObjectNode().put("app","Reader"),"fp4","t",
+            "EXECUTING",UUID.randomUUID(),null);
+        var read=json.createObjectNode().put("status","verified");
+        var now=read.putObject("data").put("status","OK").put("app","Reader").put("pageHostHash",expected);
+        assertNull(OwnerWebLaunch.checkReadback(path,look,read));
+        now.put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("other.org"));
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,look,read));
+        now.put("pageHostHash",expected).put("app","Unrelated");
+        assertEquals(OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.checkReadback(path,look,read));
+        now.put("app","Reader").remove("pageHostHash");
+        assertEquals(OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.checkReadback(path,look,read));
+        assertFalse(OwnerWebLaunch.webClick(args,data),"pixels may never grant a subdomain link exception");
+        for (var change : List.of("bindingId","snapshotId","ref","coordinateSpace","status","app")) {
+            var old=data.remove(change);
+            assertNull(LoopCoordinator.actedOn(click,path),change);
+            data.set(change,old);
+        }
+        imageResult.put("status","failed");
+        assertNull(LoopCoordinator.actedOn(click,path));
+        imageResult.put("status","verified");
+        imageArgs.put("app","DESKTOP");
+        assertNull(LoopCoordinator.actedOn(click,path));
+        imageArgs.put("app","Reader");
+        args.put("ref","u2");
+        assertNull(LoopCoordinator.actedOn(click,path));
+        args.put("ref","u1");
+        path.set(2,new LoopStore.Call("later",5,picture.code(),imageArgs,"fp2","t","FINAL",UUID.randomUUID(),imageResult));
+        assertNull(LoopCoordinator.actedOn(click,path),"future frames cannot authorize a read");
+    }
+
     @Test void serverHostIsVerifiedBeforeNormalizingTheModelFingerprint() {
         var path=navigation("type_and_submit:https://example.org/a","click");
         var input=path.getLast();
@@ -269,6 +314,133 @@ class LoopCoordinatorTest {
         assertFalse(NativeRuntimeContext.project(List.of(),"DRIVE",false).getLast().content().contains("possibleNavigationCycle"));
     }
 
+    private List<LoopStore.Call> repeatedRoute() {
+        // Two visits to a search list and the very same detail. Control IDs rotate on every snapshot.
+        var path = navigation("click","click","click","click");
+        for (int i=0;i<8;i+=2) {
+            var screen=(ObjectNode)path.get(i).result().path("data");
+            String bid="win_%016x".formatted(i+1), sid="uia_%016x".formatted(i+1);
+            screen.put("title", i%4==0 ? "Search list" : "Mission report").put("pageHostHash","a".repeat(64))
+                    .put("snapshotId",sid).put("bindingId",bid);
+            var refs=screen.putArray("refs");
+            refs.addObject().put("r","u"+(i+1)).put("k","link").put("n",i%4==0 ? "Mission report" : "All results").putArray("p").add("invoke");
+            refs.addObject().put("r","u"+(i+2)).put("k","link").put("n","Another source").putArray("p").add("invoke");
+            ((ObjectNode)path.get(i+1).arguments()).put("binding_id",bid).put("snapshot_id",sid)
+                .put("ref","u"+(i+1)).put("text","").put("effect_class","LOCAL_UI").put("consequence","NONE");
+        }
+        return path;
+    }
+
+    @Test void repeatedPathIsBlockedBeforeAnyToolEvenWithFreshIdentifiers() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+        var path=repeatedRoute();
+        h.calls.addAll(path.subList(0,7));
+        var args=(ObjectNode)path.getLast().arguments();
+        assertNotNull(NativeNavigationCycle.detect(h.calls));
+        assertNull(NativeToolSchema.validationError("window_input_action",args));
+        assertNotNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("window_input_action", args));
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv -> {
+            List<NativeMessage> inputs=inv.getArgument(0);
+            assertTrue(inputs.getLast().content().contains("possibleNavigationCycle"));
+            return new NativeReply(null,List.of(h.tc("repeating","window_input_action",args)),new AiProvider.Usage(12,8),"tool_calls");
+        });
+        h.coordinator.process(h.runId);
+        var last=h.calls.getLast();
+        assertEquals("repeating",last.id());
+        assertEquals("LOOP_BLOCKED",last.result()==null?null:last.result().path("code").asText());
+        assertTrue(last.result().path("effectOccurred").isBoolean());
+        assertFalse(last.result().path("effectOccurred").asBoolean(true));
+        assertNull(last.request());
+        assertTrue(h.toolViews.isEmpty());
+        assertEquals("QUEUED",h.runRef.get().state());
+    }
+
+    @Test void blockedStepsPersistAcrossDecisionsThenAllowOnlyReadAndPartialReply() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action","open_application"));
+        var path=repeatedRoute();
+        var args=(ObjectNode)path.getLast().arguments();
+        h.calls.addAll(path.subList(0,7));
+        var modelTurn=new java.util.concurrent.atomic.AtomicInteger();
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+            int i=modelTurn.incrementAndGet();
+            List<NativeMessage> packet=inv.getArgument(0);
+            if (i<=2) {
+                assertTrue(packet.getLast().content().contains("possibleNavigationCycle"));
+                assertTrue(inv.getArgument(1,Set.class).contains("window_input_action"));
+                return new NativeReply(null,List.of(h.tc("rep"+i,"window_input_action",args.deepCopy())),new AiProvider.Usage(10,5),"tool_calls");
+            }
+            assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+            assertTrue(packet.getLast().content().contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
+            return new NativeReply("Có một nguồn. Chưa đối chiếu nguồn thứ hai.",List.of(),new AiProvider.Usage(9,5),"stop");
+        });
+        for(int i=1;i<=2;i++) {
+            h.coordinator.process(h.runId);
+            assertEquals("QUEUED",h.runRef.get().state());
+            assertEquals(i,NativeNavigationCycle.blocks(h.calls));
+            assertFalse(h.calls.getLast().result().path("effectOccurred").asBoolean(true));
+            assertEquals(i==2,NativeNavigationCycle.readOnly(h.calls));
+        }
+        h.coordinator.process(h.runId);
+        assertTrue(h.toolViews.isEmpty());
+        assertEquals(3,modelTurn.get());
+        assertTrue(h.replies.getLast().contains("Chưa hoàn tất"));
+        assertTrue(h.replies.getLast().contains("nguồn thứ hai"));
+        verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+        assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
+    }
+
+    @Test void thirdLoopAttemptIsNotStoredOrDispatchedEvenIfProviderIgnoresReadOnlyScope() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+        var path=repeatedRoute();
+        var args=(ObjectNode)path.getLast().arguments();
+        h.calls.addAll(path.subList(0,7));
+        var turn=new java.util.concurrent.atomic.AtomicInteger();
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+            int n=turn.incrementAndGet();
+            if(n==3) assertEquals(Set.of("uia_snapshot"),inv.getArgument(1,Set.class));
+            return new NativeReply(null,List.of(h.tc("action"+n,"window_input_action",args)),new AiProvider.Usage(10,5),"tool_calls");
+        });
+        for(int i=0;i<3;i++) h.coordinator.process(h.runId);
+        assertEquals(2,NativeNavigationCycle.blocks(h.calls));
+        assertEquals(9,h.calls.size());
+        assertTrue(h.runRef.get().terminal());
+        assertTrue(h.toolViews.isEmpty());
+        assertTrue(h.replies.getLast().startsWith("Chưa hoàn tất."));
+    }
+
+    @Test void repeatedControlsDoNotBlockPaginationScrollingOrChangedEvidence() throws Exception {
+        var path=repeatedRoute();
+        var args=(ObjectNode)path.getLast().arguments();
+        var trail=path.subList(0,7);
+        var last=(ObjectNode)path.get(6).result().path("data");
+        assertTrue(NativeNavigationCycle.wouldRepeat(trail,args));
+        assertFalse(NativeNavigationCycle.wouldRepeat(trail,args.deepCopy().put("ref","u8")));
+        assertFalse(NativeNavigationCycle.wouldRepeat(trail,args.deepCopy().put("x",17).put("y",11)));
+        assertFalse(NativeNavigationCycle.wouldRepeat(trail,args.deepCopy().put("snapshot_id","another")));
+        last.putArray("texts").add("Another document");
+        assertFalse(NativeNavigationCycle.wouldRepeat(trail,args));
+        last.remove("texts");
+        last.putArray("sliders").addObject().put("value",14);
+        assertFalse(NativeNavigationCycle.wouldRepeat(trail,args));
+        last.remove("sliders");
+        last.withArray("refs").addObject().put("k","link").put("n","All results").put("r","u22");
+        assertFalse(NativeNavigationCycle.wouldRepeat(trail,args));
+
+        for(String action: List.of("click","scroll")) {
+            String[] steps=new String["click".equals(action)?8:38];
+            java.util.Arrays.fill(steps,action);
+            var pages=navigation(steps);
+            for (int i=0;i<pages.size();i+=2) {
+                var view=(ObjectNode)pages.get(i).result().path("data");
+                view.put("title",i%4==0?"Index":"Articles");
+                var control=view.putArray("refs").addObject().put("r","u"+i).put("k","button").put("n","Next");
+                if ("scroll".equals(action)) control.putObject("scroll").put("verticalPercent",i+0.25);
+                else view.putArray("texts").add("Page "+i);
+                assertFalse(NativeNavigationCycle.wouldRepeat(pages.subList(0,i+1),pages.get(i+1).arguments()));
+            }
+        }
+    }
+
     private static AiProvider.Failure tooManySentences() {
         return AiProvider.Failure.sentenceLimit(new ReplyPresentation.Draft(
                 "Một. Hai. Ba.", "Thông tin bổ sung để ở máy."), new AiProvider.Usage(52, 8));
@@ -391,7 +563,7 @@ class LoopCoordinatorTest {
         final UUID owner = UUID.randomUUID();
         final UUID device = UUID.randomUUID();
         final UUID conversation = UUID.randomUUID();
-        final Set<String> tools = Set.of("browser_snapshot", "browser_click", "browser_type", "browser_scroll");
+        final Set<String> tools;
 
         final LoopStore store = mock(LoopStore.class);
         final ChatStore chats = mock(ChatStore.class);
@@ -411,6 +583,11 @@ class LoopCoordinatorTest {
         final LoopCoordinator coordinator;
 
         FakeLoopHarness() {
+            this(Set.of("browser_snapshot", "browser_click", "browser_type", "browser_scroll"));
+        }
+
+        FakeLoopHarness(Set<String> tools) {
+            this.tools = tools;
             when(tm.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
             var initialRun = new LoopStore.Run(runId, owner, device, "QUEUED", 0, 0, 0, 0,
                     OffsetDateTime.now().plusMinutes(3), tools, Set.of(), false,
