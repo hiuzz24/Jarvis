@@ -93,6 +93,11 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public String observedRuntimeId(String binding, String snapshot, String ref) {
+        return uia.observedLinkId(binding, snapshot, ref);
+    }
+
+    @Override
     public WindowsUiaInspector.WindowCandidate observedWindow(String bindingId, String snapshotId) {
         var resolved = uia.resolveWindowForAnnotate(bindingId, snapshotId);
         return resolved.status() == WindowsUiaInspector.ResolveStatus.OK ? resolved.window() : null;

@@ -2,6 +2,8 @@ package dev.jarvis.server.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.jarvis.shared.protocol.BrowserDestination;
+import dev.jarvis.shared.protocol.BrowserLinkPolicy;
+import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.KeyboardChord;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import java.net.URI;
@@ -139,20 +141,149 @@ final class OwnerWebLaunch {
                 && "VERIFIED".equals(c.result().at("/data/status").asText());
     }
 
-    private record Navigation(String app, String selector, String host) {}
+    static final String LINK_ASK = "BROWSER_LINK_CONFIRMATION_REQUIRED";
+    static final String LINK_DENIED = "BROWSER_LINK_OUT_OF_SCOPE";
+    private static final Pattern PAGE_ONLY = Pattern.compile(
+            "\\b(?:chi(?: duoc)?(?: (?:dung|su dung|o|tren|trong|doc|xem|truy cap|tra cuu|tra|tim|tim kiem|lam viec|thao tac|mo|vao|duy nhat)){0,4}"
+            + " (?:mot |dung )?(?:trang|url|dia chi|ten mien|website|host|duong dan)|"
+            + "(?:khong|dung) (?:duoc )?(?:roi|ra khoi|chuyen khoi|chuyen sang|di sang|mo|truy cap|sang) (?:khoi )?(?:trang|mien|website|host)|"
+            + "(?:trang|website|url) (?:nay|do) (?:thoi|duy nhat)|"
+            + "(?:gioi han (?:trong|o|tai)|(?:dung|su dung|doc|xem|tham khao) duy nhat) (?:mot |dung )?(?:trang|url|dia chi|ten mien|website|host|https?://|[a-z0-9-]+\\.)|"
+            + "(?:stay|remain) (?:on|within) (?:the |this )?(?:page|site|host|url)|"
+            + "(?:only (?:use|read|visit|access|on|within)|do not leave|don't leave|never leave|use only|read only|limited to) (?:the |this |that |one |current )*(?:page|site|website|url|host|domain)|"
+            + "(?:this |one |same )?(?:page|site|host|url|domain) only)\\b"
+            + "|(?:\\b(?:chi|only|duy nhat) (?:dung |su dung |truy cap |vao |use |visit )?(?:https?://|[a-z0-9-]+\\.))"
+            + "|(?:https?://\\S+|[a-z0-9-]+\\.[a-z]{2,}) (?:only|thoi|duy nhat)\\b");
+    private static final Pattern RESTRICTED = Pattern.compile(
+            "\\b(?:ngan hang|vi dien tu|san (?:giao dich|chung khoan)|nha nuoc|chinh phu|dich vu cong|"
+            + "bank|banking|wallet|exchange|brokerage|stock trading|government|public services)\\b");
+
+    static boolean strictOwnerScope(String input) {
+        if (input == null || input.isBlank()) return true;
+        String words = java.text.Normalizer.normalize(input.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").replace('đ','d').replace('’','\'').replaceAll("[\\s\\p{Z}]+"," ");
+        return PAGE_ONLY.matcher(words).find() || RESTRICTED.matcher(words).find();
+    }
+
+    static boolean isLink(JsonNode args, JsonNode observed) {
+        if (!webClick(args,observed) || args.hasNonNull("x") || args.hasNonNull("y")
+                || args.hasNonNull("x2") || args.hasNonNull("y2")) return false;
+        boolean matched = false;
+        for (var ref : observed.path("refs")) {
+            if (!args.path("ref").asText("-").equals(ref.path("r").asText())) continue;
+            if (matched || !"link".equals(ref.path("k").asText())) return false;
+            matched = true;
+        }
+        return matched;
+    }
+
+    // Model intent can narrow a decision or require a handoff. It cannot supply an address or authorize a transition.
+    static String linkPolicy(String owner, JsonNode args, JsonNode observation) {
+        if (!isLink(args,observation)) return null;
+        String kind = args.path("link_kind").asText("");
+        if ("SENSITIVE".equals(kind)) return "SENSITIVE";
+        if ("RESTRICTED".equals(kind) || strictOwnerScope(owner)) return "HOST_ONLY";
+        return "PUBLIC_READING".equals(kind) ? "PUBLIC_READING" : "UNKNOWN";
+    }
+
+    // The signed launch arguments do not include the original classification. Read the exact persisted
+    // assistant call, never tool content. No evidence, duplicate entries and mixed site kinds cannot broaden scope.
+    static boolean restrictLaunchedSite(LoopStore.Call launch, List<NativeMessage> messages) {
+        int matches = 0;
+        for (var message : messages) {
+            if (!"assistant".equals(message.role())) continue;
+            for (var proposal : message.toolCalls()) {
+                if (!launch.id().equals(proposal.id())) continue;
+                if (!"browser_open_in".equals(proposal.name())
+                        || !launch.arguments().path("url").asText("-").equals(proposal.arguments().path("url").asText())
+                        || !"KNOWN_PUBLIC".equals(proposal.arguments().path("site_kind").asText())) return true;
+                matches++;
+            }
+        }
+        return matches != 1;
+    }
+
+    static String linkPolicy(String owner, List<LoopStore.Call> calls, LoopStore.Call current, JsonNode observation) {
+        String policy = linkPolicy(owner,current.arguments(),observation);
+        if (policy == null || "SENSITIVE".equals(policy)) return policy;
+        for (var c : calls.reversed()) {
+            if (c.ordinal() >= current.ordinal() || !"browser_open_in".equals(c.code()) || !delivered(c)) continue;
+            var launch = navigation(c,calls);
+            if (launch == null || !launch.app().equalsIgnoreCase(observation.path("app").asText())) continue;
+            if (launch.digest() != null && launch.digest().equals(observation.path("pageHostHash").textValue())
+                    && c.result().path("browserHostOnly").asBoolean(true)) return "HOST_ONLY";
+        }
+        return policy;
+    }
+
+    static boolean webClick(JsonNode args, JsonNode observed) {
+        if (observed == null || args == null || !"click".equals(args.path("action").asText())
+                || !"OK".equals(observed.path("status").asText())
+                || !LargePayloadProtocol.validSha256(observed.path("pageHostHash").textValue())
+                || !args.path("binding_id").asText("-").equals(observed.path("bindingId").asText())
+                || !args.path("snapshot_id").asText("-").equals(observed.path("snapshotId").asText())) return false;
+        // A bare app identity or page digest without the bound control is not a click observation.
+        for (var ref : observed.path("refs"))
+            if (args.path("ref").asText("-").equals(ref.path("r").asText())) return true;
+        return false;
+    }
+
+    static String clickHost(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode observed) {
+        // A later observation must never rebind an earlier permit on reconciliation.
+        String pinned = expectedHost(calls.stream().filter(c -> c.ordinal() < call.ordinal()).toList(),observed);
+        if (pinned != null || !webClick(call.arguments(),observed)) return pinned;
+        return observed.path("pageHostHash").textValue();
+    }
+
+    /** Only a matched Agent readback for this permit can change the host. Keep just the digest in model history. */
+    static boolean projectLinkEvidence(JsonNode result, JsonNode dispatched) {
+        if (!result.path("data").has("linkTransition")) return true;
+        var data = result.path("data");
+        JsonNode link = data.path("linkTransition");
+        if (!(result instanceof com.fasterxml.jackson.databind.node.ObjectNode envelope)
+                || !(data instanceof com.fasterxml.jackson.databind.node.ObjectNode receipt)
+                || !"PUBLIC_READING".equals(dispatched.path("link_policy").asText())
+                || !"PUBLIC_READING".equals(dispatched.path("link_kind").asText())
+                || !"DRIVE".equals(dispatched.path("execution_mode").asText())
+                || !dispatched.path("permit_id").asText().matches("inp_[0-9a-f]{32}")
+                || !"click".equals(dispatched.path("action").asText()) || dispatched.hasNonNull("x")
+                || dispatched.hasNonNull("y") || dispatched.hasNonNull("x2") || dispatched.hasNonNull("y2")
+                || !dispatched.path("binding_id").asText("-").equals(data.path("bindingId").asText())
+                || !dispatched.path("snapshot_id").asText("-").equals(data.path("snapshotId").asText())
+                || !dispatched.path("ref").asText("-").equals(data.path("ref").asText())
+                || !ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, data)
+                || !BrowserLinkPolicy.permittedPair(link.path("from").textValue(),link.path("to").textValue())
+                || !BrowserLinkPolicy.sameHost(link.path("to").textValue(),link.path("actual").textValue())
+                || !dispatched.path("expected_host_hash").asText("-").equals(BrowserDestination.hostDigest(link.path("from").textValue())))
+            return false;
+        String newHost = BrowserDestination.hostDigest(link.path("to").textValue());
+        if (newHost == null) return false;
+        envelope.set("data", receipt.deepCopy().without("linkTransition"));
+        envelope.put("matchedLinkHostHash",newHost);
+        return true;
+    }
+
+    private record Navigation(String app, String selector, String digest) {}
     private static Navigation navigation(LoopStore.Call call, List<LoopStore.Call> calls) {
         if (!delivered(call)) return null;
         if ("browser_open_in".equals(call.code())) {
             String app = LoopCoordinator.actedOn(call, calls);
-            return new Navigation(app,app,URI.create(call.arguments().path("url").asText()).getHost());
+            return new Navigation(app,app,BrowserDestination.hostDigest(URI.create(call.arguments().path("url").asText()).getHost()));
         }
         if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(call.code())) return null;
         String token = submittedToken(call.arguments());
-        if (token == null || !BrowserDestination.open(addressUrl(token))) return null;
+        if (token == null && !"click".equals(call.arguments().path("action").asText())) return null;
         JsonNode data = boundWindow(call, calls);
         String selector = LoopCoordinator.actedOn(call, calls);
         String app = data == null ? "" : data.path("app").asText("");
-        return new Navigation(app,selector,URI.create(addressUrl(token)).getHost());
+        if (token == null) {
+            if (!webClick(call.arguments(),data)) return null;
+            var match = isLink(call.arguments(),data) ? call.result().path("matchedLinkHostHash").textValue() : null;
+            String host = LargePayloadProtocol.validSha256(match) ? match : data.path("pageHostHash").textValue();
+            return new Navigation(app,selector,host);
+        }
+        if (!BrowserDestination.open(addressUrl(token))) return null;
+        return new Navigation(app,selector,BrowserDestination.hostDigest(URI.create(addressUrl(token)).getHost()));
     }
 
     static String expectedHost(List<LoopStore.Call> calls, JsonNode observed) {
@@ -160,7 +291,7 @@ final class OwnerWebLaunch {
         for (var c : calls.reversed()) {
             var launch = navigation(c, calls);
             if (launch != null && !launch.app().isBlank() && launch.app().equalsIgnoreCase(observed.path("app").asText()))
-                return BrowserDestination.hostDigest(launch.host());
+                return launch.digest();
         }
         return null;
     }
@@ -177,10 +308,10 @@ final class OwnerWebLaunch {
             if (!first && !sameApp && !read.arguments().path("app").asText().equalsIgnoreCase(requested.selector())) continue;
             if (!sameApp || !"verified".equals(result.path("status").asText()) || !"OK".equals(data.path("status").asText())
                     || !data.hasNonNull("pageHostHash")) return UNREADABLE;
-            String expected = BrowserDestination.hostDigest(requested.host());
+            String expected = requested.digest();
             if (expected == null || !expected.equals(data.path("pageHostHash").asText())) return REDIRECT;
             if (first) org.slf4j.LoggerFactory.getLogger(OwnerWebLaunch.class)
-                    .info("NEXA browser readback tool={} host={} matched=true", launch.request(), requested.host());
+                    .info("NEXA browser readback tool={} matched=true", launch.request());
             return null;
         }
         return null;

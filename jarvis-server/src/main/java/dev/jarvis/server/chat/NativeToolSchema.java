@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.50";
+    static final String VERSION = "native-tools-v1.51";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -93,6 +93,7 @@ final class NativeToolSchema {
             props.putObject("ref").put("type", "string").put("description", "Target control ref id (e.g. u1) from that uia_snapshot. For type_and_submit and ctrl+a on a text field use its focused UIA ref (f=true). Plain type also accepts native text-focus verification on a visual binding. System hotkeys do not need an editable control. For image coordinates use the returned synthetic ref u1; it is not a UIA requirement.");
             props.set("action", original.at("/properties/action").deepCopy());
             props.set("effect_class", original.at("/properties/effect_class").deepCopy());
+            props.set("link_kind", original.at("/properties/link_kind").deepCopy());
             for(String key:List.of("x","y","x2","y2","steps","consequence"))props.set(key,original.at("/properties/"+key).deepCopy());
             props.putObject("text").put("type", "string").put("description", "Empty text for click/right_click/double_click/hover; optional x/y are pixels of the bound image, x2/y2 are drag destination pixels in the same desktop/window observation. Coordinates need no UIA element. Scroll text is up/down/left/right; steps is the number of mouse-wheel notches (default 1, about 100 pixels, far less than one screen), so use the distance given with the heading you want, or else send 5 to 30 steps at once to move through a long page and compare the scroll percent. For ref-only drag text is the destination ref. Plain type accepts multiline drafts. Submit a whole URL only from the current Owner command. Otherwise use search words or an observed link. To replace a whole address or search query, first use hotkey ctrl+a on that focused edit, then observe it again. Use type_and_submit for one complete single-line entry in an empty or fully selected field (interruptible typing, exact local readback and fresh focus/target/permit checks before Enter; use LOCAL_UI for routine navigation/search or SUBMIT_OR_WRITE for form/write commits; REVIEW still applies to DESTRUCTIVE, FINANCIAL, EXTERNAL_DISCLOSURE and DANGEROUS_SYSTEM consequences); a Windows keyboard chord for hotkey: optional ctrl/alt/shift/win modifiers plus a key, e.g. win, win+s, ctrl+shift+p, alt+tab, f5; use vk_0xNN for any other Windows virtual key. This is encoding, not authorization: consequential effects still require review; Windows may refuse protected key sequences. Use only controls returned by fresh observation. No application-specific script, selector or launcher is available. In DRIVE, pointer and keyboard effects require a server permit and fresh native target/observation validation. BACKGROUND is observation/guidance only; request an explicitly authorized DRIVE mode for physical input, never switch it silently. Observe again after every change. Unknown effects are not success and must not be retried.");
         } else if (ToolCatalog.SCREEN_ANNOTATE.equals(name)) {
@@ -173,8 +174,12 @@ final class NativeToolSchema {
             }
             props.set("action", action);
         }
-        if(ToolCatalog.WINDOW_INPUT_ACTION.equals(name)||"uia_snapshot".equals(name))for(String key:List.of("x","y","x2","y2","steps","consequence","offset","limit"))if(props.has(key)){
+        if(ToolCatalog.WINDOW_INPUT_ACTION.equals(name)||"uia_snapshot".equals(name))for(String key:List.of("x","y","x2","y2","steps","consequence","offset","limit","link_kind"))if(props.has(key)){
             var field=(ObjectNode)props.get(key);String kind=field.path("type").asText();field.putArray("type").add(kind).add("null");if(field.has("enum"))((ArrayNode)field.get("enum")).addNull();
+            if (key.equals("link_kind")) {
+                field.put("description", "Only on one click of a UIA web link. PUBLIC_READING for clear public information on ordinary sites. RESTRICTED for banks, wallets, exchanges, governments or a single-page instruction. SENSITIVE for login, account or payment. UNKNOWN if unsure. Null for other actions. Never supply a destination.");
+                continue;
+            }
             field.put("description", "Optional: use null when not applicable. Coordinates are pixels in the bound image; no UIA element is required.");
         }
         var required = params.putArray("required");

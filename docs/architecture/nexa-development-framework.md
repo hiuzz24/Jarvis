@@ -828,3 +828,15 @@ Một ca web phải kiểm cả lần thao tác kế tiếp sau khi vào đúng 
 Owner duyệt sau ca I02. Lệnh giới hạn một cửa sổ loại cả hai công cụ mở mới. Quyền sử dụng một địa chỉ công khai và quyền chọn một cửa sổ là hai quyết định độc lập. Chọn đích bằng UIA, giữ HWND, PID và thời điểm khởi chạy trong Agent. Gắn tác vụ với mã quan sát đầu tiên ở Server. Mỗi lần thao tác vẫn cần quan sát và permit phù hợp. Không dùng tiêu đề làm định danh vì trang đổi được tiêu đề. Agent cũ, mất trạng thái hoặc mất đích đều không được phép chuyển sang cửa sổ khác. Lệnh khác giữ nguyên.
 
 Đo trên hai cửa sổ cùng tiến trình và sau khi mất đích, rồi kiểm qua Orb trên đúng hồ sơ thử. Ghi riêng trường hợp ứng dụng tự tạo cửa sổ mới khi bấm liên kết. Khóa phạm vi điều khiển không bảo đảm ứng dụng sẽ không tự tạo cửa sổ. Xem [mục 45](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md) và [biên bản I02](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md).
+
+### 27/12/2026 · Chuyển host theo đúng liên kết đã quan sát
+
+Owner duyệt một ngoại lệ hẹp cho thao tác bấm. Phạm vi cửa sổ và phạm vi trang là hai điều kiện độc lập. Lệnh chỉ dùng cửa sổ đang mở không cho phép đổi cửa sổ. Lệnh giới hạn một trang không cho phép chuyển sang host khác.
+
+1. Trước khi bấm, đối chiếu lệnh hiện tại, quyền, permit, cửa sổ, ảnh chụp trạng thái UIA và định danh phần tử. Chỉ đọc thuộc tính đích của chính liên kết trong trình duyệt. Chữ hiển thị, ảnh, clipboard và URL do model nêu không phải bằng chứng đích. Khi không đọc được đích hoặc phần tử không phải liên kết, giữ chốt host cũ.
+2. Liên kết phải là HTTPS công khai, không chứa thông tin người dùng, cổng bất thường hay punycode. So miền đăng ký bằng Public Suffix List của JDK, gồm quy tắc private, wildcard và ngoại lệ. Hai tenant như `a.github.io` và `b.github.io` có miền đăng ký khác nhau. Không coi cùng miền đăng ký là bằng chứng hai trang đều đáng tin.
+3. Chỉ áp dụng cho nội dung công khai. Gặp trang đăng nhập, tài khoản, thanh toán hoặc chưa đủ căn cứ phân loại thì dừng và hỏi Owner. Với ngân hàng, ví, sàn giao dịch, trang nhà nước hoặc lệnh chỉ cho một trang, giữ giới hạn host cũ. Không cấp thêm quyền hay thay Approval.
+4. Mỗi permit chỉ dùng cho một cú bấm vào đúng liên kết và host vừa đọc. Sau bấm phải đọc lại đúng cửa sổ, so host thực tế với đích, chỉ chấp nhận `www` tương đương miền gốc. Chỉ khi khớp mới chuyển mốc. Mọi lần đổi tiếp theo cần bằng chứng mới. Sai đích, đổi cửa sổ hay thiếu bằng chứng sau bấm thì dừng và báo trước khi làm tiếp. Nhật ký chỉ cần ba host, không lưu URL đầy đủ.
+5. `browser_open_in` và nhập URL vẫn theo nguồn từ Owner. Không suy quyền từ trang, văn bản công cụ hoặc kết quả cũ. Không sửa câu lệnh, tiêu chí hay điểm của bộ đo. Ghi riêng kết quả mỗi lần tái hiện.
+
+**Đã kiểm cục bộ ngày 27/12/2026.** 160/160 bài liên quan đạt, trong đó có 53 bài PostgreSQL. Một lần chuyển host chỉ được dùng khi DRIVE, có ref, đúng quan sát, đúng permit và đã đọc lại. Lệnh giới hạn một cửa sổ vẫn giữ đúng cửa sổ đó. Chưa suy ra kết quả web thật từ các bài này. Xem [mục 48](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).

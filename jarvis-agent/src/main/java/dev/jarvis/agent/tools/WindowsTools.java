@@ -171,7 +171,16 @@ final class WindowsTools implements AutoCloseable {
                 }
                 JsonNode out;
                 if("DRIVE".equals(mode))backend.pointerObserver(pointerOverlay.begin(()->permitted.getAsBoolean()&&sessionActive.getAsBoolean()));
-                out = backend.windowInputAction(request.arguments(), permitted, sessionActive);
+                var args = request.arguments();
+                if (args.containsKey("link_policy") && "DRIVE".equals(mode)) {
+                    String bid = args.get("binding_id"), sid = args.get("snapshot_id");
+                    var target = backend.observedWindow(bid,sid);
+                    String rid = backend.observedRuntimeId(bid,sid,args.get("ref"));
+                    out = BrowserLinkGuard.click(args,target,rid,() -> permitted.getAsBoolean() && sessionActive.getAsBoolean(),
+                            BrowserLinkGuard::probe, () -> backend.windowInputAction(args,permitted,sessionActive));
+                } else {
+                    out = backend.windowInputAction(args, permitted, sessionActive);
+                }
                 backend.markActionOccurred();
                 return new Result(id, new Output(out), null);
             }

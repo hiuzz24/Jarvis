@@ -1180,4 +1180,68 @@ class CuaReceiptContractTest {
         assertEquals("NOT_FOUND", out.path("status").asText(), out.toString());
         assertFalse(out.has("foreground"), out.toString());
     }
+
+    @Test void publicLinkUsesOnlyTheReadRuntimeAndDoesNotAuthorizeASecondClick() throws Exception {
+        var window = new FakeWindows().taskbar;
+        var args = new java.util.HashMap<>(Map.of("action","click","binding_id","win_1234567812345678",
+                "snapshot_id","uia_1234567812345678","ref","u4","effect_class","LOCAL_UI",
+                "permit_id","inp_"+"a".repeat(32),"link_policy","PUBLIC_READING","link_kind","PUBLIC_READING",
+                "expected_host_hash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("www.python.org")));
+        var sent = JSON.createObjectNode().put("status","SENT_UNVERIFIED").put("bindingId",args.get("binding_id"))
+                .put("snapshotId",args.get("snapshot_id")).put("ref","u4").put("action","click")
+                .put("effectClass","LOCAL_UI").put("effectOccurred","unknown").put("verification","UNVERIFIED");
+        var clicks = new java.util.concurrent.atomic.AtomicInteger();
+        BrowserLinkGuard.Click act = () -> { clicks.incrementAndGet(); return sent; };
+        var before = new BrowserLinkGuard.Evidence("www.python.org",true,"https://docs.python.org/release/3.15.3/whatsnew/changelog.html");
+        var seen = new java.util.ArrayList<String>();
+        BrowserLinkGuard.Reader read = (w,rid,permit) -> {
+            assertSame(window,w);
+            seen.add(rid == null ? "document" : rid);
+            return rid == null ? new BrowserLinkGuard.Evidence("docs.python.org",true,"") : before;
+        };
+        assertEquals("TARGET_MISMATCH",BrowserLinkGuard.click(args,window,"9,4",()->true,read,act).path("status").asText());
+        args.put("execution_mode","DRIVE");
+        var out = BrowserLinkGuard.click(args,window,"9,4",()->true,read,act);
+        assertEquals(List.of("9,4","document"),seen);
+        assertEquals("docs.python.org",out.at("/linkTransition/to").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action",out));
+        assertFalse(out.toString().contains("changelog"));
+        assertFalse(sent.has("linkTransition"));
+        assertEquals(1,clicks.get());
+        var other = BrowserLinkGuard.click(args,window,"9,4",()->true,
+                (w,rid,on)->rid!=null?before:new BrowserLinkGuard.Evidence("blog.python.org",true,""),act);
+        assertEquals("BROWSER_DOMAIN_CHANGED",other.path("reason").asText());
+        assertEquals("unknown",other.path("effectOccurred").asText());
+        assertFalse(other.has("linkTransition"));
+        assertTrue(ToolCatalog.validOutput("window_input_action",other));
+        assertEquals(2,clicks.get());
+        var malformed = (com.fasterxml.jackson.databind.node.ObjectNode)out.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)malformed.get("linkTransition")).put("actual","blog.python.org");
+        assertFalse(ToolCatalog.validOutput("window_input_action",malformed));
+        assertFalse(ToolCatalog.validOutput("window_input_action",((com.fasterxml.jackson.databind.node.ObjectNode)out.deepCopy()).put("action","hover")));
+        for (var target : List.of("https://docs.python.org/login","https://docs.python.org/payment/",
+                "https://account.python.org/","https://sub.python.org/?next=elsewhere")) {
+            var ask = BrowserLinkGuard.click(args,window,"9,4",()->true,
+                    (w,rid,on)->new BrowserLinkGuard.Evidence("www.python.org",true,target),act);
+            assertEquals("BROWSER_LINK_CONFIRMATION_REQUIRED",ask.path("reason").asText(),target);
+            assertTrue(ToolCatalog.validOutput("window_input_action",ask));
+        }
+        var wrong = BrowserLinkGuard.click(args,window,"9,4",()->true,
+                (w,rid,on)->new BrowserLinkGuard.Evidence("example.org",true,"https://docs.example.org/"),act);
+        assertEquals("false",wrong.path("effectOccurred").asText());
+        assertEquals(2,clicks.get(),"sensitive or wrong-origin evidence is refused before click");
+        var lost = BrowserLinkGuard.click(args,window,"9,4",()->true,(w,rid,on)->rid!=null?before:null,act);
+        assertEquals("BROWSER_DOMAIN_UNVERIFIED",lost.path("reason").asText());
+        var unreadable = BrowserLinkGuard.click(args,window,"9,4",()->true,
+                (w,rid,on)->new BrowserLinkGuard.Evidence(rid==null?"docs.python.org":"www.python.org",true,""),act);
+        assertEquals("BROWSER_DOMAIN_CHANGED",unreadable.path("reason").asText());
+        args.put("link_policy","HOST_ONLY");
+        assertEquals("BROWSER_LINK_OUT_OF_SCOPE",BrowserLinkGuard.click(args,window,"9,4",()->true,read,act).path("reason").asText());
+        assertEquals(4,clicks.get());
+        args.put("link_policy","PUBLIC_READING");
+        var permitted = new java.util.concurrent.atomic.AtomicBoolean(true);
+        assertThrows(ToolFailure.class,()->BrowserLinkGuard.click(args,window,"9,4",permitted::get,
+                (w,rid,on)->{permitted.set(false);return before;},act));
+        assertEquals(4,clicks.get());
+    }
 }

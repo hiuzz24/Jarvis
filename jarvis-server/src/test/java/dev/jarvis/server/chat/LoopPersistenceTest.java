@@ -1077,4 +1077,108 @@ import static org.mockito.Mockito.*;
         assertEquals(ToolState.SUCCEEDED,history.get(OWNER,req).status());
         assertEquals("verified",store.calls(id).getFirst().result().path("status").asText());
     }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode webPage(String host, String key) {
+        var page = json.createObjectNode().put("status","OK").put("app","reader").put("title","Public document")
+                .put("bindingId","win_"+key).put("snapshotId","uia_"+key)
+                .put("pageHostHash",BrowserDestination.hostDigest(host)).put("truncated",false);
+        page.putArray("candidates");
+        page.putArray("refs").addObject().put("r","u1").put("k","link").put("n","Read the next document").putArray("p").add("invoke");
+        return page;
+    }
+    private String savedLinkMode;
+    @AfterEach void restoreLinkMode() {
+        if (savedLinkMode != null) app.getBean(ExecutionModeRegistry.class).set(OWNER,savedLinkMode);
+    }
+    private UUID requestLinkClick(String owner, String kind) throws Exception {
+        return requestLinkClick(owner,kind,"DRIVE");
+    }
+    private UUID requestLinkClick(String owner, String kind, String mode) throws Exception {
+        var modes = app.getBean(ExecutionModeRegistry.class);
+        savedLinkMode = modes.get(OWNER);
+        if (mode != null) modes.set(OWNER,mode);
+        UUID id=run(owner);
+        allowTool("uia_snapshot");allowTool("window_input_action");
+        reply(toolCall("observe","uia_snapshot",json.createObjectNode().put("app","reader")));loop.process(id);
+        receiveOutput(current(id),webPage("www.python.org","0123456789abcdef"));loop.reconcile();
+        reply(toolCall("visit","window_input_action",inputArgs("click","").put("link_kind",kind)));
+        loop.process(id);
+        return id;
+    }
+    private com.fasterxml.jackson.databind.node.ObjectNode documentClick() {
+        var receipt=json.createObjectNode().put("status","SENT_UNVERIFIED").put("bindingId","win_0123456789abcdef")
+                .put("snapshotId","uia_0123456789abcdef").put("ref","u1").put("action","click")
+                .put("effectClass","LOCAL_UI").put("effectOccurred","unknown").put("verification","UNVERIFIED");
+        receipt.putObject("linkTransition").put("from","www.python.org").put("to","docs.python.org").put("actual","docs.python.org");
+        return receipt;
+    }
+    private void waitForLinkReadback(UUID id) throws Exception {
+        assertEquals("uia_snapshot",store.calls(id).getLast().code(),()->String.valueOf(store.calls(id).getLast().result()));
+        long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while(store.calls(id).getLast().request()==null && System.nanoTime()<until) {
+            Thread.sleep(50);loop.reconcile();
+        }
+        assertNotNull(store.calls(id).getLast().request());
+    }
+    @Test void backgroundCannotAssertADriveOnlyHostTransition() throws Exception {
+        UUID id=requestLinkClick("Read a public article","PUBLIC_READING",null);
+        assertEquals("BACKGROUND",history.get(OWNER,current(id)).arguments().path("execution_mode").asText());
+        receiveOutput(current(id),documentClick());loop.reconcile();
+        assertEquals(OwnerWebLaunch.UNREADABLE, store.calls(id).getLast().result().path("code").asText());
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertEquals(2,store.calls(id).size());
+    }
+    @Test void acceptedClickRequiresNewReadAndChangesTheHostForTheNextPermitOnly() throws Exception {
+        UUID id=requestLinkClick("Read the next public release note","PUBLIC_READING");
+        var request = current(id);
+        var bound = (com.fasterxml.jackson.databind.node.ObjectNode)history.get(OWNER,request).arguments();
+        assertEquals(BrowserDestination.hostDigest("python.org"),bound.path("expected_host_hash").asText());
+        assertEquals("DRIVE",bound.path("execution_mode").asText());
+        assertEquals("PUBLIC_READING",bound.path("link_policy").asText());
+        assertFalse(store.calls(id).getLast().arguments().has("link_policy"));
+        assertTrue(loop.allows(request,OWNER,device,"window_input_action",bound));
+        assertFalse(loop.allows(request,OWNER,device,"window_input_action",bound.deepCopy().put("link_policy","HOST_ONLY")));
+        assertFalse(loop.allows(request,OWNER,device,"window_input_action",bound.deepCopy().without("link_policy")));
+        assertTrue(app.getBean(InputPermitRegistry.class).matchesBoundPayload(bound.path("permit_id").asText(),bound));
+        receiveOutput(request,documentClick());loop.reconcile();
+        waitForLinkReadback(id);
+        assertFalse(loop.allows(request,OWNER,device,"window_input_action",bound));
+        String newer = "abcd4567890abcde";
+        receiveOutput(current(id),webPage("docs.python.org",newer));loop.reconcile();
+        assertEquals("verified",store.calls(id).getLast().result().path("status").asText());
+        assertFalse(store.calls(id).stream().anyMatch(c->c.result()!=null && c.result().toString().contains("docs.python.org")));
+        reply(toolCall("continue","window_input_action",inputArgs("scroll","down")
+                .put("binding_id","win_"+newer).put("snapshot_id","uia_"+newer)));
+        loop.process(id);
+        var later=history.get(OWNER,current(id)).arguments();
+        assertEquals(BrowserDestination.hostDigest("docs.python.org"),later.path("expected_host_hash").asText());
+        assertFalse(later.has("link_policy"));
+        assertNotEquals(bound.path("permit_id"),later.path("permit_id"));
+        loop.cancel(id);
+    }
+    @Test void newReadThatRedirectsElsewhereIsHiddenAndStops() throws Exception {
+        UUID id=requestLinkClick("Read a public article","PUBLIC_READING");
+        receiveOutput(current(id),documentClick());loop.reconcile();
+        waitForLinkReadback(id);
+        receiveOutput(current(id),webPage("news.python.org","abcd4567890abcde").put("title","unexpected redirect"));loop.reconcile();
+        var result=store.calls(id).getLast().result();
+        assertEquals(OwnerWebLaunch.REDIRECT,result.path("code").asText());
+        assertFalse(result.toString().contains("unexpected redirect"));
+        assertTrue(store.find(id).orElseThrow().terminal());
+    }
+    @Test void sensitiveDestinationHandsBackControlWithoutAnotherInput() throws Exception {
+        UUID id=requestLinkClick("Only use this page","PUBLIC_READING");
+        var req=current(id);
+        var bound=history.get(OWNER,req).arguments();
+        assertEquals("HOST_ONLY",bound.path("link_policy").asText());
+        var refused = documentClick();
+        refused.remove("linkTransition");
+        refused.put("status","TARGET_MISMATCH").put("effectOccurred","false").put("verification","NONE")
+                .put("reason",OwnerWebLaunch.LINK_ASK);
+        receiveOutput(req,refused);loop.reconcile();
+        assertEquals("WAITING_USER",store.find(id).orElseThrow().state());
+        assertEquals(2,store.calls(id).size());
+        assertEquals(OwnerWebLaunch.LINK_ASK,store.calls(id).getLast().result().path("code").asText());
+        assertFalse(loop.allows(req,OWNER,device,"window_input_action",bound));
+    }
 }

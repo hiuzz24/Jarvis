@@ -1536,6 +1536,13 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public String observedRuntimeId(String binding, String snapshot, String ref) {
+        var record = observations.get(obsKey(binding, snapshot));
+        if (record == null || liveTarget(record) == null || !"UIA_REF".equals(record.coordinateSpace())) return null;
+        return controlTargets.getOrDefault(record, Map.of()).get(ref);
+    }
+
+    @Override
     public WindowsUiaInspector.WindowCandidate observedWindow(String bindingId, String snapshotId) {
         var record = observations.get(obsKey(bindingId, snapshotId));
         return record == null ? null : liveTarget(record);

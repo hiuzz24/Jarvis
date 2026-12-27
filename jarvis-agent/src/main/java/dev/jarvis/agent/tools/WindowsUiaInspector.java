@@ -578,6 +578,13 @@ final class WindowsUiaInspector {
 
     record WindowResolveResult(ResolveStatus status, WindowCandidate window, String reason) {}
 
+    String observedLinkId(String bindingId, String snapshotId, String ref) {
+        var binding = bindings.get(bindingId);
+        if (binding == null || !binding.snapshotId().equals(snapshotId) || !binding.expiresAt().isAfter(clock.instant())) return null;
+        var target = binding.refs().get(ref);
+        return target == null || !"link".equals(target.kind()) ? null : target.runtimeId();
+    }
+
     WindowResolveResult resolveWindowForAnnotate(String bindingId, String snapshotId) {
         evictExpired();
         if (!unlocked.getAsBoolean()) {

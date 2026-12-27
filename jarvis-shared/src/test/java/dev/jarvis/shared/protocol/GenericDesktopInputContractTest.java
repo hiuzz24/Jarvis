@@ -167,4 +167,46 @@ class GenericDesktopInputContractTest {
         ((ObjectNode) snapWithConsequence.path("refs").get(0)).put("consequence", "EXTERNAL_DISCLOSURE");
         assertTrue(ToolCatalog.validOutput("uia_snapshot", snapWithConsequence));
     }
+
+    @Test
+    void hyperlinkScopeUsesTheWholePublicSuffixListAndStillRequiresAnExactReadback() {
+        var ok = BrowserLinkPolicy.Decision.FOLLOW;
+        var no = BrowserLinkPolicy.Decision.REFUSE;
+        var confirm = BrowserLinkPolicy.Decision.ASK_OWNER;
+        String from = "www.python.org";
+        String target = "https://docs.python.org/release/3.15.3/whatsnew/changelog.html";
+        assertEquals(ok, BrowserLinkPolicy.classify(from,target,"PUBLIC_READING"));
+        assertEquals(ok, BrowserLinkPolicy.classify(from,target.replace(".org/",".org:443/"),"PUBLIC_READING"));
+        assertEquals("sample.co.uk", BrowserLinkPolicy.registeredDomain("help.sample.co.uk"));
+        assertEquals("a.github.io", BrowserLinkPolicy.registeredDomain("docs.a.github.io"));
+        assertEquals("city.kawasaki.jp", BrowserLinkPolicy.registeredDomain("www.city.kawasaki.jp"));
+        assertNull(BrowserLinkPolicy.registeredDomain("github.io"));
+        assertNull(BrowserLinkPolicy.registeredDomain("a.b.unknownsuffix"));
+        assertFalse(BrowserLinkPolicy.permittedPair("a.github.io","b.github.io"));
+        assertFalse(BrowserLinkPolicy.permittedPair("www.python.org","docs.python.org.example.org"));
+        assertFalse(BrowserLinkPolicy.sameHost("docs.python.org", "news.python.org"));
+        assertFalse(BrowserLinkPolicy.sameHost("docs.python.org", "www.docs.python.org"));
+        assertNotEquals(BrowserDestination.hostDigest("docs.python.org"),BrowserDestination.hostDigest("www.docs.python.org"));
+        assertEquals(BrowserDestination.hostDigest("example.co.uk"),BrowserDestination.hostDigest("www.example.co.uk"));
+        assertNotEquals(BrowserDestination.hostDigest("github.io"),BrowserDestination.hostDigest("www.github.io"));
+        assertTrue(BrowserLinkPolicy.sameHost("WWW.PYTHON.ORG","python.org"));
+        assertFalse(BrowserLinkPolicy.sameHost("www.github.io","github.io"));
+        assertEquals(BrowserLinkPolicy.Decision.KEEP_HOST,BrowserLinkPolicy.classify(from,null,"PUBLIC_READING"));
+        assertEquals(BrowserLinkPolicy.Decision.KEEP_HOST,BrowserLinkPolicy.classify(from,"https://python.org/downloads/","PUBLIC_READING"));
+        for (String invalid : List.of("http://docs.python.org/", "https://docs.python.org:8000/",
+                "https://a:b@docs.python.org/","https://@docs.python.org/","https://xn--abc.python.org/docs/",
+                "https://docs.python.org./", "javascript:alert(1)", "//docs.python.org/", "https://docs.python.org:/",
+                "https://docs.python.org:0443/", "https://docs.pyth0n.org/", "https://docs.python.org.evil.net/"))
+            assertEquals(no,BrowserLinkPolicy.classify(from,invalid,"PUBLIC_READING"),invalid);
+        for (String place : List.of("login", "account", "sign-in", "payment", "checkout", "oauth", "sso", "billing"))
+            assertEquals(confirm,BrowserLinkPolicy.classify(from,"https://docs.python.org/"+place+"/","PUBLIC_READING"),place);
+        for (String address : List.of("https://other.python.org/go/", "https://docs.python.org/path?next=1",
+                "https://docs.python.org/%6cogin", "https://docs.python.org/something.exe"))
+            assertEquals(confirm,BrowserLinkPolicy.classify(from,address,"PUBLIC_READING"),address);
+        for (String host : List.of("bank.example.org","gov.example.org","exchange.example.org","wallet.example.org"))
+            assertEquals(no,BrowserLinkPolicy.classify(host,"https://docs.example.org/","PUBLIC_READING"),host);
+        assertEquals(no,BrowserLinkPolicy.classify(from,target,"HOST_ONLY"));
+        assertEquals(confirm,BrowserLinkPolicy.classify(from,target,"UNKNOWN"));
+        assertEquals(confirm,BrowserLinkPolicy.classify(from,target,"SENSITIVE"));
+    }
 }

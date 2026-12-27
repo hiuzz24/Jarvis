@@ -699,4 +699,131 @@ class LoopCoordinatorTest {
         assertFalse(h.replies.getLast().contains("I have opened the browser"));
         
     }
+
+    @Test void linksCannotReclassifyAnExplicitRestrictedLaunch() {
+        var receipt = json.createObjectNode().put("status","unknown").put("code","SENT_UNVERIFIED");
+        String url = "https://example.org/";
+        var launch = new LoopStore.Call("open",0,"browser_open_in",json.createObjectNode().put("browser","edge").put("url",url),
+                "fp","target","FINAL",UUID.randomUUID(),receipt);
+        var command = "Read the public document";
+        var obs = json.createObjectNode().put("bindingId","win_x").put("snapshotId","uia_x").put("app","msedge")
+                .put("status","OK").put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org"));
+        obs.putArray("refs").addObject().put("r","u1").put("k","link");
+        var click = new LoopStore.Call("link",2,"window_input_action",json.createObjectNode().put("binding_id","win_x")
+                .put("snapshot_id","uia_x").put("ref","u1").put("action","click").put("link_kind","PUBLIC_READING"),
+                "fp2","target","PENDING",null,null);
+        assertTrue(OwnerWebLaunch.restrictLaunchedSite(launch,List.of()));
+        for (String kind : List.of("BANK","WALLET","PAYMENT","EXCHANGE","GOVERNMENT","UNKNOWN","KNOWN_PUBLIC")) {
+            var original = json.createObjectNode().put("url",url).put("site_kind",kind);
+            var assistant = new NativeMessage("assistant",null,List.of(new NativeToolCall("open","browser_open_in",original.toString(),original,null)),null);
+            boolean restricted = OwnerWebLaunch.restrictLaunchedSite(launch,List.of(assistant));
+            assertEquals(!"KNOWN_PUBLIC".equals(kind),restricted,kind);
+            assertTrue(OwnerWebLaunch.restrictLaunchedSite(launch,List.of(assistant,assistant)));
+            receipt.put("browserHostOnly",restricted);
+            assertEquals(restricted ? "HOST_ONLY":"PUBLIC_READING",OwnerWebLaunch.linkPolicy(command,List.of(launch,click),click,obs),kind);
+        }
+    }
+
+    @Test void displayedLinkTextOrDuplicateRefsCannotAuthorizeHostChanges() {
+        var path = navigation("click");
+        var input = path.getLast();
+        var prior = (com.fasterxml.jackson.databind.node.ObjectNode)path.getFirst().result().path("data");
+        String old = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("www.python.org");
+        String next = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("docs.python.org");
+        prior.put("pageHostHash",old);
+        var refs = prior.putArray("refs");
+        var button = refs.addObject().put("r","u0").put("k","button").put("n","https://docs.python.org/");
+        assertEquals(old,OwnerWebLaunch.clickHost(path,input,prior));
+        var receipt = (com.fasterxml.jackson.databind.node.ObjectNode)input.result();
+        receipt.put("matchedLinkHostHash",next);
+        var after = json.createObjectNode().put("status","verified");
+        after.putObject("data").put("status","OK").put("app","Reader").put("pageHostHash",next);
+        var reread = new LoopStore.Call("after",2,"uia_snapshot",json.createObjectNode().put("app","Reader"),
+                "fp","t","FINAL",UUID.randomUUID(),after);
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,reread,after));
+        button.put("k","link");
+        refs.add(button.deepCopy());
+        assertNull(OwnerWebLaunch.linkPolicy("Read the next page",input.arguments(),prior));
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,reread,after));
+    }
+
+    @Test void modelCannotSupplyServerLinkPolicyOrHost() {
+        String code="window_input_action";
+        var args = json.createObjectNode().put("binding_id","win_1234567890abcdef").put("snapshot_id","uia_1234567890abcdef")
+                .put("ref","u1").put("action","click").put("text","").put("effect_class","LOCAL_UI").put("link_kind","PUBLIC_READING");
+        assertNull(NativeToolSchema.validationError(code,args));
+        assertNull(NativeToolSchema.validationError(code,args.deepCopy().putNull("link_kind")));
+        for (String field : List.of("link_policy","expected_host_hash","linkTransition","permit_id"))
+            assertEquals("$:additional_properties",NativeToolSchema.validationError(code,args.deepCopy().put(field,"spoofed")),field);
+        assertNotNull(NativeToolSchema.validationError(code,args.deepCopy().put("link_kind","bank")));
+    }
+
+    @Test void verifiedLinkIsBoundToTheClickAndNewHostMustBeReadBack() {
+        var path = navigation("type_and_submit:https://www.python.org/","click");
+        var input = path.getLast();
+        var prior = (com.fasterxml.jackson.databind.node.ObjectNode)path.get(path.size()-2).result().path("data");
+        String old = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("www.python.org");
+        String next = dev.jarvis.shared.protocol.BrowserDestination.hostDigest("docs.python.org");
+        var args = (com.fasterxml.jackson.databind.node.ObjectNode)input.arguments();
+        args.put("link_kind","PUBLIC_READING");
+        prior.put("pageHostHash",old);
+        var target = prior.putArray("refs").addObject().put("r",args.path("ref").asText()).put("k","button").put("n","https://docs.python.org/");
+        String owner = "Chỉ dùng cửa sổ đang mở. Vào https://www.python.org/ xem ghi chú phát hành.";
+        assertNull(OwnerWebLaunch.linkPolicy(owner,args,prior),"a button caption is never a destination");
+        target.put("k","link");
+        assertEquals("PUBLIC_READING",OwnerWebLaunch.linkPolicy(owner,args,prior));
+        assertNull(OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("x",2).put("y",5),prior));
+        assertNull(OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("action","double_click"),prior));
+        assertNull(OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("snapshot_id","other"),prior));
+        assertEquals("UNKNOWN",OwnerWebLaunch.linkPolicy(owner,args.deepCopy().without("link_kind"),prior));
+        assertEquals("HOST_ONLY",OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("link_kind","RESTRICTED"),prior));
+        assertEquals("SENSITIVE",OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("link_kind","SENSITIVE"),prior));
+        for (String prompt : java.util.List.of("Chỉ dùng trang này", "Chỉ trong trang này", "Chỉ mở trang https://www.python.org/",
+                "Không rời khỏi trang đang xem", "Giới hạn ở https://www.python.org/ thôi", "Use this page only",
+                "Chỉ tra trên trang này", "Chỉ ở URL này", "Không đi sang trang khác", "Dùng duy nhất trang này",
+                "Only on this website", "Never leave this page", "Stay on this page","Do not leave this website", "Tra cứu dịch vụ công", "Tìm trên trang nhà nước",
+                "Xem thông tin ngân hàng", "Tra cứu ví điện tử", "Xem phí sàn giao dịch"))
+            assertEquals("HOST_ONLY",OwnerWebLaunch.linkPolicy(prompt,args,prior),prompt);
+        var dispatch = args.deepCopy().put("expected_host_hash",old).put("link_policy","PUBLIC_READING").put("input_policy","ROUTINE")
+                .put("execution_mode","DRIVE").put("permit_id","inp_"+"0".repeat(32));
+        assertTrue(LoopCoordinator.sameCallArguments(path,input,dispatch,owner));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatch,"Chỉ ở trang này"));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatch.deepCopy().without("link_policy"),owner));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatch.deepCopy().put("link_policy","UNKNOWN"),owner));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatch.deepCopy().put("expected_host_hash",next),owner));
+        var delivered = (com.fasterxml.jackson.databind.node.ObjectNode) input.result();
+        String binding = "win_1234567890abcdef", snap = "uia_1234567890abcdef";
+        args.put("binding_id",binding).put("snapshot_id",snap);
+        prior.put("bindingId",binding).put("snapshotId",snap);
+        dispatch.put("binding_id",binding).put("snapshot_id",snap);
+        var receipt = (com.fasterxml.jackson.databind.node.ObjectNode)delivered.path("data");
+        receipt.put("bindingId",binding).put("snapshotId",snap).put("ref",args.path("ref").asText()).put("action","click")
+                .put("effectClass","LOCAL_UI").put("effectOccurred","unknown").put("verification","UNVERIFIED");
+        var proof = receipt.putObject("linkTransition").put("from","www.python.org").put("to","docs.python.org").put("actual","news.python.org");
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch));
+        proof.put("actual","docs.python.org");
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch.deepCopy().put("ref","u88")));
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch.deepCopy().without("permit_id")));
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch.deepCopy().without("execution_mode")));
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch.deepCopy().put("y",1)));
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch.deepCopy().put("link_policy","HOST_ONLY")));
+        assertFalse(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch.deepCopy().put("expected_host_hash",next)));
+        assertTrue(OwnerWebLaunch.projectLinkEvidence(delivered,dispatch));
+        assertFalse(delivered.toString().contains("docs.python.org"));
+        assertEquals(next,delivered.path("matchedLinkHostHash").asText());
+        var after = json.createObjectNode().put("status","verified");
+        var doc = after.putObject("data").put("status","OK").put("app","Reader").put("pageHostHash",next);
+        var reread = new LoopStore.Call("after",input.ordinal()+1,"uia_snapshot",json.createObjectNode().put("app","Reader"),
+                "fp","t","FINAL",UUID.randomUUID(),after);
+        assertNull(OwnerWebLaunch.checkReadback(path,reread,after));
+        assertEquals(next,OwnerWebLaunch.expectedHost(path,doc));
+        assertEquals(old,OwnerWebLaunch.clickHost(path,input,prior),"the earlier permit never inherits a later transition");
+        doc.put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("news.python.org"));
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,reread,after));
+        doc.remove("pageHostHash");
+        assertEquals(OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.checkReadback(path,reread,after));
+        delivered.remove("matchedLinkHostHash");
+        doc.put("pageHostHash",next);
+        assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,reread,after),"an unreadable link keeps the old host");
+    }
 }

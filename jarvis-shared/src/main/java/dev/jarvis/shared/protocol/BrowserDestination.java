@@ -94,7 +94,8 @@ public final class BrowserDestination {
         String site = host.toLowerCase(java.util.Locale.ROOT);
         if (site.startsWith("www.")) {
             String bare = site.substring(4), suffix = suffix(bare);
-            if (suffix != null && !suffix.equals(bare)) site = bare;
+            // Only the registered domain can have a "www" alias. A nested www.docs.example.org is a distinct host.
+            if (suffix != null && bare.substring(bare.indexOf('.') + 1).equals(suffix)) site = bare;
         }
         return LargePayloadProtocol.sha256Hex(site.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }

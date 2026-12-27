@@ -1163,8 +1163,10 @@ import java.util.*;
                     copy.put("execution_mode", executionModes.get(r.owner()));
                 }
                 // The model cannot supply this field. Bind the address constraint into the one-use permit.
-                String hostHash = OwnerWebLaunch.expectedHost(calls, observed);
+                String hostHash = OwnerWebLaunch.clickHost(calls, c, observed);
                 if (hostHash != null) copy.put("expected_host_hash", hostHash);
+                String linkPolicy = OwnerWebLaunch.linkPolicy(chats.find(r.id()).orElseThrow().input(), calls, c, observed);
+                if (linkPolicy != null) copy.put("link_policy",linkPolicy);
                 if (!permits.bindPayload(issued.permitId(), copy)) {
                     permits.consume(issued.permitId());
                     stopBatch(r, c, envelope("failed", "INPUT_PERMIT_BIND_FAILED", false, false));
@@ -1193,7 +1195,7 @@ import java.util.*;
             var detailed=history.detail(r.owner(),c.request());
             if(detailed!=null)v=detailed;
         }
-        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments())) {
+        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments(),chats.find(id).map(ChatStore.Row::input).orElse(null))) {
             requests.cancelRunStep(r.owner(),c.request());
             stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false));
             return;
@@ -1208,6 +1210,8 @@ import java.util.*;
         if(awaitingVision(v))return;
         long verifyStart = System.nanoTime();
         JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
+        if ("browser_open_in".equals(c.code()) && result instanceof ObjectNode launchReceipt)
+            launchReceipt.put("browserHostOnly", OwnerWebLaunch.restrictLaunchedSite(c, loops.messages(id)));
         if ("uia_snapshot".equals(v.toolCode()) && result instanceof ObjectNode receipt
                 && "WINDOW_NOT_FOUND".equals(receipt.path("data").path("reason").asText())
                 && ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input())) {
@@ -1221,8 +1225,17 @@ import java.util.*;
                 return;
             }
         }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && !OwnerWebLaunch.projectLinkEvidence(result,v.arguments())) {
+            stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
+            return;
+        }
         String inputIssue = result.path("data").path("reason").asText("");
-        if (OwnerWebLaunch.REDIRECT.equals(inputIssue) || OwnerWebLaunch.UNREADABLE.equals(inputIssue)) {
+        if (OwnerWebLaunch.LINK_ASK.equals(inputIssue)) {
+            handoffToUser(r,c,envelope("waiting_user",OwnerWebLaunch.LINK_ASK,false,false),"WAITING_USER");
+            return;
+        }
+        if (OwnerWebLaunch.LINK_DENIED.equals(inputIssue)
+                || OwnerWebLaunch.REDIRECT.equals(inputIssue) || OwnerWebLaunch.UNREADABLE.equals(inputIssue)) {
             stopBatch(r, c, result, inputIssue);
             return;
         }
@@ -1237,16 +1250,18 @@ import java.util.*;
             }
         }
         boolean addressSubmit = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && OwnerWebLaunch.submittedToken(c.arguments()) != null;
+        boolean webLink = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
+                && ("click".equals(c.arguments().path("action").asText()) && v.arguments().hasNonNull("expected_host_hash"));
         if ((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || LAUNCHES.contains(c.code()))
                 && ("SENT_UNVERIFIED".equals(result.path("code").asText())
-                    || addressSubmit && "verified".equals(result.path("status").asText()) && "VERIFIED".equals(result.at("/data/status").asText()))) {
+                    || (addressSubmit || webLink) && "verified".equals(result.path("status").asText()) && "VERIFIED".equals(result.at("/data/status").asText()))) {
             // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
             // the consumed observation/permit can never dispatch the same action again.
             loops.finish(id,c,result);
             chains.remove(id);
             for(var other:loops.calls(id))if(!other.state().equals("FINAL"))loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
             if(lookAgain(r,c,calls)){advance(id);return;}
-            if (addressSubmit || "browser_open_in".equals(c.code())) {
+            if (addressSubmit || webLink || "browser_open_in".equals(c.code())) {
                 terminal(loops.find(id).orElseThrow(), "FAILED", OwnerWebLaunch.UNREADABLE);
                 return;
             }
@@ -1388,7 +1403,9 @@ import java.util.*;
         loops.transition(r,"WAITING_USER",handoffCode,r.clarificationCount());
         var row=chats.find(r.id()).orElseThrow();
         chats.decision(r.id(),"HANDOFF");
-        String text="STEERING_HANDOFF_UNCERTAIN".equals(result.path("code").asText())
+        String text=OwnerWebLaunch.LINK_ASK.equals(result.path("code").asText())
+                ? "Đích liên kết có thể liên quan đến đăng nhập, tài khoản hoặc thanh toán. Bạn muốn tiếp quản hay chọn liên kết khác?"
+                : "STEERING_HANDOFF_UNCERTAIN".equals(result.path("code").asText())
                 ? "Tác vụ trước chưa xác nhận dừng hẳn trên thiết bị nên NEXA đã tạm dừng để tránh thao tác chồng lấn. Hãy kiểm tra cửa sổ hiện tại rồi tiếp tục khi an toàn."
                 : "USER_INTERVENED".equals(result.path("data").path("status").asText())
                 ? "Bạn vừa tiếp quản; tôi đã dừng. Kết quả trước đó chưa được xác minh."
@@ -1593,6 +1610,7 @@ import java.util.*;
     static String summary(List<LoopStore.Call> calls,String code) {
         long verified=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("verified")).count();
         long sent=calls.stream().filter(c->c.result()!=null&&c.result().path("status").asText().equals("sent")&&c.result().path("code").asText().equals("MEDIA_KEY_SENT")).count();
+        if (OwnerWebLaunch.LINK_DENIED.equals(code)) return "Liên kết nằm ngoài phạm vi được phép. NEXA chưa bấm.";
         if (OwnerWebLaunch.REDIRECT.equals(code)) return "Trang đã chuyển sang tên miền khác. NEXA đã dừng trước khi thao tác tiếp.";
         if (OwnerWebLaunch.UNREADABLE.equals(code)) return "Chưa đọc được tên miền ở cửa sổ vừa mở. NEXA đã dừng.";
         if ("APPLICATION_NOT_RESOLVED".equals(code))
@@ -2117,17 +2135,26 @@ import java.util.*;
             copy.remove("input_policy");
             // Already compared to the verified destination. Only normalize a copy for the model fingerprint.
             copy.remove("expected_host_hash");
+            copy.remove("link_policy");
             return copy;
         }
         return args;
     }
     static boolean sameCallArguments(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode dispatchedArgs) {
+        return sameCallArguments(calls,call,dispatchedArgs,null);
+    }
+    static boolean sameCallArguments(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode dispatchedArgs, String ownerCommand) {
         String code = call.code();
         JsonNode callArgs = call.arguments();
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code)) {
             if (callArgs == null || !callArgs.isObject() || callArgs.has("expected_host_hash")
                     || dispatchedArgs == null || !dispatchedArgs.isObject()) return false;
-            String expected = OwnerWebLaunch.expectedHost(calls, boundObservation(calls, call));
+            var observed = boundObservation(calls, call);
+            if (callArgs.has("link_policy")) return false;
+            String scope = OwnerWebLaunch.linkPolicy(ownerCommand,calls,call,observed);
+            var policy = dispatchedArgs.get("link_policy");
+            if (scope == null ? policy != null : policy == null || !scope.equals(policy.textValue())) return false;
+            String expected = OwnerWebLaunch.clickHost(calls,call,observed);
             JsonNode actual = dispatchedArgs.get("expected_host_hash");
             if (expected == null ? actual != null : actual == null || !expected.equals(actual.textValue())) return false;
         }
@@ -2457,7 +2484,7 @@ import java.util.*;
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;
         return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{
-            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args)||!c.target().equals(target(device,code)))return false;
+            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args,ownerCommand.get())||!c.target().equals(target(device,code)))return false;
             var stripped = stripServerArgs(code, args);
             if (!c.fingerprint().equals(fingerprint(code, stripped, device))) {
                 boolean serverEscalated = ToolCatalog.WINDOW_INPUT_ACTION.equals(code)

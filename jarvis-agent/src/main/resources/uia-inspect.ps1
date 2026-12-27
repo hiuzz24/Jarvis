@@ -303,7 +303,8 @@ public static class NexaUia3 {
     }
 
     public static int Run(long hwnd, int ownerId, string action, string targetRid, string pattern, string val, string dir) {
-        if (action != "snapshot" && action != "invoke" && action != "probe_control" && action != "probe_box" && action != "restore_window_focus") return 2;
+        if (action != "snapshot" && action != "invoke" && action != "probe_control" && action != "probe_box" && action != "restore_window_focus"
+                && action != "probe_link" && action != "probe_document") return 2;
         var json = new JavaScriptSerializer();
         IntPtr previousDpi = IntPtr.Zero;
         bool sent = false; // after this, a failed read-back must not look like "nothing was sent"
@@ -334,7 +335,7 @@ public static class NexaUia3 {
 
             foreach (var el in all) {
                 if (owners.Contains(SeenInt(el, 30002)) && !SeenBool(el, 30022) && SeenBool(el, 30010) && SeenBool(el, 30019)) {
-                    if (action == "probe_control" || action == "probe_box") Console.WriteLine("PRIVATE");
+                    if (action == "probe_control" || action == "probe_box" || action == "probe_link" || action == "probe_document") Console.WriteLine("PRIVATE");
                     else Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                         { "private", true }, { "truncated", false }, { "refs", new object[0] }
                     }));
@@ -352,6 +353,41 @@ public static class NexaUia3 {
                 root.SetFocus();
                 if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 Console.WriteLine("FOCUSED");
+                return 0;
+            }
+            // One exact link, not the first link with a matching caption. Never use Name, text, HelpText or a nested document.
+            if (action == "probe_link" || action == "probe_document") {
+                INexaUIAutomationElement doc = null;
+                foreach (var e in all) {
+                    if (SeenInt(e, 30003) == 50030 && !SeenBool(e,30022) && owners.Contains(SeenInt(e,30002))) { doc=e; break; }
+                }
+                Uri address;
+                if (doc == null || BoolProp(doc,30019) || !BoolProp(doc,30046) || BoolProp(doc,30022)
+                    || !Uri.TryCreate(StrProp(doc,30045),UriKind.Absolute,out address)
+                    || (address.Scheme!="https" && address.Scheme!="http") || address.UserInfo.Length!=0) return 3;
+                string href="";
+                if (action == "probe_link") {
+                    if (string.IsNullOrEmpty(targetRid)) return 3;
+                    INexaUIAutomationElement link = null;
+                    foreach (var e in all) {
+                        if (Rid(e)!=targetRid) continue;
+                        if (link!=null) return 3;
+                        link=e;
+                    }
+                    if (link==null || !owners.Contains(IntProp(link,30002)) || IntProp(link,30003)!=50005
+                        || BoolProp(link,30022) || !BoolProp(link,30010) || BoolProp(link,30019)) return 3;
+                    // UIA_ValueValuePropertyId (30045) and UIA_LegacyIAccessibleValuePropertyId (30093).
+                    string value=StrProp(link,30045), legacy=StrProp(link,30093);
+                    if (value.Length!=0 && legacy.Length!=0 && value!=legacy) return 3;
+                    href=value.Length==0 ? legacy : value;
+                    if (href.Length>2048 || Rid(link)!=targetRid || BoolProp(link,30022) || BoolProp(link,30019)
+                        || StrProp(link,30045)!=value || StrProp(link,30093)!=legacy) return 3;
+                }
+                if (!ValidRoot(root,hwnd,ownerId) || BoolProp(doc,30019) || BoolProp(doc,30022)
+                    || StrProp(doc,30045)!=address.OriginalString) return 3;
+                Console.WriteLine(json.Serialize(new Dictionary<string,object>{
+                    { "host",address.Host }, { "https", address.Scheme == "https" && address.IsDefaultPort }, { "target",href }
+                }));
                 return 0;
             }
             if (action == "snapshot") {

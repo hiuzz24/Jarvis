@@ -80,6 +80,8 @@ interface DesktopControlBackend extends AutoCloseable {
 
     /** Resolve a fresh UIA pair locally, including process start time. No fallback by title or executable. */
     default WindowsUiaInspector.WindowCandidate observedWindow(String bindingId, String snapshotId) { return null; }
+    /** Agent-only lookup. Neither the model nor the server provides a Windows RuntimeId. */
+    default String observedRuntimeId(String binding, String snapshot, String ref) { return null; }
 
     void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task);
 
