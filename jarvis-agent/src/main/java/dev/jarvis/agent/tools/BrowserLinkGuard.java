@@ -17,7 +17,9 @@ final class BrowserLinkGuard {
     static final String UNKNOWN = "BROWSER_DOMAIN_UNVERIFIED";
     static final String CHANGED = "BROWSER_DOMAIN_CHANGED";
 
-    record Evidence(String host, boolean secure, String target) {
+    record Evidence(String host, boolean secure, String target, boolean pending) {
+        Evidence(String host, boolean secure, String target) { this(host,secure,target,false); }
+        static Evidence loading() { return new Evidence(null,false,null,true); }
         @Override public String toString() { return "[local browser evidence]"; }
     }
     @FunctionalInterface interface Reader {
@@ -30,7 +32,13 @@ final class BrowserLinkGuard {
         if (!sameProcess(window)) return null;
         var output = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(window,
                 runtime == null ? "probe_document" : "probe_link", runtime, null, null, null, active, 4);
-        if (output.exitCode() != 0 || !sameProcess(window) || output.stdout().isBlank()) return null;
+        WindowsTools.check(active);
+        if (output.exitCode() != 0 || !sameProcess(window) || output.stdout().isBlank()) {
+            System.out.println("NEXA browser probe phase=" + (runtime == null ? "document" : "link")
+                    + " exitCode=" + output.exitCode() + " empty=" + output.stdout().isBlank());
+            return null;
+        }
+        if (runtime == null && "DOCUMENT_PENDING".equals(output.stdout())) return Evidence.loading();
         if ("PRIVATE".equals(output.stdout())) return new Evidence(null, false, null);
         var json = dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(output.stdout());
         if (json == null || !json.path("host").isTextual() || !json.path("target").isTextual()) return null;
@@ -57,7 +65,7 @@ final class BrowserLinkGuard {
             return fail(args,false,UNKNOWN);
         WindowsTools.check(active);
         Evidence before = reader.read(window,runtime,active);
-        if (before == null) return fail(args,false,UNKNOWN);
+        if (before == null || before.pending()) return fail(args,false,UNKNOWN);
         if (before.host() == null) return fail(args,false,"PRIVATE_SURFACE");
         String oldHost = BrowserLinkPolicy.publicHost(before.host());
         if (oldHost == null || !args.get("expected_host_hash").equals(BrowserDestination.hostDigest(oldHost)))
@@ -93,7 +101,15 @@ final class BrowserLinkGuard {
                 WindowsTools.check(active);
                 after = null;
             }
-            if (after == null || after.host() == null) {
+            WindowsTools.check(active);
+            // Only an explicitly loading document in the same bound window may be read again.
+            // Never re-issue input, or wait through a redirect, a private surface or a probe error.
+            if (follow && after != null && after.pending() && System.nanoTime() < until) {
+                audit(oldHost,target,null,"DOCUMENT_PENDING");
+                Thread.sleep(60);
+                continue;
+            }
+            if (after == null || after.host() == null || after.pending() || System.nanoTime() >= until) {
                 audit(oldHost,target,null,"UNREADABLE");
                 return fail(args,true,UNKNOWN);
             }
@@ -114,6 +130,10 @@ final class BrowserLinkGuard {
             if (!follow || !BrowserLinkPolicy.sameHost(oldHost,actual)) break;
             Thread.sleep(60);
         } while (System.nanoTime() < until);
+        if (actual == null || BrowserLinkPolicy.sameHost(oldHost,actual) && follow) {
+            audit(oldHost,target,actual,"UNVERIFIED");
+            return fail(args,true,UNKNOWN);
+        }
         audit(oldHost,target,actual,"CHANGED");
         return fail(args,true,CHANGED);
     }

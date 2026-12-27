@@ -846,3 +846,11 @@ Owner duyệt một ngoại lệ hẹp cho thao tác bấm. Phạm vi cửa sổ
 Owner giữ nút Dừng trên Orb và Esc hai lần trong 600 ms, chưa thêm phím riêng toàn hệ thống. Ctrl+Space và Ctrl+D giữ chức năng cũ. Không chấm đạt cho đường đang hoãn. Mỗi đường Dừng đang có cần 20/20 ACK thật, 0 input sau ACK và p95 ≤ 100 ms. Nhường chuột cần p95 ≤ 200 ms. Không tự tiếp tục sau Dừng.
 
 Đã tái hiện và sửa ba lỗi cục bộ ở Cua, lúc đăng ký thao tác và lúc Server chiếu trạng thái. Xem [mục 49–51](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Kiểm phân biệt mất kết nối, Dừng và nhường quyền. Không dùng kết quả SDK giả để tính p95. Còn phải đo qua Orb khi có input thật và kiểm điều kiện tiếp tục trên quan sát mới.
+
+### Quyết định và số đo theo kế hoạch mới ngày 27/12/2026
+
+Theo [kế hoạch đã chốt](nexa-skydive-parity-plan.md) tại `0988ee8`, làm A1, A2, A4 bước 1–6, A3, C1 rồi phần còn lại của A4. Khi tiếp tục mà không có câu mới, giữ lệnh gốc cùng URL, miền và giới hạn tường minh. Không suy địa chỉ từ tên trang ở lượt sau. Câu mới thay lệnh hiện tại. Chỉ xét tự làm tiếp sau C1 khi Owner mới di chuột, input NEXA đã xả, hai quan sát trước và sau 3 giây yên khớp. Bấm, cuộn hoặc gõ luôn phải chờ Owner bấm Tiếp tục. Dừng thì không tự làm tiếp.
+
+**Đã kiểm.** Trên `7c696c3`, sau khi bấm liên kết, bộ đo thấy trang đích muộn hơn lần Agent báo chưa xác minh. Không tính lượt bị gián đoạn. Ca Q1 chưa đạt. Xem [mục 52](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Lượt Dừng khi gõ ghi nhận ký tự cuối sau 332 ms, ACK sau 415 ms và không có input sau ACK trong 509 ms. Mới một lượt, chưa kết luận p95.
+
+**Owner đã duyệt.** Bộ Windows riêng 23 ca, 8 ca giữ kín. Mỗi gói đo chung cuối gói, riêng A1 và A2 đo trước. Tắt G4 theo Q6 trong các lượt mới. Ngân sách từ mốc 3.462 là A 100, B 1.200, C 300, D 450, E 200, F 100, G 1.000, có trần chung 8.000. Các ngưỡng thông báo F5 là 25% và 75% tổng dùng trong tuần. Chỉ tạm dừng việc riêng lẻ dùng tới 50% hạn mức tuần. Chưa đặt hạn mức thì không áp dụng ba ngưỡng.

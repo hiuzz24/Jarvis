@@ -1181,6 +1181,64 @@ class CuaReceiptContractTest {
         assertFalse(out.has("foreground"), out.toString());
     }
 
+    @Test void oneAuthorizedClickWaitsOnlyForItsBoundDocumentWithoutCrossingPrivateOrRedirect() throws Exception {
+        var window = new FakeWindows().taskbar;
+        var args = new java.util.HashMap<>(Map.of("action","click","binding_id","win_1234567812345678",
+                "snapshot_id","uia_1234567812345678","ref","u4","effect_class","LOCAL_UI",
+                "permit_id","inp_"+"a".repeat(32),"link_policy","PUBLIC_READING","link_kind","PUBLIC_READING",
+                "expected_host_hash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("www.python.org")));
+        var sent = JSON.createObjectNode().put("status","SENT_UNVERIFIED").put("bindingId",args.get("binding_id"))
+                .put("snapshotId",args.get("snapshot_id")).put("ref","u4").put("action","click")
+                .put("effectClass","LOCAL_UI").put("effectOccurred","unknown").put("verification","UNVERIFIED");
+        var clicks = new java.util.concurrent.atomic.AtomicInteger();
+        BrowserLinkGuard.Click act = () -> { clicks.incrementAndGet(); return sent; };
+        args.put("execution_mode","DRIVE");
+        var before = new BrowserLinkGuard.Evidence("www.python.org",true,"https://docs.python.org/release/");
+        var after = new BrowserLinkGuard.Evidence("docs.python.org",true,"");
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var result = BrowserLinkGuard.click(args,window,"9,4",()->true,(w,rid,on)->{
+            assertSame(window,w);
+            if (rid != null) return before;
+            return reads.incrementAndGet()==1 ? BrowserLinkGuard.Evidence.loading() : after;
+        },act);
+        assertEquals("docs.python.org",result.at("/linkTransition/actual").asText());
+        assertEquals(2,reads.get());
+        assertEquals(1,clicks.get());
+        for (var invalid : List.of(new BrowserLinkGuard.Evidence(null,false,null),
+                new BrowserLinkGuard.Evidence("blog.python.org",true,""),
+                new BrowserLinkGuard.Evidence("docs.python.org",false,""))) {
+            reads.set(0);
+            var denied = BrowserLinkGuard.click(args,window,"9,4",()->true,
+                (w,rid,on)->rid!=null?before:(reads.incrementAndGet()==1 ? invalid : after),act);
+            assertFalse(denied.has("linkTransition"));
+            assertEquals("unknown",denied.path("effectOccurred").asText());
+            assertEquals(1,reads.get(),"no retry through a different host, unsafe scheme or private evidence");
+        }
+        var live = new java.util.concurrent.atomic.AtomicBoolean(true);
+        assertThrows(ToolFailure.class,()->BrowserLinkGuard.click(args,window,"9,4",live::get,(w,rid,on)->{
+            if (rid!=null) return before;
+            live.set(false);
+            return BrowserLinkGuard.Evidence.loading();
+        },act));
+        assertEquals(5,clicks.get());
+        var broken = BrowserLinkGuard.click(args,window,"9,4",()->true,(w,rid,on)->{
+            if (rid != null) return before;
+            throw new java.io.IOException("UIA probe failed");
+        },act);
+        assertEquals("BROWSER_DOMAIN_UNVERIFIED",broken.path("reason").asText());
+        var redirected = BrowserLinkGuard.click(args,window,"9,4",()->true,(w,rid,on)->{
+            if (rid!=null) { reads.set(0); return before; }
+            return switch (reads.incrementAndGet()) {
+                case 1 -> BrowserLinkGuard.Evidence.loading();
+                case 2 -> new BrowserLinkGuard.Evidence("blog.python.org",true,"");
+                default -> after;
+            };
+        },act);
+        assertEquals("BROWSER_DOMAIN_CHANGED",redirected.path("reason").asText());
+        assertEquals(2,reads.get());
+        assertEquals(7,clicks.get());
+    }
+
     @Test void publicLinkUsesOnlyTheReadRuntimeAndDoesNotAuthorizeASecondClick() throws Exception {
         var window = new FakeWindows().taskbar;
         var args = new java.util.HashMap<>(Map.of("action","click","binding_id","win_1234567812345678",

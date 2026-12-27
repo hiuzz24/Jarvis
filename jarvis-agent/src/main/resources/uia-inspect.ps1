@@ -361,9 +361,18 @@ public static class NexaUia3 {
                 foreach (var e in all) {
                     if (SeenInt(e, 30003) == 50030 && !SeenBool(e,30022) && owners.Contains(SeenInt(e,30002))) { doc=e; break; }
                 }
+                // During navigation the outgoing Document can disappear before its replacement has a Value.
+                // Report only the gap. Invalid addresses, private fields and loss of binding are terminal.
+                if (doc != null && BoolProp(doc,30019)) { Console.WriteLine("PRIVATE"); return 0; }
+                string documentValue = doc == null ? "" : StrProp(doc,30045);
+                if (action == "probe_document" && String.IsNullOrEmpty(documentValue)
+                    && ValidRoot(root,hwnd,ownerId) && !BoolProp(root,30019)) {
+                    Console.WriteLine("DOCUMENT_PENDING");
+                    return 0;
+                }
                 Uri address;
-                if (doc == null || BoolProp(doc,30019) || !BoolProp(doc,30046) || BoolProp(doc,30022)
-                    || !Uri.TryCreate(StrProp(doc,30045),UriKind.Absolute,out address)
+                if (doc == null || !BoolProp(doc,30046) || BoolProp(doc,30022)
+                    || !Uri.TryCreate(documentValue,UriKind.Absolute,out address)
                     || (address.Scheme!="https" && address.Scheme!="http") || address.UserInfo.Length!=0) return 3;
                 string href="";
                 if (action == "probe_link") {
