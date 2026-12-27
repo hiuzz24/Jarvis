@@ -74,6 +74,29 @@ class LoopCoordinatorTest {
     }
 
 
+    @Test void serverHostIsVerifiedBeforeNormalizingTheModelFingerprint() {
+        var path=navigation("type_and_submit:https://example.org/a","click");
+        var input=path.getLast();
+        var proposal=(com.fasterxml.jackson.databind.node.ObjectNode)input.arguments();
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        var dispatched=proposal.deepCopy().put("permit_id","permit").put("execution_mode","DRIVE")
+                .put("input_policy","ROUTINE").put("expected_host_hash",host);
+        assertTrue(LoopCoordinator.sameCallArguments(path,input,dispatched));
+        assertEquals(host,dispatched.path("expected_host_hash").asText());
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched.deepCopy().without("expected_host_hash")));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched.deepCopy().putNull("expected_host_hash")));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched.deepCopy()
+                .put("expected_host_hash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("other.org"))));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched.deepCopy().put("text","changed")));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched.deepCopy().put("action","hover")));
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched.deepCopy().put("untrusted_extra","x")));
+        var search=navigation("type_and_submit:a query","click");
+        assertFalse(LoopCoordinator.sameCallArguments(search,search.getLast(),dispatched));
+        assertTrue(LoopCoordinator.sameCallArguments(search,search.getLast(),dispatched.deepCopy().without("expected_host_hash")));
+        proposal.put("expected_host_hash",host);
+        assertFalse(LoopCoordinator.sameCallArguments(path,input,dispatched),"only the server can bind a destination");
+    }
+
     @Test void separateEnterCannotSkipTheSourceAndLocalReadbackChecks() {
         String url="https://example.org/a";
         var path = navigation("type:"+url,"hotkey:enter");

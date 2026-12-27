@@ -2,7 +2,7 @@
 
 ## Phạm vi
 
-Nhánh `duet/windows-integration-20261225`. Mốc thời gian trong báo cáo theo UTC+7. Bản cài 1134 và DB production không tham gia. Với các lượt DeepSeek, driver chỉ gửi lệnh qua Orb trên màn laptop. Kiểm tra kết quả bằng quan sát ngoài model. Các lượt này bật G4 ở runtime, chưa so với tắt G4. Không mở Edge, ứng dụng chưa xác nhận vị trí hay các ca giữ riêng. Không tự dùng lại Notepad chứa bản nháp để đo.
+Nhánh `duet/windows-integration-20261225`. Mốc thời gian trong báo cáo theo UTC+7. Bản cài 1134 và DB production không tham gia. Trong đợt đầu, driver chỉ gửi lệnh qua Orb trên màn laptop. Các đợt sau ghi rõ màn hình và phạm vi được duyệt ở từng mục. Kiểm tra kết quả bằng quan sát ngoài model. Các lượt này bật G4 ở runtime, chưa so với tắt G4. Mốc ban đầu chưa mở Edge, ứng dụng chưa xác nhận vị trí hay các ca giữ riêng. Không tự dùng lại Notepad chứa bản nháp để đo.
 
 ## Đã kiểm
 
@@ -138,3 +138,13 @@ V01 có Ctrl+C và Ctrl+V. Không đọc clipboard. Bước 21, 27, 31 và 35 nh
 **Chưa biết.** Không có chuỗi gốc, không kết luận URL nào đã gửi hoặc vì sao chuyển sang bảo tàng khác. Không biết nguyên nhân từng điểm bấm bị từ chối. Chưa biết đọc được thanh trượt có đủ giúp model tua đúng. Hai đề và tiêu chí khác đợt trước, không so tỷ lệ trực tiếp. Đã gửi 2/16 ca, kế tiếp `--submitted 2`.
 
 **Bằng chứng cục bộ** trong `D:/jarvis/.local/duet-20261225/1135-fixes`. Dùng `b47c417/live/runtime/evidence/v01-receipt.json`, `v01-timeline.ndjson`, `b47c417-web-2/live/runtime/evidence/i01-progress.json`, `i01-timeline.ndjson` cùng `logs/candidate-agent.out.log` và `logs/server.out.log` của từng đợt. Không đẩy dữ liệu thô lên Git.
+
+## Vòng web 2, ca V02 trên 1135 2f793b1 · 27/12/2026
+
+**Đã kiểm.** Sau khi máy khởi động lại, đã khôi phục chế độ mở rộng. Owner cho phép giữ cả hai màn, thử hai ca web trên màn lớn. DISPLAY5 chính ở (0, 0), DISPLAY1 ở (−1920, 0). Gói có 98/98 tệp khớp. Windows có 1.142/1.205 bài Java đạt, 63 bỏ qua, 0 lỗi. Node 99, frontend 141, Rust 17 và G5 đạt. Lần đóng gói đầu bị ngắt lúc máy tắt. Đã kiểm lại G5, tiếp tục bước đóng gói và kiểm 2 bài xác thực, ghi nhận ROUND_READY. Không cộng thành hai lượt hồi quy.
+
+**Thực thi.** Desktop GUI qua Orb, DeepSeek, Cua và Edge InPrivate riêng. G4 bật, native-v1.61 và native-tools-v1.49. UIA độc lập thấy cửa sổ trong vùng (110, 140, 1630 × 840). Một lệnh V02, run `4a5f1a71`. NEXA nhập địa chỉ từ lệnh, Enter, đọc lại đúng www.youtube.com. Tới cú bấm đầu tiên Server hủy trước dispatch. Không vào video, chưa thử tua, tạm dừng, Thích hoặc nguồn. Không đăng nhập hoặc bấm Thích. Phân loại mục tiêu **không đạt**. Bằng chứng và cách tái hiện ở mục 44 của FIXES. Không có bằng chứng Agent đã bấm sai.
+
+**Số đo.** 11,987 giây từ tạo đến kết thúc, ba lượt model chiếm 4,184 giây. 24.999 token vào, trong đó 14.848 hit và 10.151 miss, 592 token ra. Đợt khởi động mới, không chủ động làm nóng cache. Sổ 3.444 → 3.447/6.000. Đã trả chuột, hai màn không đổi, không có input vật lý được ghi nhận. Không còn tiến trình thử hay DB thử. Không chạm 1134. Dữ liệu nằm trong `1135-fixes/2f793b1/live/runtime/evidence/v02-*`, `codex/web/trial1` và `codex/assemble-recovery.log`. Không đưa log gốc lên Git.
+
+**Chưa biết.** Chưa kiểm bản sửa mục 44 qua Orb. I02 chưa được gửi. Đã gửi 3/16 đề, tiếp tục ở `--submitted 3`. Tái hiện riêng không tính vào vòng.

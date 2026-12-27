@@ -1108,23 +1108,7 @@ import java.util.*;
                     stopBatch(r, c, envelope("failed", "INPUT_PERMIT_UNAVAILABLE", false, false));
                     return;
                 }
-                JsonNode observed = null;
-                var prevCalls = loops.calls(id);
-                String targetBid = c.arguments().path("binding_id").asText("");
-                String targetSid = c.arguments().path("snapshot_id").asText("");
-                for (int i = prevCalls.size() - 1; i >= 0; i--) {
-                    var previous = prevCalls.get(i);
-                    if (Set.of("uia_snapshot", "window_vision_read").contains(previous.code())
-                            && previous.result() != null
-                            && "verified".equals(previous.result().path("status").asText())) {
-                        var candidate = previous.result().path("data");
-                        if (targetBid.equals(candidate.path("bindingId").asText(""))
-                                && targetSid.equals(candidate.path("snapshotId").asText(""))) {
-                            observed = candidate;
-                            break;
-                        }
-                    }
-                }
+                var observed = boundObservation(calls, c);
                 if (EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(), c.arguments(), observed)) {
                     stopBatch(r, c, envelope("failed", EditHistoryIntent.BLOCKED, false, false), EditHistoryIntent.BLOCKED);
                     return;
@@ -1162,7 +1146,7 @@ import java.util.*;
                     copy.put("execution_mode", executionModes.get(r.owner()));
                 }
                 // The model cannot supply this field. Bind the address constraint into the one-use permit.
-                String hostHash = OwnerWebLaunch.expectedHost(prevCalls, observed);
+                String hostHash = OwnerWebLaunch.expectedHost(calls, observed);
                 if (hostHash != null) copy.put("expected_host_hash", hostHash);
                 if (!permits.bindPayload(issued.permitId(), copy)) {
                     permits.consume(issued.permitId());
@@ -1192,7 +1176,7 @@ import java.util.*;
             var detailed=history.detail(r.owner(),c.request());
             if(detailed!=null)v=detailed;
         }
-        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(c.code(),c.arguments(),v.arguments())) {
+        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments())) {
             requests.cancelRunStep(r.owner(),c.request());
             stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false));
             return;
@@ -2079,6 +2063,21 @@ import java.util.*;
         if(Set.of("system_info","get_system_metrics","get_disk_information","get_battery_information","network_info").contains(code)) return device+":system";
         return device+":global-media";
     }
+    // Use the exact same verified observation when issuing a permit, checking dispatch and reconciling.
+    private static JsonNode boundObservation(List<LoopStore.Call> calls, LoopStore.Call input) {
+        String binding = input.arguments().path("binding_id").asText("");
+        String snapshot = input.arguments().path("snapshot_id").asText("");
+        for (var previous : calls.reversed()) {
+            if (previous.ordinal() >= input.ordinal()
+                    || !Set.of("uia_snapshot", "window_vision_read").contains(previous.code())
+                    || previous.result() == null || !"verified".equals(previous.result().path("status").asText())) continue;
+            var data = previous.result().path("data");
+            if (binding.equals(data.path("bindingId").asText("")) && snapshot.equals(data.path("snapshotId").asText("")))
+                return data;
+        }
+        return null;
+    }
+
     private static JsonNode stripServerArgs(String code, JsonNode args) {
         if("surface_pointer".equals(code)&&args!=null&&args.isObject()){var copy=(ObjectNode)args.deepCopy();copy.remove("permit_id");copy.remove("execution_mode");return copy;}
         if ("window_vision_read".equals(code) && args != null && args.isObject()
@@ -2094,11 +2093,22 @@ import java.util.*;
             copy.remove("permit_id");
             copy.remove("execution_mode");
             copy.remove("input_policy");
+            // Already compared to the verified destination. Only normalize a copy for the model fingerprint.
+            copy.remove("expected_host_hash");
             return copy;
         }
         return args;
     }
-    private static boolean sameCallArguments(String code, JsonNode callArgs, JsonNode dispatchedArgs) {
+    static boolean sameCallArguments(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode dispatchedArgs) {
+        String code = call.code();
+        JsonNode callArgs = call.arguments();
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code)) {
+            if (callArgs == null || !callArgs.isObject() || callArgs.has("expected_host_hash")
+                    || dispatchedArgs == null || !dispatchedArgs.isObject()) return false;
+            String expected = OwnerWebLaunch.expectedHost(calls, boundObservation(calls, call));
+            JsonNode actual = dispatchedArgs.get("expected_host_hash");
+            if (expected == null ? actual != null : actual == null || !expected.equals(actual.textValue())) return false;
+        }
         var stripped = stripServerArgs(code, dispatchedArgs);
         if (Objects.equals(callArgs, stripped)) return true;
         // Allow server-side consequence escalation ONLY when the dispatched consequence is strictly higher-risk
@@ -2417,12 +2427,12 @@ import java.util.*;
                 ||("window_vision_read".equals(code)&&args!=null&&args.has("execution_mode")))&&executionModes!=null
                 &&!executionModes.get(owner).equals(args.path("execution_mode").asText()))return false;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
-        return loops.calls(r.id()).stream().filter(c->request.equals(c.request())).anyMatch(c->{
-            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(code,c.arguments(),args)||!c.target().equals(target(device,code)))return false;
+        var calls = loops.calls(r.id());
+        return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{
+            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args)||!c.target().equals(target(device,code)))return false;
             var stripped = stripServerArgs(code, args);
             if (!c.fingerprint().equals(fingerprint(code, stripped, device))) {
                 boolean serverEscalated = ToolCatalog.WINDOW_INPUT_ACTION.equals(code)
-                        && sameCallArguments(code, c.arguments(), args)
                         && permits != null && permits.matchesBoundPayload(args.path("permit_id").asText(""), args);
                 if (!serverEscalated) return false;
             }

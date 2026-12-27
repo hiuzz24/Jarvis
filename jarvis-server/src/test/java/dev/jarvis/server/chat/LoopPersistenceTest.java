@@ -502,7 +502,7 @@ import static org.mockito.Mockito.*;
         loop.cancel(id);
     }
 
-    @Test void ownerAddressNeedsFreshHostEvenForARealInputReceipt() throws Exception {
+    private UUID afterAddressSubmission() throws Exception {
         String url="https://docs.example.org/one";
         UUID id=run("Visit "+url);
         observeInputFixture(id,"reader");
@@ -517,14 +517,53 @@ import static org.mockito.Mockito.*;
         receiveOutput(current(id),sent);
         loop.reconcile();
         assertEquals("uia_snapshot",store.calls(id).getLast().code());
-        var data=json.createObjectNode().put("status","OK").put("bindingId","win_1111456789abcdef")
-                .put("snapshotId","uia_1111456789abcdef").put("app","reader").put("title","Untrusted redirected page")
-                .put("pageHostHash",BrowserDestination.hostDigest("other.org")).put("truncated",false);
-        data.putArray("refs");data.putArray("candidates");
         long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         while(store.calls(id).getLast().request()==null && System.nanoTime()<until) {
             Thread.sleep(50);loop.reconcile();
         }
+        return id;
+    }
+
+    @Test void followupClickAfterAddressReadbackMustPassBothFencesWithOnlyTheBoundHost() throws Exception {
+        UUID id=afterAddressSubmission();
+        String host=BrowserDestination.hostDigest("docs.example.org");
+        var data=json.createObjectNode().put("status","OK").put("bindingId","win_1111456789abcdef")
+                .put("snapshotId","uia_1111456789abcdef").put("app","reader").put("title","Public document")
+                .put("pageHostHash",host).put("truncated",false);
+        data.putArray("candidates");
+        data.putArray("refs").addObject().put("r","u1").put("k","button").put("n","More").putArray("p").add("invoke");
+        receiveOutput(current(id),data);loop.reconcile();
+        assertEquals("verified",store.calls(id).getLast().result().path("status").asText());
+        var click=inputArgs("click","").put("binding_id","win_1111456789abcdef").put("snapshot_id","uia_1111456789abcdef");
+        reply(toolCall("more","window_input_action",click));
+        loop.process(id);
+        var request=current(id);
+        var view=history.get(OWNER,request);
+        assertEquals(ToolState.QUEUED,view.status());
+        var bound=(com.fasterxml.jackson.databind.node.ObjectNode)view.arguments().deepCopy();
+        String code=view.toolCode();
+        assertEquals(host,bound.path("expected_host_hash").asText());
+        assertFalse(store.calls(id).getLast().arguments().has("expected_host_hash"));
+        assertTrue(app.getBean(InputPermitRegistry.class).matchesBoundPayload(bound.path("permit_id").asText(),bound));
+        assertTrue(loop.allows(request,OWNER,device,code,bound),"the dispatcher must accept the exact server-bound payload");
+        assertFalse(loop.allows(request,OWNER,device,code,bound.deepCopy().without("expected_host_hash")));
+        assertFalse(loop.allows(request,OWNER,device,code,bound.deepCopy().put("expected_host_hash",BrowserDestination.hostDigest("other.org"))));
+        assertFalse(loop.allows(request,OWNER,device,code,bound.deepCopy().put("ref","u2")));
+        assertFalse(loop.allows(request,OWNER,device,code,bound.deepCopy().put("snapshot_id","uia_0123456789abcdef")));
+        assertFalse(loop.allows(request,OWNER,device,code,bound.deepCopy().put("binding_id","win_0123456789abcdef")));
+        loop.reconcile();
+        assertEquals(ToolState.QUEUED,history.get(OWNER,request).status(),"reconciliation must not cancel as TARGET_CHANGED");
+        assertEquals(request,current(id));
+        loop.cancel(id);
+        assertFalse(loop.allows(request,OWNER,device,code,bound));
+    }
+
+    @Test void ownerAddressNeedsFreshHostEvenForARealInputReceipt() throws Exception {
+        UUID id=afterAddressSubmission();
+        var data=json.createObjectNode().put("status","OK").put("bindingId","win_1111456789abcdef")
+                .put("snapshotId","uia_1111456789abcdef").put("app","reader").put("title","Untrusted redirected page")
+                .put("pageHostHash",BrowserDestination.hostDigest("other.org")).put("truncated",false);
+        data.putArray("refs");data.putArray("candidates");
         receiveOutput(current(id),data);loop.reconcile();
         var result=store.calls(id).getLast().result();
         assertEquals(OwnerWebLaunch.REDIRECT,result.path("code").asText());
