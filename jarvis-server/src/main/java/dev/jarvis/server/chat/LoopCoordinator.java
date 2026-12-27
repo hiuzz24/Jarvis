@@ -646,6 +646,12 @@ import java.util.*;
                 subset.retainAll(Set.of("uia_snapshot"));
             offered = Set.copyOf(subset);
         }
+        if (!offered.equals(r.tools())) {
+            // Validate full relationships and sensitive content locally before projecting.
+            // The actual provider request receives *only* the reduced list of tools.
+            provider.buildNativeRequest(messages,r.tools());
+            messages=NativeRunContext.restricted(messages,offered,runCalls);
+        }
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
                         && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback);

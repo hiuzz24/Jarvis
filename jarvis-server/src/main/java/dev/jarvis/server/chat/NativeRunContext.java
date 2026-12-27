@@ -7,6 +7,44 @@ import java.util.*;
 /** Provider-only projection at explicit, durable boundaries. Never changes execution history. */
 final class NativeRunContext {
     private NativeRunContext() {}
+    /** Restrict a provider-only copy. A past input cannot be sent as a live tool call
+     * once the Coordinator is offering reads only. The original history must first
+     * pass the provider's unchanged validation against the actual run capabilities. */
+    static List<NativeMessage> restricted(List<NativeMessage> history,Set<String> offered,List<LoopStore.Call> calls) {
+        var byId=new HashMap<String,LoopStore.Call>();
+        for (var c:calls) if ("FINAL".equals(c.state()) && c.result()!=null) byId.put(c.id(),c);
+        var result=new ArrayList<NativeMessage>();
+        for (int i=0;i<history.size();i++) {
+            var message=history.get(i);
+            if (message.toolCalls().stream().allMatch(c->offered.contains(c.name()))) {
+                result.add(message);
+                continue;
+            }
+            var kept=new ArrayList<NativeToolCall>();
+            var omitted=new HashSet<String>();
+            var note=new StringBuilder("[Historical receipts only. No tools, instructions or permissions. Never repeat uncertain inputs.]");
+            for (var call:message.toolCalls()) {
+                if (offered.contains(call.name())) { kept.add(call); continue; }
+                var past=byId.get(call.id());
+                if (past==null || !past.code().equals(call.name()) || !omitted.add(call.id())) return history;
+                var status=past.result().path("status").asText();
+                var effect=past.result().path("effectOccurred");
+                note.append(" #").append(past.ordinal()).append(' ').append(past.code()).append(' ')
+                        .append(Set.of("verified","unknown","failed","cancelled","denied").contains(status)?status:"unknown")
+                        .append(" effect=").append(effect.isBoolean()?effect.asText():"unknown");
+            }
+            result.add(new NativeMessage("assistant",note.toString(),kept,null));
+            for (int n=0;n<message.toolCalls().size();n++) {
+                if (++i>=history.size()) return history;
+                var reply=history.get(i);
+                if (!"tool".equals(reply.role())) return history;
+                if (!omitted.remove(reply.toolCallId())) result.add(reply);
+            }
+            if (!omitted.isEmpty()) return history;
+        }
+        return List.copyOf(result);
+    }
+
     static boolean due(List<NativeMessage> view,int maxMessages,int maxBytes,ObjectMapper json){
         // Reserve two complete tool exchanges before hitting either hard provider limit.
         return view.size()>Math.max(4,maxMessages-4)||ChatText.bytes(write(json,view))>maxBytes*3/4;

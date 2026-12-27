@@ -72,6 +72,37 @@ class NativeProviderTest {
         assertNull(unsafe.draft());
     }
 
+    @Test void previousInputCannotBreakAReadOnlyTurnOrReintroduceHiddenTools() throws Exception {
+        var original=Set.of("uia_snapshot","window_input_action");
+        var reads=Set.of("uia_snapshot");
+        var args=json.createObjectNode().put("action","type").put("text","private draft");
+        var input=new NativeToolCall("earlier","window_input_action",args.toString(),args,null);
+        var result=json.createObjectNode().put("status","unknown").put("code","SENT_UNVERIFIED");
+        var pair=new NativeMessage("assistant",null,List.of(input),null);
+        var history=List.of(NativeMessage.user("Find a report"),pair,NativeMessage.tool(input.id(),result.toString()));
+        var past=new LoopStore.Call("earlier",1,input.name(),args,"f","t","FINAL",UUID.randomUUID(),result);
+        assertDoesNotThrow(()->provider.buildNativeRequest(history,original));
+        assertEquals("NATIVE_CALL_ID_OR_TOOL",
+                assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(history,reads)).diagnostic());
+        var safe=NativeRunContext.restricted(history,reads,List.of(past));
+        assertTrue(history.get(1).toolCalls().contains(input));
+        assertEquals(2,safe.size());
+        for (var body:List.of(provider.buildNativeRequest(safe,reads),provider.buildNativeStreamRequest(safe,reads))) {
+            assertEquals(1,body.path("tools").size());
+            assertEquals("uia_snapshot",body.at("/tools/0/function/name").asText());
+            assertFalse(body.at("/messages/2").has("tool_calls"));
+            assertTrue(body.at("/messages/2/content").asText().contains("effect=unknown"));
+            assertFalse(body.toString().contains("private draft"));
+        }
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(
+                NativeRunContext.restricted(history,reads,List.of()),reads));
+        assertThrows(AiProvider.Failure.class,()->provider.buildNativeRequest(
+                NativeRunContext.restricted(history.subList(0,2),reads,List.of(past)),reads));
+        assertThrows(AiProvider.Failure.class,()->provider.parseNativeResponse(
+                call(null,"window_input_action",args.toString()).toString().getBytes(StandardCharsets.UTF_8),reads));
+        verifyNoInteractions(http);
+    }
+
     @Test void linkLimitationsAndCycleChoiceReachTheProviderWithoutAddingTools() throws Exception {
         var path=new ArrayList<LoopStore.Call>();
         for(int i=0;i<4;i++){
