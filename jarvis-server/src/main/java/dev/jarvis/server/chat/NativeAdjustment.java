@@ -1,0 +1,318 @@
+package dev.jarvis.server.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.jarvis.shared.protocol.ToolCatalog;
+
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/** Advisory numeric evidence and a per-goal correction bound. Never selects a control or dispatches an action. */
+final class NativeAdjustment {
+    static final String FIELD="adjust_to";
+    static final int MAX_ATTEMPTS=3;
+    private static final Pattern DECLARATION=Pattern.compile(
+            "(range:[1-8]|seconds:[1-8]|vertical:u[1-9][0-9]{0,3}|horizontal:u[1-9][0-9]{0,3}|clock)=(-?(?:0|[1-9][0-9]{0,9})(?:[.][0-9]{1,5})?)");
+    private static final String TIME="(?:[0-9]{1,3}:)?[0-5]?[0-9]:[0-5][0-9]";
+    private static final Pattern TIMER=Pattern.compile("("+TIME+")\\s*/\\s*("+TIME+")");
+    private static final BigDecimal TWO=BigDecimal.valueOf(2);
+
+    private record Goal(String kind,String key,BigDecimal target) {
+        boolean timed() { return "seconds".equals(kind) || "clock".equals(kind); }
+        boolean scroll() { return "vertical".equals(kind) || "horizontal".equals(kind); }
+        String axis() { return kind+"Percent"; }
+    }
+
+    /** Position is identified from the measured range, never from an index alone on readback. */
+    private record Sample(String name,String role,BigDecimal low,BigDecimal high,BigDecimal value) {
+        boolean sameScale(Sample other) {
+            return other!=null && name.equals(other.name) && role.equals(other.role)
+                    && low.compareTo(other.low)==0 && high.compareTo(other.high)==0;
+        }
+        boolean contains(BigDecimal n) { return low.compareTo(n)<=0 && high.compareTo(n)>=0; }
+        @Override public String toString() { return "[local numeric observation]"; }
+    }
+
+    static boolean valid(String value) { return parse(value)!=null; }
+
+    private static Goal parse(String value) {
+        if (value==null || value.length()>48) return null;
+        var m=DECLARATION.matcher(value);
+        if (!m.matches()) return null;
+        String[] k=m.group(1).split(":");
+        var goal=new Goal(k[0],k.length==2 ? k[1] : "",new BigDecimal(m.group(2)));
+        if (goal.timed() && goal.target().signum()<0) return null;
+        if (goal.scroll() && (goal.target().signum()<0 || goal.target().compareTo(BigDecimal.valueOf(100))>0))
+            return null;
+        return goal;
+    }
+
+    static JsonNode deviceArgs(String code,JsonNode args) {
+        return ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && args!=null && args.isObject() && args.has(FIELD)
+                ? ((ObjectNode)args.deepCopy()).without(FIELD) : args;
+    }
+
+    private static BigDecimal seconds(String value) {
+        long n=0;
+        for (String part:value.split(":")) n=n*60+Integer.parseInt(part);
+        return BigDecimal.valueOf(n);
+    }
+
+    private static Sample timer(JsonNode view) {
+        Sample current=null;
+        for (var row:view.path("texts")) {
+            var m=TIMER.matcher(row.asText("").strip());
+            if (!m.matches()) continue;
+            var limit=seconds(m.group(2));
+            var value=seconds(m.group(1));
+            if (current!=null || limit.signum()<=0 || limit.compareTo(value)<0) return null;
+            current=new Sample("","clock",BigDecimal.ZERO,limit,value);
+        }
+        return current;
+    }
+
+    private static Sample reading(Goal goal,JsonNode view,Sample previous) {
+        if ("clock".equals(goal.kind())) {
+            var now=timer(view);
+            return previous==null || previous.sameScale(now) ? now : null;
+        }
+        JsonNode rows=goal.scroll() ? view.path("refs") : view.path("sliders");
+        if (!rows.isArray()) return null;
+        Sample chosen=previous;
+        if (chosen==null) {
+            for (int i=0;i<rows.size();i++) {
+                var row=rows.get(i);
+                if (goal.scroll() ? goal.key().equals(row.path("r").asText()) : i+1==Integer.parseInt(goal.key())) {
+                    chosen=sample(goal,row);
+                    break;
+                }
+            }
+        }
+        if (chosen==null) return null;
+        Sample result=null;
+        for (var row:rows) {
+            var candidate=sample(goal,row);
+            if (!chosen.sameScale(candidate)) continue;
+            if (result!=null) return null;
+            result=candidate;
+        }
+        return result;
+    }
+
+    private static Sample sample(Goal goal,JsonNode row) {
+        if (goal.scroll()) {
+            var pct=row.path("scroll").path(goal.axis());
+            if (!pct.isNumber() || !(pct.asDouble()>=0 && pct.asDouble()<=100)) return null;
+            return new Sample(row.path("n").asText(), row.path("k").asText(),BigDecimal.ZERO,
+                    BigDecimal.valueOf(100),pct.decimalValue());
+        }
+        if (!ToolCatalog.validSliderRange(row)) return null;
+        return new Sample(row.path("name").asText(""),"range",row.path("min").decimalValue(),
+                row.path("max").decimalValue(),row.path("value").decimalValue());
+    }
+
+    private static JsonNode data(LoopStore.Call call) { return call.result().path("data"); }
+    private static boolean freshTree(List<LoopStore.Call> calls,LoopStore.Call read) {
+        return "uia_snapshot".equals(read.code()) && NativeFeedback.verifiedRead(read) && NativeFeedback.freshId(calls,read);
+    }
+
+    private static boolean sameView(JsonNode previous,JsonNode current) {
+        return !previous.path("app").asText("").isBlank() && previous.path("app").equals(current.path("app"))
+                && previous.path("title").equals(current.path("title"))
+                && previous.path("pageHostHash").equals(current.path("pageHostHash"))
+                && previous.path("surfaceRole").equals(current.path("surfaceRole"));
+    }
+
+    private static JsonNode source(List<LoopStore.Call> calls,JsonNode args) {
+        LoopStore.Call picture=null;
+        for (var c:calls.reversed()) {
+            if (!"FINAL".equals(c.state()) || c.request()==null) continue;
+            if (!NativeFeedback.verifiedRead(c) || !NativeFeedback.freshId(calls,c)) return null;
+            var view=data(c);
+            if (picture==null && !(view.path("bindingId").equals(args.path("binding_id"))
+                    && view.path("snapshotId").equals(args.path("snapshot_id")))) return null;
+            if ("uia_snapshot".equals(c.code()) && "OK".equals(view.path("status").asText())) {
+                if (picture!=null && (!data(picture).path("app").equals(view.path("app"))
+                        || !data(picture).path("title").equals(view.path("title"))
+                        || !picture.arguments().path("app").equals(c.arguments().path("app")))) return null;
+                return view;
+            }
+            // A single picture may supply the geometry. Only the numeric observation supplies the value.
+            if (picture!=null || !"window_vision_read".equals(c.code())
+                    || !"VERIFIED".equals(view.path("status").asText())
+                    || !"IMAGE_PIXELS".equals(view.path("coordinateSpace").asText())
+                    || !"u1".equals(args.path("ref").asText())
+                    || !args.hasNonNull("x") || !args.hasNonNull("y")) return null;
+            picture=c;
+        }
+        return null;
+    }
+
+    private record Planned(Goal goal,Sample sample,int attempt) {}
+
+    private static Planned plan(List<LoopStore.Call> calls,JsonNode args,String declaration) {
+        var goal=parse(declaration);
+        if (goal==null) return null;
+        var view=source(calls,args);
+        if (view==null) return null;
+        var observed=reading(goal,view,null);
+        if (observed==null || !observed.contains(goal.target())) return null;
+        int attempt=1;
+        for (int i=calls.size()-1;i>=0;i--) {
+            var c=calls.get(i);
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || !delivered(c)) continue;
+            var old=parse(c.result().at("/adjustment/intent").textValue());
+            if (old==null || old.target().compareTo(goal.target())!=0) continue;
+            var previous=source(calls.subList(0,i),c.arguments());
+            if (previous==null || !sameView(view,previous)) continue;
+            if (goal.scroll()!=old.scroll() || goal.scroll() && !goal.kind().equals(old.kind())) continue;
+            if (observed.sameScale(reading(old,previous,null))) attempt++;
+        }
+        return new Planned(goal,observed,attempt);
+    }
+
+    private static boolean delivered(LoopStore.Call c) {
+        return c.result()!=null && c.request()!=null && "FINAL".equals(c.state())
+                && ("SENT_UNVERIFIED".equals(c.result().path("code").asText())
+                || "verified".equals(c.result().path("status").asText())
+                && c.result().path("effectOccurred").asBoolean());
+    }
+
+    static String rejection(List<LoopStore.Call> calls,JsonNode args,String declaration) {
+        var plan=plan(calls,args,declaration);
+        if (plan==null) return "$.adjust_to:read_unique_range_before_adjusting";
+        if (plan.attempt()>MAX_ATTEMPTS) return "$.adjust_to:limit_report_remaining";
+        if (within(plan.goal(),plan.sample().value())) return "$.adjust_to:already_at_target_check_state";
+        return null;
+    }
+
+    static void dispatched(List<LoopStore.Call> calls,LoopStore.Call action,String declaration,ObjectNode receipt) {
+        if (declaration==null || declaration.isBlank()) return;
+        var plan=plan(calls,action.arguments(),declaration);
+        if (plan==null || plan.attempt()>MAX_ATTEMPTS) return;
+        receipt.putObject("adjustment").put("intent",declaration).put("attempt",plan.attempt())
+                .put("before",plan.sample().value()).put("target",plan.goal().target())
+                .put("min",plan.sample().low()).put("max",plan.sample().high());
+    }
+
+    private static boolean within(Goal goal,BigDecimal value) {
+        return goal.target().subtract(value).abs().compareTo(goal.timed()?TWO:BigDecimal.ZERO)<=0;
+    }
+
+    /** An adjusted value is a substep. No result here can verify the goal, the media identity or pause state. */
+    static void readback(List<LoopStore.Call> completed,LoopStore.Call read,ObjectNode result) {
+        for (int i=completed.size()-1;i>=0;i--) {
+            var prior=completed.get(i);
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(prior.code())) {
+                if (Set.of("open_application","browser_open_in").contains(prior.code())) return;
+                continue;
+            }
+            if (!delivered(prior)) return;
+            var intent=prior.result().path("adjustment");
+            var goal=parse(intent.path("intent").textValue());
+            if (goal==null) return;
+            var before=source(completed.subList(0,i),prior.arguments());
+            var view=result.path("data");
+            if (before==null || !freshTree(completed,read) || !sameView(before,view)
+                    || read.ordinal()<=prior.ordinal() || !NativeFeedback.provesWindow(prior,view)) return;
+            var initial=reading(goal,before,null);
+            var now=initial==null ? null : reading(goal,view,initial);
+            if (now==null || !now.contains(goal.target())) {
+                result.put("measurementUnavailable",true);
+                return;
+            }
+            int attempt=intent.path("attempt").asInt();
+            BigDecimal delta=now.value().subtract(initial.value());
+            BigDecimal error=goal.target().subtract(now.value());
+            boolean changedAsRequested=delta.signum()!=0 && delta.signum()==goal.target().compareTo(initial.value());
+            var evidence=result.putObject("measurement").put("unit",goal.kind()).put("attempt",attempt)
+                    .put("value",now.value()).put("remaining",error).put("change",delta)
+                    .put("requestedDirection",changedAsRequested).put("inTolerance",within(goal,now.value()))
+                    .put("remainingAttempts",Math.max(0,MAX_ATTEMPTS-attempt));
+            if (goal.timed()) {
+                long gap=gap(result,goal,now);
+                evidence.put("samePositionGapMs",gap).put("samePositionFor2s",gap>=2000);
+            }
+            return;
+        }
+    }
+
+    /** A time goal may include another control action after seeking. Checking the last
+     * click's receipt or seeing the target pass once cannot prove that the position held.
+     * This is only a veto on an otherwise exact single goal, never an identity or ad check. */
+    static boolean timeConditionMet(List<LoopStore.Call> calls,int lastRead) {
+        var latest=calls.get(lastRead);
+        for (int i=lastRead-1;i>=0;i--) {
+            var step=calls.get(i);
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(step.code()) || !delivered(step)) continue;
+            var goal=parse(step.result().at("/adjustment/intent").textValue());
+            if (goal==null || !goal.timed()) continue;
+            var first=source(calls.subList(0,i),step.arguments());
+            var now=data(latest);
+            if (first==null || !sameView(first,now)) return false;
+            var previous=reading(goal,first,null);
+            var sample=previous==null ? null : reading(goal,now,previous);
+            return sample!=null && within(goal,sample.value()) && gap(latest.result(),goal,sample)>=2000;
+        }
+        return true;
+    }
+
+    private static long gap(JsonNode result,Goal goal,Sample sample) {
+        if ("clock".equals(goal.kind())) return result.at("/unchangedSamplesMs/clock").asLong();
+        var rows=result.at("/data/sliders");
+        for (int n=0;n<rows.size();n++)
+            if (sample.sameScale(sample(goal,rows.get(n))))
+                return result.path("unchangedSamplesMs").path("range:"+(n+1)).asLong();
+        return 0;
+    }
+
+    private static long endCeiling(OffsetDateTime end) {
+        return end.toInstant().toEpochMilli() + (end.getNano()%1_000_000==0 ? 0 : 1);
+    }
+
+    /** A pause is often a separate step after a seek. Only report which ranges stayed
+     * at the same position. A volume control or a stalled clock does not prove pause. */
+    static void sampleRanges(List<LoopStore.Call> completed,LoopStore.Call read,ObjectNode result,
+                             OffsetDateTime dispatchedAt,OffsetDateTime finishedAt) {
+        if (dispatchedAt==null || finishedAt==null || finishedAt.isBefore(dispatchedAt)
+                || !freshTree(completed,read)) return;
+        var current=data(read);
+        // lastInput in the Agent may outlive a run. Never join timing evidence to another run.
+        LoopStore.Call action=null;
+        for (var step:completed.reversed()) {
+            if ("uia_snapshot".equals(step.code()) || "window_vision_read".equals(step.code())) continue;
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(step.code())) action=step;
+            break;
+        }
+        if (action==null || !delivered(action) || read.ordinal()<=action.ordinal()
+                || !NativeFeedback.provesWindow(action,current)) return;
+        var rows=current.path("sliders");
+        if (!rows.isArray() && timer(current)==null) return;
+        result.put("rangeReadEndMs",endCeiling(finishedAt));
+        long now=dispatchedAt.toInstant().toEpochMilli();
+        var stable=result.objectNode();
+        for (int n=0;n<=Math.min(8,rows.size());n++) {
+            var scale=new Goal(n==0?"clock":"range",Integer.toString(n),BigDecimal.ZERO);
+            var value=reading(scale,current,null);
+            if (value==null) continue;
+            long elapsed=0;
+            for (var c:completed.reversed()) {
+                if (!"uia_snapshot".equals(c.code()) || !NativeFeedback.verifiedRead(c) || !sameView(current,data(c))
+                        || current.path("snapshotId").equals(data(c).path("snapshotId"))
+                        || !current.at("/reactionTo/snapshotId").equals(data(c).at("/reactionTo/snapshotId"))
+                        || !Set.of("FOREGROUND","BACKGROUND").contains(data(c).at("/reactionTo/relation").asText())) break;
+                long end=c.result().path("rangeReadEndMs").asLong(-1);
+                var measured=reading(scale,data(c),value);
+                if (measured==null || measured.value().compareTo(value.value())!=0 || end<=0 || end>now) break;
+                elapsed=now-end;
+            }
+            if (elapsed>=2000) stable.put(n==0?"clock":"range:"+n,elapsed);
+        }
+        if (!stable.isEmpty()) result.set("unchangedSamplesMs",stable);
+    }
+
+    private NativeAdjustment() {}
+}

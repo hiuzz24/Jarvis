@@ -1219,4 +1219,296 @@ class LoopCoordinatorTest {
         doc.put("pageHostHash",next);
         assertEquals(OwnerWebLaunch.REDIRECT,OwnerWebLaunch.checkReadback(path,reread,after),"an unreadable link keeps the old host");
     }
+
+    private static ObjectNode range(ObjectNode view,String name,double value,double max) {
+        return view.withArray("sliders").addObject().put("name",name)
+                .put("min",0).put("max",max).put("value",value);
+    }
+
+    private List<LoopStore.Call> adjustmentPath(double before,double after) {
+        var path=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        range(facts(path,0),"Position",before,900);
+        range(facts(path,2),"Position",after,900);
+        return path;
+    }
+
+    private static ObjectNode adjust(List<LoopStore.Call> path,String intent) {
+        int i=path.size()-2;
+        var step=path.get(i);
+        assertNull(NativeAdjustment.rejection(path.subList(0,i),step.arguments(),intent));
+        NativeAdjustment.dispatched(path.subList(0,i),step,intent,(ObjectNode)step.result());
+        assertEquals(intent,step.result().at("/adjustment/intent").textValue());
+        var read=path.getLast();
+        var result=(ObjectNode)read.result();
+        NativeAdjustment.readback(path.subList(0,i+1),read,result);
+        return result;
+    }
+
+    @Test void onlyMeasuredUniqueNumericGoalsAreAcceptedAndDoNotChangeDeviceArguments() {
+        for (var v:List.of("range:8=-2.5","seconds:1=120","clock=10","vertical:u12=100","horizontal:u1=0"))
+            assertTrue(NativeAdjustment.valid(v),v);
+        for (var v:List.of("","range:0=1","range:9=4","seconds:1=-1","seconds:1=20H","clock=+1",
+                "range:1=NaN","vertical:u1=-1","horizontal:u8=100.01","clock=20\nclick","clock=1e9"))
+            assertFalse(NativeAdjustment.valid(v),v);
+        var path=adjustmentPath(0,96);
+        var args=(ObjectNode)path.get(1).arguments();
+        var declared=args.deepCopy().put("adjust_to","seconds:1=90");
+        assertEquals(args,NativeAdjustment.deviceArgs("window_input_action",declared));
+        assertTrue(declared.has("adjust_to"));
+        var before=path.subList(0,1);
+        assertNull(NativeAdjustment.rejection(before,args,"seconds:1=90"));
+        for (var v:List.of("range:1=901","seconds:2=90","vertical:u2=18","clock=90","seconds:1=2"))
+            assertNotNull(NativeAdjustment.rejection(before,args,v),v);
+        assertNotNull(NativeAdjustment.rejection(before,args.deepCopy().put("snapshot_id","uia_0000000000000009"),"range:1=10"));
+        range(facts(path,0),"Position",11,900);
+        assertNotNull(NativeAdjustment.rejection(before,args,"seconds:1=90"));
+    }
+
+    @Test void signedResidualIsMeasuredAgainstExactControlAndToleranceDoesNotClaimCompletion() {
+        for (double position:new double[]{87.99,88,90,92,92.01,100}) {
+            var path=adjustmentPath(7,position);
+            var out=adjust(path,"seconds:1=90");
+            assertEquals(90-position,out.at("/measurement/remaining").doubleValue(),1e-8);
+            assertEquals(position>=88 && position<=92,out.at("/measurement/inTolerance").booleanValue());
+            assertEquals(2,out.at("/measurement/remainingAttempts").intValue());
+            assertTrue(out.at("/measurement/requestedDirection").asBoolean());
+            assertFalse(out.at("/measurement/samePositionFor2s").asBoolean());
+            assertFalse(out.has("goalVerified"));
+            checkReaction(path,"EXPECTED",false);
+        }
+        var wrong=adjustmentPath(95,99);
+        assertFalse(adjust(wrong,"seconds:1=90").at("/measurement/requestedDirection").asBoolean());
+        checkReaction(wrong,"UNKNOWN",true);
+        var still=adjustmentPath(7,7);
+        adjust(still,"seconds:1=90");
+        var next=((ObjectNode)still.get(1).arguments()).deepCopy()
+                .put("binding_id",facts(still,2).path("bindingId").asText())
+                .put("snapshot_id",facts(still,2).path("snapshotId").asText())
+                .put("ref",facts(still,2).at("/refs/0/r").asText());
+        assertTrue(checkReaction(still,"NO_CHANGE",false).repeats(next));
+        var numeric=adjustmentPath(9,7.1);
+        var exact=adjust(numeric,"range:1=7");
+        assertFalse(exact.at("/measurement/inTolerance").asBoolean());
+        assertEquals(-.1,exact.at("/measurement/remaining").asDouble(),1e-8);
+    }
+
+    @Test void reorderedControlsRetainIdentityButHiddenOrAmbiguousPositionNeverUsesVolume() {
+        for (var mode:List.of("hidden","duplicate","duration","replacement","reorder")) {
+            var path=adjustmentPath(2,84);
+            var view=facts(path,2);
+            view.remove("sliders");
+            range(view,"Volume",90,100);
+            if ("reorder".equals(mode)) range(view,"Position",84,900);
+            if ("duplicate".equals(mode)) {
+                range(view,"Position",90,900);
+                range(view,"Position",12,900);
+            }
+            if ("duration".equals(mode)) range(view,"Position",90,999);
+            if ("replacement".equals(mode)) range(view,"Other",90,900);
+            var result=adjust(path,"seconds:1=90");
+            if ("reorder".equals(mode)) {
+                assertEquals(6,result.at("/measurement/remaining").asInt());
+                checkReaction(path,"EXPECTED",false);
+            } else {
+                assertTrue(result.path("measurementUnavailable").asBoolean(),mode);
+                assertFalse(result.has("measurement"));
+                assertTrue(NativeFeedback.latest(path).needsRead(),mode);
+            }
+        }
+    }
+
+    @Test void observationForAnotherHostWindowBindingOrStreamCannotConfirmTheAdjustment() {
+        for (var mode:List.of("host","title","other","freshness","stale","unbound","failed")) {
+            var path=adjustmentPath(0,90);
+            var view=facts(path,2);
+            var proof=(ObjectNode)view.path("reactionTo");
+            switch (mode) {
+                case "host" -> view.put("pageHostHash","c".repeat(64));
+                case "title" -> view.put("title","Other");
+                case "other" -> proof.put("relation","DIFFERENT");
+                case "freshness" -> proof.put("snapshotId","uia_0000000000000009");
+                case "stale" -> view.put("snapshotId",facts(path,0).path("snapshotId").asText());
+                case "unbound" -> view.remove("reactionTo");
+                case "failed" -> ((ObjectNode)path.get(2).result()).put("status","failed");
+            }
+            assertFalse(adjust(path,"seconds:1=90").has("measurement"),mode);
+        }
+    }
+
+    @Test void scrollPercentUsesTheRightAxisAndFreshRefsAndNumericBoxesUseExactUnits() {
+        for (var axis:List.of("vertical","horizontal")) {
+            var path=tracked("TRACKED","FOREGROUND");
+            for (var step:List.of(0,2))
+                ((ObjectNode)facts(path,step).at("/refs/0")).putObject("scroll")
+                        .put("verticalPercent",80).put("horizontalPercent",80).put(axis+"Percent",step==0?3:79);
+            ((ObjectNode)path.get(1).arguments()).put("action","scroll");
+            facts(path,1).put("action","scroll");
+            var out=adjust(path,axis+":u1=80");
+            assertEquals(1,out.at("/measurement/remaining").intValue());
+            assertFalse(out.at("/measurement/inTolerance").asBoolean());
+            checkReaction(path,"EXPECTED",false);
+        }
+    }
+
+    @Test void oneVisibleElapsedTotalPairSupportsAnHourButAmbiguousOrImpossibleClocksDoNot() {
+        var path=tracked("TRACKED","FOREGROUND");
+        facts(path,0).putArray("texts").add("0:11 / 2:10:08");
+        facts(path,2).putArray("texts").add("1:00:02 / 2:10:08");
+        assertEquals(-2,adjust(path,"clock=3600").at("/measurement/remaining").intValue());
+        for (String text:List.of("3:60 / 10:00","03:14 / 03:10","04:01","Time 02:21 / 15:10","0:00 / 0:00")) {
+            facts(path,0).putArray("texts").add(text);
+            assertNotNull(NativeAdjustment.rejection(path.subList(0,1),path.get(1).arguments(),"clock=60"),text);
+        }
+        facts(path,0).putArray("texts").add("1:20 / 10:00").add("02:00 / 10:00");
+        assertNotNull(NativeAdjustment.rejection(path.subList(0,1),path.get(1).arguments(),"clock=60"));
+    }
+
+    private static LoopStore.Call anotherReading(LoopStore.Call prior,int index) {
+        var result=((ObjectNode)prior.result()).deepCopy();
+        result.remove(List.of("measurement","measurementUnavailable","rangeReadEndMs","unchangedSamplesMs"));
+        ((ObjectNode)result.path("data")).put("bindingId","win_%016x".formatted(index+1))
+                .put("snapshotId","uia_%016x".formatted(index+1));
+        return new LoopStore.Call("read"+index,index,"uia_snapshot",prior.arguments(),"fp"+index,
+                "t","FINAL",UUID.randomUUID(),result);
+    }
+
+    private static void sample(List<LoopStore.Call> path,OffsetDateTime start,OffsetDateTime end) {
+        var history=path.subList(0,path.size()-1);
+        var c=path.getLast();
+        var out=(ObjectNode)c.result();
+        NativeAdjustment.sampleRanges(history,c,out,start,end);
+        NativeAdjustment.readback(history,c,out);
+    }
+
+    @Test void timeGapIsMeasuredConservativelyFromReceiptToNextDispatchAndBreaksOnAnyInterruption() {
+        var t=OffsetDateTime.parse("2026-12-27T10:02:12Z");
+        for (var mode:List.of("early","boundary","fraction","stalled","changed","other","proof","host","input","gap","reused")) {
+            var path=adjustmentPath(10,90);
+            adjust(path,"seconds:1=90");
+            sample(path,t.minusSeconds(1),"fraction".equals(mode) ? t.plusNanos(1):t);
+            var read=anotherReading(path.getLast(),3);
+            if ("input".equals(mode)) path.add(path.get(1));
+            if ("gap".equals(mode)) {
+                path.add(anotherReading(path.getLast(),3));
+                facts(path,3).remove("sliders");
+                sample(path,t.plusNanos(500_000_000),t.plusNanos(501_000_000));
+                read=anotherReading(path.get(2),4);
+            }
+            path.add(read);
+            var now=facts(path,path.size()-1);
+            switch (mode) {
+                case "changed" -> ((ObjectNode)now.at("/sliders/0")).put("value",91);
+                case "other" -> ((ObjectNode)now.path("reactionTo")).put("relation","DIFFERENT");
+                case "proof" -> ((ObjectNode)now.path("reactionTo")).put("snapshotId","uia_0000000000000012");
+                case "host" -> now.put("pageHostHash","e".repeat(64));
+                case "reused" -> now.put("snapshotId",facts(path,2).path("snapshotId").asText());
+            }
+            var dispatch=t.plusSeconds("stalled".equals(mode)?5:2);
+            if ("early".equals(mode)) dispatch=dispatch.minusNanos(1);
+            sample(path,dispatch,dispatch.plusNanos(900_000_000));
+            boolean stable=List.of("boundary","stalled").contains(mode);
+            assertEquals(stable,read.result().at("/measurement/samePositionFor2s").asBoolean(),mode);
+            assertEquals(stable,read.result().at("/unchangedSamplesMs/range:1").asLong(0)>=2000,mode);
+            if ("reused".equals(mode))
+                assertFalse(read.result().has("measurement"),"a replayed snapshot cannot be fresh numeric evidence");
+            assertFalse(read.result().has("paused"),"stability alone does not establish playback state");
+        }
+    }
+
+    @Test void correctionBudgetCountsFreshStepsEvenAfterRefChurnAndStopsAtThree() {
+        var path=adjustmentPath(0,55);
+        var name="seconds:1=90";
+        for(int i=1;i<=3;i++) {
+            var out=adjust(path,name);
+            assertEquals(i,out.at("/measurement/attempt").intValue());
+            assertEquals(3-i,out.at("/measurement/remainingAttempts").asInt(-1));
+            checkReaction(path,"EXPECTED",i==3);
+            var template=path.get(1);
+            var last=path.getLast();
+            var current=facts(path,path.size()-1);
+            var args=((ObjectNode)template.arguments()).deepCopy()
+                    .put("binding_id",current.path("bindingId").asText())
+                    .put("snapshot_id",current.path("snapshotId").asText())
+                    .put("ref",current.at("/refs/0/r").asText());
+            var ack=((ObjectNode)template.result()).deepCopy();
+            ack.remove("adjustment");
+            ((ObjectNode)ack.path("data")).put("bindingId",args.path("binding_id").asText())
+                    .put("snapshotId",args.path("snapshot_id").asText()).put("ref",args.path("ref").asText());
+            if(i==3) {
+                assertEquals("$.adjust_to:limit_report_remaining",NativeAdjustment.rejection(path,args,"range:1=90.0"));
+                return;
+            }
+            path.add(new LoopStore.Call("act"+i,path.size(),template.code(),args,"a"+i,"t","FINAL",UUID.randomUUID(),ack));
+            path.add(anotherReading(last,path.size()));
+            var view=facts(path,path.size()-1);
+            ((ObjectNode)view.path("reactionTo")).put("snapshotId",args.path("snapshot_id").asText());
+            ((ObjectNode)view.at("/sliders/0")).put("value",55+i*10);
+            ((ObjectNode)view.at("/refs/0")).put("r","u"+(i+5));
+        }
+    }
+
+    @Test void toggleEvidenceMustBePresentBeforeAndAfterOnTheSameUniqueButton() {
+        var path=tracked("TRACKED","FOREGROUND");
+        var before=((ObjectNode)facts(path,0).at("/refs/0")).put("k","button").put("toggled",false);
+        var after=((ObjectNode)facts(path,2).at("/refs/0")).put("k","button").put("toggled",true);
+        checkReaction(path,"EXPECTED",false);
+        after.remove("toggled");
+        checkReaction(path,"UNKNOWN",true);
+        before.remove("toggled");
+        after.put("toggled",true);
+        checkReaction(path,"UNKNOWN",true);
+        before.put("toggled",false);
+        facts(path,2).withArray("refs").add(after.deepCopy().put("r","u9"));
+        checkReaction(path,"UNKNOWN",true);
+    }
+
+    @Test void unrelatedMovingClockCannotTurnAnUnboundReceiptIntoMeasuredProgress() {
+        for(var mode:List.of("mismatch","gone","modal","previouslyUsed","invalidReceipt")) {
+            var path=adjustmentPath(12,86);
+            var receipt=facts(path,1);
+            switch(mode) {
+                case "mismatch" -> receipt.put("bindingId","win_0000000000000008");
+                case "gone" -> receipt.put("targetState","GONE").put("transition","WINDOW_GONE");
+                case "modal" -> receipt.put("targetState","OWNED_MODAL").put("transition","DIALOG");
+                case "previouslyUsed" -> {
+                    var first=path.getFirst();
+                    var read=new LoopStore.Call("previous",-1,first.code(),first.arguments(),"other","t","FINAL",
+                            UUID.randomUUID(),path.get(2).result().deepCopy());
+                    path.addFirst(read);
+                }
+                case "invalidReceipt" -> receipt.put("transition","DIALOG");
+            }
+            assertFalse(adjust(path,"seconds:1=90").has("measurement"),mode);
+        }
+    }
+
+    @Test void arrivingAtATimestampOnceDoesNotVerifyThatPlaybackStopped() {
+        var path=adjustmentPath(10,90);
+        var current=adjust(path,"seconds:1=90");
+        assertTrue(current.at("/measurement/inTolerance").asBoolean());
+        assertFalse(NativeGoal.reached("range:Position=90",path,1,2));
+        var direct=adjustmentPath(10,90);
+        adjust(direct,"range:1=90");
+        assertTrue(NativeGoal.reached("range:Position=90",direct,1,2));
+        var t=OffsetDateTime.parse("2026-12-27T10:02:12Z");
+        sample(path,t.minusSeconds(1),t);
+        path.add(anotherReading(path.getLast(),3));
+        sample(path,t.plusSeconds(2),t.plusSeconds(3));
+        assertTrue(NativeGoal.reached("range:Position=90",path,1,3));
+        var stable=(ObjectNode)path.getLast().result().path("unchangedSamplesMs");
+        stable.remove("range:1");
+        stable.put("range:2",3000);
+        assertFalse(NativeGoal.reached("range:Position=90",path,1,3),"stable volume does not prove stable progress");
+    }
+
+    @Test void selectingAnOptionRequiresAnExplicitTransitionOnTheChosenControl() {
+        var path=tracked("TRACKED","FOREGROUND");
+        for (int i:new int[]{0,2}) {
+            var option=((ObjectNode)facts(path,i).at("/refs/0")).put("k","listitem").put("selected",i==2);
+            option.putArray("p").add("select");
+        }
+        checkReaction(path,"EXPECTED",false);
+        ((ObjectNode)facts(path,2).at("/refs/0")).remove("selected");
+        checkReaction(path,"UNKNOWN",true);
+    }
 }

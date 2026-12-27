@@ -167,6 +167,16 @@ import java.util.*;
                 ORDER BY ordinal DESC LIMIT 1
                 """).params(id,firstCall).query(String.class).optional().orElse(null);
     }
+    /** Read numeric metadata only from the persisted single proposal of this run. */
+    String adjustment(UUID id,String call) {
+        return jdbc.sql("""
+                SELECT tool_calls->0->'arguments'->>'adjust_to' FROM loop_messages
+                WHERE request_id=? AND role='assistant' AND tool_calls->0->>'id'=?
+                    AND tool_calls->0->>'name'='window_input_action' AND tool_calls->1 IS NULL
+                    AND jsonb_typeof(tool_calls->0->'arguments'->'adjust_to')='string'
+                ORDER BY ordinal DESC LIMIT 1
+                """).params(id,call).query(String.class).optional().orElse(null);
+    }
     List<NativeMessage> messages(UUID id) {
         return jdbc.sql("SELECT * FROM loop_messages WHERE request_id=? ORDER BY ordinal").param(id).query((r,n)->new NativeMessage(r.getString("role"),r.getString("content"),parseCalls(r.getString("tool_calls")),r.getString("tool_call_id"))).list();
     }

@@ -911,6 +911,15 @@ import java.util.*;
                 c=new NativeToolCall(c.id(), c.name(), stripped.toString(), stripped, c.validationError());
                 batch.set(index,c);
             }
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) && c.arguments().has(NativeAdjustment.FIELD)) {
+                String declaration=c.arguments().path(NativeAdjustment.FIELD).textValue();
+                var stripped=NativeAdjustment.deviceArgs(c.name(),c.arguments());
+                c=new NativeToolCall(c.id(),c.name(),stripped.toString(),stripped,c.validationError());
+                batch.set(index,c);
+                if (schemaErr==null && declaration!=null)
+                    schemaErr=batch.size()==1 ? NativeAdjustment.rejection(old,stripped,declaration)
+                            : "$.adjust_to:one_action_only";
+            }
             if (schemaErr == null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(),
                             c.arguments(), activeUiaData(old))) {
@@ -1389,13 +1398,20 @@ import java.util.*;
             if (receipt.hasNonNull("matchedLinkHostHash") && kind==dev.jarvis.shared.protocol.WindowTransition.UNKNOWN)
                 kind=dev.jarvis.shared.protocol.WindowTransition.PAGE_CHANGED;
             receipt.put("transition",kind.name());
+            if (Set.of("VERIFIED","SENT_UNVERIFIED").contains(receipt.at("/data/status").asText()))
+                NativeAdjustment.dispatched(calls,c,loops.adjustment(id,c.id()),receipt);
         }
         if ("uia_snapshot".equals(c.code()) && result instanceof ObjectNode receipt
                 && "verified".equals(receipt.path("status").asText())) {
             var completed=new java.util.ArrayList<LoopStore.Call>();
             for (var prior:calls) if (prior.ordinal()<c.ordinal()) completed.add(prior);
-            completed.add(new LoopStore.Call(c.id(),c.ordinal(),c.code(),c.arguments(),c.fingerprint(),c.target(),
-                    "FINAL",c.request(),receipt));
+            var finalRead=new LoopStore.Call(c.id(),c.ordinal(),c.code(),c.arguments(),c.fingerprint(),c.target(),
+                    "FINAL",c.request(),receipt);
+            NativeAdjustment.sampleRanges(completed,finalRead,receipt,
+                    v.execution()==null?null:v.execution().dispatchedAt(),
+                    v.execution()==null?null:v.execution().finishedAt());
+            NativeAdjustment.readback(completed,finalRead,receipt);
+            completed.add(finalRead);
             var feedback=NativeFeedback.latest(completed);
             if (feedback!=null) {
                 receipt.put("transition",feedback.transition().name()).put("requiresObservation",feedback.needsRead());

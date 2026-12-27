@@ -23,11 +23,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             var output=data(step);
             if (!RECEIPTS.contains(output.path("status").asText())) return null;
             if (!output.hasNonNull("bindingId")) return null; // no device binding in a legacy summary
-            if (!WindowTransition.consistent(output)
-                    || !output.path("bindingId").equals(step.arguments().path("binding_id"))
-                    || !output.path("snapshotId").equals(step.arguments().path("snapshot_id"))
-                    || !output.path("action").equals(step.arguments().path("action"))
-                    || !output.path("ref").equals(step.arguments().path("ref")))
+            if (!matchesReceipt(step))
                 return waitFor(WindowTransition.UNKNOWN,step,null,null);
             var before=boundView(calls,i,step);
             var kind=WindowTransition.receipt(output);
@@ -104,10 +100,15 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             previous=earlierTree(calls,before);
             if (previous==null) return waitFor(kind,step,before,after);
         }
+        var measurement=after.result().path("measurement");
         if (pageChanged(previous,current)) kind=WindowTransition.PAGE_CHANGED;
         else if (WindowTransition.sameVisibleState(previous,current)) kind=WindowTransition.NO_CHANGE;
+        else if (measurement.isObject())
+            kind=measurement.path("requestedDirection").asBoolean() ? WindowTransition.EXPECTED : WindowTransition.UNKNOWN;
         else if (observedReaction(step,previous,current)) kind=WindowTransition.EXPECTED;
-        return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN,step,before,after);
+        boolean exhausted=measurement.path("remainingAttempts").asInt(-1)==0 && !measurement.path("inTolerance").asBoolean();
+        boolean lostMeasurement=after.result().path("measurementUnavailable").asBoolean();
+        return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN || exhausted || lostMeasurement,step,before,after);
     }
 
     private static boolean pageChanged(JsonNode a,JsonNode b) {
@@ -145,6 +146,14 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         if (!Set.of("click","double_click","hotkey").contains(action)) return false;
         var target=ref(before,args.path("ref").asText(""));
         boolean byPoint=args.hasNonNull("x");
+        if (!byPoint && "click".equals(action) && target!=null) {
+            for (var field:List.of("toggled","selected")) {
+                if (!target.path(field).isBoolean()) continue;
+                var prior=uniqueState(before,target,field);
+                var next=uniqueState(after,target,field);
+                if (prior!=null && next!=null && !prior.equals(next)) return true;
+            }
+        }
         if (!byPoint && target!=null && "click".equals(action) && selectedButtonChanged(before,after,target))
             return true;
         for (var row:after.path("refs")) {
@@ -179,6 +188,16 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             } else if (!sameControl(a,b) || !a.path("p").equals(b.path("p"))) return false;
         }
         return replaced;
+    }
+
+    private static Boolean uniqueState(JsonNode view,JsonNode target,String field) {
+        Boolean state=null;
+        for (var row:view.path("refs")) {
+            if (!sameControl(row,target)) continue;
+            if (state!=null || !row.path(field).isBoolean()) return null;
+            state=row.path(field).booleanValue();
+        }
+        return state;
     }
 
     private static boolean contains(JsonNode view,String typed) {
@@ -238,7 +257,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     private static boolean finished(LoopStore.Call c) {
         return c.request()!=null && "FINAL".equals(c.state()) && c.result()!=null;
     }
-    private static boolean verifiedRead(LoopStore.Call c) {
+    static boolean verifiedRead(LoopStore.Call c) {
         return finished(c) && "verified".equals(c.result().path("status").asText())
                 && "AGENT_READBACK".equals(c.result().path("code").asText())
                 && data(c).path("bindingId").asText().matches("win_[0-9a-f]{16}")
@@ -248,7 +267,25 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 && "IMAGE_PIXELS".equals(data(c).path("coordinateSpace").asText()));
     }
 
-    private static boolean freshId(List<LoopStore.Call> calls,LoopStore.Call read) {
+    static boolean matchesReceipt(LoopStore.Call action) {
+        var out=data(action);
+        var args=action.arguments();
+        return WindowTransition.consistent(out) && out.hasNonNull("bindingId")
+                && out.path("bindingId").equals(args.path("binding_id"))
+                && out.path("snapshotId").equals(args.path("snapshot_id"))
+                && out.path("action").equals(args.path("action"))
+                && out.path("ref").equals(args.path("ref"));
+    }
+
+    static boolean provesWindow(LoopStore.Call action, JsonNode view) {
+        var out=data(action);
+        var proof=view.path("reactionTo");
+        return matchesReceipt(action) && !Set.of("GONE","OWNED_MODAL").contains(out.path("targetState").asText())
+                && Set.of("FOREGROUND","BACKGROUND").contains(proof.path("relation").asText())
+                && proof.path("snapshotId").equals(action.arguments().path("snapshot_id"));
+    }
+
+    static boolean freshId(List<LoopStore.Call> calls,LoopStore.Call read) {
         for (var c:calls) {
             if (c.ordinal()>=read.ordinal()) break;
             if (READS.contains(c.code()) && finished(c) && data(c).path("snapshotId").equals(data(read).path("snapshotId")))

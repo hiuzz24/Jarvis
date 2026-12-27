@@ -882,4 +882,38 @@ class VisionAutoApprovalIntegrationTest {
         assertEquals("NATIVE_RESULT_UNVERIFIED", jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
         record("CUA_SENT_UNVERIFIED_NOT_OBSERVED completed=false");
     }
+
+    @Test void numericGoalStaysOnServerAcrossDispatchAndAutoReadAndCannotVerifyTheUserTask() throws Exception {
+        String bid="win_00000000000000a1",sid="uia_00000000000000a1";
+        var first=uiaSnap(bid,sid,"button","Advance","u1");
+        first.putArray("sliders").addObject().put("name","Position").put("min",0).put("max",600).put("value",30);
+        UUID id=observedRun(first);
+        replyChain(clickArgs(bid,sid,"u1").put("adjust_to","seconds:1=90"));
+        loop.process(id);
+        UUID click=currentReq(id);
+        runDispatcherTick();
+        var args=history.get(OWNER,click).arguments();
+        assertFalse(args.has("adjust_to"));
+        assertEquals("seconds:1=90",store.adjustment(id,"step1"));
+        assertNull(store.adjustment(id,"obs1"));
+        assertNull(store.adjustment(UUID.randomUUID(),"step1"));
+        assertTrue(store.calls(id).stream().noneMatch(c->c.arguments().has("adjust_to")));
+        answer(click,clickSentUnverified(args).put("targetState","TRACKED").put("transition","UNKNOWN"));
+        UUID read=awaitAutoRead(id);
+        runDispatcherTick();
+        var next=uiaSnap("win_00000000000000a2","uia_00000000000000a2","button","Advance","u2");
+        next.putArray("sliders").addObject().put("name","Position").put("min",0).put("max",600).put("value",84);
+        next.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
+        answer(read,next);
+        var calls=store.calls(id);
+        var action=calls.stream().filter(c->"step1".equals(c.id())).findFirst().orElseThrow();
+        assertEquals(30,action.result().at("/adjustment/before").asInt(-1));
+        var out=calls.getLast().result();
+        assertEquals(6,out.at("/measurement/remaining").asInt(-1));
+        assertTrue(out.at("/measurement/requestedDirection").asBoolean());
+        assertFalse(out.at("/measurement/inTolerance").asBoolean(true));
+        assertTrue(out.path("rangeReadEndMs").asLong()>0);
+        assertEquals("EXPECTED",out.path("transition").asText());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+    }
 }

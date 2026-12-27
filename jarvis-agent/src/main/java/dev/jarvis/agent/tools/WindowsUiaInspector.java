@@ -92,7 +92,11 @@ final class WindowsUiaInspector {
             boolean elevated) {}
 
     record RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
-                  Double horizontalScrollPercent, Double verticalScrollPercent) {
+                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected) {
+        RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
+               Double horizontalScrollPercent,Double verticalScrollPercent) {
+            this(runtimeId,kind,name,patterns,focused,consequence,containerId,horizontalScrollPercent,verticalScrollPercent,null,null);
+        }
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId) {
             this(runtimeId,kind,name,patterns,focused,consequence,containerId,null,null);
         }
@@ -478,6 +482,8 @@ final class WindowsUiaInspector {
             item.put("k", ref.kind());
             item.put("n", label);
             if(ref.focused())item.put("f",true);
+            if (validPatterns.contains("toggle") && ref.toggled()!=null) item.put("toggled",ref.toggled());
+            if (validPatterns.contains("select") && ref.selected()!=null) item.put("selected",ref.selected());
             var refConsequence = dev.jarvis.shared.protocol.WindowInputSafety.parseConsequence(ref.consequence());
             if (refConsequence == dev.jarvis.shared.protocol.WindowInputSafety.Consequence.NONE) {
                 var targetCtrl = observedControls.get(rawIdx);
@@ -1101,7 +1107,9 @@ final class WindowsUiaInspector {
                             item.path("name").asText(""),
                             pats, item.path("focused").asBoolean(false), "", "",
                             scrollPercent(item.path("scroll").path("horizontalPercent")),
-                            scrollPercent(item.path("scroll").path("verticalPercent"))));
+                            scrollPercent(item.path("scroll").path("verticalPercent")),
+                            item.path("toggled").isBoolean() ? item.path("toggled").booleanValue() : null,
+                            item.path("selected").isBoolean() ? item.path("selected").booleanValue() : null));
                 }
             }
             // Always overwrite, so an older script's missing field never leaves the previous window's evidence behind.

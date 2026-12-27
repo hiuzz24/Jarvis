@@ -39,7 +39,9 @@ public interface INexaUIAutomationElement {
     void FindAllBuildCache(int scope, IntPtr condition, INexaCacheRequest request, out INexaUIAutomationElementArray found);
     void BuildUpdatedCache();
     void GetCurrentPropertyValue(int propertyId, out object retVal);
-    void GetCurrentPropertyValueEx(); void GetCachedPropertyValue(int propertyId, out object retVal); void GetCachedPropertyValueEx();
+    void GetCurrentPropertyValueEx(int propertyId, [MarshalAs(UnmanagedType.Bool)] bool ignoreDefault, out object retVal);
+    void GetCachedPropertyValue(int propertyId, out object retVal);
+    void GetCachedPropertyValueEx(int propertyId, [MarshalAs(UnmanagedType.Bool)] bool ignoreDefault, out object retVal);
     void GetCurrentPatternAs(); void GetCachedPatternAs();
     void GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObject);
 }
@@ -104,11 +106,15 @@ public static class NexaUia3 {
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     // One cross-process call fetches these for the whole tree; reading them one element at a time took over 8 s on a
     // long web page. Scans use the cache; the element that is acted on is always checked again with current values.
-    private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30034, 30041, 30043 };
-    // A Slider (50015) contributes read-only range evidence. It deliberately has no KindOf / input ref.
-    private static readonly int[] ScanKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50030 };
+    private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30034, 30041, 30043, 30079, 30086 };
+    // Sliders and numeric spinners contribute read-only range evidence, never an input ref.
+    private static readonly int[] ScanKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50030 };
     private static object Seen(INexaUIAutomationElement el, int id) {
         try { object v; el.GetCachedPropertyValue(id, out v); return v; } catch { return null; }
+    }
+    // GetCachedPropertyValue substitutes defaults. Missing evidence must not become Off or zero.
+    private static object ExplicitState(INexaUIAutomationElement el, int id) {
+        try { object v; el.GetCachedPropertyValueEx(id, true, out v); return v; } catch (COMException) { return null; }
     }
     private static bool SeenBool(INexaUIAutomationElement el, int id) { object v = Seen(el, id); return v is bool && (bool)v; }
     private static int SeenInt(INexaUIAutomationElement el, int id) { object v = Seen(el, id); return v is int ? (int)v : 0; }
@@ -127,7 +133,7 @@ public static class NexaUia3 {
     private static void AddScrollPercent(INexaUIAutomationElement el, int id, string axis, Dictionary<string, object> scroll) {
         try {
             object value;
-            el.GetCurrentPropertyValue(id, out value);
+            el.GetCurrentPropertyValueEx(id, true, out value);
             if (value is double && (double)value >= 0 && (double)value <= 100) scroll.Add(axis, value);
         } catch (COMException) { }
     }
@@ -135,9 +141,9 @@ public static class NexaUia3 {
         try {
             if (!BoolProp(el, 30033)) return; // IsRangeValuePatternAvailable
             object lo, hi, v;
-            el.GetCurrentPropertyValue(30049, out lo);
-            el.GetCurrentPropertyValue(30050, out hi);
-            el.GetCurrentPropertyValue(30047, out v);
+            el.GetCurrentPropertyValueEx(30049, true, out lo);
+            el.GetCurrentPropertyValueEx(30050, true, out hi);
+            el.GetCurrentPropertyValueEx(30047, true, out v);
             if (!(lo is double && hi is double && v is double)) return;
             double min = (double)lo, max = (double)hi, value = (double)v;
             if (Double.IsInfinity(min) || Double.IsInfinity(max) || !(min < max && min <= value && value <= max)) return;
@@ -422,8 +428,10 @@ public static class NexaUia3 {
                 var sliders = new List<Dictionary<string, object>>();
                 // Read independently from the paged refs. Never emit coordinates or a control handle.
                 foreach (var el in all) {
-                    if (SeenInt(el, 30003) != 50015 || !owners.Contains(SeenInt(el, 30002))
-                        || SeenBool(el, 30022) || !SeenBool(el, 30010) || SeenBool(el, 30019)) continue;
+                    int typeId = SeenInt(el, 30003);
+                    if ((typeId != 50015 && typeId != 50016) || !owners.Contains(SeenInt(el, 30002))
+                        || !Object.Equals(Seen(el, 30022), false) || !SeenBool(el, 30010)
+                        || !Object.Equals(ExplicitState(el, 30019), false)) continue;
                     AddSlider(el, sliders);
                     if (sliders.Count == 8) break;
                 }
@@ -469,6 +477,16 @@ public static class NexaUia3 {
                     var entry = new Dictionary<string, object> {
                         { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", hasFocus }
                     };
+                    if (pats.Contains("toggle")) {
+                        object state = ExplicitState(el, 30086);
+                        // Missing and indeterminate are neither Off nor On.
+                        if (state is int && ((int)state == 0 || (int)state == 1))
+                            entry.Add("toggled", (int)state == 1);
+                    }
+                    if (pats.Contains("select")) {
+                        object state = ExplicitState(el, 30079);
+                        if (state is bool) entry.Add("selected", (bool)state);
+                    }
                     if (pats.Contains("scroll")) {
                         var scroll = new Dictionary<string, object>();
                         AddScrollPercent(el, 30053, "horizontalPercent", scroll);

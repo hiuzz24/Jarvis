@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.52";
+    static final String VERSION = "native-tools-v1.53";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -182,6 +182,11 @@ final class NativeToolSchema {
             }
             field.put("description", "Optional: use null when not applicable. Coordinates are pixels in the bound image; no UIA element is required.");
         }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(name)) {
+            var measure=props.putObject(NativeAdjustment.FIELD);
+            measure.putArray("type").add("string").add("null");
+            measure.put("description","Numeric adjustment only, one action. Use range:<1-based sliders index>=<value> or seconds:<index>=<target seconds> when the track unit is seconds, clock=<seconds> for one visible elapsed / total pair without a range, vertical:<scroll ref>=<percent> or horizontal:<scroll ref>=<percent>. Null otherwise. Not a control ref, action, address or permission.");
+        }
         if (NativeGoal.accepts(name)) {
             var goal=props.putObject(NativeGoal.FIELD);
             goal.putArray("type").add("string").add("null");
@@ -300,7 +305,9 @@ final class NativeToolSchema {
         for(var it=args.fieldNames();it.hasNext();)if(!properties.has(it.next()))return "$:additional_properties";
         if (args.hasNonNull(NativeGoal.FIELD) && !NativeGoal.valid(args.get(NativeGoal.FIELD).textValue()))
             return "$.goal_check:invalid";
-        args=NativeGoal.toolArgs(name,args);
+        if (args.hasNonNull(NativeAdjustment.FIELD) && !NativeAdjustment.valid(args.path(NativeAdjustment.FIELD).textValue()))
+            return "$.adjust_to:invalid";
+        args=NativeAdjustment.deviceArgs(name,NativeGoal.toolArgs(name,args));
         if ("open_application".equals(name))
             return !validDisplayName(args.path("appKey").asText()) ? "$.appKey:display_name_required"
                     : dev.jarvis.shared.protocol.DesktopInteractionPolicy.runsCommands(args.path("appKey").asText()) ? "$.appKey:not_allowed" : null;

@@ -1459,4 +1459,50 @@ class CuaReceiptContractTest {
         assertEquals("DIFFERENT",witness.readback(out,imposter,modal).at("/reactionTo/relation").asText());
         assertFalse(out.has("reactionTo"));
     }
+
+    @Test void toggleStateDistinguishesOffFromMissingWithoutGrantingAPattern() {
+        var refs=List.of(new RawRef("r1","button","Caption",List.of("toggle"),false,"","",null,null,false,null),
+                new RawRef("r2","checkbox","Option",List.of("toggle"),false,"","",null,null,true,null),
+                new RawRef("r3","button","Third",List.of("toggle")),
+                new RawRef("r4","button","Other",List.of("invoke"),false,"","",null,null,true,null));
+        var snapshot=new SnapshotResult(SnapshotState.OK,refs,false);
+        var out=WindowsUiaInspector.pack("win_0000000000000001","uia_0000000000000002",
+                "Reader","Test",ShellRole.NONE,snapshot,0,r->true).out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",out));
+        assertTrue(out.at("/refs/0/toggled").isBoolean());
+        assertFalse(out.at("/refs/0/toggled").asBoolean());
+        assertTrue(out.at("/refs/1/toggled").asBoolean());
+        assertTrue(out.at("/refs/2/toggled").isMissingNode());
+        assertTrue(out.at("/refs/3/toggled").isMissingNode());
+        var forged=out.deepCopy();
+        ((ObjectNode)forged.at("/refs/3")).put("toggled",true);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",forged));
+        ((ObjectNode)out.at("/refs/1")).put("toggled","true");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",out));
+    }
+
+    @Test void onlyASelectionItemMayReportSelectionAndUnreportedIsNotFalse() {
+        var refs=List.of(new RawRef("r1","menuitem","A",List.of("select")),
+                new RawRef("r2","menuitem","B",List.of("invoke"),false,"","",null,null,null,true),
+                new RawRef("r3","radio","C",List.of("select"),false,"","",null,null,null,true),
+                new RawRef("r4","radio","D",List.of("select"),false,"","",null,null,null,false));
+        var snapshot=new SnapshotResult(SnapshotState.OK,refs,false);
+        var out=WindowsUiaInspector.pack("win_0000000000000001","uia_0000000000000002",
+                "Reader","Test",ShellRole.NONE,snapshot,0,r->true).out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",out));
+        assertTrue(out.at("/refs/0/selected").isMissingNode());
+        assertTrue(out.at("/refs/1/selected").isMissingNode());
+        assertTrue(out.at("/refs/2/selected").asBoolean());
+        assertFalse(out.at("/refs/3/selected").asBoolean(true));
+        var row=(ObjectNode)out.at("/refs/0");
+        row.put("selected",false);
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",out));
+        row.put("selected",true);
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",out));
+        row.put("selected",1);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",out));
+        row.remove("selected");
+        ((ObjectNode)out.at("/refs/1")).put("selected",true);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",out));
+    }
 }
