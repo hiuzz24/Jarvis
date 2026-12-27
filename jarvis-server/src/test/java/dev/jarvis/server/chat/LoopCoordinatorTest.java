@@ -729,6 +729,99 @@ class LoopCoordinatorTest {
         }
     }
 
+    private List<LoopStore.Call> pointRefusal() {
+        var path=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        var step=path.get(1);
+        var result=(ObjectNode)step.result();
+        result.put("status","failed").put("code","STALE_TARGET").put("effectOccurred",false)
+                .put("retryable",true).put("nextObservation","uia_snapshot");
+        var data=facts(path,1);
+        data.remove("targetState");
+        data.put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE")
+                .put("reason","UIA_REF_NO_BOUNDS").put("transition","UNKNOWN");
+        facts(path,2).putArray("texts").add("Document settled during the refused click");
+        return path;
+    }
+
+    @Test void pointRefusedBeforeDispatchCanChangeApproachAfterTwoBoundFreshStableViews() {
+        var path=pointRefusal();
+        checkReaction(path,"UNKNOWN",true);
+        path.add(anotherReading(path.getLast(),3));
+        var reaction=checkReaction(path,"NO_CHANGE",false);
+        assertFalse(NativeGoal.reached("text:Document settled during the refused click",path,1,3));
+        var same=((ObjectNode)path.get(1).arguments()).deepCopy()
+                .put("binding_id","win_0000000000000004").put("snapshot_id","uia_0000000000000004").put("ref","u3");
+        assertTrue(reaction.repeats(same));
+        assertFalse(reaction.repeats(same.deepCopy().put("ref","u4")));
+        assertFalse(reaction.repeats(same.deepCopy().put("action","hotkey").put("text","ctrl+f")));
+        assertFalse(reaction.repeats(same.deepCopy().put("x",55).put("y",67)));
+    }
+
+    @Test void aSettledViewDoesNotUnlockUncertainOrUnrelatedReceipts() {
+        for(String fault:List.of("sent","private","old","unbound","notFront","off","lost","dupe","newContent","wrongControl","unavailable")) {
+            var path=pointRefusal();
+            path.add(anotherReading(path.getLast(),3));
+            var receipt=facts(path,1);
+            var rr=(ObjectNode)path.get(1).result();
+            var last=facts(path,3);
+            switch(fault) {
+                case "sent" -> receipt.put("effectOccurred","unknown");
+                case "private" -> receipt.put("reason","PRIVATE");
+                case "old" -> receipt.put("reason","UIA_REF_POINT_UNVERIFIED");
+                case "unbound" -> facts(path,2).remove("reactionTo");
+                case "notFront" -> ((ObjectNode)last.path("reactionTo")).put("relation","BACKGROUND");
+                case "off" -> last.put("offset",10);
+                case "lost" -> last.remove("pageHostHash");
+                case "dupe" -> last.set("snapshotId",facts(path,2).path("snapshotId"));
+                case "newContent" -> last.withArray("texts").add("Still loading");
+                case "wrongControl" -> receipt.put("ref","u7");
+                case "unavailable" -> rr.put("retryable",false);
+            }
+            checkReaction(path,"UNKNOWN",true);
+        }
+    }
+
+    @Test void unchangedLabelsAloneAreNotEvidenceOfAUsablePointerTarget() {
+        for(String fault:List.of("legacy","unverified","changedSurface","wrongFocus","otherApp")) {
+            var path=pointRefusal();
+            var view=facts(path,2);
+            if(facts(path,0).has("texts")) view.set("texts",facts(path,0).get("texts"));
+            else view.remove("texts");
+            switch (fault) {
+                case "legacy" -> {
+                    facts(path,1).put("reason","UIA_REF_POINT_UNVERIFIED");
+                    view.remove("reactionTo");
+                }
+                case "unverified" -> facts(path,1).put("verification","UNVERIFIED");
+                case "changedSurface" -> facts(path,0).put("surfaceRole","TASKBAR");
+                case "wrongFocus" -> {
+                    facts(path,0).put("focus","OTHER_PROCESS");
+                    view.put("focus","OTHER_PROCESS");
+                }
+                case "otherApp" -> view.put("app","Another viewer");
+            }
+            path.add(anotherReading(path.getLast(),3));
+            checkReaction(path,"UNKNOWN",true);
+        }
+    }
+
+    @Test void staleReadCycleCanRefuseExtraReadsWithoutAnIdentityProofButNeverPermitInput() {
+        var path=pointRefusal();
+        facts(path,1).put("reason","UIA_REF_POINT_UNVERIFIED");
+        facts(path,2).remove("reactionTo");
+        path.add(anotherReading(path.getLast(),3));
+        path.add(pictureOf(path));
+        path.add(anotherReading(path.get(3),5));
+        checkReaction(path,"UNKNOWN",true);
+        var cycle=stalled(path);
+        assertNotNull(cycle);
+        assertTrue(cycle.repeats("uia_snapshot",json.createObjectNode().put("app","Reader"),path.getLast()));
+        assertTrue(cycle.repeats("window_vision_read",json.createObjectNode().put("app","Reader"),path.getLast()));
+        facts(path,5).withArray("texts").add("New evidence");
+        assertNull(stalled(path));
+        checkReaction(path,"UNKNOWN",true);
+    }
+
     @Test void alternatingPicturesAndUnchangedTreesStopAfterTwoRefusalsWithoutAnotherDispatch() throws Exception {
         for(boolean ignore:List.of(false,true)) {
             var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));

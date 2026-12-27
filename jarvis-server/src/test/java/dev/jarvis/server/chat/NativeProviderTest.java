@@ -352,7 +352,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.68",NativePrompt.VERSION);
+        assertEquals("native-v1.69",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
@@ -387,7 +387,8 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.53",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.54",NativeToolSchema.VERSION);
+        assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));

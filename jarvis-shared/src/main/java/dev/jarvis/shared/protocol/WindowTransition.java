@@ -37,6 +37,15 @@ public enum WindowTransition {
         };
     }
 
+    /** Strictly pre-dispatch. Never infer a missing hit area from a generic stale or unknown receipt. */
+    public static boolean noPointRefusal(JsonNode out) {
+        return out!=null && "STALE_TARGET".equals(out.path("status").asText())
+                && "UIA_REF_NO_BOUNDS".equals(out.path("reason").asText())
+                && "false".equals(out.path("effectOccurred").textValue())
+                && "NONE".equals(out.path("verification").textValue())
+                && Set.of("click","double_click","right_click","hover","scroll").contains(out.path("action").asText());
+    }
+
     public static boolean consistent(JsonNode out) {
         if (out.has("targetState") && (!out.path("targetState").isTextual()
                 || !Set.of("GONE","OWNED_MODAL","LOST_FOREGROUND","TRACKED","UNAVAILABLE").contains(out.path("targetState").asText())

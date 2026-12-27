@@ -43,6 +43,50 @@ class CuaReceiptContractTest {
         assertEquals(CuaDesktopBackend.RefGap.PRIVATE,CuaDesktopBackend.pointGap(data.deepCopy().put("pw",true)));
     }
 
+    @Test void geometryHintPreservesKeyboardFocusWithoutPublishingAnyCoordinates() throws Exception {
+        var engine=new WindowsUiaInspector.PowerShellUiaBackend();
+        var script=new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(0,"""
+                {"private":false,"refs":[
+                {"runtimeId":"r1","name":"Find","patterns":["value"],"kind":"edit","focused":true,"noBounds":true},
+                {"runtimeId":"r2","name":"Next","patterns":["invoke"],"kind":"button"},
+                {"runtimeId":"r3","name":"More","patterns":["invoke"],"kind":"button","noBounds":"true"}]}
+                """);
+        var snapshot=engine.parseSnapshot(script);
+        var packed=WindowsUiaInspector.pack("win_0123456789abcdef","uia_0123456789abcdef",
+                "Viewer","Guide",ShellRole.NONE,snapshot,0,ref -> true);
+        var data=packed.out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",data),data.toString());
+        assertEquals(3,data.path("refs").size());
+        assertTrue(data.at("/refs/0/f").asBoolean());
+        assertTrue(data.at("/refs/0/noBounds").asBoolean());
+        assertTrue(data.at("/refs/1/noBounds").isMissingNode());
+        assertTrue(data.at("/refs/2/noBounds").isMissingNode());
+        ((ObjectNode)data.at("/refs/0")).put("noBounds",false);
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",data));
+        ((ObjectNode)data.at("/refs/0")).put("noBounds","true");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",data));
+    }
+
+    @Test void missingRectIsAnExplicitNoInputReceiptWithoutBroadeningOtherFailures() throws Exception {
+        for(var gap:CuaDesktopBackend.RefGap.values()) {
+            var sdk=new ScriptedSdk();
+            var backend=backend(sdk,new FakeWindows());
+            backend.useRefPointResolverForTest((rec,ref,permit)->new CuaDesktopBackend.RefPoint(null,gap));
+            var out=clickTaskbar(backend);
+            assertTrue(sdk.calls.isEmpty());
+            assertEquals("STALE_TARGET",out.path("status").asText());
+            assertEquals("false",out.path("effectOccurred").textValue());
+            assertTrue(ToolCatalog.validOutput("window_input_action",out));
+            boolean missing=gap==CuaDesktopBackend.RefGap.NO_BOUNDS;
+            assertEquals(missing,dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(out));
+            assertEquals(missing?"UIA_REF_NO_BOUNDS":"UIA_REF_POINT_UNVERIFIED",out.path("reason").asText());
+            var annotated=WindowReaction.receipt(out,"TRACKED");
+            assertFalse(annotated.has("targetState"));
+            assertEquals("UNKNOWN",annotated.path("transition").asText());
+            assertFalse(dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(((ObjectNode)out.deepCopy()).put("effectOccurred","unknown")));
+        }
+    }
+
     @Test void slidersAreSnapshotBoundReadingsNeverInputTargets() {
         var root=JSON.createObjectNode();
         var inputs=root.putArray("sliders");
@@ -510,7 +554,7 @@ class CuaReceiptContractTest {
         sdk.replies.put("get_window_state", a -> new ScriptedSdk.Reply(0, png, ""));
         sdk.replies.put("scroll", a -> { scrolls.add(a); return new ScriptedSdk.Reply(0, "{}", ""); });
         var backend = backend(sdk, new FakeWindows());
-        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{960, 1060});
+        backend.useRefPointResolverForTest((rec, ref, permit) -> CuaDesktopBackend.RefPoint.at(960,1060));
         var rec = taskbarRecord();
         java.util.function.Function<Map<String, String>, JsonNode> act = extra -> {
             backend.rememberObservationForTest(rec);
@@ -587,7 +631,7 @@ class CuaReceiptContractTest {
                 JSON.createObjectNode().put("isError", true).set("content", JSON.createArrayNode()
                         .add(JSON.createObjectNode().put("type", "text").put("text", error.get()))).toString(), ""));
         var backend = backend(sdk, new FakeWindows());
-        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{960, 1060});
+        backend.useRefPointResolverForTest((rec, ref, permit) -> CuaDesktopBackend.RefPoint.at(960,1060));
 
         // 1135 ef82d8d: a Search result that opened Edge/Notepad ended the run as a fault although the click went out.
         error.set("foreground_unavailable: exact target HWND 0x101d8 or a verified same-process post-action window "
@@ -620,7 +664,7 @@ class CuaReceiptContractTest {
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(0x20020L), ""));
         var windows = new FakeWindows();
         var backend = backend(sdk, windows);
-        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{30, 1060});
+        backend.useRefPointResolverForTest((rec, ref, permit) -> CuaDesktopBackend.RefPoint.at(30,1060));
         var clicks = new java.util.concurrent.CopyOnWriteArrayList<int[]>();
         backend.useShellClickerForTest((x, y) -> clicks.add(new int[]{x, y}));
 
@@ -793,7 +837,7 @@ class CuaReceiptContractTest {
         windows.extra.add(editor);
         var sdk = new ScriptedSdk();
         var backend = backend(sdk, windows);
-        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{200, 200});
+        backend.useRefPointResolverForTest((rec, ref, permit) -> CuaDesktopBackend.RefPoint.at(200,200));
         var rec = new CuaDesktopBackend.WindowRecord(editorHwnd, syntheticPid(7300), 77L, "notepad.exe", "Untitled",
                 new Bounds(0, 0, 800, 600), 1.0, 800, 600, 800, 600, "win_00000000000000e1", "uia_00000000000000e1",
                 "UIA_REF", "", Instant.now(), List.of("u1"));
@@ -995,7 +1039,7 @@ class CuaReceiptContractTest {
                     .add(JSON.createObjectNode().put("type", "text").put("text", refusal.get()))).toString() : "{}", "");
         });
         var backend = backend(sdk, new FakeWindows());
-        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{960, 1060});
+        backend.useRefPointResolverForTest((rec, ref, permit) -> CuaDesktopBackend.RefPoint.at(960,1060));
         var shown = new java.util.concurrent.CopyOnWriteArrayList<NativePointerOverlay.Event>();
         backend.pointerObserver(shown::add);
 
@@ -1019,7 +1063,7 @@ class CuaReceiptContractTest {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(0x20020L), ""));
         var backend = backend(sdk, new FakeWindows());
-        backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{30, 1060});
+        backend.useRefPointResolverForTest((rec, ref, permit) -> CuaDesktopBackend.RefPoint.at(30,1060));
         var realClicks = new java.util.concurrent.atomic.AtomicInteger();
         backend.useShellClickerForTest((x, y) -> realClicks.incrementAndGet());
         var sentByUia = new java.util.concurrent.CopyOnWriteArrayList<String>();
@@ -1366,7 +1410,7 @@ class CuaReceiptContractTest {
             });
             try (var backend = backend(sdk,new FakeWindows())) {
                 backend.observeInputDrain(guard::lastInjectedEventNanos,()->true,guard::injectedEventCount,guard::recentInjectedCadenceNanos);
-                backend.useRefPointResolverForTest((rec,ref,permit)->new int[]{960,1060});
+                backend.useRefPointResolverForTest((rec,ref,permit)->CuaDesktopBackend.RefPoint.at(960,1060));
                 var rec=taskbarRecord();
                 backend.rememberObservationForTest(rec);
                 var args=Map.of("execution_mode","DRIVE","binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
@@ -1392,7 +1436,7 @@ class CuaReceiptContractTest {
         sdk.replies.put("click", a -> { sent.incrementAndGet(); return new ScriptedSdk.Reply(0,"{}",""); });
         try (var backend=backend(sdk,new FakeWindows())) {
             var rec=taskbarRecord();
-            backend.useRefPointResolverForTest((r,ref,permit)->new int[]{960,1060});
+            backend.useRefPointResolverForTest((r,ref,permit)->CuaDesktopBackend.RefPoint.at(960,1060));
             backend.rememberObservationForTest(rec);
             var events = new java.util.ArrayList<Boolean>();
             backend.pointerObserver(event -> {

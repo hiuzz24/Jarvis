@@ -440,7 +440,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     void useUiaActionForTest(UiaAction action) { this.uiaAction = action; }
 
-    private int[] resolveObservedClick(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
+    record RefPoint(int[] desktop,RefGap gap) {
+        static RefPoint at(int x,int y) { return new RefPoint(new int[]{x,y},null); }
+    }
+
+    private RefPoint resolveObservedClick(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
         var target = liveTarget(rec);
         var id = controlTargets.getOrDefault(rec, Map.of()).get(ref);
         if (id == null) return pointUnavailable(RefGap.REF_UNBOUND);
@@ -455,7 +459,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (gap != null) return pointUnavailable(gap);
         int x = data.path("l").asInt() + data.path("w").asInt() / 2;
         int y = data.path("t").asInt() + data.path("h").asInt() / 2;
-        return liveWindows.windowAtPoint(x, y) == target.hwnd() ? new int[]{x, y} : pointUnavailable(RefGap.POINT_WINDOW_MISMATCH);
+        return liveWindows.windowAtPoint(x, y) == target.hwnd() ? RefPoint.at(x,y) : pointUnavailable(RefGap.POINT_WINDOW_MISMATCH);
     }
 
     enum RefGap { REF_UNBOUND, TARGET_UNAVAILABLE, PROBE_FAILED, PROBE_UNREADABLE, PRIVATE, DISABLED,
@@ -467,10 +471,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         return probe.path("w").asInt() <= 0 || probe.path("h").asInt() <= 0 ? RefGap.NO_BOUNDS : null;
     }
 
-    private static int[] pointUnavailable(RefGap reason) {
+    private static RefPoint pointUnavailable(RefGap reason) {
         // Never log the probe contents: the control value can include private user text.
         System.out.println("NEXA Cua UIA ref gap=" + reason);
-        return null;
+        return new RefPoint(null,reason);
     }
 
     /** Outcome of preparing the SDK frame for a UIA-ref click: a point, or the exact reason and SDK evidence. */
@@ -1429,15 +1433,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     /** Verified desktop point of a UIA ref, mapped into a frame the SDK read in this session. */
     private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
-        int[] desktopPoint = null;
+        RefPoint probe;
         try {
-            desktopPoint = resolvedRefPoint.resolve(rec, ref, permitted);
+            probe = resolvedRefPoint.resolve(rec, ref, permitted);
         } catch (ToolFailure slow) {
             // Only a read ran out of time and nothing was sent, so the model may observe again (1135 ab3735e).
             if (slow.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw slow;
             WindowsTools.check(permitted);
-            pointUnavailable(RefGap.TIMEOUT);
+            probe = pointUnavailable(RefGap.TIMEOUT);
         }
+        if (probe!=null && probe.gap()==RefGap.NO_BOUNDS)
+            return ClickFrame.failed("UIA_REF_NO_BOUNDS",null);
+        int[] desktopPoint=probe==null || probe.gap()!=null ? null : probe.desktop();
         if (desktopPoint == null) {
             System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
             return ClickFrame.failed("UIA_REF_POINT_UNVERIFIED", null);
@@ -1454,7 +1461,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     interface RefPointResolver {
-        int[] resolve(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception;
+        RefPoint resolve(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception;
     }
 
     private volatile RefPointResolver resolvedRefPoint = this::resolveObservedClick;

@@ -761,6 +761,64 @@ class VisionAutoApprovalIntegrationTest {
         return id;
     }
 
+    // V05. The refusal occurred before the pointer dispatch. The window still needs
+    // to be witnessed twice before a different input can be proposed.
+    @Test void refusedClickNeedsTwoFreshReadbacksBeforeADifferentControlCanBeDispatched() throws Exception {
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        String bid="win_0000000000000c01",sid="uia_0000000000000c01";
+        UUID id=observedRun(uiaSnap(bid,sid,"button","Browse","u1").put("pageHostHash",host));
+        replyChain(clickArgs(bid,sid,"u1"));
+        loop.process(id);
+        UUID rejected=currentReq(id);
+        runDispatcherTick();
+        answer(rejected,clickVerified(history.get(OWNER,rejected).arguments())
+                .put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE")
+                .put("reason","UIA_REF_NO_BOUNDS").put("transition","UNKNOWN"));
+        assertTrue(NativeFeedback.refusedPoint(store.calls(id).getLast()),()->store.calls(id).toString());
+        assertTrue(NativeFeedback.latest(store.calls(id)).needsRead());
+        for(int i=2;i<4;i++) {
+            var args=json.createObjectNode().put("app","any-app");
+            var tc=new NativeToolCall("scan"+i,"uia_snapshot",args.toString(),args,null);
+            when(provider.requestNative(anyList(),anySet())).thenReturn(
+                    new NativeReply("Inspect",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
+            loop.process(id);
+            UUID read=currentReq(id);
+            runDispatcherTick();
+            var view=uiaSnap("win_0000000000000c0"+i,"uia_0000000000000c0"+i,
+                    "button","Browse","u1","button","Next","u2").put("pageHostHash",host);
+            ((ObjectNode)view.at("/refs/0")).put("noBounds",true);
+            view.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
+            answer(read,view);
+            var feedback=NativeFeedback.latest(store.calls(id));
+            assertTrue(store.calls(id).getLast().result().at("/data/refs/0/noBounds").asBoolean());
+            assertEquals(i==2,feedback.needsRead());
+            assertEquals(i==2?"UNKNOWN":"NO_CHANGE",feedback.transition().name());
+            assertEquals(1,dispatched(read).size());
+        }
+        var next=clickArgs("win_0000000000000c03","uia_0000000000000c03","u2");
+        var tc=new NativeToolCall("other","window_input_action",next.toString(),next,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Use visible control",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(id);
+        UUID chosen=currentReq(id);
+        runDispatcherTick();
+        var bound=history.get(OWNER,chosen).arguments();
+        assertEquals("u2",bound.path("ref").asText());
+        assertEquals("uia_0000000000000c03",bound.path("snapshot_id").asText());
+        assertEquals(host,bound.path("expected_host_hash").asText());
+        assertEquals(1,dispatched(rejected).size());
+        assertEquals(1,dispatched(chosen).size());
+        assertNotEquals(rejected,chosen);
+        answer(chosen,clickSentUnverified(bound));
+        var confirm=awaitAutoRead(id);
+        runDispatcherTick();
+        answer(confirm,uiaSnap("win_0000000000000c04","uia_0000000000000c04",
+                "button","New content","u3").put("pageHostHash",host));
+        assertEquals(2,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        assertFalse(store.find(id).orElseThrow().terminal());
+        loop.cancel(id);
+    }
+
     // V03. The accessibility ref is gone, so the next input uses a fresh, scoped image.
     // This exercises the durable store, dispatch policy and receipt path. It sends no OS input.
     @Test void pixelClickReadsBackPinnedHostAndRejectsRedirectWithoutReplaying() throws Exception {

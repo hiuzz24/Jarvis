@@ -92,7 +92,12 @@ final class WindowsUiaInspector {
             boolean elevated) {}
 
     record RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
-                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected) {
+                  Double horizontalScrollPercent, Double verticalScrollPercent, Boolean toggled, Boolean selected, boolean noBounds) {
+        RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
+               Double horizontalScrollPercent,Double verticalScrollPercent,Boolean toggled,Boolean selected) {
+            this(runtimeId,kind,name,patterns,focused,consequence,containerId,horizontalScrollPercent,verticalScrollPercent,
+                    toggled,selected,false);
+        }
         RawRef(String runtimeId,String kind,String name,List<String> patterns,boolean focused,String consequence,String containerId,
                Double horizontalScrollPercent,Double verticalScrollPercent) {
             this(runtimeId,kind,name,patterns,focused,consequence,containerId,horizontalScrollPercent,verticalScrollPercent,null,null);
@@ -482,6 +487,7 @@ final class WindowsUiaInspector {
             item.put("k", ref.kind());
             item.put("n", label);
             if(ref.focused())item.put("f",true);
+            if(ref.noBounds())item.put("noBounds",true);
             if (validPatterns.contains("toggle") && ref.toggled()!=null) item.put("toggled",ref.toggled());
             if (validPatterns.contains("select") && ref.selected()!=null) item.put("selected",ref.selected());
             var refConsequence = dev.jarvis.shared.protocol.WindowInputSafety.parseConsequence(ref.consequence());
@@ -1085,7 +1091,7 @@ final class WindowsUiaInspector {
             return number >= 0 && number <= 100 ? number : null;
         }
 
-        private SnapshotResult parseSnapshot(ScriptOutput res)throws Exception {
+        SnapshotResult parseSnapshot(ScriptOutput res)throws Exception {
             if (res.exitCode == 5) return new SnapshotResult(SnapshotState.ELEVATED, List.of(), false);
             if (res.exitCode == 3) return new SnapshotResult(SnapshotState.STALE, List.of(), false);
             if (res.exitCode != 0 || res.stdout.isBlank()) throw new ToolFailure(Error.NATIVE_ERROR);
@@ -1109,7 +1115,8 @@ final class WindowsUiaInspector {
                             scrollPercent(item.path("scroll").path("horizontalPercent")),
                             scrollPercent(item.path("scroll").path("verticalPercent")),
                             item.path("toggled").isBoolean() ? item.path("toggled").booleanValue() : null,
-                            item.path("selected").isBoolean() ? item.path("selected").booleanValue() : null));
+                            item.path("selected").isBoolean() ? item.path("selected").booleanValue() : null,
+                            item.path("noBounds").isBoolean() && item.path("noBounds").booleanValue()));
                 }
             }
             // Always overwrite, so an older script's missing field never leaves the previous window's evidence behind.

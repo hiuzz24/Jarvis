@@ -106,7 +106,7 @@ public static class NexaUia3 {
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     // One cross-process call fetches these for the whole tree; reading them one element at a time took over 8 s on a
     // long web page. Scans use the cache; the element that is acted on is always checked again with current values.
-    private static readonly int[] ScanProps = { 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30034, 30041, 30043, 30079, 30086 };
+    private static readonly int[] ScanProps = { 30001, 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30031, 30036, 30034, 30041, 30043, 30079, 30086 };
     // Sliders and numeric spinners contribute read-only range evidence, never an input ref.
     private static readonly int[] ScanKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50030 };
     private static object Seen(INexaUIAutomationElement el, int id) {
@@ -477,6 +477,11 @@ public static class NexaUia3 {
                     var entry = new Dictionary<string, object> {
                         { "runtimeId", rid }, { "kind", kind }, { "name", name }, { "patterns", pats }, { "focused", hasFocus }
                     };
+                    // Match probe_control rounding. Absence of a rectangle is not permission to click.
+                    // Keep focus and keyboard semantics even when this provider reports no area.
+                    var box = ExplicitState(el,30001) as double[];
+                    if (box != null && box.Length >= 4 && (Math.Round(box[2]) <= 0 || Math.Round(box[3]) <= 0))
+                        entry.Add("noBounds",true);
                     if (pats.Contains("toggle")) {
                         object state = ExplicitState(el, 30086);
                         // Missing and indeterminate are neither Off nor On.

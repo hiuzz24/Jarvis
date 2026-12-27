@@ -73,6 +73,15 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if ("BACKGROUND".equals(relation) && kind==WindowTransition.FOCUS_LOST)
                 return waitFor(WindowTransition.FOCUS_LOST,step,before,after);
         }
+        // A refused point is a pre-dispatch result. Similar labels or a different
+        // surface cannot stand in for the missing live window and control proof.
+        if (Set.of("UIA_REF_NO_BOUNDS","UIA_REF_POINT_UNVERIFIED").contains(output.path("reason").asText(""))) {
+            if (!refused || !sameApp || !WindowTransition.noPointRefusal(output)
+                    || !settledAfterPointRefusal(calls,step,before,after))
+                return waitFor(WindowTransition.UNKNOWN,step,before,after);
+            kind=pageChanged(previous,current) ? WindowTransition.PAGE_CHANGED : WindowTransition.NO_CHANGE;
+            return new NativeFeedback(kind,false,step,before,after);
+        }
         if (previous.has("surfaceRole") && "uia_snapshot".equals(after.code())
                 && (!sameApp || !previous.path("surfaceRole").equals(current.path("surfaceRole"))))
             return new NativeFeedback(WindowTransition.PAGE_CHANGED,false,step,before,after);
@@ -112,6 +121,47 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         boolean exhausted=measurement.path("remainingAttempts").asInt(-1)==0 && !measurement.path("inTolerance").asBoolean();
         boolean lostMeasurement=after.result().path("measurementUnavailable").asBoolean();
         return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN || exhausted || lostMeasurement,step,before,after);
+    }
+
+    static boolean refusedPoint(LoopStore.Call step) {
+        var result=step.result();
+        var out=data(step);
+        return matchesReceipt(step) && "failed".equals(result.path("status").asText())
+                && "STALE_TARGET".equals(result.path("code").asText())
+                && result.path("effectOccurred").isBoolean() && !result.path("effectOccurred").asBoolean()
+                && result.path("retryable").isBoolean() && result.path("retryable").asBoolean()
+                && "STALE_TARGET".equals(out.path("status").asText()) && "false".equals(out.path("effectOccurred").textValue())
+                && "NONE".equals(out.path("verification").asText())
+                && !step.arguments().hasNonNull("x") && !step.arguments().hasNonNull("y")
+                && (WindowTransition.noPointRefusal(out) || "UIA_REF_POINT_UNVERIFIED".equals(out.path("reason").asText()));
+    }
+
+    private static boolean settledAfterPointRefusal(List<LoopStore.Call> calls,LoopStore.Call step,
+                                                     LoopStore.Call before,LoopStore.Call after) {
+        if (!refusedPoint(step) || !"uia_snapshot".equals(before.code()) || !"uia_snapshot".equals(after.code())
+                || !freshId(calls,before) || ref(data(before),step.arguments().path("ref").asText(""))==null) return false;
+        var current=data(after);
+        var old=data(before);
+        var app=before.arguments().path("app");
+        if (app.asText("").isBlank() || !app.equals(after.arguments().path("app"))
+                || !provesWindow(step,current) || !"FOREGROUND".equals(current.at("/reactionTo/relation").asText())
+                || current.path("title").asText("").isBlank() || !old.path("surfaceRole").equals(current.path("surfaceRole"))
+                || "OTHER_PROCESS".equals(current.path("focus").asText())
+                || !old.path("pageHostHash").equals(current.path("pageHostHash"))
+                || old.path("offset").asInt()!=current.path("offset").asInt()) return false;
+        for (var c:calls.reversed()) {
+            if (c.ordinal()>=after.ordinal() || !finished(c)) continue;
+            if (c.ordinal()<=step.ordinal() || !verifiedRead(c) || !app.equals(c.arguments().path("app"))) return false;
+            if ("window_vision_read".equals(c.code())) {
+                if (!current.path("title").equals(data(c).path("title"))
+                        || !current.path("app").equals(data(c).path("app"))) return false;
+                continue;
+            }
+            return freshId(calls,c) && provesWindow(step,data(c))
+                    && current.path("reactionTo").equals(data(c).path("reactionTo"))
+                    && WindowTransition.sameVisibleState(current,data(c));
+        }
+        return false;
     }
 
     private static boolean pageChanged(JsonNode a,JsonNode b) {
@@ -281,8 +331,15 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     boolean repeats(JsonNode next) {
         if (before==null || after==null) return false;
         var args=action.arguments();
-        if (transition==WindowTransition.NO_CHANGE)
+        if (transition==WindowTransition.NO_CHANGE) {
+            if (WindowTransition.noPointRefusal(data(action)) && !next.hasNonNull("x") && !next.hasNonNull("y")
+                    && args.path("action").equals(next.path("action"))) {
+                var rejected=ref(data(before),args.path("ref").asText(""));
+                var offered=ref(data(after),next.path("ref").asText(""));
+                if (rejected!=null && offered!=null && sameControl(rejected,offered)) return true;
+            }
             return NativeNavigationCycle.equivalent(data(before),args,data(after),next);
+        }
         if (transition!=WindowTransition.EXPECTED || !"type_and_submit".equals(args.path("action").asText())
                 || !next.path("action").equals(args.path("action")) || !next.path("text").equals(args.path("text"))
                 || !freshResult(action,data(before),data(after))) return false;

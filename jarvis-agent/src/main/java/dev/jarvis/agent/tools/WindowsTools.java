@@ -255,12 +255,16 @@ final class WindowsTools implements AutoCloseable {
         }
         var result=sendDesktopAction(args,mode,permitted,sessionActive);
         String state="UNAVAILABLE";
-        if (result!=null && java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
+        if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
+                || dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result))
                 && before!=null && before.snapshot().equals(result.path("snapshotId").asText())
                 && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
             try {
                 state=before.state(uia.reactionSource());
-                lastInput=before;
+                // A refused click has no effect. Its local witness only identifies the next
+                // readback. Do not carry it across a missing window, modal or focus change.
+                if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
+                    lastInput=before;
             } catch (RuntimeException | LinkageError unavailable) {
                 state="UNAVAILABLE";
             }

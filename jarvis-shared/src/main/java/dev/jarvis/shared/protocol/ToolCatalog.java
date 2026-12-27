@@ -910,7 +910,8 @@ public final class ToolCatalog {
             if (!refs.isArray() || refs.size() > 4096 || (!ok && !refs.isEmpty())) return false;
             var seenRefs = new java.util.HashSet<String>();
             for (JsonNode ref : refs) {
-                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll","toggled","selected"))||(ref.has("f")&&!ref.path("f").isBoolean())||(ref.has("consequence")&&(!ref.path("consequence").isTextual()||!Set.of("NONE","DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","SENSITIVE_TRANSFER","DANGEROUS_SYSTEM").contains(ref.path("consequence").asText()))))return false;
+                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll","toggled","selected","noBounds"))
+                        ||(ref.has("noBounds")&&(!ref.path("noBounds").isBoolean()||!ref.path("noBounds").booleanValue()))||(ref.has("f")&&!ref.path("f").isBoolean())||(ref.has("consequence")&&(!ref.path("consequence").isTextual()||!Set.of("NONE","DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","SENSITIVE_TRANSFER","DANGEROUS_SYSTEM").contains(ref.path("consequence").asText()))))return false;
                 String r = ref.path("r").asText();
                 String k = ref.path("k").asText();
                 JsonNode n = ref.path("n");
