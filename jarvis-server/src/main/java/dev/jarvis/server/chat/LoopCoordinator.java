@@ -2451,7 +2451,9 @@ import java.util.*;
                 &&!executionModes.get(owner).equals(args.path("execution_mode").asText()))return false;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
         var calls = loops.calls(r.id());
-        if (ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input())
+        var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
+        if (ownerCommand.isEmpty()) return false;
+        if (ExistingWindowIntent.requested(ownerCommand.get())
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;
         return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{

@@ -113,7 +113,15 @@ class CuaReceiptContractTest {
         }
     }
 
-    private static final long EXPLORER_PID = 4100;
+    // Fake window discovery consults the real self-protection filter. Avoid all live process IDs,
+    // including the randomly assigned JVM PID, without bypassing that filter.
+    private static int syntheticPid(int group) {
+        int pid = Integer.MAX_VALUE - group;
+        while (ProcessHandle.of(pid).isPresent()) pid--;
+        return pid;
+    }
+
+    private static final long EXPLORER_PID = syntheticPid(4100);
     private static final long TASKBAR = 0x10010L;
 
     /** Scriptable SDK: each tool name maps to a response (status, result JSON, error text). */
@@ -624,12 +632,12 @@ class CuaReceiptContractTest {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
         var windows = new ManyWindows();
-        windows.extra.add(new WindowCandidate(0x30030L, 4242, 88L, "C:\\Windows\\SystemApps\\SearchHost.exe", "Search", true, false, false, false, false));
+        windows.extra.add(new WindowCandidate(0x30030L, syntheticPid(4242), 88L, "C:\\Windows\\SystemApps\\SearchHost.exe", "Search", true, false, false, false, false));
         var backend = backend(sdk, windows);
         var found = backend.findMatchingWindows("SearchHost");
         assertEquals(1, found.size());
         assertEquals(0x30030L, found.getFirst().path("window_id").asLong());
-        assertEquals(4242, found.getFirst().path("pid").asInt());
+        assertEquals(syntheticPid(4242), found.getFirst().path("pid").asInt());
         assertTrue(sdk.calls.isEmpty(), "no SDK listing needed when the native list resolves the name");
     }
 
@@ -637,8 +645,8 @@ class CuaReceiptContractTest {
     void severalMatchingWindowsAreReportedWithCandidatesAndNothingIsChosen() throws Exception {
         var sdk = new ScriptedSdk();
         var windows = new ManyWindows();
-        windows.extra.add(new WindowCandidate(0x40040L, 5150, 91L, "C:\\Program Files\\Edge\\msedge.exe", "Wikipedia", true, false, false, false, false));
-        windows.extra.add(new WindowCandidate(0x40050L, 5150, 91L, "C:\\Program Files\\Edge\\msedge.exe", "New tab", true, false, false, false, false));
+        windows.extra.add(new WindowCandidate(0x40040L, syntheticPid(5150), 91L, "C:\\Program Files\\Edge\\msedge.exe", "Wikipedia", true, false, false, false, false));
+        windows.extra.add(new WindowCandidate(0x40050L, syntheticPid(5150), 91L, "C:\\Program Files\\Edge\\msedge.exe", "New tab", true, false, false, false, false));
         var backend = backend(sdk, windows);
         var out = backend.uiaSnapshot("msedge", 0, 64, () -> true);
         assertEquals("AMBIGUOUS", out.path("status").asText());
@@ -648,6 +656,19 @@ class CuaReceiptContractTest {
         assertTrue(ToolCatalog.validOutput("uia_snapshot", out), out.toString());
     }
 
+    @Test void theAgentProcessCanNeverBeSelectedAsAnOrdinarySameTitleWindow() throws Exception {
+        var windows = new ManyWindows();
+        int self = Math.toIntExact(ProcessHandle.current().pid());
+        windows.extra.add(reader(241, self, 91, "Shared title"));
+        try (var backend = backend(new ScriptedSdk(),windows)) {
+            assertTrue(backend.findMatchingWindows("Shared title").isEmpty());
+            windows.extra.add(reader(242, syntheticPid(7628), 91, "Shared title"));
+            var selected = backend.findMatchingWindows("Shared title");
+            assertEquals(1,selected.size());
+            assertEquals(242,selected.getFirst().path("window_id").asLong());
+        }
+    }
+
     /** 1135 Stop run bf33422a: two "Untitled - Notepad" windows left the model no name that picks one. */
     @Test
     void aCandidateLabelPicksOneOfTwoWindowsWithTheSameTitleAndNeverAnother() throws Exception {
@@ -655,7 +676,7 @@ class CuaReceiptContractTest {
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
         var windows = new ManyWindows();
         for (long hwnd : new long[]{526854L, 328864L})
-            windows.extra.add(new WindowCandidate(hwnd, 7628, 91L, "C:\\Apps\\Notepad.exe", "Untitled - Notepad", true, false, false, false, false));
+            windows.extra.add(new WindowCandidate(hwnd, syntheticPid(7628), 91L, "C:\\Apps\\Notepad.exe", "Untitled - Notepad", true, false, false, false, false));
         var backend = backend(sdk, windows);
         backend.useWindowSettleForTest(1);
         var out = backend.uiaSnapshot("Untitled - Notepad", 0, 64, () -> true);
@@ -703,7 +724,7 @@ class CuaReceiptContractTest {
     void aPackagedAppIsFoundThroughTheProcessThatOwnsItsChildWindowButTheFrameStaysTheTarget() throws Exception {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
-        var frame = new WindowCandidate(0x50050L, 6100, 93L, "C:\\Windows\\System32\\ApplicationFrameHost.exe", "M\u00e1y t\u00ednh",
+        var frame = new WindowCandidate(0x50050L, syntheticPid(6100), 93L, "C:\\Windows\\System32\\ApplicationFrameHost.exe", "M\u00e1y t\u00ednh",
                 true, false, false, false, false);
         var windows = new ManyWindows() {
             @Override public List<String> hostedExePaths(WindowCandidate w) {
@@ -715,7 +736,7 @@ class CuaReceiptContractTest {
         var found = backend.findMatchingWindows("Calculator");
         assertEquals(1, found.size());
         assertEquals(0x50050L, found.getFirst().path("window_id").asLong());
-        assertEquals(6100, found.getFirst().path("pid").asInt(), "the frame's own process stays the identity");
+        assertEquals(syntheticPid(6100), found.getFirst().path("pid").asInt(), "the frame's own process stays the identity");
         assertTrue(sdk.calls.isEmpty());
         var direct = WindowsUiaInspector.matchByHostedExecutable(windows, List.of(frame), "calculatorapp");
         assertEquals(List.of(frame), direct);
@@ -726,13 +747,13 @@ class CuaReceiptContractTest {
     @Test
     void aClickOnABackgroundAppWindowActivatesItFirstAndRefusesWithoutInputWhenItCannot() throws Exception {
         long editorHwnd = 0x60060L;
-        var editor = new WindowCandidate(editorHwnd, 7300, 77L, "C:\\Windows\\notepad.exe", "Untitled", true, false, false, false, false);
+        var editor = new WindowCandidate(editorHwnd, syntheticPid(7300), 77L, "C:\\Windows\\notepad.exe", "Untitled", true, false, false, false, false);
         var windows = new ManyWindows();
         windows.extra.add(editor);
         var sdk = new ScriptedSdk();
         var backend = backend(sdk, windows);
         backend.useRefPointResolverForTest((rec, ref, permit) -> new int[]{200, 200});
-        var rec = new CuaDesktopBackend.WindowRecord(editorHwnd, 7300, 77L, "notepad.exe", "Untitled",
+        var rec = new CuaDesktopBackend.WindowRecord(editorHwnd, syntheticPid(7300), 77L, "notepad.exe", "Untitled",
                 new Bounds(0, 0, 800, 600), 1.0, 800, 600, 800, 600, "win_00000000000000e1", "uia_00000000000000e1",
                 "UIA_REF", "", Instant.now(), List.of("u1"));
         java.util.function.Supplier<java.util.HashMap<String, String>> click = () -> new java.util.HashMap<>(Map.of(
@@ -796,7 +817,7 @@ class CuaReceiptContractTest {
     /** 1135 c950e2c Calculator run d3165d3b: a window found natively that the SDK cannot capture stopped the run. */
     @Test
     void aWindowTheSdkCannotCaptureIsAnHonestOccludedReadNotAnAgentError() throws Exception {
-        var search = new WindowCandidate(0x70070L, 8100, 95L, "C:\\Windows\\SystemApps\\SearchHost.exe", "Search",
+        var search = new WindowCandidate(0x70070L, syntheticPid(8100), 95L, "C:\\Windows\\SystemApps\\SearchHost.exe", "Search",
                 true, false, false, false, false);
         var windows = new ManyWindows();
         windows.extra.add(search);
@@ -830,13 +851,13 @@ class CuaReceiptContractTest {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
         var windows = new LateWindows();
-        windows.late = new WindowCandidate(0x50050L, 6160, 93L, "C:\\Windows\\System32\\notepad.exe", "Untitled - Notepad", true, false, false, false, false);
+        windows.late = new WindowCandidate(0x50050L, syntheticPid(6160), 93L, "C:\\Windows\\System32\\notepad.exe", "Untitled - Notepad", true, false, false, false, false);
         var backend = backend(sdk, windows);
         backend.useWindowSettleForTest(1_500);
         var found = backend.resolveWindows("notepad", () -> true);
         assertEquals(1, found.size());
         assertEquals(0x50050L, found.getFirst().path("window_id").asLong());
-        assertEquals(6160, found.getFirst().path("pid").asInt());
+        assertEquals(syntheticPid(6160), found.getFirst().path("pid").asInt());
     }
 
     @Test
@@ -859,7 +880,7 @@ class CuaReceiptContractTest {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
         var windows = new ManyWindows();
-        windows.extra.add(new WindowCandidate(0x40040L, 5150, 91L, "C:\\Program Files\\Edge\\msedge.exe", "New tab - Microsoft Edge", true, false, false, false, false));
+        windows.extra.add(new WindowCandidate(0x40040L, syntheticPid(5150), 91L, "C:\\Program Files\\Edge\\msedge.exe", "New tab - Microsoft Edge", true, false, false, false, false));
         windows.fg = 0x40040L;
         var backend = backend(sdk, windows);
         var out = backend.uiaSnapshot("notepad", 0, 64, () -> true);
@@ -881,7 +902,7 @@ class CuaReceiptContractTest {
         var sdk = new ScriptedSdk();
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0, rows(), ""));
         var windows = new ManyWindows();
-        windows.extra.add(new WindowCandidate(0x60060L, 7170, 95L, "C:\\Windows\\System32\\mmc.exe", "Admin console", true, false, false, false, true));
+        windows.extra.add(new WindowCandidate(0x60060L, syntheticPid(7170), 95L, "C:\\Windows\\System32\\mmc.exe", "Admin console", true, false, false, false, true));
         windows.fg = 0x60060L;
         var backend = backend(sdk, windows);
         var out = backend.uiaSnapshot("notepad", 0, 64, () -> true);
@@ -898,7 +919,7 @@ class CuaReceiptContractTest {
                 return c.hwnd() == start ? WindowsUiaInspector.ShellRole.START_OR_SEARCH : super.desktopShellRole(c);
             }
         };
-        windows.extra.add(new WindowCandidate(start, 9100, 96L,
+        windows.extra.add(new WindowCandidate(start, syntheticPid(9100), 96L,
                 "C:\\Windows\\SystemApps\\StartMenuExperienceHost.exe", "Start", true, false, false, false, false));
         windows.fg = start;
         var found = backend(new ScriptedSdk(), windows).resolveWindows("DESKTOP_SHELL", () -> true);
@@ -1151,7 +1172,7 @@ class CuaReceiptContractTest {
         sdk.replies.put("list_windows", a -> new ScriptedSdk.Reply(0,
                 rows(orb).replace("\"title\":\"\"", "\"title\":\"NEXA\""), ""));
         var windows = new ManyWindows();
-        windows.extra.add(new WindowCandidate(orb, 9200, 97L,
+        windows.extra.add(new WindowCandidate(orb, syntheticPid(9200), 97L,
                 java.nio.file.Path.of(System.getProperty("user.dir"), "candidate", "desktop", "JARVIS.exe").toString(),
                 "NEXA", true, false, false, false, false));
         windows.fg = orb;
