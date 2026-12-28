@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.agent.tools.WindowsUiaInspector.WindowCandidate;
 import dev.jarvis.shared.protocol.BrowserDestination;
 import dev.jarvis.shared.protocol.BrowserLinkPolicy;
+import dev.jarvis.shared.protocol.PublicNavigation;
 
 import java.time.Instant;
 import java.util.Map;
@@ -17,9 +18,12 @@ final class BrowserLinkGuard {
     static final String UNKNOWN = "BROWSER_DOMAIN_UNVERIFIED";
     static final String CHANGED = "BROWSER_DOMAIN_CHANGED";
 
-    record Evidence(String host, boolean secure, String target, boolean pending) {
-        Evidence(String host, boolean secure, String target) { this(host,secure,target,false); }
-        static Evidence loading() { return new Evidence(null,false,null,true); }
+    record Evidence(String host, boolean secure, String target, boolean pending, String label,
+                    boolean search, PublicNavigation.Verdict state) {
+        Evidence(String host, boolean secure, String target) {
+            this(host,secure,target,false,"",false,secure ? PublicNavigation.Verdict.HTTPS : PublicNavigation.Verdict.HTTP);
+        }
+        static Evidence loading() { return new Evidence(null,false,null,true,"",false,null); }
         @Override public String toString() { return "[local browser evidence]"; }
     }
     @FunctionalInterface interface Reader {
@@ -42,8 +46,24 @@ final class BrowserLinkGuard {
         if ("PRIVATE".equals(output.stdout())) return new Evidence(null, false, null);
         var json = dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(output.stdout());
         if (json == null || !json.path("host").isTextual() || !json.path("target").isTextual()) return null;
-        return new Evidence(BrowserLinkPolicy.publicHost(json.path("host").textValue()),
-                json.path("https").asBoolean(false),json.path("target").textValue());
+        String address=json.path("documentAddress").asText("");
+        String host=PublicNavigation.host(address);
+        var state=PublicNavigation.document(address,json.path("surfaceText").asText(""));
+        if (state.readable() && (host==null || !host.equalsIgnoreCase(json.path("host").asText()))) return null;
+        return new Evidence(host,"https".equalsIgnoreCase(address.split(":",2)[0]),json.path("target").textValue(),
+                false,json.path("caption").asText(""),PublicNavigation.searchDocument(address),state);
+    }
+
+    private static String denied(PublicNavigation.Verdict verdict) {
+        if (verdict==null) return UNKNOWN;
+        return switch(verdict) {
+            case WARNING -> "BROWSER_SECURITY_WARNING";
+            case ALTERNATIVE -> "BROWSER_ALTERNATIVE_REQUIRED";
+            case LEAVE -> "BROWSER_LEAVE_PAGE";
+            case ASK -> CONFIRM;
+            case BLOCK -> "BROWSER_LINK_OUT_OF_SCOPE";
+            default -> null;
+        };
     }
 
     private static boolean sameProcess(WindowCandidate window) {
@@ -66,27 +86,33 @@ final class BrowserLinkGuard {
         WindowsTools.check(active);
         Evidence before = reader.read(window,runtime,active);
         if (before == null || before.pending()) return fail(args,false,UNKNOWN);
+        if (denied(before.state())!=null) {
+            audit(before.host(),null,null,denied(before.state()));
+            return fail(args,false,denied(before.state()));
+        }
         if (before.host() == null) return fail(args,false,"PRIVATE_SURFACE");
         String oldHost = BrowserLinkPolicy.publicHost(before.host());
         if (oldHost == null || !args.get("expected_host_hash").equals(BrowserDestination.hostDigest(oldHost)))
             return fail(args,false,CHANGED);
         String target = BrowserLinkPolicy.targetHost(before.target());
-        var decision = BrowserLinkPolicy.classify(oldHost,before.target(),scope);
-        if (decision == BrowserLinkPolicy.Decision.ASK_OWNER || "SENSITIVE".equals(scope)) {
-            audit(oldHost,target,null,"ASK_OWNER");
-            return fail(args,false,CONFIRM);
+        boolean search=before.search() && "SEARCH_RESULT".equals(scope);
+        var decision=BrowserLinkPolicy.classify(oldHost,before.target(),scope,before.label(),search);
+        var review=PublicNavigation.review(oldHost,before.target(),before.label(),search);
+        String issue=denied(review);
+        if (issue==null && decision==BrowserLinkPolicy.Decision.ASK_OWNER) issue=CONFIRM;
+        if (issue==null && (decision==BrowserLinkPolicy.Decision.REFUSE
+                || decision==BrowserLinkPolicy.Decision.FOLLOW && !"PUBLIC_READING".equals(args.get("link_kind"))))
+            issue="BROWSER_LINK_OUT_OF_SCOPE";
+        if (issue!=null) {
+            audit(oldHost,target,null,issue);
+            return fail(args,false,issue);
         }
-        boolean follow = decision == BrowserLinkPolicy.Decision.FOLLOW;
-        if (decision == BrowserLinkPolicy.Decision.REFUSE ||
-                follow && (!before.secure() || !"PUBLIC_READING".equals(args.get("link_kind")))) {
-            audit(oldHost,target,null,"REFUSED");
-            return fail(args,false,"BROWSER_LINK_OUT_OF_SCOPE");
-        }
+        boolean follow=decision==BrowserLinkPolicy.Decision.FOLLOW;
         WindowsTools.check(active);
         var receipt = send.send(); // exactly once, including on timeout, redirect or an unverifiable effect
         String status = receipt.path("status").asText();
         if (!"SENT_UNVERIFIED".equals(status) && !"VERIFIED".equals(status)) return receipt;
-        String expected = follow ? target : oldHost;
+        // The final host, not the syntax of the intermediate URL, determines the next binding.
         long until = System.nanoTime() + 2_500_000_000L;
         String actual = null;
         do {
@@ -103,39 +129,47 @@ final class BrowserLinkGuard {
             }
             WindowsTools.check(active);
             // Only an explicitly loading document in the same bound window may be read again.
-            // Never re-issue input, or wait through a redirect, a private surface or a probe error.
-            if (follow && after != null && after.pending() && System.nanoTime() < until) {
+            // A new page is checked independently. Never issue the click again.
+            if (after != null && after.pending() && System.nanoTime() < until) {
                 audit(oldHost,target,null,"DOCUMENT_PENDING");
                 Thread.sleep(60);
                 continue;
+            }
+            if(after!=null && !after.pending() && denied(after.state())!=null) {
+                audit(oldHost,target,after.host(),denied(after.state()));
+                return fail(args,true,denied(after.state()));
             }
             if (after == null || after.host() == null || after.pending() || System.nanoTime() >= until) {
                 audit(oldHost,target,null,"UNREADABLE");
                 return fail(args,true,UNKNOWN);
             }
             actual = BrowserLinkPolicy.publicHost(after.host());
-            if (actual == null || follow && !after.secure()) {
-                audit(oldHost,target,actual,"UNVERIFIED");
-                return fail(args,true,UNKNOWN);
+            if (actual==null || !BrowserLinkPolicy.permittedPair(target,actual)
+                    || !BrowserLinkPolicy.permittedPair(oldHost,actual)) {
+                audit(oldHost,target,actual,"ALTERNATIVE");
+                return fail(args,true,"BROWSER_ALTERNATIVE_REQUIRED");
             }
-            if (BrowserLinkPolicy.sameHost(expected,actual)) {
-                WindowsTools.check(active);
-                audit(oldHost,target,actual,follow ? "MATCH" : "KEEP_HOST");
-                if (!follow) return receipt;
-                ObjectNode verified = receipt.deepCopy();
-                verified.putObject("linkTransition").put("from",oldHost).put("to",target).put("actual",actual);
-                return verified;
+            if (follow && BrowserLinkPolicy.sameHost(oldHost,actual)) {
+                // The browser still exposes the outgoing page. Only repeat the read, never the click.
+                Thread.sleep(60);
+                continue;
             }
-            // The browser may still show the page we just clicked. Never wait through an unrelated intermediate host.
-            if (!follow || !BrowserLinkPolicy.sameHost(oldHost,actual)) break;
-            Thread.sleep(60);
+            boolean changed=!BrowserLinkPolicy.sameHost(oldHost,actual);
+            if(changed && !BrowserLinkPolicy.publicScope(scope)) {
+                audit(oldHost,target,actual,"HOST_ONLY");
+                return fail(args,true,CHANGED);
+            }
+            WindowsTools.check(active);
+            boolean redirected=!BrowserLinkPolicy.sameHost(target,actual);
+            audit(oldHost,target,actual,redirected ? "REDIRECT_CHECKED" : changed ? "MATCH":"KEEP_HOST");
+            if(!changed)return receipt;
+            ObjectNode verified=receipt.deepCopy();
+            var proof=verified.putObject("linkTransition").put("from",oldHost).put("to",target).put("actual",actual);
+            if(redirected) proof.put("checked",after.state().name());
+            return verified;
         } while (System.nanoTime() < until);
-        if (actual == null || BrowserLinkPolicy.sameHost(oldHost,actual) && follow) {
-            audit(oldHost,target,actual,"UNVERIFIED");
-            return fail(args,true,UNKNOWN);
-        }
-        audit(oldHost,target,actual,"CHANGED");
-        return fail(args,true,CHANGED);
+        audit(oldHost,target,actual,"UNVERIFIED");
+        return fail(args,true,UNKNOWN);
     }
 
     private static void audit(String from, String to, String actual, String verdict) {

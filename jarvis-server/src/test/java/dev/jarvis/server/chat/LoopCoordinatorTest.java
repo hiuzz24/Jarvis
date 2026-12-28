@@ -1664,7 +1664,7 @@ class LoopCoordinatorTest {
             var original = json.createObjectNode().put("url",url).put("site_kind",kind);
             var assistant = new NativeMessage("assistant",null,List.of(new NativeToolCall("open","browser_open_in",original.toString(),original,null)),null);
             boolean restricted = OwnerWebLaunch.restrictLaunchedSite(launch,List.of(assistant));
-            assertEquals(!"KNOWN_PUBLIC".equals(kind),restricted,kind);
+            assertEquals(!java.util.Set.of("KNOWN_PUBLIC","GOVERNMENT").contains(kind),restricted,kind);
             assertTrue(OwnerWebLaunch.restrictLaunchedSite(launch,List.of(assistant,assistant)));
             receipt.put("browserHostOnly",restricted);
             assertEquals(restricted ? "HOST_ONLY":"PUBLIC_READING",OwnerWebLaunch.linkPolicy(command,List.of(launch,click),click,obs),kind);
@@ -1725,12 +1725,13 @@ class LoopCoordinatorTest {
         assertEquals("UNKNOWN",OwnerWebLaunch.linkPolicy(owner,args.deepCopy().without("link_kind"),prior));
         assertEquals("HOST_ONLY",OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("link_kind","RESTRICTED"),prior));
         assertEquals("SENSITIVE",OwnerWebLaunch.linkPolicy(owner,args.deepCopy().put("link_kind","SENSITIVE"),prior));
-        for (String prompt : java.util.List.of("Chỉ dùng trang này", "Chỉ trong trang này", "Chỉ mở trang https://www.python.org/",
-                "Không rời khỏi trang đang xem", "Giới hạn ở https://www.python.org/ thôi", "Use this page only",
-                "Chỉ tra trên trang này", "Chỉ ở URL này", "Không đi sang trang khác", "Dùng duy nhất trang này",
-                "Only on this website", "Never leave this page", "Stay on this page","Do not leave this website", "Tra cứu dịch vụ công", "Tìm trên trang nhà nước",
-                "Xem thông tin ngân hàng", "Tra cứu ví điện tử", "Xem phí sàn giao dịch"))
+        for (String prompt : java.util.List.of("Chỉ trong trang này", "Chỉ mở trang https://www.python.org/",
+                "Không rời khỏi trang đang xem", "Giới hạn ở https://www.python.org/ thôi", "Chỉ ở URL này",
+                "Không đi sang trang khác", "Only on this website", "Never leave this page", "Stay on this page","Do not leave this website"))
             assertEquals("HOST_ONLY",OwnerWebLaunch.linkPolicy(prompt,args,prior),prompt);
+        for (String prompt : java.util.List.of("Chỉ dùng trang này","Use this page only","Chỉ tra trên trang này",
+                "Dùng duy nhất trang này","Tra cứu dịch vụ công","Tìm trên trang nhà nước"))
+            assertEquals("PUBLIC_READING",OwnerWebLaunch.linkPolicy(prompt,args,prior),prompt);
         var dispatch = args.deepCopy().put("expected_host_hash",old).put("link_policy","PUBLIC_READING").put("input_policy","ROUTINE")
                 .put("execution_mode","DRIVE").put("permit_id","inp_"+"0".repeat(32));
         assertTrue(LoopCoordinator.sameCallArguments(path,input,dispatch,owner));

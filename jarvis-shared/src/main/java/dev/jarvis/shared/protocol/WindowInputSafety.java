@@ -68,9 +68,9 @@ public final class WindowInputSafety {
             "(?iu)\\b(pay|purchase|buy\\s+now|place\\s+order|transfer|confirm|submit\\s+order)\\b|thanh\\s+toán|mua\\s+ngay|đặt\\s+hàng|chuyển\\s+tiền|xác\\s+nhận");
 
     private static final Pattern EXTERNAL_CONTEXT = Pattern.compile(
-            "(?iu)(recipients?|to\\s*:|cc\\s*:|bcc\\s*:|public\\s+post|anyone\\s+with\\s+the\\s+link|share\\s+settings|access\\s+permissions|email\\s+message|người\\s+nhận|đăng\\s+công\\s+khai|bất\\s+kỳ\\s+ai\\s+có\\s+liên\\s+kết|cấp\\s+quyền\\s+truy\\s+cập|chia\\s+sẻ\\s+với)");
+            "(?iu)(recipients?|form\\s+submission|submit\\s+form|nộp\\s+đơn|gửi\\s+biểu\\s+mẫu|to\\s*:|cc\\s*:|bcc\\s*:|public\\s+post|anyone\\s+with\\s+the\\s+link|share\\s+settings|access\\s+permissions|email\\s+message|người\\s+nhận|đăng\\s+công\\s+khai|bất\\s+kỳ\\s+ai\\s+có\\s+liên\\s+kết|cấp\\s+quyền\\s+truy\\s+cập|chia\\s+sẻ\\s+với)");
     private static final Pattern EXTERNAL_ACTION = Pattern.compile(
-            "(?iu)\\b(send|publish|post|share|invite|grant\\s+access|submit)\\b|gửi|đăng|xuất\\s+bản|chia\\s+sẻ|mời|cấp\\s+quyền");
+            "(?iu)\\b(send|publish|post|share|invite|grant\\s+access|submit)\\b|nộp|gửi|đăng|xuất\\s+bản|chia\\s+sẻ|mời|cấp\\s+quyền");
 
     private static final Pattern DANGEROUS_SYSTEM_CONTEXT = Pattern.compile(
             "(?iu)(windows\\s+defender|real-time\\s+protection|firewall|registry\\s+editor|security\\s+permissions|access\\s+control\\s+list|run\\s+as\\s+administrator|tường\\s+lửa|bảo\\s+vệ\\s+thời\\s+gian\\s+thực|chỉnh\\s+sửa\\s+registry|quyền\\s+hệ\\s+thống|chạy\\s+với\\s+quyền\\s+quản\\s+trị)");
@@ -150,6 +150,11 @@ public final class WindowInputSafety {
                     if (targetRef.equals(ref.path("r").asText(""))) {
                         Consequence rc = parseConsequence(ref.path("consequence").asText(""));
                         if (rc != Consequence.NONE) return rc;
+                        // Recheck the target plus its window title on older receipts. Sibling context
+                        // stays with the Agent, which knows whether controls share a container.
+                        Consequence paired = analyzeObservedContext(snapshot.path("title").asText(""),
+                                ref.path("k").asText(""), ref.path("n").asText(""), java.util.List.of());
+                        if (paired != Consequence.NONE) return paired;
                         break;
                     }
                 }

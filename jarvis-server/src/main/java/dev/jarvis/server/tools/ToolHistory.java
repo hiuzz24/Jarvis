@@ -35,6 +35,44 @@ public class ToolHistory {
                 && s.hostHash().equals(data.path("pageHostHash").asText()) ? s.address() : null;
     }
 
+    // Separate from citations: only an actual UIA hyperlink of the verified observation is a destination.
+    private final java.util.LinkedHashMap<UUID, LocalLinks> links = new java.util.LinkedHashMap<>();
+    private record LocalLinks(UUID owner, UUID device, String binding, String snapshot, String hostHash,
+                              java.util.Map<String,String> byRef, long created) {
+        @Override public String toString() { return "[local link targets]"; }
+    }
+
+    synchronized JsonNode retainLinks(UUID owner, UUID device, UUID id, JsonNode data, boolean accepted) {
+        if (data==null || !data.path("refs").isArray()) return data;
+        var safe=data.deepCopy();
+        var addresses=new java.util.HashMap<String,String>();
+        for(var ref:safe.path("refs")) if(ref instanceof com.fasterxml.jackson.databind.node.ObjectNode row) {
+            row.remove("linkAvailable");
+            var url=row.remove("localLink");
+            if(!accepted || url==null || !"link".equals(row.path("k").asText())
+                    || !dev.jarvis.shared.protocol.PublicNavigation.launchable(url.textValue())) continue;
+            addresses.put(row.path("r").asText(),url.textValue());
+            row.put("linkAvailable",true);
+        }
+        expireTemporaryResults();
+        links.remove(id);
+        if (!addresses.isEmpty()) {
+            if(links.size()>=32)links.pollFirstEntry();
+            links.put(id,new LocalLinks(owner,device,data.path("bindingId").asText(),data.path("snapshotId").asText(),
+                    data.path("pageHostHash").asText(),java.util.Map.copyOf(addresses),System.nanoTime()));
+        }
+        return safe;
+    }
+
+    public synchronized String destination(UUID owner,UUID device,UUID request,JsonNode data,String ref) {
+        expireTemporaryResults();
+        var item=links.get(request);
+        return item!=null && item.owner().equals(owner) && item.device().equals(device)
+                && item.binding().equals(data.path("bindingId").textValue())
+                && item.snapshot().equals(data.path("snapshotId").textValue())
+                && item.hostHash().equals(data.path("pageHostHash").textValue()) ? item.byRef().get(ref) : null;
+    }
+
     synchronized void rememberTemporaryResult(UUID id, JsonNode output) {
         expireTemporaryResults();
         if (transientResults.size() >= 32) transientResults.pollFirstEntry();
@@ -44,6 +82,7 @@ public class ToolHistory {
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 30_000)
     synchronized void expireTemporaryResults() {
         long now = System.nanoTime();
+        links.values().removeIf(s -> now - s.created() >= java.time.Duration.ofMinutes(2).toNanos());
         sources.values().removeIf(s -> now - s.created() >= java.time.Duration.ofMinutes(10).toNanos());
         transientResults.values().removeIf(value -> now - value.created() >= java.time.Duration.ofMinutes(2).toNanos());
     }

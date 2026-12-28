@@ -134,7 +134,11 @@ final class WindowsUiaInspector {
     }
 
     record SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence,
-                          String pageHostHash, LocalCitation citation, List<Slider> sliders) {
+                          String pageHostHash, LocalCitation citation, List<Slider> sliders, DocumentSafety.Page page) {
+        SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence,
+                       String pageHostHash, LocalCitation citation, List<Slider> sliders) {
+            this(state,refs,truncated,consequence,pageHostHash,citation,sliders,null);
+        }
         SnapshotResult { sliders = List.copyOf(sliders); }
         SnapshotResult(SnapshotState state, List<RawRef> refs, boolean truncated, String consequence, String pageHostHash, LocalCitation citation) {
             this(state, refs, truncated, consequence, pageHostHash, citation, List.of());
@@ -157,6 +161,8 @@ final class WindowsUiaInspector {
         } else if (read != null && read.state() == SnapshotState.ELEVATED) {
             status = "UAC_SECURE_DESKTOP";
             reason = "ELEVATED_WINDOW";
+        } else if (read!=null && read.state()==SnapshotState.OK && DocumentSafety.denial(args,read.page())!=null) {
+            reason=DocumentSafety.denial(args,read.page());
         } else if (read != null && read.state() == SnapshotState.OK
                 && dev.jarvis.shared.protocol.LargePayloadProtocol.validSha256(read.pageHostHash())) {
             if (read.pageHostHash().equals(args.get("expected_host_hash"))) return null;
@@ -436,6 +442,10 @@ final class WindowsUiaInspector {
         out.put("snapshotId", snapshotId);
         out.put("app", appLabel);
         if (raw.pageHostHash() != null) out.put("pageHostHash", raw.pageHostHash());
+        if (raw.page()!=null) {
+            out.put("webSafety",raw.page().verdict().name());
+            if(raw.page().verdict().readable())out.put("pageHost",raw.page().host());
+        }
         if (raw.state() == SnapshotState.OK && !raw.sliders().isEmpty()) {
             var ranges = out.putArray("sliders");
             for (var slider : raw.sliders()) ranges.addObject().put("name", slider.name()).put("min",slider.min())
@@ -520,6 +530,10 @@ final class WindowsUiaInspector {
                 if (ref.verticalScrollPercent() != null) scroll.put("verticalPercent", ref.verticalScrollPercent());
             }
 
+            if (raw.page()!=null && "link".equals(ref.kind())) {
+                String address=raw.page().links().get(ref.runtimeId());
+                if(address!=null) item.put("localLink",address);
+            }
             packedRefs.add(item);
             if (jsonBytes(out) > ToolCatalog.MAX_UIA_SNAPSHOT_BYTES-256) {
                 consumed--;packedRefs.remove(packedRefs.size() - 1);
@@ -1134,7 +1148,7 @@ final class WindowsUiaInspector {
             String address = root.path("localCitation").asText(null);
             var citation = dev.jarvis.shared.protocol.BrowserDestination.publicCitation(address, hostHash)
                     ? new LocalCitation(address) : null;
-            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "", hostHash, citation, sliderReadings(root));
+            return new SnapshotResult(SnapshotState.OK, refs, root.path("truncated").asBoolean(), "", hostHash, citation, sliderReadings(root),DocumentSafety.read(root));
         }
 
         /** MATCHED, CONTAINED, OTHER_PROCESS, UNAVAILABLE or NONE from the last snapshot script; never content. */

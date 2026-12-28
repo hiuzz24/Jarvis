@@ -52,6 +52,9 @@ class DirectLaunchTest {
   readWindow(app, app.equals("msedge") ? "www.youtube.com" : null, null);
  }
  private void readWindow(String app,String host,String failure)throws Exception {
+  readWindow(app,host,failure,null);
+ }
+ private void readWindow(String app,String host,String failure,String safety)throws Exception {
   var look=s.calls.getLast();
   assertEquals("uia_snapshot",look.code());assertEquals(app,look.arguments().path("app").asText());assertNull(look.request(),"the window gets time to show the effect");
   long end=System.nanoTime()+5_000_000_000L;
@@ -59,6 +62,10 @@ class DirectLaunchTest {
   var out=s.json.createObjectNode().put("status","OK").put("bindingId","win_0123456789abcdef").put("snapshotId","uia_0123456789abcdef").put("app",app).put("title","T").put("truncated",false);
   out.putArray("refs").addObject().put("r","u1").put("k","button").put("n","A").putArray("p").add("invoke");out.putArray("candidates");
   if(host!=null) out.put("pageHostHash",BrowserDestination.hostDigest(host));
+  if(safety!=null) {
+   out.put("webSafety",safety);
+   if (safety.equals("HTTPS")||safety.equals("HTTP"))out.put("pageHost",host);
+  }
   s.finishActive(ToolState.SUCCEEDED,out);s.coordinator.reconcile();
   if(failure!=null){
    assertEquals("FAILED",s.runRef.get().state());
@@ -133,10 +140,19 @@ class DirectLaunchTest {
   openNamedSite();
   assertLooksAgainAt("msedge");
  }
- @Test void redirectsStopBeforeAnyContentReachesTheModel()throws Exception {
+ @Test void verifiedPublicRedirectRebindsTheHostInsteadOfStoppingOnChange()throws Exception {
+  openNamedSite();
+  readWindow("msedge","example.org",null,"HTTPS");
+  assertEquals(BrowserDestination.hostDigest("example.org"),s.calls.getLast().result().path("checkedWebHost").asText());
+ }
+ @Test void aSecurityWarningOnRedirectNeverReachesTheModel()throws Exception {
+  openNamedSite();
+  readWindow("msedge","example.org",WebReadback.WARNING,"WARNING");
+ }
+ @Test void missingSafetyEvidenceOnRedirectStopsBeforeAnyContentReachesTheModel()throws Exception {
   openNamedSite();
   readWindow("msedge","www.youtube.org",OwnerWebLaunch.REDIRECT);
-  assertTrue(LoopCoordinator.summary(s.calls,OwnerWebLaunch.REDIRECT).contains("tên miền khác"));
+  assertTrue(LoopCoordinator.summary(s.calls,OwnerWebLaunch.REDIRECT).contains("ngoài phạm vi được xác minh"));
  }
  @Test void missingOriginStopsTheRun()throws Exception {
   openNamedSite();

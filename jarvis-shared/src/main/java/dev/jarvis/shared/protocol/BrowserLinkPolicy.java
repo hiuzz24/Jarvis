@@ -1,26 +1,17 @@
 package dev.jarvis.shared.protocol;
 
-import java.net.URI;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
-/** A single UIA hyperlink click. Never an address source for a launch or for keyboard input. */
+
+/** Binding for a single UIA hyperlink. Keyboard URL authority is separate. */
 public final class BrowserLinkPolicy {
     private BrowserLinkPolicy() {}
     public enum Decision { KEEP_HOST, FOLLOW, ASK_OWNER, REFUSE }
-    public static final Set<String> SCOPES = Set.of("HOST_ONLY", "PUBLIC_READING", "SENSITIVE", "UNKNOWN");
-    private static final Pattern RESTRICTED = Pattern.compile(
-            "(?:^|[./_-])(?:bank|banks|banking|onlinebanking|wallet|exchange|trading|broker|gov|gouv|gob|government|mil)(?:[./_-]|$)");
-    private static final Pattern SENSITIVE = Pattern.compile(
-            "(?:^|[./_?&#=-])(?:log[.-]?in|logon|sign[.-]?in|sign[.-]?up|authenticate|account[s]?|myaccount|"
-            + "auth|sso|oauth2?|profile|register|password|session|callback|token|checkout|payment[s]?|pay|"
-            + "billing|purchase|subscribe|cart|order|transfer|dang-nhap|tai-khoan|thanh-toan)(?:[./_?&#=-]|$)");
-    // Positive evidence from the actual target URL is required in addition to the public reading intent.
-    private static final Pattern READING = Pattern.compile(
-            "(?:^|[./_-])(?:docs?|documentation|articles?|blog|news|help|wiki|manual|guide[s]?|learn|reference|"
-            + "tutorials?|research|publications?|resources?|stories|press|education|support|releases?|whatsnew|changelog|library|"
-            + "videos?|media|knowledge|courses?|books?|events?|reports?|papers?|science|journals?)(?:[./_-]|$)");
+    public static final Set<String> SCOPES = Set.of("HOST_ONLY", "PUBLIC_READING", "SEARCH_RESULT", "SENSITIVE", "UNKNOWN");
+    public static boolean publicScope(String scope) {
+        return "PUBLIC_READING".equals(scope) || "SEARCH_RESULT".equals(scope);
+    }
 
     public static String publicHost(String value) {
         if (value == null || value.length() > 253 || !value.matches("[a-zA-Z0-9.-]+")) return null;
@@ -49,41 +40,33 @@ public final class BrowserLinkPolicy {
     }
 
     public static boolean permittedPair(String from, String to) {
-        String root = registeredDomain(from);
-        return root != null && root.equals(registeredDomain(to)) && !sameHost(from,to)
-                && !restricted(from) && !restricted(to);
+        return registeredDomain(from)!=null && registeredDomain(to)!=null
+                && !PublicNavigation.lookalike(from,to);
     }
 
-    public static boolean restricted(String host) {
-        return publicHost(host) == null || RESTRICTED.matcher(host.toLowerCase(Locale.ROOT)).find();
-    }
-
-    /** Parse the original bytes. In particular, URI#getHost must not be obtained by stripping credentials or a port. */
     public static String targetHost(String address) {
-        if (address == null || address.length() > 2048 || !address.matches("[!-~]+") || !ToolCatalog.https(address)) return null;
-        var uri = URI.create(address);
-        String host = publicHost(uri.getHost());
-        if (host == null || uri.getRawUserInfo() != null || uri.getRawAuthority() == null
-                || !uri.getRawAuthority().equalsIgnoreCase(host + (uri.getPort() == 443 ? ":443" : ""))) return null;
-        return host;
+        return PublicNavigation.host(address);
     }
 
     public static Decision classify(String source, String address, String scope) {
-        if (address == null || address.isBlank()) return Decision.KEEP_HOST;
-        String target = targetHost(address), origin = publicHost(source);
-        if (origin == null || target == null) return Decision.REFUSE;
-        if ("SENSITIVE".equals(scope) || SENSITIVE.matcher(address.toLowerCase(Locale.ROOT)).find())
-            return Decision.ASK_OWNER;
-        if (sameHost(origin, target)) return Decision.KEEP_HOST;
-        if ("HOST_ONLY".equals(scope) || !permittedPair(origin, target)) return Decision.REFUSE;
-        if (!"PUBLIC_READING".equals(scope)) return Decision.ASK_OWNER;
-        URI uri = URI.create(address);
-        String path = uri.getRawPath();
-        if (uri.getRawQuery() != null || uri.getRawFragment() != null && !uri.getRawFragment().matches("[A-Za-z0-9_.-]{1,80}")
-                || !path.matches("[A-Za-z0-9./_~-]*") || !path.equals(uri.normalize().getRawPath())
-                || path.matches("(?i).*\\.(?:exe|msi|bat|zip|iso|dmg|pkg|tar|gz|apk)$")) return Decision.ASK_OWNER;
-        String labelAndPath = target.substring(0, target.length() - registeredDomain(target).length())
-                + "/" + path.toLowerCase(Locale.ROOT);
-        return READING.matcher(labelAndPath).find() ? Decision.FOLLOW : Decision.ASK_OWNER;
+        return classify(source,address,scope,"",false);
+    }
+
+    public static Decision classify(String source, String address, String scope, String label, boolean search) {
+        if (source==null || !SCOPES.contains(scope) || address==null || address.isBlank()) return Decision.REFUSE;
+        var result=PublicNavigation.review(source,address,label,search);
+        if (result==PublicNavigation.Verdict.ASK) return Decision.ASK_OWNER;
+        if (!result.readable() || !permittedPair(source,targetHost(address))) return Decision.REFUSE;
+        if ("SENSITIVE".equals(scope) || "UNKNOWN".equals(scope)) return Decision.ASK_OWNER;
+        if (sameHost(source,targetHost(address))) return Decision.KEEP_HOST;
+        return "HOST_ONLY".equals(scope) ? Decision.REFUSE : Decision.FOLLOW;
+    }
+
+    /** A different final host requires an explicit public read from the live, bound document. */
+    public static boolean transition(com.fasterxml.jackson.databind.JsonNode proof) {
+        String from=proof.path("from").textValue(),to=proof.path("to").textValue(),actual=proof.path("actual").textValue();
+        if (!permittedPair(from,to) || !permittedPair(from,actual) || !permittedPair(to,actual))return false;
+        if (sameHost(to,actual))return !proof.has("checked");
+        return Set.of("HTTPS","HTTP").contains(proof.path("checked").asText());
     }
 }

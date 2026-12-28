@@ -1094,13 +1094,18 @@ import static org.mockito.Mockito.*;
         return requestLinkClick(owner,kind,"DRIVE");
     }
     private UUID requestLinkClick(String owner, String kind, String mode) throws Exception {
+        return requestLinkClick(owner,kind,mode,false);
+    }
+    private UUID requestLinkClick(String owner, String kind, String mode, boolean checkedHost) throws Exception {
         var modes = app.getBean(ExecutionModeRegistry.class);
         savedLinkMode = modes.get(OWNER);
         if (mode != null) modes.set(OWNER,mode);
         UUID id=run(owner);
         allowTool("uia_snapshot");allowTool("window_input_action");
         reply(toolCall("observe","uia_snapshot",json.createObjectNode().put("app","reader")));loop.process(id);
-        receiveOutput(current(id),webPage("www.python.org","0123456789abcdef"));loop.reconcile();
+        var doc=webPage("www.python.org","0123456789abcdef");
+        if(checkedHost) doc.put("webSafety","HTTPS").put("pageHost","www.python.org");
+        receiveOutput(current(id),doc);loop.reconcile();
         reply(toolCall("visit","window_input_action",inputArgs("click","").put("link_kind",kind)));
         loop.process(id);
         return id;
@@ -1203,5 +1208,29 @@ import static org.mockito.Mockito.*;
         assertEquals(2,store.calls(id).size());
         assertEquals(OwnerWebLaunch.LINK_ASK,store.calls(id).getLast().result().path("code").asText());
         assertFalse(loop.allows(req,OWNER,device,"window_input_action",bound));
+    }
+
+    @Test void checkedSourceAllowsADifferentRouteButNotAnAnswerFromIt() throws Exception {
+        UUID id=requestLinkClick("Only use this page","PUBLIC_READING","DRIVE",true);
+        var request=current(id);
+        var args=history.get(OWNER,request).arguments();
+        assertEquals("PUBLIC_READING",args.path("link_policy").asText());
+        assertTrue(loop.allows(request,OWNER,device,"window_input_action",args));
+        var receipt=documentClick();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)receipt.path("linkTransition"))
+                .put("to","example.org").put("actual","www.iana.org").put("checked","HTTPS");
+        receiveOutput(request,receipt);loop.reconcile();
+        waitForLinkReadback(id);
+        var arrival=webPage("www.iana.org","abcd4567890abcde")
+                .put("webSafety","HTTPS").put("pageHost","www.iana.org");
+        arrival.putObject("reactionTo").put("snapshotId","uia_0123456789abcdef").put("relation","FOREGROUND");
+        receiveOutput(current(id),arrival);loop.reconcile();
+        var calls=store.calls(id);
+        var result=calls.getLast().result();
+        assertEquals("verified",result.path("status").asText(),result.path("code")::asText);
+        assertTrue(result.path("routeOnly").asBoolean());
+        assertEquals(BrowserDestination.hostDigest("www.iana.org"),result.path("checkedWebHost").asText());
+        assertFalse(WebReadback.canAnswer("Only use this page",calls));
+        assertTrue(WebReadback.canAnswer("Only use this page",List.of(calls.getFirst())));
     }
 }

@@ -355,6 +355,53 @@ public static class NexaUia3 {
         return true;
     }
 
+    // Link values are queried only on visible hyperlink children of this read-only document.
+    // Never add Value to the whole-tree cache. It would collect input contents, including passwords.
+    private static void MarkLocalLinks(INexaUIAutomation uia, INexaUIAutomationElement doc, HashSet<int> owners,
+            List<Dictionary<string,object>> refs) {
+        if (doc==null || !refs.Exists(e=>"link".Equals(e["kind"]))) return;
+        try {
+            IntPtr links,visible;
+            uia.CreatePropertyCondition(30003,50005,out links);
+            uia.CreatePropertyCondition(30022,false,out visible);
+            uia.CreateAndCondition(links,visible,out links);
+            INexaCacheRequest cache; uia.CreateCacheRequest(out cache);
+            foreach (int property in new[] {30002,30003,30010,30019,30022,30045,30093}) cache.AddProperty(property);
+            var values=new Dictionary<string,string>();
+            foreach (var e in Find(doc,links,cache)) {
+                if (!owners.Contains(SeenInt(e,30002)) || !SeenBool(e,30010)
+                    || !Object.Equals(ExplicitState(e,30022),false) || !Object.Equals(ExplicitState(e,30019),false)) continue;
+                string id=Rid(e), a=Seen(e,30045) as string ?? "", b=Seen(e,30093) as string ?? "";
+                if (id.Length==0) continue;
+                string href=a.Length>0?a:b;
+                if (values.ContainsKey(id) || (a.Length>0 && b.Length>0 && a!=b) || href.Length>600) values[id]=null;
+                else values[id]=href;
+            }
+            int kept=0;
+            foreach (var row in refs) {
+                string href;
+                if ((string)row["kind"]=="link" && values.TryGetValue((string)row["runtimeId"],out href)
+                        && !String.IsNullOrEmpty(href)) {
+                    row["documentLink"]=href;
+                    if (++kept>=64) break;
+                }
+            }
+        } catch(COMException) { /* a missing value grants no launch */ }
+    }
+
+    private static string SurfaceText(List<INexaUIAutomationElement> all,HashSet<int> owners) {
+        var s=new System.Text.StringBuilder();
+        foreach(var e in all) {
+            int k=SeenInt(e,30003);
+            if((k!=50030 && k!=50000 && k!=50020) || SeenBool(e,30022) || SeenBool(e,30019)
+                    || !owners.Contains(SeenInt(e,30002)))continue;
+            var name=Seen(e,30005) as string ?? "";
+            s.Append(name.Substring(0,Math.Min(name.Length,240))).Append(' ');
+            if (s.Length>=8192)break;
+        }
+        return s.ToString();
+    }
+
     private static bool ValidRoot(INexaUIAutomationElement root, long hwnd, int ownerId) {
         return IntProp(root, 30002) == ownerId && !BoolProp(root, 30022) && BoolProp(root, 30010) && LongProp(root, 30020) == hwnd;
     }
@@ -431,7 +478,7 @@ public static class NexaUia3 {
                 if (doc == null || !BoolProp(doc,30046) || BoolProp(doc,30022)
                     || !Uri.TryCreate(documentValue,UriKind.Absolute,out address)
                     || (address.Scheme!="https" && address.Scheme!="http") || address.UserInfo.Length!=0) return 3;
-                string href="";
+                string href="", caption="";
                 if (action == "probe_link") {
                     if (string.IsNullOrEmpty(targetRid)) return 3;
                     INexaUIAutomationElement link = null;
@@ -446,13 +493,16 @@ public static class NexaUia3 {
                     string value=StrProp(link,30045), legacy=StrProp(link,30093);
                     if (value.Length!=0 && legacy.Length!=0 && value!=legacy) return 3;
                     href=value.Length==0 ? legacy : value;
+                    caption=StrProp(link,30005);
                     if (href.Length>2048 || Rid(link)!=targetRid || BoolProp(link,30022) || BoolProp(link,30019)
-                        || StrProp(link,30045)!=value || StrProp(link,30093)!=legacy) return 3;
+                        || StrProp(link,30045)!=value || StrProp(link,30093)!=legacy || StrProp(link,30005)!=caption) return 3;
                 }
                 if (!ValidRoot(root,hwnd,ownerId) || BoolProp(doc,30019) || BoolProp(doc,30022)
                     || StrProp(doc,30045)!=address.OriginalString) return 3;
                 Console.WriteLine(json.Serialize(new Dictionary<string,object>{
-                    { "host",address.Host }, { "https", address.Scheme == "https" && address.IsDefaultPort }, { "target",href }
+                    { "host",address.Host }, { "https", address.Scheme == "https" && address.IsDefaultPort }, { "target",href },
+                    { "documentAddress",address.OriginalString }, { "caption",caption },
+                    { "surfaceText",SurfaceText(all,owners) }
                 }));
                 return 0;
             }
@@ -461,10 +511,16 @@ public static class NexaUia3 {
                 // If the outer document has no usable URL, do not fall through to a nested frame.
                 string documentHost = "", citationAddress = "", citationRid = "", documentAddress = "";
                 INexaUIAutomationElement outerDocument = null;
+                string surfaceAddress = "";
                 bool cite = dir == "PUBLIC_CITATION" && GetForegroundWindow().ToInt64() == hwnd;
                 foreach (var doc in all) {
                     if (SeenInt(doc, 30003) != 50030 || SeenBool(doc, 30022) || !owners.Contains(SeenInt(doc, 30002))) continue;
                     Uri address;
+                    if(!SeenBool(doc,30019) && BoolProp(doc,30046)) {
+                        string v=StrProp(doc,30045);
+                        if (v.StartsWith("http:",StringComparison.OrdinalIgnoreCase) || v.StartsWith("https:",StringComparison.OrdinalIgnoreCase))
+                            surfaceAddress=v;
+                    }
                     if (!SeenBool(doc, 30019) && BoolProp(doc, 30046)
                         && Uri.TryCreate(StrProp(doc, 30045), UriKind.Absolute, out address)
                         && (address.Scheme == "http" || address.Scheme == "https") && address.UserInfo.Length == 0)
@@ -599,6 +655,9 @@ public static class NexaUia3 {
                     } catch { }
                     if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 }
+                MarkLocalLinks(uia,outerDocument,owners,refs);
+                if(outerDocument!=null && (BoolProp(outerDocument,30022) || BoolProp(outerDocument,30019)
+                        || surfaceAddress!=documentAddress || StrProp(outerDocument,30045)!=documentAddress))return 3;
                 if (!InspectDocumentEditors(uia,outerDocument,documentAddress,owners,refs)) {
                     Console.WriteLine("{\"private\":true}"); return 0;
                 }
@@ -606,6 +665,9 @@ public static class NexaUia3 {
                 var reply = new Dictionary<string, object> {
                     { "private", false }, { "truncated", truncated }, { "refs", refs }, { "focus", focusEvidence }, { "texts", texts }, { "documentHost", documentHost }
                 };
+                // Only the local parser receives these fields. It forwards a verdict and the host digest.
+                reply["documentAddress"]=surfaceAddress;
+                reply["surfaceText"]=SurfaceText(all,owners);
                 if (sliders.Count > 0) reply["sliders"] = sliders;
                 // Read the outer document again, after the text scan. A changed tab, page or
                 // private surface must never inherit the URL captured at the beginning.

@@ -105,14 +105,9 @@ public final class BrowserDestination {
         String[] words = host.split("\\.");
         if (words.length < 2) return null;
         String tld = words[words.length-1];
-        try (var list = new java.util.zip.ZipFile(java.nio.file.Path.of(System.getProperty("java.home"),"lib","security","public_suffix_list.dat").toFile())) {
-            var entry = list.getEntry(tld);
-            if (entry == null) return null;
-            Set<String> rules = new java.util.HashSet<>();
-            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(
-                    list.getInputStream(entry), java.nio.charset.StandardCharsets.UTF_8))) {
-                for (String line; (line=reader.readLine())!=null; ) if (line.length()>1) rules.add(line.substring(1));
-            }
+        try {
+            var rules=SUFFIX_RULES.computeIfAbsent(tld,BrowserDestination::rules);
+            if (rules==null) return null;
             String best = null, tail = "";
             for (int i=words.length-1;i>=0;i--) {
                 String domain = words[i] + (tail.isEmpty() ? "" : "." + tail);
@@ -121,9 +116,24 @@ public final class BrowserDestination {
                 tail=domain;
             }
             return best;
-        } catch (java.io.IOException | SecurityException unsupported) {
-            return null;
-        }
+        } catch (SecurityException unsupported) { return null; }
+    }
+
+    // The JDK suffix list is immutable for the JVM lifetime. Avoid opening a ZIP for every ref on a page.
+    private static final java.util.concurrent.ConcurrentMap<String,Set<String>> SUFFIX_RULES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static Set<String> rules(String tld) {
+        if (!tld.matches("[a-z0-9-]{2,63}")) return null;
+        try (var list = new java.util.zip.ZipFile(java.nio.file.Path.of(System.getProperty("java.home"),"lib","security","public_suffix_list.dat").toFile())) {
+            var entry=list.getEntry(tld);
+            if (entry==null) return null;
+            var rules=new java.util.HashSet<String>();
+            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    list.getInputStream(entry), java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String line; (line=reader.readLine())!=null; ) if (line.length()>1) rules.add(line.substring(1));
+            }
+            return Set.copyOf(rules);
+        } catch (java.io.IOException | SecurityException unsupported) { return null; }
     }
 
     /**

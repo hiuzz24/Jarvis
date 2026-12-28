@@ -108,6 +108,8 @@ public class ToolResults {
                 if (!ToolCatalog.validOutput(row.view().toolCode(), output))
                     return new Rejection("OUTPUT_INVALID", requestId, tool, dev.jarvis.shared.protocol.ReceiptShape.of(output));
                 failure = resultFailure(row.view(), output);
+                if ("uia_snapshot".equals(tool))
+                    output=history.retainLinks(row.owner(),device,requestId,output,failure==null);
                 if ("uia_snapshot".equals(tool) && output.has("localCitation")) {
                     var safe = (com.fasterxml.jackson.databind.node.ObjectNode) output.deepCopy();
                     String address = safe.remove("localCitation").asText();

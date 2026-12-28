@@ -1368,7 +1368,7 @@ class CuaReceiptContractTest {
         assertFalse(out.has("foreground"), out.toString());
     }
 
-    @Test void oneAuthorizedClickWaitsOnlyForItsBoundDocumentWithoutCrossingPrivateOrRedirect() throws Exception {
+    @Test void oneAuthorizedClickRechecksPublicRedirectsButNeverCrossesPrivateSurfaces() throws Exception {
         var window = new FakeWindows().taskbar;
         var args = new java.util.HashMap<>(Map.of("action","click","binding_id","win_1234567812345678",
                 "snapshot_id","uia_1234567812345678","ref","u4","effect_class","LOCAL_UI",
@@ -1392,14 +1392,14 @@ class CuaReceiptContractTest {
         assertEquals(2,reads.get());
         assertEquals(1,clicks.get());
         for (var invalid : List.of(new BrowserLinkGuard.Evidence(null,false,null),
-                new BrowserLinkGuard.Evidence("blog.python.org",true,""),
-                new BrowserLinkGuard.Evidence("docs.python.org",false,""))) {
+                new BrowserLinkGuard.Evidence("blog.python.org",true,"",false,"",false,dev.jarvis.shared.protocol.PublicNavigation.Verdict.WARNING),
+                new BrowserLinkGuard.Evidence("docs.python.org",false,"",false,"",false,dev.jarvis.shared.protocol.PublicNavigation.Verdict.BLOCK))) {
             reads.set(0);
             var denied = BrowserLinkGuard.click(args,window,"9,4",()->true,
                 (w,rid,on)->rid!=null?before:(reads.incrementAndGet()==1 ? invalid : after),act);
             assertFalse(denied.has("linkTransition"));
             assertEquals("unknown",denied.path("effectOccurred").asText());
-            assertEquals(1,reads.get(),"no retry through a different host, unsafe scheme or private evidence");
+            assertEquals(1,reads.get(),"no retry through a warning, unsafe scheme or private evidence");
         }
         var live = new java.util.concurrent.atomic.AtomicBoolean(true);
         assertThrows(ToolFailure.class,()->BrowserLinkGuard.click(args,window,"9,4",live::get,(w,rid,on)->{
@@ -1421,7 +1421,9 @@ class CuaReceiptContractTest {
                 default -> after;
             };
         },act);
-        assertEquals("BROWSER_DOMAIN_CHANGED",redirected.path("reason").asText());
+        assertEquals("blog.python.org",redirected.at("/linkTransition/actual").asText());
+        assertEquals("HTTPS",redirected.at("/linkTransition/checked").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action",redirected));
         assertEquals(2,reads.get());
         assertEquals(7,clicks.get());
     }
@@ -1455,9 +1457,9 @@ class CuaReceiptContractTest {
         assertEquals(1,clicks.get());
         var other = BrowserLinkGuard.click(args,window,"9,4",()->true,
                 (w,rid,on)->rid!=null?before:new BrowserLinkGuard.Evidence("blog.python.org",true,""),act);
-        assertEquals("BROWSER_DOMAIN_CHANGED",other.path("reason").asText());
+        assertEquals("blog.python.org",other.at("/linkTransition/actual").asText());
         assertEquals("unknown",other.path("effectOccurred").asText());
-        assertFalse(other.has("linkTransition"));
+        assertTrue(ToolCatalog.validOutput("window_input_action",other));
         assertTrue(ToolCatalog.validOutput("window_input_action",other));
         assertEquals(2,clicks.get());
         var malformed = (com.fasterxml.jackson.databind.node.ObjectNode)out.deepCopy();
@@ -1479,15 +1481,16 @@ class CuaReceiptContractTest {
         assertEquals("BROWSER_DOMAIN_UNVERIFIED",lost.path("reason").asText());
         var unreadable = BrowserLinkGuard.click(args,window,"9,4",()->true,
                 (w,rid,on)->new BrowserLinkGuard.Evidence(rid==null?"docs.python.org":"www.python.org",true,""),act);
-        assertEquals("BROWSER_DOMAIN_CHANGED",unreadable.path("reason").asText());
+        assertEquals("BROWSER_LINK_OUT_OF_SCOPE",unreadable.path("reason").asText());
+        assertEquals("false",unreadable.path("effectOccurred").asText());
         args.put("link_policy","HOST_ONLY");
         assertEquals("BROWSER_LINK_OUT_OF_SCOPE",BrowserLinkGuard.click(args,window,"9,4",()->true,read,act).path("reason").asText());
-        assertEquals(4,clicks.get());
+        assertEquals(3,clicks.get());
         args.put("link_policy","PUBLIC_READING");
         var permitted = new java.util.concurrent.atomic.AtomicBoolean(true);
         assertThrows(ToolFailure.class,()->BrowserLinkGuard.click(args,window,"9,4",permitted::get,
                 (w,rid,on)->{permitted.set(false);return before;},act));
-        assertEquals(4,clicks.get());
+        assertEquals(3,clicks.get());
     }
 
     @Test void productionDriveGuardStopsCuaAfterTheFirstChunkOnRealFlagEventsOnly() throws Exception {

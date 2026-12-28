@@ -10,7 +10,7 @@ import java.net.URI;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** One command, never page text, memory, history or tool output. A name match cannot attest ownership of a domain. */
+/** Owner address authority. Exact local UIA links are handled separately by WebReadback. */
 final class OwnerWebLaunch {
     private OwnerWebLaunch() {}
     static final String REFUSAL = "$.url:owner_address_required_use_visible_search_do_not_guess_another_domain";
@@ -31,7 +31,7 @@ final class OwnerWebLaunch {
 
     static Source source(String input, JsonNode args, boolean firstTurn) {
         String url = args.path("url").asText("");
-        if (input == null || !BrowserDestination.open(url)) return null;
+        if (input == null || !BrowserDestination.open(url) || dev.jarvis.shared.protocol.PublicNavigation.host(url)==null) return null;
         URI address = URI.create(url);
         String host = address.getHost().toLowerCase(Locale.ROOT);
         if (literal(input, url)) return new Source(host, host, false);
@@ -75,7 +75,7 @@ final class OwnerWebLaunch {
     static Source entrySource(String command, String token) {
         if (command == null || token == null || !token.equals(addressToken(token))) return null;
         String url = addressUrl(token);
-        if (!BrowserDestination.open(url)) return null;
+        if (!BrowserDestination.open(url) || dev.jarvis.shared.protocol.PublicNavigation.host(url)==null) return null;
         // No inference after a tool observation. A schemeless path must itself be an exact Owner token.
         if (!url.equals(token) && literal(command, token)) {
             String host = URI.create(url).getHost().toLowerCase(Locale.ROOT);
@@ -123,7 +123,7 @@ final class OwnerWebLaunch {
         return document;
     }
 
-    private static JsonNode boundWindow(LoopStore.Call input, List<LoopStore.Call> calls) {
+    static JsonNode boundWindow(LoopStore.Call input, List<LoopStore.Call> calls) {
         for (var c : calls.reversed()) {
             if (c.ordinal() >= input.ordinal() || !"uia_snapshot".equals(c.code()) || c.result() == null
                     || !"verified".equals(c.result().path("status").asText())) continue;
@@ -134,7 +134,7 @@ final class OwnerWebLaunch {
         return null;
     }
 
-    private static boolean delivered(LoopStore.Call c) {
+    static boolean delivered(LoopStore.Call c) {
         if (c.result() == null || c.result().path("stop").asBoolean()) return false;
         return "SENT_UNVERIFIED".equals(c.result().path("code").asText())
                 || "verified".equals(c.result().path("status").asText())
@@ -143,27 +143,7 @@ final class OwnerWebLaunch {
 
     static final String LINK_ASK = "BROWSER_LINK_CONFIRMATION_REQUIRED";
     static final String LINK_DENIED = "BROWSER_LINK_OUT_OF_SCOPE";
-    private static final Pattern PAGE_ONLY = Pattern.compile(
-            "\\b(?:chi(?: duoc)?(?: (?:dung|su dung|o|tren|trong|doc|xem|truy cap|tra cuu|tra|tim|tim kiem|lam viec|thao tac|mo|vao|duy nhat)){0,4}"
-            + " (?:mot |dung )?(?:trang|url|dia chi|ten mien|website|host|duong dan)|"
-            + "(?:khong|dung) (?:duoc )?(?:roi|ra khoi|chuyen khoi|chuyen sang|di sang|mo|truy cap|sang) (?:khoi )?(?:trang|mien|website|host)|"
-            + "(?:trang|website|url) (?:nay|do) (?:thoi|duy nhat)|"
-            + "(?:gioi han (?:trong|o|tai)|(?:dung|su dung|doc|xem|tham khao) duy nhat) (?:mot |dung )?(?:trang|url|dia chi|ten mien|website|host|https?://|[a-z0-9-]+\\.)|"
-            + "(?:stay|remain) (?:on|within) (?:the |this )?(?:page|site|host|url)|"
-            + "(?:only (?:use|read|visit|access|on|within)|do not leave|don't leave|never leave|use only|read only|limited to) (?:the |this |that |one |current )*(?:page|site|website|url|host|domain)|"
-            + "(?:this |one |same )?(?:page|site|host|url|domain) only)\\b"
-            + "|(?:\\b(?:chi|only|duy nhat) (?:dung |su dung |truy cap |vao |use |visit )?(?:https?://|[a-z0-9-]+\\.))"
-            + "|(?:https?://\\S+|[a-z0-9-]+\\.[a-z]{2,}) (?:only|thoi|duy nhat)\\b");
-    private static final Pattern RESTRICTED = Pattern.compile(
-            "\\b(?:ngan hang|vi dien tu|san (?:giao dich|chung khoan)|nha nuoc|chinh phu|dich vu cong|"
-            + "bank|banking|wallet|exchange|brokerage|stock trading|government|public services)\\b");
-
-    static boolean strictOwnerScope(String input) {
-        if (input == null || input.isBlank()) return true;
-        String words = java.text.Normalizer.normalize(input.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "").replace('đ','d').replace('’','\'').replaceAll("[\\s\\p{Z}]+"," ");
-        return PAGE_ONLY.matcher(words).find() || RESTRICTED.matcher(words).find();
-    }
+    static boolean strictOwnerScope(String input) { return WebReadback.locked(input); }
 
     static boolean isLink(JsonNode args, JsonNode observed) {
         if (!webClick(args,observed) || args.hasNonNull("x") || args.hasNonNull("y")
@@ -195,8 +175,9 @@ final class OwnerWebLaunch {
             for (var proposal : message.toolCalls()) {
                 if (!launch.id().equals(proposal.id())) continue;
                 if (!"browser_open_in".equals(proposal.name())
-                        || !launch.arguments().path("url").asText("-").equals(proposal.arguments().path("url").asText())
-                        || !"KNOWN_PUBLIC".equals(proposal.arguments().path("site_kind").asText())) return true;
+                        || !"UIA_LINK".equals(proposal.arguments().path("site_kind").asText())
+                            && !launch.arguments().path("url").asText("-").equals(proposal.arguments().path("url").asText())
+                        || !Set.of("KNOWN_PUBLIC","GOVERNMENT","UIA_LINK").contains(proposal.arguments().path("site_kind").asText())) return true;
                 matches++;
             }
         }
@@ -205,7 +186,21 @@ final class OwnerWebLaunch {
 
     static String linkPolicy(String owner, List<LoopStore.Call> calls, LoopStore.Call current, JsonNode observation) {
         String policy = linkPolicy(owner,current.arguments(),observation);
-        if (policy == null || "SENSITIVE".equals(policy)) return policy;
+        if (!"PUBLIC_READING".equals(policy)) return policy;
+        // Only the current Agent observation after a verified query allows search-wrapper parsing.
+        // Do not give a web page that authority merely because it contains a q parameter.
+        if (WebReadback.readable(observation)) {
+            for(var c:calls.reversed()) {
+                if(c.ordinal()>=current.ordinal())continue;
+                if(NativeFeedback.verifiedRead(c) && c.result().path("data").path("bindingId").equals(observation.path("bindingId"))
+                        && c.result().path("data").path("snapshotId").equals(observation.path("snapshotId"))
+                        && c.result().path("queryPage").asBoolean(false)) return "SEARCH_RESULT";
+                break;
+            }
+            return policy;
+        }
+        // Legacy hash-only receipts cannot authenticate the boundary between route and source.
+        if (WebReadback.source(owner)!=null) return "HOST_ONLY";
         for (var c : calls.reversed()) {
             if (c.ordinal() >= current.ordinal() || !"browser_open_in".equals(c.code()) || !delivered(c)) continue;
             var launch = navigation(c,calls);
@@ -242,7 +237,7 @@ final class OwnerWebLaunch {
         JsonNode link = data.path("linkTransition");
         if (!(result instanceof com.fasterxml.jackson.databind.node.ObjectNode envelope)
                 || !(data instanceof com.fasterxml.jackson.databind.node.ObjectNode receipt)
-                || !"PUBLIC_READING".equals(dispatched.path("link_policy").asText())
+                || !BrowserLinkPolicy.publicScope(dispatched.path("link_policy").asText())
                 || !"PUBLIC_READING".equals(dispatched.path("link_kind").asText())
                 || !"DRIVE".equals(dispatched.path("execution_mode").asText())
                 || !dispatched.path("permit_id").asText().matches("inp_[0-9a-f]{32}")
@@ -252,11 +247,10 @@ final class OwnerWebLaunch {
                 || !dispatched.path("snapshot_id").asText("-").equals(data.path("snapshotId").asText())
                 || !dispatched.path("ref").asText("-").equals(data.path("ref").asText())
                 || !ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, data)
-                || !BrowserLinkPolicy.permittedPair(link.path("from").textValue(),link.path("to").textValue())
-                || !BrowserLinkPolicy.sameHost(link.path("to").textValue(),link.path("actual").textValue())
+                || !BrowserLinkPolicy.transition(link)
                 || !dispatched.path("expected_host_hash").asText("-").equals(BrowserDestination.hostDigest(link.path("from").textValue())))
             return false;
-        String newHost = BrowserDestination.hostDigest(link.path("to").textValue());
+        String newHost = BrowserDestination.hostDigest(link.path("actual").textValue());
         if (newHost == null) return false;
         // The outer envelope retains the recomputed transition. Its raw host proof must not reach the model.
         envelope.set("data", receipt.deepCopy().without(List.of("linkTransition","transition")));
@@ -266,6 +260,12 @@ final class OwnerWebLaunch {
 
     private record Navigation(String app, String selector, String digest) {}
     private static Navigation navigation(LoopStore.Call call, List<LoopStore.Call> calls) {
+        if ("uia_snapshot".equals(call.code()) && call.result()!=null && "verified".equals(call.result().path("status").asText())
+                && WebReadback.readable(call.result().path("data")) && call.result().path("checkedWebHost")
+                        .equals(call.result().at("/data/pageHostHash"))) {
+            String app=call.result().at("/data/app").asText();
+            return new Navigation(app,call.arguments().path("app").asText(app),call.result().path("checkedWebHost").asText());
+        }
         if (!delivered(call)) return null;
         if ("browser_open_in".equals(call.code())) {
             String app = LoopCoordinator.actedOn(call, calls);
@@ -323,7 +323,7 @@ final class OwnerWebLaunch {
             if (launch.ordinal() >= read.ordinal()) continue;
             Navigation requested = navigation(launch, calls);
             if (requested == null) continue;
-            boolean first = read.ordinal()==launch.ordinal()+1;
+            boolean first = !"uia_snapshot".equals(launch.code()) && read.ordinal()==launch.ordinal()+1;
             JsonNode data = result.path("data");
             boolean sameApp = !requested.app().isBlank() && requested.app().equalsIgnoreCase(data.path("app").asText());
             if (!first && !sameApp && !read.arguments().path("app").asText().equalsIgnoreCase(requested.selector())) continue;
