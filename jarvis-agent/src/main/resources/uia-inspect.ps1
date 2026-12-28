@@ -440,6 +440,20 @@ public static class NexaUia3 {
         return s.ToString();
     }
 
+    // Keep exit 3 for stale reads. A diagnostic may never carry the address, text or exception.
+    private static int Stale(string action, string category) {
+        if (action == "probe_document") Console.WriteLine(category);
+        return 3;
+    }
+
+    private static string DocumentIssue(string value, out Uri address) {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out address)) return "PROBE_INVALID_ADDRESS";
+        if (address.Scheme != "https" && address.Scheme != "http")
+            return value == "about:blank" ? "PROBE_INITIAL_BLANK" : "PROBE_NON_WEB";
+        if (address.UserInfo.Length != 0) return "PROBE_CREDENTIAL";
+        return null;
+    }
+
     private static bool ValidRoot(INexaUIAutomationElement root, long hwnd, int ownerId) {
         return IntProp(root, 30002) == ownerId && !BoolProp(root, 30022) && BoolProp(root, 30010) && LongProp(root, 30020) == hwnd;
     }
@@ -453,11 +467,11 @@ public static class NexaUia3 {
         try {
             // UIA provider coordinates must use the same physical pixel space as Win32 input.
             previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
-            if (previousDpi == IntPtr.Zero) return 3;
+            if (previousDpi == IntPtr.Zero) return Stale(action, "PROBE_DPI");
             var uia = (INexaUIAutomation)new NexaCUIAutomation();
             INexaUIAutomationElement root;
             uia.ElementFromHandle(new IntPtr(hwnd), out root);
-            if (root == null || !ValidRoot(root, hwnd, ownerId)) return 3;
+            if (root == null || !ValidRoot(root, hwnd, ownerId)) return Stale(action, "PROBE_ROOT");
             var owners = Owners(hwnd, ownerId);
 
             // Only password fields, ref candidates and read-only sliders matter; a long web page has thousands of others.
@@ -513,9 +527,11 @@ public static class NexaUia3 {
                     return 0;
                 }
                 Uri address;
-                if (doc == null || !BoolProp(doc,30046) || BoolProp(doc,30022)
-                    || !Uri.TryCreate(documentValue,UriKind.Absolute,out address)
-                    || (address.Scheme!="https" && address.Scheme!="http") || address.UserInfo.Length!=0) return 3;
+                if (doc == null) return Stale(action, "PROBE_MISSING");
+                if (!BoolProp(doc,30046)) return Stale(action, "PROBE_NOT_READ_ONLY");
+                if (BoolProp(doc,30022)) return Stale(action, "PROBE_OFFSCREEN");
+                string issue = DocumentIssue(documentValue, out address);
+                if (issue != null) return Stale(action, issue);
                 string href="", caption="";
                 if (action == "probe_link") {
                     if (string.IsNullOrEmpty(targetRid)) return 3;
@@ -535,8 +551,9 @@ public static class NexaUia3 {
                     if (href.Length>2048 || Rid(link)!=targetRid || BoolProp(link,30022) || BoolProp(link,30019)
                         || StrProp(link,30045)!=value || StrProp(link,30093)!=legacy || StrProp(link,30005)!=caption) return 3;
                 }
-                if (!ValidRoot(root,hwnd,ownerId) || BoolProp(doc,30019) || BoolProp(doc,30022)
-                    || StrProp(doc,30045)!=address.OriginalString) return 3;
+                if (!ValidRoot(root,hwnd,ownerId)) return Stale(action, "PROBE_ROOT_CHANGED");
+                if (BoolProp(doc,30019) || BoolProp(doc,30022)) return Stale(action, "PROBE_SURFACE_CHANGED");
+                if (StrProp(doc,30045)!=address.OriginalString) return Stale(action, "PROBE_ADDRESS_CHANGED");
                 Console.WriteLine(json.Serialize(new Dictionary<string,object>{
                     { "host",address.Host }, { "https", address.Scheme == "https" && address.IsDefaultPort }, { "target",href },
                     { "documentAddress",address.OriginalString }, { "caption",caption },
@@ -874,7 +891,7 @@ public static class NexaUia3 {
             return 5;
         } catch {
             if (sent) { Console.WriteLine("{\"status\":\"UNVERIFIED\"}"); return 0; }
-            return 3;
+            return Stale(action, "PROBE_EXCEPTION");
         } finally {
             if (previousDpi != IntPtr.Zero) SetThreadDpiAwarenessContext(previousDpi);
         }

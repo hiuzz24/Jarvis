@@ -31,6 +31,17 @@ final class BrowserLinkGuard {
     }
     @FunctionalInterface interface Click { JsonNode send() throws Exception; }
 
+    /** Only log categories emitted by our helper. Its stdout can also contain private UI data. */
+    static String documentFault(int exitCode, String stdout) {
+        if (exitCode != 3 || stdout == null) return "UNCLASSIFIED";
+        return switch (stdout) {
+            case "PROBE_DPI", "PROBE_ROOT", "PROBE_MISSING", "PROBE_NOT_READ_ONLY", "PROBE_OFFSCREEN",
+                    "PROBE_INVALID_ADDRESS", "PROBE_INITIAL_BLANK", "PROBE_NON_WEB", "PROBE_CREDENTIAL",
+                    "PROBE_ROOT_CHANGED", "PROBE_SURFACE_CHANGED", "PROBE_ADDRESS_CHANGED", "PROBE_EXCEPTION" -> stdout;
+            default -> "UNCLASSIFIED";
+        };
+    }
+
     static Evidence probe(WindowCandidate window, String runtime, BooleanSupplier active) throws Exception {
         WindowsTools.check(active);
         if (!sameProcess(window)) return null;
@@ -39,7 +50,8 @@ final class BrowserLinkGuard {
         WindowsTools.check(active);
         if (output.exitCode() != 0 || !sameProcess(window) || output.stdout().isBlank()) {
             System.out.println("NEXA browser probe phase=" + (runtime == null ? "document" : "link")
-                    + " exitCode=" + output.exitCode() + " empty=" + output.stdout().isBlank());
+                    + " exitCode=" + output.exitCode() + " empty=" + output.stdout().isBlank()
+                    + (runtime == null ? " reason=" + documentFault(output.exitCode(), output.stdout()) : ""));
             return null;
         }
         if (runtime == null && "DOCUMENT_PENDING".equals(output.stdout())) return Evidence.loading();

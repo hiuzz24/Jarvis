@@ -221,4 +221,53 @@ class BrowserReadinessTest {
         assertThrows(ToolFailure.class,()->candidate.reobserve(window,original,active::get,()->true,
                 (w,r,on)->{ active.set(false);return ready; },()->fail(),x->true));
     }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void missingWindowDoesNotEraseTheDocumentFailureCategory() throws Exception {
+        var gone = new WindowCandidate(1,1,0,"x","x",true,false,false,false,false);
+        var out = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
+                gone,"probe_document",null,null,null,null,()->true,20);
+        assertEquals(3,out.exitCode());
+        assertTrue(java.util.Set.of("PROBE_ROOT","PROBE_EXCEPTION").contains(out.stdout()),
+                "Document refusal must be diagnosable without any content");
+    }
+
+    @Test void helperFailureNeverLogsAnAddressOrUntrustedText() {
+        for (String marker : new String[]{"PROBE_INITIAL_BLANK", "PROBE_NOT_READ_ONLY", "PROBE_ROOT_CHANGED",
+                "PROBE_INVALID_ADDRESS", "PROBE_ADDRESS_CHANGED", "PROBE_CREDENTIAL", "PROBE_DPI", "PROBE_NON_WEB",
+                "PROBE_SURFACE_CHANGED", "PROBE_MISSING", "PROBE_EXCEPTION", "PROBE_ROOT", "PROBE_OFFSCREEN"}) {
+            assertEquals(marker, BrowserLinkGuard.documentFault(3, marker));
+            assertEquals("UNCLASSIFIED", BrowserLinkGuard.documentFault(0, marker));
+            assertEquals("UNCLASSIFIED", BrowserLinkGuard.documentFault(3, marker+"\\npage data"));
+        }
+        for (String text : new String[]{null, "", "PROBE_arbitrary", "about:blank", "DOCUMENT_PENDING",
+                "https://example.org/private?token=synthetic", "PRIVATE", "PROBE_ROOT\r\nFORGED"}) {
+            assertEquals("UNCLASSIFIED", BrowserLinkGuard.documentFault(3, text));
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void addressCategoriesDoNotPromoteABlankOrUnsafeAddressToNavigation() throws Exception {
+        // Compile the same inspector, without calling Run, looking at any desktop or opening an address.
+        String declarations = WindowsUiaInspector.PowerShellUiaBackend.scriptParts("/uia-inspect.ps1")[0];
+        String script = declarations + "\n\n" + """
+                $method=[NexaUia3].GetMethod('DocumentIssue',[Reflection.BindingFlags]'Static,NonPublic')
+                foreach($test in @('about:blank','about:blank#test','file:///synthetic','relative','https://u:p@example.org/','https://example.org/','http://example.org/')) {
+                    $issue=$method.Invoke($null,[object[]]@($test,$null))
+                    if ($null -eq $issue) { 'WEB' } else { $issue }
+                }
+
+                """;
+        var shell = java.nio.file.Path.of(System.getenv("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe");
+        var builder = new ProcessBuilder(shell.toString(),"-NoProfile","-NonInteractive","-Command","-");
+        builder.environment().put("PSModulePath",shell.getParent().resolve("Modules").toString());
+        var output = WindowsUiaInspector.PowerShellUiaBackend.awaitOutput(
+                builder.redirectError(ProcessBuilder.Redirect.DISCARD).start(),
+                script.getBytes(java.nio.charset.StandardCharsets.UTF_8),()->true,20);
+        assertEquals(0,output.exitCode());
+        assertEquals(java.util.List.of("PROBE_INITIAL_BLANK","PROBE_NON_WEB","PROBE_NON_WEB",
+                "PROBE_INVALID_ADDRESS","PROBE_CREDENTIAL","WEB","WEB"),output.stdout().lines().toList());
+    }
 }
