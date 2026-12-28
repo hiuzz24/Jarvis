@@ -254,11 +254,30 @@ final class NativePointerOverlay implements AutoCloseable {
         }
     }
 
-    private boolean valid(Session s, Frame frame, long now) {
-        if (closed || captureHidden || s == null || frame == null || s != session || frame != s.frame) return false;
-        long age = now - frame.at;
-        boolean alive = s.persistent ? age >= 0 && age < RUN_IDLE_CEILING_NS : PointerSprite.opacity(age) > 0;
-        return alive && s.active();
+    enum PaintDecision { DRAW, KEEP, HIDE }
+
+    /** A render pass takes one frame. Recheck its authority before publishing or hiding the layer. */
+    final class PaintTick {
+        private final Session owner = session;
+        private final Frame frame = owner == null ? null : owner.frame;
+
+        private boolean masked() {
+            return closed || captureHidden || owner == null || owner != session;
+        }
+
+        PaintDecision decision() {
+            if (frame == null || masked() || !owner.active()) return PaintDecision.HIDE;
+            Frame latest = owner.frame;
+            if (latest == null) return PaintDecision.HIDE;
+            long age = System.nanoTime() - latest.at;
+            boolean alive = owner.persistent ? age >= 0 && age < RUN_IDLE_CEILING_NS : PointerSprite.opacity(age) > 0;
+            // Stop, takeover or capture can race the permission check itself.
+            if (!alive || masked()) return PaintDecision.HIDE;
+            if (frame == latest) return PaintDecision.DRAW;
+            // A release or move replaced our frame during this pass. Do not paint the stale
+            // frame or blank the last visible point while the same run has a fresh one.
+            return owner.persistent ? PaintDecision.KEEP : PaintDecision.HIDE;
+        }
     }
 
     private void present(Layer layer) throws InterruptedException {
@@ -277,17 +296,19 @@ final class NativePointerOverlay implements AutoCloseable {
                 api.TranslateMessage(msg);
                 api.DispatchMessage(msg);
             }
-            Session s = session;
-            Frame frame = s == null ? null : s.frame;
+            var tick = new PaintTick();
+            Session s = tick.owner;
+            Frame frame = tick.frame;
             long now = System.nanoTime();
-            if (!valid(s, frame, now)) {
+            var decision = tick.decision();
+            if (decision == PaintDecision.HIDE) {
                 if (api.IsWindowVisible(window)) api.ShowWindow(window, 0);
                 lastArt = null;
                 if (!captureHidden && (path != trajectory || (s == null || !s.persistent) && now - lastDraw > PointerSprite.LIFETIME_NS)) {
                     to = from = null;
                     observed = null;
                 }
-            } else {
+            } else if (decision == PaintDecision.DRAW) {
                 if (observed != frame) {
                     var target = frame.event;
                     if (path != trajectory || to == null || to.x != target.x || to.y != target.y) {
@@ -308,7 +329,7 @@ final class NativePointerOverlay implements AutoCloseable {
                 }
                 presenting = true;
                 try {
-                    if (screen != null && screen.contains(to.x, to.y) && valid(s,frame,System.nanoTime())) {
+                    if (screen != null && screen.contains(to.x, to.y) && tick.decision() == PaintDecision.DRAW) {
                         int x = PointerSprite.interpolate(from.x, to.x, now - started);
                         int y = PointerSprite.interpolate(from.y, to.y, now - started);
                         var layout = PointerSprite.place(x,y,screen);
@@ -326,7 +347,7 @@ final class NativePointerOverlay implements AutoCloseable {
                                 nativeError.set(err);
                                 failures.incrementAndGet();
                                 logRenderFailure("updateLayeredWindow", stage.get(), err, null);
-                            } else if (valid(s,frame,System.nanoTime())) {
+                            } else if (tick.decision() == PaintDecision.DRAW) {
                                 if (api.SetWindowPos(window, topmost, 0,0,0,0, 0x0010 | 0x0040 | 0x0003)) {
                                     lastDraw = now;
                                     lastArt = art;
@@ -341,7 +362,7 @@ final class NativePointerOverlay implements AutoCloseable {
                             }
                         }
                     }
-                    if ((screen == null || !valid(s,frame,System.nanoTime())) && api.IsWindowVisible(window))
+                    if ((screen == null || tick.decision() == PaintDecision.HIDE) && api.IsWindowVisible(window))
                         api.ShowWindow(window, 0);
                 } finally {
                     presenting = false;

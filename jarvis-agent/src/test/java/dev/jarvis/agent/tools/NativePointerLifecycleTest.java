@@ -125,4 +125,99 @@ class NativePointerLifecycleTest {
             assertFalse(overlay.hasActiveSession());
         }
     }
+
+    @Test void releasingOrMovingWhileRenderingKeepsTheLastPixelButNeverCommitsTheStaleFrame() {
+        try (var overlay = new NativePointerOverlay(true)) {
+            var run = UUID.randomUUID();
+            var send = overlay.beginRun(run, () -> true);
+            send.accept(new NativePointerOverlay.Event(54, 75, true));
+            var pressed = overlay.new PaintTick();
+            assertEquals(NativePointerOverlay.PaintDecision.DRAW, pressed.decision());
+
+            // A release arrives between painting the bitmap and checking whether to hide it.
+            send.accept(new NativePointerOverlay.Event(54, 75, false));
+            assertEquals(NativePointerOverlay.PaintDecision.KEEP, pressed.decision());
+            var released = overlay.new PaintTick();
+            assertEquals(NativePointerOverlay.PaintDecision.DRAW, released.decision());
+
+            var next = overlay.beginRun(run, () -> true);
+            next.accept(new NativePointerOverlay.Event(163, 129, false));
+            assertEquals(NativePointerOverlay.PaintDecision.KEEP, released.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.DRAW, overlay.new PaintTick().decision());
+        }
+    }
+
+    @Test void supersedingAFrameCannotOverrideCaptureStopOrTheCurrentRun() {
+        try (var overlay = new NativePointerOverlay(true)) {
+            var permit = new AtomicBoolean(true);
+            var send = overlay.beginRun(UUID.randomUUID(), permit::get);
+            var held = new NativePointerOverlay.Event(25, 60, true);
+            var up = new NativePointerOverlay.Event(25, 60, false);
+            send.accept(held);
+            var old = overlay.new PaintTick();
+            send.accept(up);
+            assertTrue(overlay.hideForCaptureAndAwait());
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, old.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, overlay.new PaintTick().decision());
+            overlay.resumeAfterCapture();
+            assertEquals(NativePointerOverlay.PaintDecision.DRAW, overlay.new PaintTick().decision());
+            permit.set(false);
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, old.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, overlay.new PaintTick().decision());
+
+            permit.set(true);
+            var replacement = overlay.beginRun(UUID.randomUUID(), permit::get);
+            replacement.accept(held);
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, old.decision());
+            var snapshot = overlay.new PaintTick();
+            replacement.accept(up);
+            overlay.clear();
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, snapshot.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, overlay.new PaintTick().decision());
+        }
+    }
+
+    @Test void timedFeedbackDoesNotHoldSupersededFrames() {
+        try (var overlay = new NativePointerOverlay(true)) {
+            var feed = overlay.begin(() -> true);
+            feed.accept(new NativePointerOverlay.Event(23, 27, true));
+            var stale = overlay.new PaintTick();
+            feed.accept(new NativePointerOverlay.Event(50, 30, false));
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, stale.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.DRAW, overlay.new PaintTick().decision());
+        }
+    }
+
+    @Test void clearDuringThePermissionCheckStillHidesTheLayer() {
+        try (var overlay = new NativePointerOverlay(true)) {
+            var stop = new AtomicBoolean(false);
+            var send = overlay.beginRun(UUID.randomUUID(), () -> {
+                if (stop.get()) overlay.clear();
+                return true;
+            });
+            send.accept(new NativePointerOverlay.Event(54, 75, true));
+            var tick = overlay.new PaintTick();
+            stop.set(true);
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, tick.decision());
+            assertFalse(overlay.hasActiveSession());
+        }
+    }
+
+    @Test void aNewFrameCannotOutliveAThrowingPermitOrAClose() {
+        try (var overlay = new NativePointerOverlay(true)) {
+            var id = UUID.randomUUID();
+            var send = overlay.beginRun(id, () -> true);
+            send.accept(new NativePointerOverlay.Event(51, 85, true));
+            var previous = overlay.new PaintTick();
+            send.accept(new NativePointerOverlay.Event(51, 85, false));
+            var current = overlay.new PaintTick();
+            overlay.beginRun(id, () -> { throw new IllegalStateException(); });
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, previous.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, current.decision());
+            overlay.beginRun(id, () -> true);
+            overlay.close();
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, previous.decision());
+            assertEquals(NativePointerOverlay.PaintDecision.HIDE, current.decision());
+        }
+    }
 }
