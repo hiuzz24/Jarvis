@@ -829,7 +829,7 @@ Owner duyệt sau ca I02. Lệnh giới hạn một cửa sổ loại cả hai c
 
 Đo trên hai cửa sổ cùng tiến trình và sau khi mất đích, rồi kiểm qua Orb trên đúng hồ sơ thử. Ghi riêng trường hợp ứng dụng tự tạo cửa sổ mới khi bấm liên kết. Khóa phạm vi điều khiển không bảo đảm ứng dụng sẽ không tự tạo cửa sổ. Xem [mục 45](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md) và [biên bản I02](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md).
 
-### 27/12/2026 · Chuyển host theo đúng liên kết đã quan sát
+### 27/12/2026 · Chuyển host theo đúng liên kết đã quan sát (đã được thay ngày 28/12)
 
 Owner duyệt một ngoại lệ hẹp cho thao tác bấm. Phạm vi cửa sổ và phạm vi trang là hai điều kiện độc lập. Lệnh chỉ dùng cửa sổ đang mở không cho phép đổi cửa sổ. Lệnh giới hạn một trang không cho phép chuyển sang host khác.
 
@@ -856,3 +856,18 @@ Theo [kế hoạch đã chốt](nexa-skydive-parity-plan.md) tại `0988ee8`, l�
 **Owner đã duyệt.** Bộ Windows riêng 23 ca, 8 ca giữ kín. Mỗi gói đo chung cuối gói, riêng A1 và A2 đo trước. Tắt G4 theo Q6 trong các lượt mới. Ngân sách từ mốc 3.462 là A 100, B 1.200, C 300, D 450, E 200, F 100, G 1.000, có trần chung 8.000. Các ngưỡng thông báo F5 là 25% và 75% tổng dùng trong tuần. Chỉ tạm dừng việc riêng lẻ dùng tới 50% hạn mức tuần. Chưa đặt hạn mức thì không áp dụng ba ngưỡng.
 
 **A1 ngày 27/12/2026.** Ở 1135 `7c696c3` có hai mẫu nút Dừng riêng biệt. G4 bật 415 ms, G4 tắt 758 ms, đều 0 input sau ACK. Từ `d1574a5`, hai lần nhấn Esc phải cách nhau dưới 600 ms. Phím mới hoãn theo Q2. Đường ưu tiên hủy khi đang gõ `1ed919d` và bộ đo `1fca002` cần đo lại, xem [mục 54](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+
+### 28/12/2026 · Liên kết, chuyển hướng và nguồn trả lời
+
+Owner thay Q1 và quy tắc đổi host cũ. Luật hiện tại nằm ở [mục 5.1](nexa-skydive-parity-plan.md#51-luật-liên-kết-công-khai-do-owner-duyệt-ngày-28122026). Kiểm đích trước khi bấm, kiểm trang thật khi tới nơi và ghi riêng ba host cùng kết quả. Cho phép tìm kiếm, chuyển hướng, đi qua miền khác và đọc trang nhà nước công khai. Phân biệt giới hạn nguồn trả lời với giới hạn không được rời trang. Chỉ nhận đích UIA nguyên văn của lượt hiện tại cho `browser_open_in`. Giữ giới hạn cửa sổ và nguồn khi gõ URL.
+
+Chặn giao thức ngoài web, máy cục bộ, địa chỉ nội bộ hoặc chứa thông tin đăng nhập. HTTP chỉ đọc. Dừng ở cảnh báo bảo mật. Tránh liên kết giả mạo, thúc giục cài đặt, dán lệnh, gọi hỗ trợ hoặc cấp thông báo. Hỏi Owner với các tác dụng, đích nhạy cảm và trường hợp hết đường an toàn theo mục 5.1. Không chuyển URL sang dịch vụ kiểm tra mới.
+
+Kiểm SmartScreen trong đúng hồ sơ Edge thử trước khi bật, không chỉnh thiết lập máy. Giữ nguyên đề và cách chấm. Bắt đầu chuỗi điểm mới. Trạng thái **CHỈ CÓ MÃ** trước khi kiểm qua Orb. Kết quả trước ngày đổi luật không được chấm lại.
+
+### 28/12/2026 · Con trỏ riêng theo mẫu Owner gửi
+
+Theo lựa chọn của Owner, dùng mũi tên nền đen bo góc, viền sáng và bóng mờ. Chỉ Orb mang nhãn công việc. Agent vẽ trên lớp Windows riêng với tọa độ vật lý đã có, không di chuột hệ thống để diễn hoạt, không nhận focus, không nhận bấm. Không có điểm đã quan sát thì không vẽ điểm đoán. Thu hồi quyền, Dừng hoặc chuẩn bị chụp ảnh sẽ ẩn lớp này.
+
+Mẫu `4c364f3` qua ba ca cửa sổ thật trên laptop. Việc thấy con trỏ không chứng minh tác vụ đã thành công. Cần đối chiếu thời gian hiện với thao tác trong ca Orb tiếp theo, gồm cả đa màn hình khi được phép. Xem [mục 73](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
