@@ -759,7 +759,7 @@ public static class NexaUia3 {
                 Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                     { "l", (int)Math.Round(b[0]) }, { "t", (int)Math.Round(b[1]) }, { "w", (int)Math.Round(b[2]) }, { "h", (int)Math.Round(b[3]) },
                     { "cl", (int)Math.Round(rb[0]) }, { "ct", (int)Math.Round(rb[1]) }, { "cw", (int)Math.Round(rb[2]) }, { "ch", (int)Math.Round(rb[3]) },
-                    { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }, { "allSelected", allSelected }
+                    { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }, { "allSelected", allSelected }, { "selection", positions }
                 }));
                 return 0;
             }

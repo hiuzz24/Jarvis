@@ -37,6 +37,14 @@ public enum WindowTransition {
         };
     }
 
+    /** A completed SDK invocation is distinct from a timeout, takeover or lost connection.
+     * This only permits observation. A fresh window witness is separately required for any retry. */
+    public static boolean settledUnknown(JsonNode out) {
+        return out!=null && "UNKNOWN".equals(out.path("status").asText())
+                && "CUA_ACTION_FAILED".equals(out.path("reason").asText())
+                && "unknown".equals(out.path("effectOccurred").asText());
+    }
+
     /** Strictly pre-dispatch. Never infer a missing hit area from a generic stale or unknown receipt. */
     public static boolean noPointRefusal(JsonNode out) {
         return out!=null && "STALE_TARGET".equals(out.path("status").asText())

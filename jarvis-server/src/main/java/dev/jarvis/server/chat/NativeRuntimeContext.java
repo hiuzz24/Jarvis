@@ -32,6 +32,8 @@ final class NativeRuntimeContext {
                 +(blocks>=NativeNavigationCycle.MAX_BLOCKS?",\"observationOnly\":true,\"replyRequired\":\"REPORT_VERIFIED_PART_AND_WHAT_REMAINS\"":"")
                 +(feedback==null ? "" : ",\"transition\":\""+feedback.transition().name()
                         +"\",\"requiresObservation\":"+feedback.needsRead())
+                +(RoutineRecovery.ready(feedback) ? ",\"routineRetriesLeft\":"
+                        +Math.max(0,1+RoutineRecovery.MAX_RETRIES-RoutineRecovery.attempts(calls,feedback)) : "")
                 +navigationHint(cycle)+"}"));
         return List.copyOf(out);
     }

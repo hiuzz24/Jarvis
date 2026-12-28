@@ -632,7 +632,7 @@ import java.util.*;
         var offered = r.tools();
         if (feedback!=null && feedback.needsRead()) {
             var permittedReads=new TreeSet<>(offered);
-            permittedReads.removeIf(tool -> !feedback.permits(tool));
+            permittedReads.removeIf(tool -> !RoutineRecovery.permits(feedback,tool,windowOnly));
             offered=Set.copyOf(permittedReads);
         }
         if (requiresReadback(r,runCalls) || NativeNavigationCycle.readOnly(runCalls)) {
@@ -859,7 +859,7 @@ import java.util.*;
             return;
         }
         // Reject consumed or reserved identifiers before considering a new action.
-        // Another look can resolve an unknown reaction, but cannot make a replay valid.
+        // A fresh observation never makes an old call ID or permit reusable.
         var ids=new HashSet<String>();
         for (var prior:old) ids.add(prior.id());
         for (var call:batch) {
@@ -871,7 +871,8 @@ import java.util.*;
             }
         }
         var feedback=NativeFeedback.latest(old);
-        if (feedback!=null && batch.stream().anyMatch(c->!feedback.permits(c.name()))) {
+        boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input());
+        if (feedback!=null && batch.stream().anyMatch(c->!RoutineRecovery.permits(feedback,c.name(),windowOnly))) {
             terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
             return;
         }
@@ -901,7 +902,6 @@ import java.util.*;
         var batchFingerprints=new HashSet<String>();
         var activeSnap = latestVerifiedSnapshot(old);
         var activeUia = latestVerifiedUiaSnapshot(old);
-        boolean windowOnly = r.windowAnchor() != null || ExistingWindowIntent.requested(chats.find(r.id()).orElseThrow().input());
         // Even a pinned window requires an observation in THIS run before any input.
         String anchor = windowOnly ? ExistingWindowIntent.anchor(old) : null;
         for(int index=0;index<batch.size();index++) {
@@ -1023,10 +1023,10 @@ import java.util.*;
             if (index==0 && chainRefused==null && schemaErr==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
                     && (NativeNavigationCycle.wouldRepeat(old,c.arguments())
-                    || feedback!=null && feedback.repeats(c.arguments()))) blockedId=c.id();
+                    || RoutineRecovery.decision(old,feedback,c.arguments()).verdict()==RoutineRecovery.Verdict.BLOCK)) blockedId=c.id();
             boolean repeatedRead=schemaErr==null && readCycle!=null && readCycle.repeats(c.name(),c.arguments(),feedback.after());
             if (repeatedRead && blockedId==null) blockedId=c.id();
-            if(!repeatedRead && isNoProgressDuplicate(old,c.name(),fp)) {
+            if(blockedId==null && !repeatedRead && isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
                 // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
                 if(Set.of("uia_snapshot","window_vision_read").contains(c.name())
@@ -1335,6 +1335,12 @@ import java.util.*;
                     stopBatch(r,c,envelope("denied",navigationIssue,false,false),navigationIssue);
                     return;
                 }
+                int dispatchOrdinal=c.ordinal();
+                var recovery=RoutineRecovery.decision(calls.stream().filter(prior -> prior.ordinal()<dispatchOrdinal).toList(),c.arguments());
+                if (recovery.verdict()==RoutineRecovery.Verdict.BLOCK) {
+                    stopBatch(r,c,envelope("failed",NativeNavigationCycle.BLOCKED,false,false),NativeNavigationCycle.PARTIAL);
+                    return;
+                }
                 var inputTier = dev.jarvis.shared.protocol.WindowInputSafety.classify(observed, c.arguments());
                 if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.OBSERVATION_REQUIRED) {
                     staleBeforeDispatch(r, c, "STALE_UIA_SNAPSHOT");
@@ -1372,6 +1378,7 @@ import java.util.*;
                 if (hostHash != null) copy.put("expected_host_hash", hostHash);
                 String linkPolicy = OwnerWebLaunch.linkPolicy(chats.find(r.id()).orElseThrow().input(), calls, c, observed);
                 if (linkPolicy != null) copy.put("link_policy",linkPolicy);
+                if (recovery.appendAfter()!=null) copy.put("retry_of",recovery.appendAfter());
                 if (!permits.bindPayload(issued.permitId(), copy)) {
                     permits.consume(issued.permitId());
                     stopBatch(r, c, envelope("failed", "INPUT_PERMIT_BIND_FAILED", false, false));
@@ -1415,6 +1422,12 @@ import java.util.*;
         if(awaitingVision(v))return;
         long verifyStart = System.nanoTime();
         JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
+        if (LAUNCHES.contains(c.code()) && result instanceof ObjectNode launch) {
+            var previous=NativeFeedback.latest(calls);
+            if (previous!=null && previous.transition()==dev.jarvis.shared.protocol.WindowTransition.WINDOW_GONE
+                    && ("verified".equals(launch.path("status").asText()) || "SENT_UNVERIFIED".equals(launch.path("code").asText())))
+                launch.put("recoverWindow",true);
+        }
         if ("browser_open_in".equals(c.code()) && result instanceof ObjectNode launchReceipt)
             launchReceipt.put("browserHostOnly", OwnerWebLaunch.restrictLaunchedSite(c, loops.messages(id)));
         if ("uia_snapshot".equals(v.toolCode()) && result instanceof ObjectNode receipt
@@ -1451,6 +1464,10 @@ import java.util.*;
             return;
         }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt) {
+            if ("DRIVE".equals(v.arguments().path("execution_mode").asText())
+                    && "ROUTINE".equals(v.arguments().path("input_policy").asText())
+                    && RoutineRecovery.routine(boundObservation(calls,c),v.arguments()))
+                receipt.put("routineRecovery",true);
             var kind=dev.jarvis.shared.protocol.WindowTransition.receipt(result.path("data"));
             if (receipt.hasNonNull("matchedLinkHostHash") && kind==dev.jarvis.shared.protocol.WindowTransition.UNKNOWN)
                 kind=dev.jarvis.shared.protocol.WindowTransition.PAGE_CHANGED;
@@ -1517,6 +1534,7 @@ import java.util.*;
                 && ("click".equals(c.arguments().path("action").asText()) && v.arguments().hasNonNull("expected_host_hash"));
         if ((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || LAUNCHES.contains(c.code()))
                 && ("SENT_UNVERIFIED".equals(result.path("code").asText())
+                    || RoutineRecovery.mayObserveFailure(result)
                     || (addressSubmit || webLink) && "verified".equals(result.path("status").asText()) && "VERIFIED".equals(result.at("/data/status").asText()))) {
             // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
             // the consumed observation/permit can never dispatch the same action again.
@@ -1727,6 +1745,7 @@ import java.util.*;
     private static final Set<String> RESUME_OBSERVATIONS = Set.of("uia_snapshot","window_vision_read","surface_snapshot");
 
     private static boolean requiresReadback(LoopStore.Run r, List<LoopStore.Call> calls) {
+        if (RoutineRecovery.launchNeedsObservation(calls)) return true;
         if (r.resumedFromId() == null || !NativeGuidancePolicy.isHandoffCode(r.handoffReason())) return false;
         return calls.stream().noneMatch(c -> c.request() != null && "FINAL".equals(c.state())
                 && RESUME_OBSERVATIONS.contains(c.code()) && c.result() != null
@@ -1959,7 +1978,7 @@ import java.util.*;
         if("NATIVE_OBSERVATION_REQUIRED".equals(code))return evidence+"Cần quan sát lại trạng thái mới sau khi bạn thao tác xong trước khi xác nhận hoàn tất.";
         if("NATIVE_CITATION_INVALID".equals(code))return evidence+"Câu trả lời chứa mã nguồn hoặc liên kết không khớp với kết quả tra cứu đã xác minh nên đã bị chặn.";
         if("NATIVE_RESULT_UNVERIFIED".equals(code))return evidence+"Chưa có kết quả Agent đã xác minh; không thể xác nhận thao tác đã hoàn tất. Lượt xử lý đã dừng.";
-        if("SENT_UNVERIFIED".equals(code)||"UNKNOWN".equals(code))return evidence+"Tín hiệu chuột/phím có thể đã được gửi nhưng chưa xác minh được thay đổi trạng thái UIA. NEXA đã dừng và không tự bấm lại.";
+        if("SENT_UNVERIFIED".equals(code)||"UNKNOWN".equals(code))return evidence+"Chưa xác minh được kết quả. NEXA đã dừng.";
         if (EditHistoryIntent.BLOCKED.equals(code))
             return "Chưa xác minh được thay đổi. NEXA đã dừng để tránh hoàn tác hoặc làm lại nhầm.";
         if (NativeNavigationCycle.PARTIAL.equals(code))
@@ -2471,6 +2490,7 @@ import java.util.*;
             copy.remove("input_policy");
             // Already compared to the verified destination. Only normalize a copy for the model fingerprint.
             copy.remove("expected_host_hash");
+            copy.remove("retry_of");
             copy.remove("link_policy");
             return copy;
         }
@@ -2486,7 +2506,12 @@ import java.util.*;
             if (callArgs == null || !callArgs.isObject() || callArgs.has("expected_host_hash")
                     || dispatchedArgs == null || !dispatchedArgs.isObject()) return false;
             var observed = boundObservation(calls, call);
-            if (callArgs.has("link_policy")) return false;
+            if (callArgs.has("link_policy") || callArgs.has("retry_of")) return false;
+            var prior=calls.stream().filter(item -> item.ordinal()<call.ordinal()).toList();
+            var retry=RoutineRecovery.decision(prior,callArgs);
+            if (retry.verdict()==RoutineRecovery.Verdict.BLOCK
+                    || !Objects.equals(retry.appendAfter(),dispatchedArgs.path("retry_of").textValue())
+                    || dispatchedArgs.has("retry_of") && retry.appendAfter()==null) return false;
             String scope = OwnerWebLaunch.linkPolicy(ownerCommand,calls,call,observed);
             var policy = dispatchedArgs.get("link_policy");
             if (scope == null ? policy != null : policy == null || !scope.equals(policy.textValue())) return false;
@@ -2820,8 +2845,9 @@ import java.util.*;
         var calls = loops.calls(r.id());
         var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
         var feedback=NativeFeedback.latest(calls);
-        if (feedback!=null && (!feedback.permits(code)
-                || ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && args!=null && feedback.repeats(args))) return false;
+        if (!RoutineRecovery.permits(feedback,code,r.windowAnchor()!=null || ExistingWindowIntent.requested(ownerCommand.orElse("")))
+                || ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && args!=null
+                && RoutineRecovery.decision(calls,feedback,args).verdict()==RoutineRecovery.Verdict.BLOCK) return false;
         if (ownerCommand.isEmpty() || (requiresReadback(r,calls) || NativeNavigationCycle.readOnly(calls))
                 && !RESUME_OBSERVATIONS.contains(code)) return false;
         if ((r.windowAnchor() != null || ExistingWindowIntent.requested(ownerCommand.get()))

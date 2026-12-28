@@ -352,11 +352,14 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.72",NativePrompt.VERSION);
+        assertEquals("native-v1.73",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
-        assertTrue(NativePrompt.SYSTEM.contains("UNKNOWN never permits replay or Undo"));
+        assertTrue(NativePrompt.SYSTEM.contains("routineRetriesLeft"));
+        assertFalse(NativePrompt.SYSTEM.contains("UNKNOWN never permits replay"));
+        assertTrue(NativePrompt.SYSTEM.length()<=26529);
+        assertTrue(NativePrompt.SYSTEM.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=26541);
         assertTrue(NativePrompt.SYSTEM.contains("LOOP_BLOCKED"));
         assertTrue(NativePrompt.SYSTEM.contains("IMAGES_WITHOUT_READBACK"));
         assertTrue(NativePrompt.SYSTEM.contains("browserHostPinned=true"));
@@ -394,7 +397,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.57",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.58",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -486,4 +489,19 @@ class NativeProviderTest {
         args.put("observe_ms","5000");assertNotNull(NativeToolSchema.validationError("window_vision_read",args));
     }
 
+
+    @Test void retryPolicyIsUniqueAndAgentProofIsNotAModelArgument() {
+        String prompt=NativePrompt.SYSTEM;
+        String description=NativeToolSchema.function("window_input_action").toString();
+        for (String stale:java.util.List.of("Unknown effects must not be repeated","UNKNOWN never permits replay",
+                "Never type secrets or retry SENT_UNVERIFIED or UNKNOWN","or repeat an uncertain input"))
+            assertFalse(prompt.contains(stale)||description.contains(stale));
+        for(String needle:java.util.List.of("retry ROUTINE at most twice","routineRetriesLeft","reactionTo.appended")) {
+            assertTrue(prompt.contains(needle));
+            assertEquals(prompt.indexOf(needle),prompt.lastIndexOf(needle));
+        }
+        assertTrue(description.contains("routineRetriesLeft"));
+        assertFalse(description.contains("retry_of"));
+        assertEquals(2,RoutineRecovery.MAX_RETRIES);
+    }
 }

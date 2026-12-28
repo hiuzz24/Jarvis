@@ -190,6 +190,10 @@ final class WindowsTools implements AutoCloseable {
                 try {
                     var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
                     output=witness.readback(view,target,uia.reactionSource());
+                    var draft=lastDraft;
+                    if (draft!=null)
+                        output=draft.observe(output,target,backend,emergencyStop.physicalInputEpoch(),
+                                () -> permitted.getAsBoolean() && sessionActive.getAsBoolean() && !emergencyStop.isStopped());
                 } catch (RuntimeException | LinkageError unavailable) {
                     // Do not lose the authorized observation. The Server will not infer a matching window.
                 }
@@ -239,6 +243,8 @@ final class WindowsTools implements AutoCloseable {
 
     private JsonNode desktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
                                    BooleanSupplier sessionActive) throws Exception {
+        var previousDraft=lastDraft;
+        lastDraft=null;
         lastInput=null;
         WindowReaction before=null;
         if (!"GUIDE".equals(mode) && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
@@ -253,9 +259,30 @@ final class WindowsTools implements AutoCloseable {
                 // Normal backend checks are still mandatory. A failed witness provides no authority.
             }
         }
+        DraftAppend draft=null;
+        boolean retry=args.containsKey("retry_of");
+        if (retry || "DRIVE".equals(mode) && "type".equals(args.get("action"))
+                && "ROUTINE".equals(args.get("input_policy")) && before!=null) {
+            var bound=backend.observedWindow(args.get("binding_id"),args.get("snapshot_id"));
+            String rid=backend.observedRuntimeId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref"));
+            long epoch=emergencyStop.physicalInputEpoch();
+            BooleanSupplier active=() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()
+                    && !emergencyStop.isStopped() && epoch==emergencyStop.physicalInputEpoch();
+            var state=DraftAppend.read(bound,rid,active);
+            check(active);
+            if (retry && (before==null || previousDraft==null || !previousDraft.accepts(bound,rid,args,epoch,state)
+                    || uia.reactionSource().foregroundHwnd()!=bound.hwnd())) {
+                return JSON.objectNode().put("status","TARGET_MISMATCH").put("bindingId",args.get("binding_id"))
+                        .put("snapshotId",args.get("snapshot_id")).put("ref",args.get("ref"))
+                        .put("action",args.get("action")).put("effectClass",args.get("effect_class"))
+                        .put("effectOccurred","false").put("verification","NONE").put("reason","DRAFT_READBACK_CHANGED");
+            }
+            draft=DraftAppend.begin(bound,rid,args,epoch,state);
+        }
         var result=sendDesktopAction(args,mode,permitted,sessionActive);
         String state="UNAVAILABLE";
         if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
+                || dev.jarvis.shared.protocol.WindowTransition.settledUnknown(result)
                 || dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result))
                 && before!=null && before.snapshot().equals(result.path("snapshotId").asText())
                 && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
@@ -265,6 +292,7 @@ final class WindowsTools implements AutoCloseable {
                 // readback. Do not carry it across a missing window, modal or focus change.
                 if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
                     lastInput=before;
+                if ("TRACKED".equals(state)) lastDraft=draft;
             } catch (RuntimeException | LinkageError unavailable) {
                 state="UNAVAILABLE";
             }
@@ -293,6 +321,7 @@ final class WindowsTools implements AutoCloseable {
     void clearOverlay(String reason) { annotator.clear(reason); }
     void cancelOverlayForRequest(java.util.UUID requestId) { annotator.cancelRequest(requestId); }
     DesktopControlBackend.StopOutcome cancelActiveInput(java.util.UUID requestId) {
+        lastDraft=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         if (requestId != null) {
@@ -310,6 +339,7 @@ final class WindowsTools implements AutoCloseable {
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
+    private volatile DraftAppend lastDraft;
     private ExistingWindowScope existingWindow;
     boolean prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
         if (!emergencyStop.readyForNewTask() || emergencyStop.isStopped() && !emergencyStop.reset()) return false;
@@ -318,6 +348,7 @@ final class WindowsTools implements AutoCloseable {
             pointerOverlay.clear();
             backend.resetObservationState();
             lastInput=null;
+            lastDraft=null;
             currentExecutionTask = next;
             boolean wasLimited = existingWindow != null;
             existingWindow = ExistingWindowScope.start(task, existingWindow);
@@ -329,6 +360,7 @@ final class WindowsTools implements AutoCloseable {
 
     DesktopControlBackend.StopOutcome emergencyStop(String reason) {
         lastInput=null;
+        lastDraft=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         annotator.clear(reason == null ? "EMERGENCY_STOP" : reason);

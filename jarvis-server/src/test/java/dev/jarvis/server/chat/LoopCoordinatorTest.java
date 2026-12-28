@@ -2066,4 +2066,182 @@ class LoopCoordinatorTest {
         ((ObjectNode)facts(path,2).at("/refs/0")).remove("selected");
         checkReaction(path,"UNKNOWN",true);
     }
+    @Test void routineRetryNeedsFreshBoundReadAndANewPermitForEachOfTwoAttempts() {
+        for (String status:List.of("SENT_UNVERIFIED","UNKNOWN")) {
+            var path=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+            for (int i=0;i<3;i++) {
+                int last=path.size()-1;
+                var input=path.get(last-1);
+                var view=facts(path,last);
+                var receipt=facts(path,last-1).put("status",status);
+                if ("UNKNOWN".equals(status)) {
+                    receipt.remove("targetState");
+                    receipt.put("reason","CUA_ACTION_FAILED").put("verification","NONE");
+                }
+                ((ObjectNode)input.result()).put("routineRecovery",true).put("code",status);
+                var next=((ObjectNode)input.arguments()).deepCopy()
+                        .put("binding_id",view.path("bindingId").asText()).put("snapshot_id",view.path("snapshotId").asText())
+                        .put("ref",view.at("/refs/0/r").asText());
+                assertEquals(i==2 ? RoutineRecovery.Verdict.BLOCK : RoutineRecovery.Verdict.RETRY,
+                        RoutineRecovery.decision(path,next).verdict(),status+" "+i);
+                assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path.subList(0,last),next).verdict());
+                if (i==2) break;
+                var data=input.result().deepCopy();
+                ((ObjectNode)data.path("data")).set("bindingId",next.path("binding_id"));
+                ((ObjectNode)data.path("data")).set("snapshotId",next.path("snapshot_id"));
+                ((ObjectNode)data.path("data")).set("ref",next.path("ref"));
+                var read=path.getLast();
+                path.add(new LoopStore.Call("try"+i,last+1,input.code(),next,"try"+i,input.target(),"FINAL",UUID.randomUUID(),data));
+                var fresh=read.result().deepCopy();
+                ((ObjectNode)fresh.path("data")).put("bindingId","win_%016x".formatted(i+10))
+                        .put("snapshotId","uia_%016x".formatted(i+10));
+                ((ObjectNode)fresh.at("/data/reactionTo")).set("snapshotId",next.path("snapshot_id"));
+                path.add(new LoopStore.Call("read"+i,last+2,read.code(),read.arguments(),"read"+i,read.target(),"FINAL",UUID.randomUUID(),fresh));
+            }
+        }
+    }
+
+    @Test void riskyCommitButtonsAndUnknownTransportNeverGainRetryPermission() {
+        for (String label:List.of("Send","Submit form","Post","Share","Delete","Pay now","Install","Nộp biểu mẫu","Xóa","Thanh toán")) {
+            var path=tracked("TRACKED","FOREGROUND");
+            for (int i:List.of(0,2)) ((ObjectNode)facts(path,i).at("/refs/0")).put("n",label);
+            var in=path.get(1);
+            var next=((ObjectNode)in.arguments()).deepCopy().put("binding_id",facts(path,2).path("bindingId").asText())
+                    .put("snapshot_id",facts(path,2).path("snapshotId").asText()).put("ref","u3");
+            assertFalse(RoutineRecovery.routine(facts(path,0),in.arguments()),label);
+            ((ObjectNode)in.result()).put("routineRecovery",true);
+            assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict(),label);
+        }
+        var path=tracked("TRACKED","FOREGROUND");
+        var dispatched=path.get(1);
+        ((ObjectNode)dispatched.result()).put("routineRecovery",true);
+        var out=facts(path,1).put("status","UNKNOWN").put("verification","NONE");
+        for (String reason:List.of("TIMEOUT","OPERATION_CANCELLED","CONNECTION_LOST","OWNER_INPUT_DURING_DISPATCH","OTHER")) {
+            out.put("reason",reason);
+            assertFalse(RoutineRecovery.mayObserveFailure(dispatched.result()));
+        }
+        out.put("reason","CUA_ACTION_FAILED");
+        assertTrue(RoutineRecovery.mayObserveFailure(dispatched.result()));
+        assertFalse(RoutineRecovery.permits(NativeFeedback.latest(tracked("GONE","DIFFERENT")),"open_application",true));
+        assertTrue(RoutineRecovery.permits(NativeFeedback.latest(tracked("GONE","DIFFERENT")),"open_application",false));
+    }
+
+    @Test void typingRecoveryRequiresFocusedSameRefSuffixAndSignedLocalProof() {
+        var path=submittedSearch();
+        var a=path.get(1);
+        ((ObjectNode)a.arguments()).put("action","type").put("text","abcdef");
+        ((ObjectNode)a.result()).put("routineRecovery",true);
+        facts(path,1).put("action","type").remove(List.of("submitStatus","typedStatus"));
+        var view=facts(path,2);
+        view.set("texts",facts(path,0).path("texts").deepCopy());
+        var next=((ObjectNode)a.arguments()).deepCopy().put("binding_id",view.path("bindingId").asText())
+                .put("snapshot_id",view.path("snapshotId").asText()).put("ref","u3").put("text","def");
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict());
+        var reaction=(ObjectNode)view.path("reactionTo");
+        reaction.put("appended",3).put("appendRef","u3");
+        assertEquals(RoutineRecovery.Verdict.RETRY,RoutineRecovery.decision(path,next).verdict());
+        assertEquals(a.arguments().path("snapshot_id").asText(),RoutineRecovery.decision(path,next).appendAfter());
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next.deepCopy().put("text","abcdef")).verdict());
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next.deepCopy().put("action","type_and_submit")).verdict());
+        view.withArray("texts").add("abc");
+        assertEquals(RoutineRecovery.Verdict.RETRY,RoutineRecovery.decision(path,next).verdict());
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next.deepCopy().put("text","abcdef")).verdict());
+        reaction.put("relation","DIFFERENT");
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict());
+    }
+
+    @Test void retryingAToggleNeedsTwoEqualKnownStatesEvenWithDifferentRefs() {
+        var path=tracked("TRACKED","FOREGROUND");
+        var in=path.get(1);
+        ((ObjectNode)in.result()).put("routineRecovery",true);
+        var next=((ObjectNode)in.arguments()).deepCopy().put("binding_id",facts(path,2).path("bindingId").asText())
+                .put("snapshot_id",facts(path,2).path("snapshotId").asText()).put("ref","u3");
+        for (int i:List.of(0,2)) ((ObjectNode)facts(path,i).at("/refs/0")).put("k","checkbox")
+                .put("n","Show annotations").putArray("p").add("toggle");
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict());
+        for (int i:List.of(0,2)) ((ObjectNode)facts(path,i).at("/refs/0")).put("toggled",false);
+        assertEquals(RoutineRecovery.Verdict.RETRY,RoutineRecovery.decision(path,next).verdict());
+        ((ObjectNode)facts(path,2).at("/refs/0")).put("toggled",true);
+        assertFalse(RoutineRecovery.ready(NativeFeedback.latest(path)));
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict());
+    }
+
+    @Test void aRefusedProposalCannotEraseTheLastRealActionOrEnableThirdRetry() {
+        var path=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        var input=path.get(1);
+        ((ObjectNode)input.result()).put("routineRecovery",true);
+        var prev=NativeFeedback.latest(path);
+        var refused=dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode().put("status","failed").put("code","LOOP_BLOCKED").put("effectOccurred",false);
+        path.add(new LoopStore.Call("rejected",3,input.code(),input.arguments(),"rejected",input.target(),"FINAL",null,refused));
+        assertEquals(prev,NativeFeedback.latest(path));
+        assertEquals(1,RoutineRecovery.attempts(path,NativeFeedback.latest(path)));
+    }
+
+    @Test void completedFieldIsNotTypedTwiceAndNoRecoveryCanSubmitIt() {
+        var path=submittedSearch();
+        var a=path.get(1);
+        ((ObjectNode)a.arguments()).put("action","type").put("text","abcdef");
+        ((ObjectNode)a.result()).put("routineRecovery",true);
+        facts(path,1).put("action","type").remove(List.of("submitStatus","typedStatus"));
+        var view=facts(path,2);
+        view.set("texts",facts(path,0).path("texts").deepCopy());
+        var next=((ObjectNode)a.arguments()).deepCopy().put("binding_id",view.path("bindingId").asText())
+                .put("snapshot_id",view.path("snapshotId").asText()).put("ref","u3");
+        var reaction=(ObjectNode)view.path("reactionTo");
+        reaction.put("appended",6).put("appendRef","u3");
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict());
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next.deepCopy().put("text","ef")).verdict());
+        reaction.put("appended",0);
+        assertEquals(RoutineRecovery.Verdict.RETRY,RoutineRecovery.decision(path,next).verdict());
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next.deepCopy().put("action","type_and_submit")).verdict());
+    }
+
+    @Test void recoveryAfterWindowGoneRequiresANewObservationOfTheLaunchedWindow() {
+        var path=new ArrayList<>(tracked("GONE","DIFFERENT"));
+        var request=UUID.randomUUID();
+        var mapper=dev.jarvis.shared.protocol.AgentProtocol.mapper();
+        var receipt=mapper.createObjectNode().put("recoverWindow",true).put("status","verified");
+        receipt.putObject("data").put("name","Research reader");
+        var launch=new LoopStore.Call("open",3,"open_application",mapper.createObjectNode().put("name","Research reader"),
+                "fp",path.getFirst().target(),"FINAL",request,receipt);
+        path.add(launch);
+        assertTrue(RoutineRecovery.launchNeedsObservation(path));
+        var template=path.getFirst();
+        ObjectNode result=template.result().deepCopy();
+        ((ObjectNode)result.path("data")).put("snapshotId","uia_abc4567812345699")
+                .put("bindingId","win_abc4567812345699").put("app","Other app");
+        var selected=mapper.createObjectNode().put("app","Other app");
+        path.add(new LoopStore.Call("again",4,"uia_snapshot",selected,"read",template.target(),"FINAL",UUID.randomUUID(),result));
+        assertTrue(RoutineRecovery.launchNeedsObservation(path));
+        selected.put("app","Research reader");
+        ((ObjectNode)result.path("data")).put("app","Reader");
+        assertFalse(RoutineRecovery.launchNeedsObservation(path));
+        ((ObjectNode)result.path("data")).set("snapshotId",template.result().at("/data/snapshotId"));
+        assertTrue(RoutineRecovery.launchNeedsObservation(path));
+    }
+
+    @Test void oneMissedClickThenAConfirmedToggleDoesNotGiveAThirdClick() {
+        var calls=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        for (int i:List.of(0,2)) ((ObjectNode)facts(calls,i).at("/refs/0"))
+                .put("k","button").put("n","Show annotations").put("toggled",false).putArray("p").add("toggle");
+        var command=calls.get(1);
+        ((ObjectNode)command.result()).put("routineRecovery",true);
+        var latest=calls.get(2);
+        var retry=((ObjectNode)command.arguments()).deepCopy().put("ref","u3")
+                .put("binding_id",facts(calls,2).path("bindingId").asText())
+                .put("snapshot_id",facts(calls,2).path("snapshotId").asText());
+        assertEquals(RoutineRecovery.Verdict.RETRY,RoutineRecovery.decision(calls,retry).verdict());
+        ObjectNode applied=command.result().deepCopy();
+        ((ObjectNode)applied.path("data")).put("bindingId",retry.path("binding_id").asText())
+                .put("snapshotId",retry.path("snapshot_id").asText()).put("ref","u3");
+        calls.add(new LoopStore.Call("new",3,command.code(),retry,"new",command.target(),"FINAL",UUID.randomUUID(),applied));
+        ObjectNode evidence=latest.result().deepCopy();
+        ((ObjectNode)evidence.path("data")).put("bindingId","win_a001123456789abc").put("snapshotId","uia_a001123456789abc");
+        ((ObjectNode)evidence.at("/data/reactionTo")).put("snapshotId",retry.path("snapshot_id").asText());
+        ((ObjectNode)evidence.at("/data/refs/0")).put("toggled",true);
+        calls.add(new LoopStore.Call("check",4,latest.code(),latest.arguments(),"check",latest.target(),"FINAL",UUID.randomUUID(),evidence));
+        checkReaction(calls,"EXPECTED",false);
+        var third=retry.deepCopy().put("binding_id","win_a001123456789abc").put("snapshot_id","uia_a001123456789abc");
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(calls,third).verdict());
+    }
 }

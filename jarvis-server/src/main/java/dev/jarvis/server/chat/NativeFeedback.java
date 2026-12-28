@@ -23,6 +23,11 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (!finished(step)) continue;
             if (Set.of("open_application","browser_open_in").contains(step.code())) return null;
             if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(step.code())) continue;
+            // A rejected proposal never reached the Agent. It cannot erase the last physical attempt.
+            if (step.request()==null && Set.of("LOOP_BLOCKED","NOT_EXECUTED","INVALID_ARGUMENTS")
+                    .contains(step.result().path("code").asText())
+                    && step.result().path("effectOccurred").isBoolean()
+                    && !step.result().path("effectOccurred").asBoolean())continue;
             var output=data(step);
             if (!RECEIPTS.contains(output.path("status").asText())) return null;
             if (!output.hasNonNull("bindingId")) return null; // no device binding in a legacy summary
@@ -118,7 +123,8 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         else if (WindowTransition.sameVisibleState(previous,current)) kind=WindowTransition.NO_CHANGE;
         else if (measurement.isObject())
             kind=measurement.path("requestedDirection").asBoolean() ? WindowTransition.EXPECTED : WindowTransition.UNKNOWN;
-        else if (observedReaction(step,previous,current,imageBound)) kind=WindowTransition.EXPECTED;
+        else if (RoutineRecovery.partialDraft(step,previous,current)
+                || observedReaction(step,previous,current,imageBound)) kind=WindowTransition.EXPECTED;
         boolean exhausted=measurement.path("remainingAttempts").asInt(-1)==0 && !measurement.path("inTolerance").asBoolean();
         boolean lostMeasurement=after.result().path("measurementUnavailable").asBoolean();
         return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN || exhausted || lostMeasurement,step,before,after);

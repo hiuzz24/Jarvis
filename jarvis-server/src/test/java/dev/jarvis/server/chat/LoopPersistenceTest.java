@@ -1233,4 +1233,47 @@ import static org.mockito.Mockito.*;
         assertFalse(WebReadback.canAnswer("Only use this page",calls));
         assertTrue(WebReadback.canAnswer("Only use this page",List.of(calls.getFirst())));
     }
+
+    @Test void missingDraftSuffixUsesOneNewBoundPermitAndRejectsReplay() throws Exception {
+        var modes=app.getBean(ExecutionModeRegistry.class);
+        savedLinkMode=modes.get(OWNER);
+        modes.set(OWNER,"DRIVE");
+        UUID id=run("Enter abcdef into Draft");
+        observeInputFixture(id,"draft-editor");
+        reply(toolCall("first","window_input_action",inputArgs("type","abcdef")));loop.process(id);
+        var initial=current(id);
+        var permit=history.get(OWNER,initial).arguments();
+        assertEquals("ROUTINE",permit.path("input_policy").asText());
+        var sent=json.createObjectNode().put("status","SENT_UNVERIFIED")
+                .put("bindingId","win_0123456789abcdef").put("snapshotId","uia_0123456789abcdef")
+                .put("ref","u1").put("action","type").put("effectClass","LOCAL_UI")
+                .put("effectOccurred","unknown").put("verification","UNVERIFIED")
+                .put("targetState","TRACKED").put("transition","UNKNOWN");
+        receiveOutput(initial,sent);loop.reconcile();waitForLinkReadback(id);
+        var after=json.createObjectNode().put("status","OK").put("bindingId","win_0123456789abcdee")
+                .put("snapshotId","uia_0123456789abcdee").put("app","draft-editor")
+                .put("title","Synthetic input fixture").put("truncated",false);
+        after.putArray("candidates");
+        var refs=after.putArray("refs");
+        refs.addObject().put("r","u3").put("k","edit").put("f",true).put("n","Draft").putArray("p").add("value");
+        refs.addObject().put("r","u4").put("k","button").put("n","Submit").putArray("p").add("invoke");
+        after.putObject("reactionTo").put("relation","FOREGROUND").put("snapshotId","uia_0123456789abcdef")
+                .put("appended",3).put("appendRef","u3");
+        receiveOutput(current(id),after);loop.reconcile();
+        var retry=inputArgs("type","def").put("ref","u3").put("binding_id","win_0123456789abcdee")
+                .put("snapshot_id","uia_0123456789abcdee");
+        reply(toolCall("second","window_input_action",retry));loop.process(id);
+        var c=store.calls(id).getLast();
+        assertNotNull(c.request(),()->"not dispatched: "+c.result());
+        var bound=(com.fasterxml.jackson.databind.node.ObjectNode) history.get(OWNER,c.request()).arguments();
+        assertEquals("def",bound.path("text").asText());
+        assertEquals("uia_0123456789abcdef",bound.path("retry_of").asText());
+        assertNotEquals(permit.path("permit_id"),bound.path("permit_id"));
+        assertTrue(loop.allows(c.request(),OWNER,device,c.code(),bound));
+        assertFalse(loop.allows(c.request(),OWNER,device,c.code(),bound.deepCopy().put("text","abcdef")));
+        assertFalse(loop.allows(c.request(),OWNER,device,c.code(),bound.deepCopy().without("retry_of")));
+        assertFalse(loop.allows(initial,OWNER,device,c.code(),permit));
+        loop.cancel(id);
+        assertFalse(loop.allows(c.request(),OWNER,device,c.code(),bound));
+    }
 }

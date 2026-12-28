@@ -58,7 +58,11 @@ final class WindowInputController {
             boolean enabled,
             boolean passwordSurface,
             String stateFingerprint,
-            String textValue, boolean focused, boolean allSelected) {
+            String textValue, boolean focused, boolean allSelected, String selection) {
+        ControlProbe(Bounds physicalBox, Bounds clientBox, boolean enabled, boolean passwordSurface,
+                String stateFingerprint, String textValue, boolean focused, boolean allSelected) {
+            this(physicalBox,clientBox,enabled,passwordSurface,stateFingerprint,textValue,focused,allSelected,null);
+        }
         ControlProbe(Bounds physicalBox, Bounds clientBox, boolean enabled, boolean passwordSurface,
                 String stateFingerprint, String textValue, boolean focused) {
             this(physicalBox, clientBox, enabled, passwordSurface, stateFingerprint, textValue, focused, false);
@@ -1053,7 +1057,7 @@ final class WindowInputController {
             Bounds client = new Bounds(node.path("cl").asInt(), node.path("ct").asInt(), node.path("cw").asInt(), node.path("ch").asInt());
             return Optional.of(new ControlProbe(box, client, node.path("enabled").asBoolean(),
                     node.path("pw").asBoolean(), node.path("fp").asText(""), node.path("val").textValue(),
-                    node.path("focused").asBoolean(false), node.path("allSelected").asBoolean(false)));
+                    node.path("focused").asBoolean(false), node.path("allSelected").asBoolean(false), node.path("selection").textValue()));
         } catch (IOException io) {
             return Optional.empty();
         }

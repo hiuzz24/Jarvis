@@ -12,7 +12,10 @@ class NativeRunContextTest {
   var input=new ArrayList<NativeMessage>();input.add(NativeMessage.user("Older request"));input.add(new NativeMessage("assistant","Earlier reply",List.of(),null));input.add(NativeMessage.user("Current task: do the remaining work"));input.add(new NativeMessage("assistant",null,List.of(c),null));input.add(NativeMessage.tool(c.id(),result.toString()));
   var stored=new LoopStore.Call(c.id(),0,c.name(),c.arguments(),"fingerprint","target","FINAL",UUID.randomUUID(),result);
   var view=NativeRunContext.compact(input,List.of(stored),2,json,limits);
-  assertEquals(input.subList(3,5),view.subList(2,4));assertEquals(input.get(2),view.get(1));assertTrue(view.getFirst().content().contains("SENT_UNVERIFIED"));assertTrue(view.getFirst().content().contains("effectOccurred"));assertEquals(5,input.size());assertTrue(view.getFirst().content().contains("Older request"));
+  assertEquals(input.subList(3,5),view.subList(2,4));assertEquals(input.get(2),view.get(1));
+  assertTrue(view.getFirst().content().contains("routineRetriesLeft"));
+  assertFalse(view.getFirst().content().contains("Never repeat uncertain inputs"));
+  assertTrue(view.getFirst().content().contains("SENT_UNVERIFIED"));assertTrue(view.getFirst().content().contains("effectOccurred"));assertEquals(5,input.size());assertTrue(view.getFirst().content().contains("Older request"));
   assertFalse(NativeRunContext.due(List.of(NativeMessage.user("small")),20,16000,json));assertTrue(NativeRunContext.due(Collections.nCopies(17,NativeMessage.user("small")),20,16000,json));assertTrue(NativeRunContext.due(List.of(NativeMessage.user("x".repeat(13000))),20,16000,json));
  }
  @Test void fullOverLimitRunProjectsIntoStrictProviderWithoutDeletingAnyExecution(){
