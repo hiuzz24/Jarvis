@@ -918,3 +918,7 @@ I02 thực hiện qua Orb trên Brave và Edge (1135 `3e3e335`, G4 tắt) dùng 
 Khi kiểm năng lực nhìn, tách số lần xin ảnh, số ảnh Agent chụp, số kết quả đọc Server xác nhận và số thao tác dựa vào tọa độ ảnh. Xác minh mục tiêu bằng quan sát riêng. Trong 9 lượt web được tính điểm khi G4 tắt, tính đến mốc 3.804 request, Agent ghi 28 lần chụp, Server xác nhận đã đọc 27 ảnh, có 3 cú bấm theo ảnh. Edge V01 đọc 19 ảnh nhưng chưa mở được video. Hai lượt I02 và Brave V03 dừng trong lúc xác minh tên miền bằng UIA trước khi gọi ảnh. Không dùng URL đã nhập làm bằng chứng trang đã mở.
 
 Trên `68aff30`, lần đọc bổ sung đã chạy ở Brave V03 nhưng không lấy được tài liệu. Bản `f31f1d5` thêm nhãn nguyên nhân cố định, giữ nguyên kết quả từ chối và không ghi nội dung. Edge V03 bị ngắt khi đang gõ nên chưa kiểm được nhãn mới. Chưa coi số ký tự Agent phát là số đã hiện trong ô. Xem [FIXES mục 91–92](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 28/12/2026 · N10 khi khung hình con trỏ đổi trong lúc vẽ
+
+Bản `247a2b1` tách quyết định bỏ khung cũ khỏi việc ẩn con trỏ. Chỉ giữ điểm cuối đã hiện khi chính lượt còn hoạt động có khung hợp lệ thay thế. Dừng, nhường chuột, thu hồi quyền hay cần che lúc chụp vẫn ẩn ngay. Lớp này chỉ hiển thị. Kiểm thử đã tái hiện tình huống thả nút trong lúc vẽ và kiểm các trường hợp không được giữ con trỏ. CHỈ CÓ MÃ. Chưa xác nhận trên Orb hoặc đủ ba mức DPI. Xem [FIXES mục 93](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
