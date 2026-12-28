@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.76",NativePrompt.VERSION);
+        assertEquals("native-v1.77",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
@@ -387,7 +387,14 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Prefer the keyboard when it can express the step"));
         assertTrue(NativePrompt.SYSTEM.contains("send entry and Enter together with type_and_submit"));
         assertTrue(NativePrompt.SYSTEM.contains("instead of clicking on-screen buttons, keys or characters one by one"));
-        assertTrue(NativePrompt.SYSTEM.contains("one dependent action at a time, observe afterwards, and the focus rules still apply"));
+        for (String ruleSource : List.of(NativePrompt.SYSTEM,entrySchema)) {
+            assertTrue(ruleSource.contains(MultiStepPlan.INSTRUCTION));
+            assertEquals(ruleSource.indexOf("routineInputChain"),ruleSource.lastIndexOf("routineInputChain"));
+            assertFalse(ruleSource.contains("one dependent action at a time"));
+            assertFalse(ruleSource.contains("next 2 or 3 clicks"));
+        }
+        assertFalse(entrySchema.contains("chain_from"));
+        assertTrue(NativePrompt.SYSTEM.length()<=26529);
         for(String rule:List.of(NativePrompt.VERSION,"generic observed UI controls","Do not request a legacy tool, shell","Owner takeover is not by itself proof","before/after values","one or two short Vietnamese sentences","exact fresh binding_id", "physical mouse/keyboard", "fresh read-only observation", "WAITING_USER", "UAC/secure desktop", "PAIRED_BROWSER", "server permit", "Approval Dock", "Do not relabel a high-risk effect", "EXTERNAL_DISCLOSURE", "Only claim a permission is missing or denied", "Never replay cancelled prior HIGH actions", "Hướng dẫn tổng quát:", "window_vision_read", "screen_annotate"))
             assertTrue(NativePrompt.SYSTEM.contains(rule),"Missing generic/safety rule: "+rule);
         assertTrue(NativeToolSchema.function("window_input_action").toString().contains("BACKGROUND cannot change UI"));
@@ -398,7 +405,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.61",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.62",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());

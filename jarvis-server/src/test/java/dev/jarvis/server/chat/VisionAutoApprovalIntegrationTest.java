@@ -357,7 +357,8 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
             assertEquals("window_input_action", history.get(OWNER, step1).toolCode());
             runDispatcherTick();
             assertEquals(1, dispatched(step1).size());
-            answer(step1, clickVerified(history.get(OWNER, step1).arguments()));
+            answer(step1, clickVerified(history.get(OWNER, step1).arguments())
+                    .put("targetState","TRACKED").put("transition","EXPECTED"));
 
             // The coordinator observes the same window again before step 2.
             UUID check = currentReq(id);
@@ -366,13 +367,16 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
             runDispatcherTick();
             String bid2 = "win_00000000000000b2", sid2 = "uia_00000000000000b2";
             // The page changed order: "Finish" is now u3, a new control sits in between.
-            answer(check, uiaSnap(bid2, sid2, "button", "Back", "u1", "link", "Step 2", "u2", "button", "Finish", "u3"));
+            var secondView=uiaSnap(bid2,sid2,"button","Back","u1","link","Step 2","u2","button","Finish","u3");
+            secondView.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
+            answer(check,secondView);
 
             UUID step2 = currentReq(id);
             var a2 = history.get(OWNER, step2).arguments();
             assertEquals("window_input_action", history.get(OWNER, step2).toolCode());
             assertEquals(bid2, a2.path("binding_id").asText());
             assertEquals(sid2, a2.path("snapshot_id").asText());
+            assertEquals(sid,a2.path("chain_from").textValue());
             assertEquals("u3", a2.path("ref").asText(), "remapped by kind and name, not by index");
             assertEquals("ROUTINE", a2.path("input_policy").asText());
             assertTrue(a2.path("permit_id").asText().startsWith("inp_"), "every step gets its own permit");

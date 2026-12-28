@@ -911,7 +911,9 @@ import java.util.*;
             // EXECUTE_ONE is the contract. Only the G4 flag admits a short routine chain, checked step by step.
             String why=null;
             if(MultiStepPlan.enabled()) {
-                why=batch.stream().anyMatch(c->c.arguments()==null)?"CHAIN_INVALID_CALL":MultiStepPlan.rejection(batch,activeUiaData(old));
+                why=executionModes==null || !"DRIVE".equals(executionModes.get(r.owner())) || !r.tools().contains("uia_snapshot")
+                        ? "CHAIN_DRIVE_OBSERVATION_REQUIRED"
+                        : batch.stream().anyMatch(c->c.arguments()==null)?"CHAIN_INVALID_CALL":MultiStepPlan.rejection(batch,activeUiaData(old));
                 if(why==null&&!LoopStore.fitsToolBudget(r.calls(),2*batch.size()-1))why="CHAIN_BUDGET";
                 LOG.info("NEXA multistep {} run={} steps={} reason={}",why==null?"accepted":"refused",r.id(),batch.size(),Objects.toString(why,"-"));
             }
@@ -1237,7 +1239,7 @@ import java.util.*;
             return;
         }
         var c=active.get();
-        if(c.request()==null && c.id().startsWith(LOOK_PREFIX)) {
+        if(c.request()==null && (c.id().startsWith(LOOK_PREFIX) || MultiStepPlan.isCheckId(c.id()))) {
             var from=lookAfter.get(id);
             if(from!=null&&System.nanoTime()-from<0)return;
             lookAfter.remove(id);
@@ -1245,6 +1247,15 @@ import java.util.*;
         if(c.request()==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
             var chain=chains.get(id);
             int step=chain==null?-1:chain.steps().indexOf(c.id());
+            if (step>=0 && (!MultiStepPlan.enabled() || executionModes==null
+                    || !"DRIVE".equals(executionModes.get(r.owner())) || !r.tools().contains("uia_snapshot"))) {
+                diverge(r,c,"CHAIN_MODE_CHANGED");return;
+            }
+            // The plan lives only for this Server instance. The ordinal gap or
+            // hidden check of an interrupted chain must not become a standalone permit.
+            if (step<0 && MultiStepPlan.missingPlan(calls,c)) {
+                diverge(r,c,"CHAIN_NO_LONGER_ACTIVE");return;
+            }
             if(step>0) {
                 String checkId=MultiStepPlan.checkId(id,c.id());
                 var check=calls.stream().filter(x->x.id().equals(checkId)).findFirst();
@@ -1265,7 +1276,8 @@ import java.util.*;
                 var m=MultiStepPlan.remap(chain.observed(),fresh,c.arguments().path("ref").asText());
                 if(!m.ok()){diverge(r,c,m.reason());return;}
                 var rebound=MultiStepPlan.rebound(c.arguments(),fresh,m.ref());
-                if (feedback!=null && feedback.repeats(rebound)) {diverge(r,c,"NO_CHANGE");return;}
+                String gap=MultiStepPlan.check(feedback,chain.steps().get(step-1),checkId,fresh,rebound);
+                if (gap!=null) {diverge(r,c,gap);return;}
                 if(!loops.rebind(id,c.id(),rebound,fingerprint(c.code(),rebound,r.device()))){diverge(r,c,"CHECK_REBIND_FAILED");return;}
                 LOG.info("NEXA multistep continue run={} step={} of={}",id,step+1,chain.steps().size());
                 if(step==chain.steps().size()-1)chains.remove(id);
@@ -1372,6 +1384,11 @@ import java.util.*;
                     return;
                 }
                 var inputTier = dev.jarvis.shared.protocol.WindowInputSafety.classify(observed, c.arguments());
+                String continuation=MultiStepPlan.previousSnapshot(calls,c);
+                if (continuation!=null && (inputTier!=dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE
+                        || recovery.appendAfter()!=null)) {
+                    diverge(r,c,"CHECK_STEP_NOT_ROUTINE");return;
+                }
                 if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.OBSERVATION_REQUIRED) {
                     staleBeforeDispatch(r, c, "STALE_UIA_SNAPSHOT");
                     return;
@@ -1409,6 +1426,7 @@ import java.util.*;
                 String linkPolicy = OwnerWebLaunch.linkPolicy(webScope, calls, c, observed);
                 if (linkPolicy != null) copy.put("link_policy",linkPolicy);
                 if (recovery.appendAfter()!=null) copy.put("retry_of",recovery.appendAfter());
+                if (continuation!=null) copy.put("chain_from",continuation);
                 String editor=WebReadback.editorGuard(webScope,copy,observed);
                 if (editor!=null) copy.put("editor_guard",editor);
                 if (!permits.bindPayload(issued.permitId(), copy)) {
@@ -1564,6 +1582,18 @@ import java.util.*;
                 || "type_and_submit".equals(c.arguments().path("action").asText()) && v.arguments().hasNonNull("expected_host_hash"));
         boolean webLink = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
                 && ("click".equals(c.arguments().path("action").asText()) && v.arguments().hasNonNull("expected_host_hash"));
+        // Cua acknowledges delivery, not the effect. A pending chain uses its own
+        // fresh readback. Only a proven EXPECTED reaction can issue the next permit.
+        var pendingChain=chains.get(id);
+        if (pendingChain!=null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && !addressSubmit && !webLink
+                && "SENT_UNVERIFIED".equals(result.path("code").asText())
+                && "TRACKED".equals(result.at("/data/targetState").asText())
+                && "ROUTINE".equals(v.arguments().path("input_policy").asText())
+                && pendingChain.steps().contains(c.id()) && !pendingChain.steps().getLast().equals(c.id())) {
+            loops.finish(id,c,result);
+            lookAfter.put(id,System.nanoTime()+settleMillis(c)*1_000_000L);
+            advance(id);return;
+        }
         if ((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || LAUNCHES.contains(c.code()))
                 && ("SENT_UNVERIFIED".equals(result.path("code").asText())
                     || RoutineRecovery.mayObserveFailure(result)
@@ -2523,6 +2553,7 @@ import java.util.*;
             // Already compared to the verified destination. Only normalize a copy for the model fingerprint.
             copy.remove("expected_host_hash");
             copy.remove("retry_of");
+            copy.remove("chain_from");
             copy.remove("editor_guard");
             copy.remove("link_policy");
             return copy;
@@ -2539,7 +2570,12 @@ import java.util.*;
             if (callArgs == null || !callArgs.isObject() || callArgs.has("expected_host_hash")
                     || dispatchedArgs == null || !dispatchedArgs.isObject()) return false;
             var observed = boundObservation(calls, call);
-            if (callArgs.has("link_policy") || callArgs.has("editor_guard") || callArgs.has("retry_of")) return false;
+            if (callArgs.has("link_policy") || callArgs.has("editor_guard") || callArgs.has("retry_of")
+                    || callArgs.has("chain_from")) return false;
+            String expectedChain=MultiStepPlan.previousSnapshot(calls,call);
+            var actualChain=dispatchedArgs.get("chain_from");
+            if (expectedChain==null ? actualChain!=null : actualChain==null || !expectedChain.equals(actualChain.textValue()))
+                return false;
             var prior=calls.stream().filter(item -> item.ordinal()<call.ordinal()).toList();
             var retry=RoutineRecovery.decision(prior,callArgs);
             if (retry.verdict()==RoutineRecovery.Verdict.BLOCK

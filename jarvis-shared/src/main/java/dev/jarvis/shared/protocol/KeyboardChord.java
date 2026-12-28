@@ -48,4 +48,18 @@ public final class KeyboardChord {
     }
     public static boolean extended(int vk){return (vk>=0x21&&vk<=0x2E)||vk==0x5B||vk==0x5C||vk==0x5D||vk==0x6F||vk==0x90||vk==0xA3||vk==0xA5;}
     private static IllegalArgumentException invalid(){return new IllegalArgumentException("INVALID_KEY_CHORD_SYNTAX");}
+
+    /** Non-submitting navigation within an observed window. Used exclusively by G4. */
+    public static boolean chainNavigation(String chord) {
+        try {
+            int[] keys=parse(chord);
+            int key=keys[keys.length-1];
+            if (keys.length==1) return key==9 || key>=0x21 && key<=0x28;
+            if (keys.length!=2) return false;
+            int mod=keys[0];
+            if (key==9) return mod==0x10 || mod==0xa0 || mod==0xa1;
+            return (mod==0x11 || mod==0xa2 || mod==0xa3)
+                    && (key==0x23 || key==0x24 || key>=0x25 && key<=0x28);
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
 }

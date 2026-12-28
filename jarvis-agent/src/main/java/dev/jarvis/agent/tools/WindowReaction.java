@@ -61,4 +61,13 @@ record WindowReaction(String snapshot, long handle, int pid, long start, boolean
         out.putObject("reactionTo").put("snapshotId",snapshot).put("relation",relation);
         return ToolCatalog.validOutput("uia_snapshot",out) ? out : view;
     }
+
+    /** Agent-only continuity across independently permitted G4 actions. */
+    record ChainWitness(WindowReaction previous,long inputEpoch) {
+        boolean continues(String snapshot, WindowReaction fresh,long epoch) {
+            return previous!=null && fresh!=null && fresh.wasForeground && inputEpoch==epoch
+                    && previous.snapshot.equals(snapshot) && !fresh.snapshot.equals(snapshot)
+                    && previous.handle==fresh.handle && previous.pid==fresh.pid && previous.start==fresh.start;
+        }
+    }
 }

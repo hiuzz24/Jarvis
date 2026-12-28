@@ -1138,6 +1138,10 @@ final class WindowInputController {
         return readControl(target,runtimeId,permit,null);
     }
 
+    static Optional<ControlProbe> readNavigation(WindowCandidate target, String id, BooleanSupplier permit) throws Exception {
+        return readControl(target,id,permit,"chain_navigation");
+    }
+
     static Optional<ControlProbe> readEditor(WindowCandidate target, String id, BooleanSupplier permit) throws Exception {
         return readControl(target,id,permit,"editor_guard");
     }

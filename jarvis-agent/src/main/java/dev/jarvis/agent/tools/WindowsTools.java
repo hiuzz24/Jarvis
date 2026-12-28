@@ -244,6 +244,9 @@ final class WindowsTools implements AutoCloseable {
     private JsonNode desktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
                                    BooleanSupplier sessionActive) throws Exception {
         var previousDraft=lastDraft;
+        var previousChain=lastChain;
+        lastChain=null;
+        long inputEpoch=emergencyStop.physicalInputEpoch();
         lastDraft=null;
         lastInput=null;
         WindowReaction before=null;
@@ -257,6 +260,28 @@ final class WindowsTools implements AutoCloseable {
                 before=WindowReaction.begin(args.get("snapshot_id"),bound,uia.reactionSource());
             } catch (RuntimeException | LinkageError unavailable) {
                 // Normal backend checks are still mandatory. A failed witness provides no authority.
+            }
+        }
+        String source=args.get("chain_from");
+        BooleanSupplier allowed=permitted;
+        if (source!=null) {
+            var witness=before;
+            boolean first="FIRST".equals(source);
+            if (witness==null || !"DRIVE".equals(mode) || !"ROUTINE".equals(args.get("input_policy"))
+                    || !first && (previousChain==null || !previousChain.continues(source,witness,inputEpoch)))
+                return chainRefusal(args,"CHAIN_WINDOW_CHANGED");
+            var windowSource=uia.reactionSource();
+            boolean navigation="hotkey".equals(args.get("action"));
+            allowed=() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()
+                    && !emergencyStop.isStopped() && emergencyStop.physicalInputEpoch()==inputEpoch
+                    && (first && !navigation || windowSource.foregroundHwnd()==witness.handle());
+            if (!allowed.getAsBoolean()) return chainRefusal(args,"CHAIN_INTERRUPTED");
+            if (navigation) {
+                var target=backend.observedWindow(args.get("binding_id"),args.get("snapshot_id"));
+                String rid=backend.observedRuntimeId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref"));
+                var focus=target==null || rid==null || rid.isBlank() ? null
+                        : WindowInputController.readNavigation(target,rid,allowed).orElse(null);
+                if (!allowed.getAsBoolean() || !chainFocus(focus)) return chainRefusal(args,"CHAIN_FOCUS_CHANGED");
             }
         }
         DraftAppend draft=null;
@@ -279,7 +304,8 @@ final class WindowsTools implements AutoCloseable {
             }
             draft=DraftAppend.begin(bound,rid,args,epoch,state);
         }
-        var result=sendDesktopAction(args,mode,permitted,sessionActive);
+        if (source!=null && !allowed.getAsBoolean()) return chainRefusal(args,"CHAIN_INTERRUPTED");
+        var result=sendDesktopAction(args,mode,allowed,sessionActive);
         String state="UNAVAILABLE";
         if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
                 || dev.jarvis.shared.protocol.WindowTransition.settledUnknown(result)
@@ -293,11 +319,25 @@ final class WindowsTools implements AutoCloseable {
                 if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
                     lastInput=before;
                 if ("TRACKED".equals(state)) lastDraft=draft;
+                if (source!=null && "TRACKED".equals(state) && inputEpoch==emergencyStop.physicalInputEpoch()
+                        && !emergencyStop.isStopped() && java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText()))
+                    lastChain=new WindowReaction.ChainWitness(before,inputEpoch);
             } catch (RuntimeException | LinkageError unavailable) {
                 state="UNAVAILABLE";
             }
         }
         return WindowReaction.receipt(result,state);
+    }
+
+    static boolean chainFocus(WindowInputController.ControlProbe focus) {
+        return focus!=null && focus.enabled() && focus.focused() && focus.exactFocus() && !focus.passwordSurface();
+    }
+
+    static JsonNode chainRefusal(Map<String,String> args,String reason) {
+        return JSON.objectNode().put("status","TARGET_MISMATCH").put("bindingId",args.get("binding_id"))
+                .put("snapshotId",args.get("snapshot_id")).put("ref",args.get("ref"))
+                .put("action",args.get("action")).put("effectClass",args.get("effect_class"))
+                .put("effectOccurred","false").put("verification","NONE").put("reason",reason);
     }
 
     private JsonNode sendDesktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
@@ -321,6 +361,7 @@ final class WindowsTools implements AutoCloseable {
     void clearOverlay(String reason) { annotator.clear(reason); }
     void cancelOverlayForRequest(java.util.UUID requestId) { annotator.cancelRequest(requestId); }
     DesktopControlBackend.StopOutcome cancelActiveInput(java.util.UUID requestId) {
+        lastChain=null;
         lastDraft=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
@@ -339,12 +380,14 @@ final class WindowsTools implements AutoCloseable {
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
+    private volatile WindowReaction.ChainWitness lastChain;
     private volatile DraftAppend lastDraft;
     private ExistingWindowScope existingWindow;
     boolean prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
         if (!emergencyStop.readyForNewTask() || emergencyStop.isStopped() && !emergencyStop.reset()) return false;
         java.util.UUID next=task==null?null:task.id();
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
+            lastChain=null;
             pointerOverlay.clear();
             backend.resetObservationState();
             lastInput=null;
@@ -359,6 +402,7 @@ final class WindowsTools implements AutoCloseable {
     }
 
     DesktopControlBackend.StopOutcome emergencyStop(String reason) {
+        lastChain=null;
         lastInput=null;
         lastDraft=null;
         pointerOverlay.clear();

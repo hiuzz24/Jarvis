@@ -1718,4 +1718,34 @@ class CuaReceiptContractTest {
             }
         }
     }
+
+    @Test void chainedInputNeedsFreshSameForegroundWindowProcessAndUninterruptedEpoch() {
+        var source=new WindowReaction("uia_0000000000000001",10,11,12,true);
+        var gate=new WindowReaction.ChainWitness(source,7);
+        String sid="uia_0000000000000002";
+        var good=new WindowReaction(sid,10,11,12,true);
+        assertTrue(gate.continues(source.snapshot(),good,7));
+        assertFalse(gate.continues(source.snapshot(),good,8));
+        assertFalse(gate.continues("wrong",good,7));
+        assertFalse(gate.continues(source.snapshot(),null,7));
+        for (var other : List.of(source,new WindowReaction(sid,9,11,12,true),new WindowReaction(sid,10,8,12,true),
+                new WindowReaction(sid,10,11,13,true),new WindowReaction(sid,10,11,12,false)))
+            assertFalse(gate.continues(source.snapshot(),other,7));
+        var proof=Map.of("binding_id","win_0000000000000011","snapshot_id",sid,"ref","u1",
+                "action","hotkey","effect_class","LOCAL_UI");
+        for(String why:List.of("CHAIN_WINDOW_CHANGED","CHAIN_FOCUS_CHANGED","CHAIN_INTERRUPTED")) {
+            var result=WindowsTools.chainRefusal(proof,why);
+            assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,result));
+            assertEquals("false",result.path("effectOccurred").textValue());
+        }
+    }
+
+    @Test void chainedNavigationRequiresOneEnabledNonPasswordControlWithExactFocus() {
+        assertFalse(WindowsTools.chainFocus(null));
+        for (int bits=0;bits<16;bits++) {
+            var candidate=new WindowInputController.ControlProbe(null,null,(bits&1)!=0,(bits&2)!=0,
+                    "",null,(bits&4)!=0,false,null,"",(bits&8)!=0,false);
+            assertEquals(bits==13,WindowsTools.chainFocus(candidate));
+        }
+    }
 }

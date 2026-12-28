@@ -753,7 +753,7 @@ public static class NexaUia3 {
 
             if (string.IsNullOrEmpty(targetRid)) return 2;
             INexaUIAutomationElement target = null;
-            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard") break; } }
+            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard" && pattern!="chain_navigation") break; } }
             if (target == null && targetRid[0] != '@') return 3;
             int wheel;
             if (action == "invoke" && pattern == "scroll" && int.TryParse(val, out wheel)) {
@@ -799,6 +799,17 @@ public static class NexaUia3 {
                     { "cl", (int)Math.Round(rb[0]) }, { "ct", (int)Math.Round(rb[1]) }, { "cw", (int)Math.Round(rb[2]) }, { "ch", (int)Math.Round(rb[3]) },
                     { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }, { "allSelected", allSelected }, { "selection", positions }
                 };
+                if (pattern=="chain_navigation") {
+                    INexaUIAutomationElement focusedElement;
+                    uia.GetFocusedElement(out focusedElement);
+                    if (String.IsNullOrEmpty(targetRid) || focusedElement==null || !foc || !en
+                            || Rid(focusedElement)!=targetRid || !owners.Contains(IntProp(focusedElement,30002))
+                            || !Object.Equals(LiveState(focusedElement,30019),false)
+                            || !Object.Equals(LiveState(focusedElement,30022),false)
+                            || !Object.Equals(LiveState(focusedElement,30008),true)
+                            || !Object.Equals(LiveState(focusedElement,30010),true)) return 3;
+                    inspected["exactFocus"]=true;
+                }
                 if (pattern=="editor_guard") {
                     ProbeEditor(uia,target,targetRid,owners,all,inspected);
                     if (!Object.Equals(LiveState(target,30019),false) || !owners.Contains(IntProp(target,30002))) return 3;

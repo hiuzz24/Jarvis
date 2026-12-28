@@ -59,7 +59,7 @@ class MultiStepPlanTest {
         var s = snap("Wizard", "button", "Next", "u1", "button", "Finish", "u2", "button", "OK", "u3", "button", "OK", "u4", "button", "", "u5");
         var a = step("a", "u1", "click");
         assertEquals("CHAIN_TOO_SHORT", MultiStepPlan.rejection(List.of(a), s));
-        assertEquals("CHAIN_TOO_LONG", MultiStepPlan.rejection(List.of(a, step("b", "u2", "click"), step("c", "u1", "double_click"), step("d", "u2", "double_click")), s));
+        assertEquals("CHAIN_TOO_LONG", MultiStepPlan.rejection(List.of(a, step("b", "u2", "click"), step("c", "u1", "double_click"), step("d", "u2", "double_click"), step("e", "u1", "click")), s));
         assertEquals("CHAIN_ACTION_NOT_ROUTINE", MultiStepPlan.rejection(List.of(a, step("b", "u2", "type")), s));
         assertEquals("CHAIN_ACTION_NOT_ROUTINE", MultiStepPlan.rejection(List.of(a, step("b", "u2", "hotkey")), s));
         assertEquals("CHAIN_EFFECT_NOT_LOCAL_UI", MultiStepPlan.rejection(List.of(a, with(step("b", "u2", "click"), "effect_class", "SUBMIT_OR_WRITE")), s));
@@ -119,5 +119,54 @@ class MultiStepPlanTest {
         assertTrue(MultiStepPlan.isCheckId(id));
         assertTrue(id.matches("[A-Za-z0-9_-]{1,160}"));
         assertFalse(MultiStepPlan.isCheckId("step2"));
+    }
+
+    @Test void fourDecidedStepsIncludeDraftAndNavigationButNeverSubmitOrReplay() {
+        var s=snap("Form","button","Options","u1","edit","Draft","u2","button","Preview","u3");
+        var a=step("a","u1","click");
+        var b=with(step("b","u1","hotkey"),"text","Tab");
+        var c=with(step("c","u2","type"),"text","Local draft");
+        var d=step("d","u3","click");
+        assertNull(MultiStepPlan.rejection(List.of(a,b,c,d),s));
+        assertEquals("CHAIN_FOCUS_REQUIRED",MultiStepPlan.rejection(List.of(b,c),s));
+        ((ObjectNode)s.at("/refs/0")).put("f",true);
+        assertNull(MultiStepPlan.rejection(List.of(b,c),s));
+        for (String chord:List.of("Tab","Shift+Tab","Ctrl+Left","Ctrl+End","Home","right","page_down"))
+            assertTrue(MultiStepPlan.navigation(chord),chord);
+        for (String chord:List.of("Enter","Shift+Delete","Alt+Tab","Ctrl+Tab","Ctrl+V","F5","Win+R","Ctrl++A"))
+            assertEquals("CHAIN_ACTION_NOT_ROUTINE",MultiStepPlan.rejection(List.of(a,with(step("other","u1","hotkey"),"text",chord)),s));
+        for (String content:List.of("draft\ncommit","password: hunter227","\t"))
+            assertEquals("CHAIN_ACTION_NOT_ROUTINE",MultiStepPlan.rejection(List.of(a,with(step("other","u2","type"),"text",content)),s));
+        assertEquals("CHAIN_ACTION_NOT_ROUTINE",MultiStepPlan.rejection(List.of(a,with(step("other","u2","type_and_submit"),"text","draft")),s));
+        assertEquals("CHAIN_EDITOR_REQUIRED",MultiStepPlan.rejection(List.of(a,with(step("other","u1","type"),"text","draft")),s));
+        assertEquals("CHAIN_SERVER_FIELD",MultiStepPlan.rejection(List.of(a,with(d,"chain_from","FIRST")),s));
+    }
+
+    @Test void chainIsAdvertisedOnlyToAnActiveDriveRun() {
+        MultiStepPlan.overrideForTest(true);
+        for (String mode:List.of("DRIVE","BACKGROUND","GUIDE")) {
+            String facts=NativeRuntimeContext.project(List.of(),mode,true,null,false).getLast().content();
+            assertEquals("DRIVE".equals(mode),facts.contains("\"routineInputChain\":true"));
+        }
+        assertFalse(NativeRuntimeContext.project(List.of(),"DRIVE",true,null,false,0,null,List.of(),true)
+                .getLast().content().contains("routineInputChain"));
+        MultiStepPlan.overrideForTest(false);
+        assertFalse(NativeRuntimeContext.project(List.of(),"DRIVE",true,null,false).getLast().content().contains("routineInputChain"));
+    }
+
+    @Test void aRestartAReservedGapOrAHiddenCheckCannotAuthorizeAnOrphanedStep() {
+        var first=new LoopStore.Call("first",1,"window_input_action",null,"f","t","FINAL",UUID.randomUUID(),null);
+        var next=new LoopStore.Call("next",3,"window_input_action",null,"f","t","PENDING",null,null);
+        var obs=new LoopStore.Call("obs",0,"uia_snapshot",null,"f","t","FINAL",UUID.randomUUID(),null);
+        var prior=JSON.createObjectNode();
+        prior.putObject("data").putObject("reactionTo").put("snapshotId",SID);
+        var check=new LoopStore.Call("nxchk_x",2,"uia_snapshot",null,"f","t","FINAL",UUID.randomUUID(),prior);
+        assertTrue(MultiStepPlan.missingPlan(List.of(obs,first,next),next));
+        assertTrue(MultiStepPlan.missingPlan(List.of(obs,first,check,next),next));
+        assertTrue(MultiStepPlan.missingPlan(List.of(obs,first,next),first));
+        assertFalse(MultiStepPlan.missingPlan(List.of(obs,first),first));
+        assertNull(MultiStepPlan.previousSnapshot(List.of(obs,first),first));
+        assertEquals("FIRST",MultiStepPlan.previousSnapshot(List.of(obs,first,next),first));
+        assertEquals(SID,MultiStepPlan.previousSnapshot(List.of(obs,first,check,next),next));
     }
 }
