@@ -886,3 +886,7 @@ Sau N10 dừng nới luật. Chờ Owner xác nhận “máy yên” rồi đo r
 ### Cập nhật N10 sau 363ffbb · 28/12/2026
 
 Owner yêu cầu kiểm lại năm điểm chuẩn bị Orb. IMPLEMENTED và VERIFIED OFFLINE cho cờ tạm ẩn và hợp đồng nhãn. Lỗi đợi lớp vẽ không được làm con trỏ biến mất suốt lượt. Nếu hết hạn thì bỏ lần chụp và nhả cờ. Chỉ phiên còn hiệu lực được tiếp tục hiển thị. Client mới yêu cầu projection-v2, client cũ giữ v1. Xem FIXES-20261225.md mục 83. DESKTOP_GUI · CHỈ CÓ MÃ, chưa xác nhận độ trễ hoặc DPI. Production 1134 giữ nguyên.
+
+### Đo sau N10 · 28/12/2026
+
+Bản sửa `6e17fae` và bộ chạy ở FIXES-20261225.md mục 84 được kiểm riêng. Sau mỗi lệnh, đối chiếu kết quả thực và tuyên bố hoàn thành. Tách G4 bật với G4 tắt, Edge InPrivate với Brave Private, Windows 15 thường với 8 heldout. Chỉ trạng thái do tiến trình thực xác nhận mới là cấu hình đo. Trước phép đo qua Orb ghi **CHỈ CÓ MÃ**. Lượt khởi động dở không tính là lệnh đã gửi. Lượt gián đoạn không tính điểm nhưng vẫn tính quota thực tế.

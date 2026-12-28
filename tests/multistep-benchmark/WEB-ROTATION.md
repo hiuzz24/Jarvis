@@ -39,3 +39,11 @@ Trong `<case>-pointer-windows.json`, `spanMs` tính từ mẫu đầu tới mẫ
 Dùng `python -B brave-rotation.py --selftest` rồi `python -B brave-rotation.py --submitted 0`. Số đã gửi được đếm riêng cho từng trình duyệt. Bộ này chỉ thay tên cửa sổ trong tiền tố phạm vi từ `Microsoft Edge InPrivate` thành `Brave Private`. Từng đề, giới hạn, tiêu chí, thứ tự luân phiên và trường dữ liệu còn lại phải khớp bộ Edge. Nếu không khớp thì dừng trước khi gửi lệnh.
 
 So sánh 16 ca Edge InPrivate, 16 ca Brave Private và 23 ca Windows thành ba nhóm độc lập. Giữ mã ca, cửa sổ riêng, hồ sơ mới không đăng nhập, cùng trần gói B và nguyên điều kiện máy yên. Không suy từ việc tạo được đề ra kết quả trên Orb. Chỉ NEXA thao tác trong trang.
+
+### Đợt sau N10 trên một màn laptop
+
+`orb_prepare.py` tạo thư mục thử mới cho ứng viên 1135 đã qua G5. Chọn `--tag`, `--arm edge|brave|windows|stop` và `--g4 on|off`. Với web truyền số lệnh đã gửi trong nhánh đo này bằng `--submitted`. Với Windows truyền một ID bằng `--case`. Lệnh chỉ chuẩn bị tệp, không khởi động Orb hay phát input.
+
+`orb_batch.py` chỉ dùng khi Owner vừa xác nhận máy yên. Truyền đường dẫn `--live` do bước chuẩn bị tạo ra, xác nhận của Owner và mốc hết thời gian Owner cho phép theo giây Unix bằng `--until`. Chạy từng ca, kiểm bằng chứng trước ca kế. Khi ngắt thì chờ Owner mới. Nếu Windows đang dùng nhiều màn, không tự đổi bố cục. Dùng hồ sơ mới cho mỗi lượt web. Không chạy nếu SmartScreen của Edge không xác nhận được. Phần Windows dùng đúng lệnh của bộ Windows và để NEXA tự mở ứng dụng. Cửa sổ cá nhân và bản nháp được giữ lại.
+
+Trong `runtime/evidence`, đối chiếu `trial-end.json`, kết quả bộ theo dõi, thời điểm gửi, tập tin `*-receipt.json` và dòng thời gian. Một dòng `web-row.json` với `passed=null` cần đối chiếu độc lập từng mục `verify` theo hướng dẫn bên trên. Nhật ký khởi động và số bước không thay cho kết quả hiển thị.

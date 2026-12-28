@@ -1,0 +1,102 @@
+"""Start or close just the empty private window. All navigation belongs to the real Agent."""
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import time
+
+from orb_desktop import laptop, require
+from orb_prepare import ROOT
+from orb_smartscreen import check
+
+
+APPS = {
+    "edge": (Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"), "--inprivate", "Edge"),
+    "brave": (Path("C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe"), "--incognito", "Brave"),
+}
+
+
+def ps(script, env):
+    r = sp.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'\n" + script], capture_output=True, text=True, timeout=12, env=env)
+    require(r.returncode == 0, "BROWSER_IDENTITY_CHECK_FAILED")
+    return r.stdout.strip()
+
+
+# Only look up the PID returned to our launcher. Never enumerate the user's profiles or web pages.
+PROOF = r"""
+$p=Get-Process -Id ([int]$env:WEB_TEST_PID) -ErrorAction Stop
+if($p.Path -ne $env:WEB_TEST_EXE){throw 'EXE'}
+$c=(Get-CimInstance Win32_Process -Filter ("ProcessId="+$p.Id)).CommandLine
+$tokens=$c.Replace('"','').Split(' ')
+if($tokens -notcontains ('--user-data-dir='+$env:WEB_TEST_PROFILE) -or
+   $tokens -notcontains $env:WEB_TEST_MODE -or $tokens -notcontains 'about:blank'){throw 'PROFILE'}
+$t=$p.StartTime.ToFileTimeUtc().ToString()
+$h=$p.MainWindowHandle.ToInt64().ToString()
+if($env:WEB_TEST_TIME -and $env:WEB_TEST_TIME -ne $t){throw 'START'}
+if($env:WEB_TEST_HWND -and $env:WEB_TEST_HWND -ne $h){throw 'HWND'}
+"""
+
+
+class PrivateBrowser:
+    def __init__(self, live, arm, env):
+        require(arm in APPS and live.parent.parent == ROOT and live == live.resolve(strict=True), "BROWSER_ARM")
+        exe, mode, name = APPS[arm]
+        require(exe.resolve(strict=True) == exe, "UNEXPECTED_APP_PATH")
+        folder = live.parent / ("trial-" + live.parent.name[-12:])
+        folder.mkdir()
+        self.profile = folder / name
+        self.arm, self.env, self.live, self.proc = arm, env, live, None
+        env.update(WEB_TEST_EXE=str(exe), WEB_TEST_PROFILE=str(self.profile), WEB_TEST_MODE=mode,
+                   NEXA_BENCH_BROWSER=exe.stem)
+
+    def open(self):
+        panel = laptop()
+        require(panel.contains(88, 112, 1304, 672), "EMPTY_BROWSER_WOULD_NOT_FIT")
+        exe, mode, _ = APPS[self.arm]
+        require(not self.profile.exists() and not (self.live / "runtime/stop.request").exists(), "USED_PROFILE")
+        self.proc = sp.Popen([str(exe), "--user-data-dir=" + str(self.profile), "--no-first-run",
+                              "--no-default-browser-check", mode, "--window-position=88,112",
+                              "--window-size=1304,672", "--disable-background-mode", "--new-window", "about:blank"],
+                             stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, cwd=self.live, env=self.env)
+        self.env["WEB_TEST_PID"] = str(self.proc.pid)
+        timeout = time.monotonic() + 28
+        while time.monotonic() < timeout:
+            require(self.proc.poll() is None and not (self.live / "runtime/stop.request").exists(),
+                    "BROWSER_EXITED_OR_INTERRUPTED")
+            stamp, handle = ps(PROOF + '"$t $h"', self.env).split()
+            self.env["WEB_TEST_TIME"] = stamp
+            if int(handle) > 0:
+                self.env.update(WEB_TEST_HWND=handle,
+                                NEXA_BENCH_BOUNDARY=f"{self.proc.pid}:{int(stamp)//10000 - 11644473600000}:{handle}")
+                break
+            time.sleep(.25)
+        require(self.env.get("WEB_TEST_HWND") and laptop() == panel, "PRIVATE_WINDOW_UNAVAILABLE")
+        if self.arm == "edge":
+            state = "UNCONFIRMED"
+            while time.monotonic() < timeout:
+                require(not (self.live / "runtime/stop.request").exists(), "INTERRUPTED")
+                if self.profile.is_dir():
+                    state = check(self.profile)
+                if state != "UNCONFIRMED":
+                    break
+                time.sleep(.25)
+            print("TRIAL_EDGE_SMARTSCREEN", state, flush=True)
+            require(state == "ENABLED", "SMARTSCREEN_" + state)
+        proof = {"pid": self.proc.pid, "started": stamp, "hwnd": handle, "mode": mode,
+                 "arm": self.arm, "smartScreen": state if self.arm == "edge" else "NOT_EDGE"}
+        with (self.live / "runtime/evidence/private-window.json").open("x", encoding="utf-8") as stream:
+            json.dump(proof, stream)
+
+    def check(self):
+        require(self.proc and self.proc.poll() is None, "PRIVATE_WINDOW_EXITED")
+        require(ps(PROOF + "'VERIFIED'", self.env) == "VERIFIED", "BROWSER_OWNERSHIP_LOST")
+        if self.arm == "edge":
+            require(check(self.profile) == "ENABLED", "SMARTSCREEN_CHANGED")
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            # A process handle plus profile, private flag, executable, PID, start time and HWND must still match.
+            result = ps(PROOF + 'if($h -eq "0"){throw "NO_WINDOW"}; $p.CloseMainWindow()', self.env)
+            require(result == "True", "UNCONFIRMED_PRIVATE_CLOSE")
+            self.proc.wait(timeout=12)

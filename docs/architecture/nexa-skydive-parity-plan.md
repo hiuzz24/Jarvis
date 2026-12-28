@@ -93,6 +93,8 @@ N1 làm cùng commit với từng luật N2 đến N12, không để model và m
 
 Xong N1 đến N10 thì **ngừng nới luật** và đo một đợt: bộ web 16 ca và bộ Windows 23 ca. Báo số đạt, số sai đích, số báo xong sai, thời gian, số lượt model. Kết quả ghi riêng, không gộp với điểm trước ngày 28/12. Có ca sai đích hoặc báo xong sai thì báo Owner ngay, kèm mã N gây ra nếu xác định được. Dùng trần request của gói B.
 
+Bộ chạy sau N10 ngày 28/12/2026 được ghi ở FIXES-20261225.md mục 83–84. Tách 16 ca Brave Private theo đúng phạm vi Owner đã duyệt với 16 ca Edge InPrivate và 23 ca Windows. Chưa có điểm mới qua Orb cho bản sửa này. **CHỈ CÓ MÃ**.
+
 ---
 
 ## 1. Luật giữ nguyên và chỗ khác Skydive

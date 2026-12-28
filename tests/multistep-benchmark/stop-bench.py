@@ -91,10 +91,12 @@ class Stub(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(out)
 
 
-def patch(live):
+def patch(live, g4="off"):
     """Point this throwaway candidate at the stub, and teach its Orb driver to read the probe window instead of Notepad."""
     start = live / 'runtime/start-1135.ps1'
     s = start.read_text(encoding='utf-8-sig')
+    from orb_desktop import require_g4
+    require_g4(s, g4)
     a = "'-Dnexa.candidate.block-cloud-model=false'"
     local = f"'-Dnexa.candidate.block-cloud-model=true','-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions'"
     if s.count(a) == 1: s = s.replace(a, local)
@@ -118,7 +120,8 @@ def patch(live):
             or (live / 'runtime/candidate-pids.json').exists()):
         raise ValueError('EXPECTED_IDLE_ISOLATED_CANDIDATE')
     start.write_text(s, encoding='utf-8-sig')
-    (live / 'driver/stop-package.txt').write_text(str(package.resolve()), encoding='utf-8')
+    (live / 'driver/orb-package.txt').write_text(str(package.resolve()), encoding='utf-8')
+    (live / 'driver/orb-input.ps1').write_bytes((HERE / 'orb-input.ps1').read_bytes())
     watch = HERE / 'stop-watch.ps1'
     (live / 'driver/watch-stop.ps1').write_text(watch.read_text(encoding='utf-8-sig'), encoding='utf-8-sig')
     c = (live / 'driver/case.py').read_text(encoding='utf-8')
@@ -127,6 +130,9 @@ def patch(live):
     c = c.replace('driver/watch.ps1','driver/watch-stop.ps1').replace('<170:', '<40:')
     if c.count('driver/watch-stop.ps1') != 1 or " -At'" not in c:
         raise ValueError('UNEXPECTED_CASE_DRIVER')
+    c = c.replace("'-ExecutionPolicy','Bypass',", "")
+    c = c.replace("[p.unlink(missing_ok=True) for p in(out,done)]", "assert not out.exists() and not done.exists()")
+    c = c.replace("while time.time()-t<40:", "while time.time()-t<40 and not (L/'runtime/stop.request').exists():")
     c = c.replace(" -At'", " -X -v ON_ERROR_STOP=1 -At'")
     c = c.replace("if r.returncode: print('DB',r.stderr[:200])", "if r.returncode: raise RuntimeError('STOP_RECEIPT_QUERY_FAILED')")
     (live / 'driver/case-stop.py').write_text(c, encoding='utf-8')
@@ -185,14 +191,25 @@ def ok(r):
             and all(r.get(k) is True for k in ('overlap', 'acknowledged', 'drained', 'exactZero')))
 
 
-def run(live, runs, out):
-    config = (live / 'runtime/start-1135.ps1').read_text(encoding='utf-8-sig')
+def validate_stub(config, g4):
+    from orb_desktop import require_g4
+    require_g4(config, g4)
     if ('-Dnexa.candidate.block-cloud-model=true' not in config or 'block-cloud-model=false' in config
             or f'-Dnexa.candidate.stub-model.url=http://127.0.0.1:{PORT}/chat/completions' not in config):
         raise ValueError('STUB_NOT_ISOLATED')
     if ('deepseek-key.dpapi' in config or "DEEPSEEK_API_KEY='local-stub-no-cloud'" not in config
-            or 'native.multistep=false' not in config or "NEXA_NATIVE_MULTISTEP='false'" not in config):
+            or "ConvertTo-SecureString" in config or config.count("nexa.candidate.stub-model.url=") != 1
+            or config.count("nexa.candidate.block-cloud-model=") != 1):
         raise ValueError('STUB_CONFIGURATION_INVALID')
+
+
+def run(live, runs, out, g4="off"):
+    from orb_desktop import laptop, verify_running
+    config = (live / 'runtime/start-1135.ps1').read_text(encoding='utf-8-sig')
+    validate_stub(config, g4)
+    if os.environ.get("NEXA_BENCH_QUIET") != live.parent.name: raise ValueError("QUIET_MONITOR_REQUIRED")
+    panel = laptop()
+    identity = verify_running(live, g4, True)
     if out.exists() or not 1 <= runs <= 20:
         raise ValueError('REQUIRE_NEW_EVIDENCE_AND_VALID_RUN_COUNT')
     ThreadingHTTPServer.allow_reuse_address = True
@@ -205,13 +222,19 @@ def run(live, runs, out):
     rows = []
     for i in range(runs):
         tag = f's{int(time.time())}'
-        probe = subprocess.Popen([str(exe), '-1500', '240']); time.sleep(2)
-        if probe.poll() is not None: sys.exit('PROBE_NOT_ON_SECOND_SCREEN')
+        if laptop() != panel or (live / "runtime/stop.request").exists():
+            raise RuntimeError("TRIAL_INTERRUPTED")
+        probe = subprocess.Popen([str(exe), *panel.probe()]); time.sleep(2)
+        if probe.poll() is not None: sys.exit('PROBE_NOT_ON_LAPTOP')
+        from pointer_visibility import PointerWatch
+        observation = PointerWatch(live / "runtime", tag)
+        observation.start()
         try:
             subprocess.run([sys.executable, str(live / 'driver/case-stop.py'), 'Probe', tag, str(goal)],
-                           env={**os.environ, 'NEXA_STOP_PROBE_PID': str(probe.pid)},
+                           env={**os.environ, **panel.env(), 'NEXA_STOP_PROBE_PID': str(probe.pid)},
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=70, check=True)
         finally:
+            observation.finish()
             if probe.poll() is None: probe.terminate()
             probe.wait(timeout=5)
         read = lambda n: (ev / n).read_text(encoding='utf-8', errors='replace') if (ev / n).exists() else ''
@@ -221,7 +244,7 @@ def run(live, runs, out):
         requests = [s.get('request') for s in (receipt.get('steps') or [])
                     if s.get('tool') == 'window_input_action' and s.get('action') == 'type']
         request = requests[0] if len(requests) == 1 else None
-        row = {'tag': tag, **grade(events, agent, receipt.get('run', {}).get('status'), request)}
+        row = {'tag': tag, **identity, **grade(events, agent, receipt.get('run', {}).get('status'), request)}
         row['ok'] = ok(row)
         row['driverError'] = next((e.get('error') for e in events if e.get('event') == 'DRIVER_ERROR'), None)
         if request:
@@ -303,7 +326,8 @@ def selftest():
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(); p.add_argument('cmd', choices=['run', 'patch', 'selftest']); p.add_argument('--live', type=pathlib.Path)
+    p.add_argument('--g4', choices=['on', 'off'], default='off')
     p.add_argument('--runs', type=int, default=5); p.add_argument('--out', type=pathlib.Path, default=pathlib.Path('stop.jsonl')); a = p.parse_args()
     if a.cmd == 'selftest': selftest()
-    elif a.cmd == 'patch': patch(a.live)
-    else: run(a.live, a.runs, a.out)
+    elif a.cmd == 'patch': patch(a.live, a.g4)
+    else: run(a.live, a.runs, a.out, a.g4)

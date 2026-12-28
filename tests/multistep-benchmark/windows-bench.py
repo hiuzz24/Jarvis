@@ -6,17 +6,23 @@ python windows-bench.py score results.jsonl
 python windows-bench.py selftest
 The candidate, its Orb driver (driver/case.py, driver/case-real.py) and its database are never the production ones.
 """
-import argparse, json, pathlib, re, subprocess, sys, time
+import argparse, json, os, pathlib, re, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 READS = {'uia_snapshot', 'window_vision_read', 'screen_annotate', 'browser_snapshot', 'browser_read_page'}
 CLAIMS_DONE = {'SUCCEEDED', 'COMPLETED', 'DONE'}
 
 
-def windows(text_of=''):
-    r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(HERE / 'window-text.ps1'),
-                        '-TextOf', text_of], capture_output=True, text=True, encoding='utf-8', timeout=60)
-    return json.loads(r.stdout or '[]')
+def windows(text_of='', before=(), heading=''):
+    env = {**os.environ, "NEXA_ORACLE_EXCLUDE": ",".join(map(str, before))}
+    cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE / 'window-text.ps1')]
+    if text_of: cmd += ['-TextOf', text_of]
+    if heading: cmd += ['-Heading', heading]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8-sig', timeout=60, env=env, check=True)
+    result = json.loads(r.stdout)
+    if not result or any(not w.get('hwnd') for w in result):
+        raise RuntimeError('WINDOW_LIST_UNAVAILABLE')
+    return result
 
 
 def meets(want, apps, seen, before, nonce):
@@ -63,59 +69,119 @@ def score(rows):
 
 
 def sql(db, q):
-    r = subprocess.run(['docker', 'exec', '-i', 'jarvis-postgres-1', 'sh', '-c', f'psql -qU "$POSTGRES_USER" -d {db} -At'],
-                       input=q, capture_output=True, text=True, encoding='utf-8', timeout=20)
+    if not re.fullmatch(r'nexa_cua_candidate_duet_1135_[a-f0-9]{7}(?:_[a-z0-9]{1,15})?', db):
+        raise ValueError("Isolated candidate database required")
+    r = subprocess.run(['docker', 'exec', '-i', 'jarvis-postgres-1', 'sh', '-c',
+                        f'psql -X -v ON_ERROR_STOP=1 -qU "$POSTGRES_USER" -d {db} -At'],
+                       input='BEGIN READ ONLY;\n' + q.rstrip(';') + ';\nROLLBACK;\n',
+                       capture_output=True, text=True, encoding='utf-8', timeout=20, check=True)
     return r.stdout.strip()
 
 
-def close(hwnds):
-    if not hwnds: return
-    subprocess.run(['powershell', '-NoProfile', '-Command', "Add-Type 'using System;using System.Runtime.InteropServices;public class C{"
-                    '[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}\'; '
-                    + ';'.join(f'[void][C]::PostMessage([IntPtr]{int(h)},0x10,0,0)' for h in hwnds)], timeout=30)
+def close(owned):
+    """Never close a reused handle or a window from a different process epoch."""
+    if not owned: return
+    data = json.dumps([[int(w[k]) for k in ('hwnd', 'pid', 'started')] for w in owned])
+    subprocess.run(['powershell', '-NoProfile', '-Command', """
+$ErrorActionPreference='Stop'
+Add-Type 'using System;using System.Runtime.InteropServices;public class C{
+[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}'
+foreach($item in (ConvertFrom-Json -InputObject '{"items":DATA}').items){
+  $h=[IntPtr]([long]$item[0]); [uint32]$ownerId=0
+  [void][C]::GetWindowThreadProcessId($h,[ref]$ownerId)
+  if($ownerId -ne $item[1] -or $item[2] -le 0){continue}
+  $proc=Get-Process -Id $ownerId -ErrorAction SilentlyContinue
+  if($proc -and $proc.StartTime.ToFileTimeUtc() -eq [long]$item[2]){
+    [void][C]::PostMessage($h,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+  }
+}""".replace('DATA',data)], timeout=30, check=True)
+
+
+def needed_driver(case):
+    return 'case.py' if case['group'] in ('open', 'negative') else 'case-real.py'
+
+
+def orb_driver(live, driver):
+    # No fallback to a legacy watcher which read unrelated editors.
+    if driver not in ('case.py', 'case-real.py'):
+        raise ValueError('Unknown Orb driver')
+    root = live / 'driver'
+    watch = 'watch.ps1' if driver == 'case.py' else 'watch-real.ps1'
+    for name, template in [(driver, 'orb_case.py'), (watch, 'wait-orb.ps1'), ('orb-input.ps1', 'orb-input.ps1')]:
+        if (root / name).read_bytes() != (HERE / template).read_bytes():
+            raise ValueError('Unknown Orb adapter: ' + name)
+    return root / driver
+
+
+def prepared(live, db):
+    from orb_desktop import laptop, require
+    import os
+    info = json.loads((live / 'trial.json').read_text(encoding='utf-8'))
+    require(info['arm'] == 'windows' and info['db'] == db, 'WRONG_TRIAL')
+    require(os.environ.get('NEXA_BENCH_QUIET') == live.parent.name, 'QUIET_MONITOR_REQUIRED')
+    return laptop()
 
 
 def one(case, spec, live, db, n, out):
     apps, ev = spec['apps'], live / 'runtime/evidence'
     used = [e['app'] for e in case.get('expect', [])]
     base = {'id': case['id'], 'group': case['group'], 'heldout': bool(case.get('heldout')), 'run': n}
-    # shortcut: apps whose window is not known to open on the laptop are skipped; set "laptop" once each has been placed there.
-    if any(not apps[a]['laptop'] for a in used): return {**base, 'skipped': 'WINDOW_PLACE_UNKNOWN'}
+    # No metadata override: a sole, physically verified internal panel establishes placement.
+    panel = prepared(live, db)
+    driver = orb_driver(live, needed_driver(case))
     nonce, tag = f'NX{int(time.time()) % 1000000}', f"b-{case['id']}-{n}"
     if case.get('page'):
-        edge = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-        subprocess.Popen([edge, '--inprivate', '--new-window', '--window-position=-1800,40', '--window-size=1200,800',
-                          (HERE / case['page']).as_uri()]); time.sleep(6)
+        raise ValueError('Use a separate isolated reaction probe, never a personal browser')
     first = windows(); before = {w['hwnd']: w['title'] for w in first}
-    goal = live / 'driver' / f'{tag}.txt'; goal.write_text(case['say'].replace('{nonce}', nonce), encoding='utf-8', newline='')
-    for old in ev.glob(f'{tag}-*'): old.unlink()
+    if any(ev.glob(f'{tag}*')): raise FileExistsError('Trial evidence exists')
+    goal = live / 'driver' / f'{tag}.txt'
+    with goal.open('x', encoding='utf-8', newline='') as g:
+        g.write(case['say'].replace('{nonce}', nonce))
     start = sql(db, 'select clock_timestamp()')
-    driver = 'case.py' if case['group'] in ('open', 'negative') else 'case-real.py'
-    subprocess.run([sys.executable, str(orb_driver(live, driver)), 'OrbOnly', tag, str(goal)], stdin=subprocess.DEVNULL,
-                   stdout=(ev / f'{tag}-driver.txt').open('w', encoding='utf-8'), stderr=subprocess.STDOUT, env={**__import__('os').environ, 'PYTHONIOENCODING': 'utf-8'})
-    seen = windows('|'.join(apps[a]['process'] for a in used)) if used else windows()
+    trial = json.loads((live / 'trial.json').read_text(encoding='utf-8'))
+    if trial['case'] != case['id']: raise ValueError('Wrong trial deck')
+    with (ev / f'driver-{tag}.txt').open('x', encoding='utf-8') as log:
+        subprocess.run([sys.executable, '-B', str(driver), 'OrbOnly', tag, str(goal)],
+                       stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, check=True)
+    if prepared(live, db) != panel: raise RuntimeError('DISPLAY_CHANGED')
+    text_apps = {e['app'] for e in case.get('expect', []) if 'text' in e}
+    seen = windows('|'.join(apps[a]['process'] for a in sorted(text_apps)), before)
     for e in case.get('expect', []):
-        if 'visible' in e: seen = onscreen(seen, e['visible'])
+        if 'visible' in e: seen = onscreen(seen, e['visible'], before)
     receipt = ev / f'{tag}-receipt.json'
     run = json.loads(receipt.read_text(encoding='utf-8')) if receipt.exists() else None
     tools = [s['tool'] for s in (run or {}).get('steps') or []]
     tokens = (sql(db, f"select coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),coalesce(sum(cache_hit_tokens),0) from ai_usage where created_at>='{start}'") or '||').split('|')
-    agent = ''.join(p.read_text(encoding='utf-8', errors='replace') for p in ev.glob(f'{tag}-candidate-agent*.log'))
-    row = None if run else {**base, 'skipped': 'NOT_RECEIVED', 'driver': (ev / f'{tag}-driver.txt').read_text(encoding='utf-8', errors='replace')[-300:]}
+    row = None if run else {**base, 'skipped': 'NOT_RECEIVED', 'driver': 'MISSING_RECEIPT'}
     passed = bool(run) and judge(case, apps, seen, before, tools, nonce)
     claimed = bool(run) and run['run']['status'] in CLAIMS_DONE
+    masks = [[w['hwnd'] for w in seen if meets(expected, apps, [w], before, nonce)]
+             for expected in case.get('expect', [])]
+    with (ev / f'{tag}-oracle.json').open('x', encoding='utf-8') as oracle:
+        json.dump({'id': case['id'], 'newWindows': sum(w['hwnd'] not in before for w in seen),
+                   'matchedHandles': masks, 'passed': passed, 'claimed': claimed}, oracle)
     secs = None
     if run: secs = round((stamp(run['run']['updated_at']) - stamp(run['run']['created_at'])).total_seconds(), 1)
     row = row or {**base, 'passed': passed, 'status': run and run['run']['status'], 'error': run and run['run']['error_code'],
            'falseDone': claimed and not passed, 'seconds': secs, 'turns': run and run['run']['model_requests'],
            'inputTokens': int(tokens[0] or 0), 'outputTokens': int(tokens[1] or 0), 'cacheHitTokens': int(tokens[2] or 0),
-           'images': tools.count('window_vision_read'), 'realMouse': agent.count('NEXA pointer=REAL'), 'tools': len(tools),
-           'unexpected': [w['title'][:60] for w in seen if w['hwnd'] not in before and w['process'] != 'nexa' and not
+           'images': tools.count('window_vision_read'), 'realMouse': run['realMouse'], 'g4': trial['g4'], 'tools': len(tools),
+           'unexpected': [w['hwnd'] for w in seen if w['hwnd'] not in before and w['process'] != 'nexa' and not
                           any(re.fullmatch(apps[a]['process'], w['process'], re.I) for a in used) and 'NEXA' not in w['title']],
-           'offLaptop': [w['title'][:60] for w in seen if w['hwnd'] not in before and w['x'] > -400]}
-    if case.get('page'): row['title'] = next((w['title'] for w in seen if 'Moving target' in w['title']), None)
-    # Close only windows that appeared during this case and belong to an app the case may open.
-    close([w['hwnd'] for w in seen if (w['hwnd'] not in before or (case.get('page') and 'Moving target' in w['title'])) and ours(w, {a: apps[a] for a in used or apps})])
+           'offLaptop': [w['hwnd'] for w in seen if w['hwnd'] not in before and not panel.contains(w['x'],w['y'],w['width'],w['height'])]}
+    # Avoid closing any app matching a broad pattern in a negative case.
+    # Never close a restored draft set or an unrelated new Explorer window. No keys or dialog answers.
+    if not (live / 'runtime/stop.request').exists() and not row.get('unexpected'):
+        cleanup = []
+        for window in seen:
+            if window['hwnd'] in before or not window['started']:
+                continue
+            for expectation in case.get('expect', []):
+                if expectation['app'] != 'Notepad' and meets(expectation, apps, [window], before, nonce):
+                    cleanup.append(window)
+                    break
+        close(cleanup)
     time.sleep(3)
     with out.open('a', encoding='utf-8') as f: f.write(json.dumps(row, ensure_ascii=False) + '\n')
     return row
@@ -126,10 +192,8 @@ def stamp(s):
     return datetime.datetime.fromisoformat(s)
 
 
-def onscreen(seen, heading):
-    r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(HERE / 'window-text.ps1'), '-Heading', heading],
-                       capture_output=True, text=True, encoding='utf-8', timeout=60)
-    found = {w['hwnd']: w.get('onscreen', '') for w in json.loads(r.stdout or '[]')}
+def onscreen(seen, heading, before):
+    found = {w['hwnd']: w.get('onscreen', '') for w in windows(before=before, heading=heading)}
     return [{**w, 'onscreen': found.get(w['hwnd'], '')} for w in seen]
 
 
@@ -140,28 +204,6 @@ def select_cases(spec, only, heldout):
     if only - {c['id'] for c in allowed}:
         raise ValueError('Unknown case, wrong heldout group or reaction mixed with Windows-23.')
     return [c for c in allowed if not only or c['id'] in only]
-
-
-def orb_driver(live, driver):
-    # Legacy watcher falls back to reading an unrelated editor for an unrecognized mode.
-    # Keep only the Orb interaction. The independent windows() grader stays unchanged.
-    root = live / 'driver'
-    code = (root / driver).read_text(encoding='utf-8-sig')
-    watch = 'watch.ps1' if driver == 'case.py' else 'watch-real.ps1'
-    observer = (root / watch).read_text(encoding='utf-8-sig')
-    if observer.count('function Sample{') != 1 or code.count('driver/' + watch) != 1:
-        raise ValueError('Unknown Orb driver layout')
-    start = observer.index('function Sample{')
-    end = observer.index('\n}\n', start)
-    observer = observer[:start] + 'function Sample{ return @()' + observer[end:]
-    for name, body, codec in [('orb-only-'+watch,observer,'utf-8-sig'),
-                              ('orb-only-'+driver,code.replace('driver/'+watch,'driver/orb-only-'+watch),'utf-8')]:
-        path = root / name
-        if path.exists():
-            if path.read_text(encoding=codec) != body: raise ValueError('Orb adapter changed')
-        else:
-            with path.open('x', encoding=codec) as f: f.write(body)
-    return root / ('orb-only-' + driver)
 
 
 def selftest():
@@ -205,12 +247,11 @@ def main():
         try: cases = select_cases(spec, only, a.heldout)
         except ValueError as problem: p.error(str(problem))
         rows = []
-        for n in range(1, a.runs + 1):
-            for c in cases:
-                for _ in range(2):  # a command that never reached NEXA says nothing about NEXA: type it once more, then report it
-                    r = one(c, spec, pathlib.Path(a.live), a.db, n, pathlib.Path(a.out)); rows.append(r)
-                    if r.get('skipped') != 'NOT_RECEIVED': break
-                print({k: v for k, v in r.items() if v not in (None, [], '')}, flush=True)
+        if len(cases) != 1 or a.runs != 1:
+            p.error('One disposable database and evidence directory per command. Select one --only ID with --runs 1.')
+        r = one(cases[0], spec, pathlib.Path(a.live), a.db, 1, pathlib.Path(a.out))
+        rows.append(r)
+        print({k: v for k, v in r.items() if v not in (None, [], '')}, flush=True)
     spec = json.loads((HERE / 'windows-cases.json').read_text(encoding='utf-8'))
     category = {c['id']: (c['group'],bool(c.get('heldout'))) for c in spec['cases']}
     if any(category.get(r.get('id')) != (r.get('group'),r.get('heldout')) for r in rows):

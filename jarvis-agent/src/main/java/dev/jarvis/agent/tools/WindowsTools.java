@@ -18,6 +18,8 @@ import java.util.function.BooleanSupplier;
 
 final class WindowsTools implements AutoCloseable {
     static final JsonNodeFactory JSON = JsonNodeFactory.instance;
+    // Optional local launch constraint. Intersects the task pin; it is never a source of authority.
+    private final WindowBoundary boundary = WindowBoundary.parse(System.getProperty("nexa.candidate.window"));
     private final NativePointerOverlay pointerOverlay=new NativePointerOverlay();
     java.util.Map<String,Long> pointerOverlayDiagnostics(){return pointerOverlay.diagnostics();}
     private final ManagedSurfaceTools surfaces = new ManagedSurfaceTools();
@@ -41,7 +43,7 @@ final class WindowsTools implements AutoCloseable {
     }
     private void refreshWindowFilter() {
         var limited = existingWindow;
-        backend.restrictNativeProcesses(w -> nativeProcessAllowed(w.pid(), w.processStartEpochMs())
+        backend.restrictNativeProcesses(w -> (boundary == null || boundary.contains(w)) && nativeProcessAllowed(w.pid(), w.processStartEpochMs())
                 && (limited == null || limited.matches(w) && uia.ordinaryWindow(w)));
     }
     private boolean nativeProcessAllowed(long pid,long start){var scope=nativeProcessScope;return scope==null||java.util.Objects.equals(scope.get(pid),start);}
@@ -82,6 +84,10 @@ final class WindowsTools implements AutoCloseable {
         // A fixture-only environment variable must never expose app-specific scripts.
         // Fail closed instead of silently broadening an old managed-only test scope.
         if ("true".equalsIgnoreCase(System.getenv("NEXA_UIA_MANAGED_ONLY"))) uia.restrictWindows(w -> false);
+        if (boundary != null) {
+            if (!(backend instanceof CuaDesktopBackend)) throw new IllegalStateException("Window boundary requires Cua");
+            restrictNativeProcesses(Map.of(boundary.pid(), boundary.started()));
+        }
         emergencyStop.setAsyncListener((decision,reason) -> {
             if (onEmergencyStop != null) onEmergencyStop.accept(reason);
             else emergencyStop(reason);
@@ -163,6 +169,8 @@ final class WindowsTools implements AutoCloseable {
         try {
             check(permitted);
             var limited = existingWindow;
+            if (boundary != null && !boundary.permits(limited != null, request.toolCode()))
+                throw new ToolFailure(Error.ACCESS_DENIED);
             if (limited != null ? !limited.accepts(request) : request.task() != null && request.task().windowAnchor() != null)
                 throw new ToolFailure(Error.ACCESS_DENIED);
             if(dev.jarvis.shared.protocol.SurfacePointerProtocol.TOOLS.contains(request.toolCode()))return new Result(id,new Output(surfaces.execute(request.toolCode(),request.arguments(),()->permitted.getAsBoolean()&&sessionActive.getAsBoolean())),null);
