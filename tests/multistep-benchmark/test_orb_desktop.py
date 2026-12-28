@@ -216,6 +216,28 @@ if(Test-PrivateIndicator other Button 'InPrivate'){exit 8}
         self.assertIn("e.output->>'pageHostHash' ~ ", probe)
         self.assertIn("lower(e.output->>'app')=lower(", probe)
 
+    def test_goal_presence_comes_from_original_first_proposal_and_does_not_export_its_value(self):
+        text = read(HERE / "orb-web-evidence.sql")
+        probe = text[text.index("'goalDeclared',"):text.index("'imagePoint',")]
+        self.assertNotIn("c.arguments", probe)
+        for check in ("p.request_id=c.request_id AND p.ordinal<c.ordinal",
+                      "m.request_id=c.request_id AND m.role='assistant'",
+                      "m.tool_calls->0->>'id'=c.tool_call_id", "ORDER BY m.ordinal DESC LIMIT 1",
+                      "jsonb_typeof(m.tool_calls->0->'arguments'->'goal_check')='string'",
+                      "trim(m.tool_calls->0->'arguments'->>'goal_check')<>''", "ELSE false END"):
+            self.assertIn(check, probe)
+        for unexpected in ("m.content", "reasoning_content", "jsonb_build_object", "->>'text'"):
+            self.assertNotIn(unexpected, probe)
+
+    def test_spacing_probe_keeps_the_literal_comparison_and_only_reports_a_boolean(self):
+        text = read(HERE / "orb-web-evidence.sql")
+        probe = text[text.index("'substring',"):text.index("'allTokens',")]
+        self.assertIn("'substring',position(nullif(sel,'') IN nullif(n.title,''))>0", probe)
+        self.assertEqual(1, probe.count("'spaceSubstring',position("))
+        self.assertEqual(2, probe.count(">0,"))
+        for field in ("sel", "n.title"):
+            self.assertIn("nullif(regexp_replace(" + field + ",' +',' ','g'),'')", probe)
+
     def test_input_before_permission_or_expired_is_refused(self):
         with self.assertRaisesRegex(ValueError, "WAIT_FOR_OWNER"):
             run(Path("."), 0, "")

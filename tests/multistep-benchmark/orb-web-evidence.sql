@@ -113,6 +113,8 @@ SELECT jsonb_build_object('run',to_jsonb(runs),'steps',(
      'checkedAt',n.ordinal,
      'stemEq',nullif(trim(regexp_replace(sel,'[.]exe$','')),'')=nullif(trim(regexp_replace(n.app,'[.]exe$','')),''),
      'substring',position(nullif(sel,'') IN nullif(n.title,''))>0,
+     'spaceSubstring',position(nullif(regexp_replace(sel,' +',' ','g'),'')
+        IN nullif(regexp_replace(n.title,' +',' ','g'),''))>0,
      'allTokens',CASE WHEN coalesce(sel,'')<>'' AND coalesce(n.title,'')<>'' THEN NOT EXISTS (
        SELECT 1 FROM regexp_split_to_table(sel,'[[:space:]]+') a(token)
         WHERE position(a.token in n.title)=0) END,
@@ -156,7 +158,16 @@ SELECT jsonb_build_object('run',to_jsonb(runs),'steps',(
          AND a.result#>>'{data,status}'='OK' AND a.result#>>'{data,bindingId}'=c.arguments->>'binding_id'
          AND a.result#>>'{data,snapshotId}'=c.arguments->>'snapshot_id' AND j->>'r'=c.arguments->>'ref'
        ORDER BY a.ordinal DESC LIMIT 1) END,
- 'goalDeclared',coalesce(trim(c.arguments->>'goal_check')<>'',false),
+ -- The device arguments intentionally omit goal_check. Mirror LoopStore.firstGoal for the
+ -- initial proposal only. A declaration is not validation or proof of task completion.
+ 'goalDeclared',CASE WHEN c.tool_code IN ('uia_snapshot','window_vision_read','open_application','browser_open_in')
+    AND NOT EXISTS (SELECT 1 FROM loop_calls p WHERE p.request_id=c.request_id AND p.ordinal<c.ordinal)
+    THEN coalesce((SELECT jsonb_typeof(m.tool_calls->0->'arguments'->'goal_check')='string'
+        AND trim(m.tool_calls->0->'arguments'->>'goal_check')<>''
+      FROM loop_messages m WHERE m.request_id=c.request_id AND m.role='assistant'
+        AND m.tool_calls->0->>'id'=c.tool_call_id
+      ORDER BY m.ordinal DESC LIMIT 1),false)
+    ELSE false END,
  'imagePoint',CASE WHEN c.tool_code='window_input_action' THEN coalesce(jsonb_typeof(c.arguments->'x')='number' AND jsonb_typeof(c.arguments->'y')='number',false) END,
  'blockedAttempts',c.result->'blockedAttempts',
  'requestedOffset',c.arguments->'offset','requestedLimit',c.arguments->'limit',
