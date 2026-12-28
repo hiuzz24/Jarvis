@@ -67,9 +67,11 @@ class BindingAfterVisionReadTest {
         assertEquals("uia_snapshot", stale.path("nextObservation").asText());
 
         var calls = List.of(uia("e", false, "OTHER_PROCESS"));
+        assertFalse(LoopCoordinator.observedFocusMissing(calls,type("e")));
+        ((com.fasterxml.jackson.databind.node.ObjectNode)calls.getFirst().result().at("/data/refs/0")).put("noBounds",true);
         assertTrue(LoopCoordinator.observedFocusMissing(calls, type("e")));
         var focus = JSON.createObjectNode();
-        LoopCoordinator.repairHint(focus, "$.ref:focus_required_click_then_observe", calls, type("e"));
+        LoopCoordinator.repairHint(focus, "$.ref:editor_or_focus_required", calls, type("e"));
         assertEquals("OTHER_PROCESS", focus.path("focusEvidence").asText());
         assertFalse(focus.path("focusedRefObserved").asBoolean(true));
     }

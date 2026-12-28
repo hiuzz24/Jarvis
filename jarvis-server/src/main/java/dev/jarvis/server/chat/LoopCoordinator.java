@@ -1090,7 +1090,7 @@ import java.util.*;
             }
             else if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) && observedFocusMissing(old,c.arguments())) {
                 invalid=c.id();
-                invalidPath="$.ref:focus_required_click_then_observe";
+                invalidPath="$.ref:editor_or_focus_required";
                 repair=true;
             }
             else if("surface_pointer".equals(c.name()) && !surfaceMatches(old,c.arguments())) {
@@ -1409,6 +1409,8 @@ import java.util.*;
                 String linkPolicy = OwnerWebLaunch.linkPolicy(webScope, calls, c, observed);
                 if (linkPolicy != null) copy.put("link_policy",linkPolicy);
                 if (recovery.appendAfter()!=null) copy.put("retry_of",recovery.appendAfter());
+                String editor=WebReadback.editorGuard(webScope,copy,observed);
+                if (editor!=null) copy.put("editor_guard",editor);
                 if (!permits.bindPayload(issued.permitId(), copy)) {
                     permits.consume(issued.permitId());
                     stopBatch(r, c, envelope("failed", "INPUT_PERMIT_BIND_FAILED", false, false));
@@ -2521,6 +2523,7 @@ import java.util.*;
             // Already compared to the verified destination. Only normalize a copy for the model fingerprint.
             copy.remove("expected_host_hash");
             copy.remove("retry_of");
+            copy.remove("editor_guard");
             copy.remove("link_policy");
             return copy;
         }
@@ -2536,12 +2539,15 @@ import java.util.*;
             if (callArgs == null || !callArgs.isObject() || callArgs.has("expected_host_hash")
                     || dispatchedArgs == null || !dispatchedArgs.isObject()) return false;
             var observed = boundObservation(calls, call);
-            if (callArgs.has("link_policy") || callArgs.has("retry_of")) return false;
+            if (callArgs.has("link_policy") || callArgs.has("editor_guard") || callArgs.has("retry_of")) return false;
             var prior=calls.stream().filter(item -> item.ordinal()<call.ordinal()).toList();
             var retry=RoutineRecovery.decision(prior,callArgs);
             if (retry.verdict()==RoutineRecovery.Verdict.BLOCK
                     || !Objects.equals(retry.appendAfter(),dispatchedArgs.path("retry_of").textValue())
                     || dispatchedArgs.has("retry_of") && retry.appendAfter()==null) return false;
+            var editor=WebReadback.editorGuard(ownerCommand,dispatchedArgs,observed);
+            var guard=dispatchedArgs.get("editor_guard");
+            if (editor==null ? guard!=null : guard==null || !editor.equals(guard.textValue())) return false;
             String scope = OwnerWebLaunch.linkPolicy(ownerCommand,calls,call,observed);
             var policy = dispatchedArgs.get("link_policy");
             if (scope == null ? policy != null : policy == null || !scope.equals(policy.textValue())) return false;
@@ -2653,7 +2659,7 @@ import java.util.*;
             if (!args.path("ref").asText().equals(ref.path("r").asText())) continue;
             // Select all in a file list is not a text replacement. Keep non-editor shortcuts unchanged.
             if (selectAll && !Set.of("edit", "combo", "document").contains(ref.path("k").asText())) return false;
-            return !ref.path("f").asBoolean(false);
+            return !ref.path("f").asBoolean(false) && !WebReadback.clickEditor(data,args);
         }
         return true;
     }
@@ -2675,7 +2681,7 @@ import java.util.*;
             var active = latestVerifiedUiaSnapshot(calls);
             if (active != null) result.putObject("activeObservation").put("bindingId", active.bindingId()).put("snapshotId", active.snapshotId());
             result.put("nextObservation", "uia_snapshot");
-        } else if ("$.ref:focus_required_click_then_observe".equals(path)) {
+        } else if ("$.ref:editor_or_focus_required".equals(path)) {
             var data = observedUiaData(calls, args);
             String focus = data == null ? "" : data.path("focus").asText("");
             if (!focus.isEmpty()) result.put("focusEvidence", focus);

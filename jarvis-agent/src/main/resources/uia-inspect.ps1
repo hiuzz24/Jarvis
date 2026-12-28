@@ -311,6 +311,44 @@ public static class NexaUia3 {
     }
     // Match by runtime identity, never geometry, label, process name or document text.
     // This is a location hint only. It cannot identify a safe field or change focus.
+    // Local evidence for a permit-bound focus click. A missing provider value is
+    // not an assertion that an editor is safe. Never serialize a URL or runtime id here.
+    private static object LiveState(INexaUIAutomationElement el, int key) {
+        try { object value; el.GetCurrentPropertyValueEx(key,true,out value); return value; }
+        catch (COMException) { return null; }
+    }
+    private static void ProbeEditor(INexaUIAutomation uia, INexaUIAutomationElement target, string rid,
+            HashSet<int> owners, List<INexaUIAutomationElement> all, Dictionary<string,object> result) {
+        string kind=KindOf(IntProp(target,30003));
+        if ((kind!="edit" && kind!="combo" && kind!="document") || String.IsNullOrEmpty(rid)
+                || !Object.Equals(LiveState(target,30019),false) || !Object.Equals(LiveState(target,30022),false)
+                || !Object.Equals(LiveState(target,30010),true) || Object.Equals(LiveState(target,30046),true)
+                || !Object.Equals(LiveState(target,30009),true) || rid!=Rid(target)) return;
+        object focused=LiveState(target,30008);
+        if (!(focused is bool)) return;
+        if (kind=="document" && !Object.Equals(LiveState(target,30046),false)) return;
+        result["editorKind"]=kind;
+        result["focused"]=(bool)focused;
+        if (!(bool)focused) return;
+        INexaUIAutomationElement current;
+        uia.GetFocusedElement(out current);
+        if (current==null || !owners.Contains(IntProp(current,30002)) || Rid(current)!=rid
+                || !Object.Equals(LiveState(current,30019),false) || KindOf(IntProp(current,30003))!=kind) return;
+        result["exactFocus"]=true;
+        if (kind=="document") return;
+        foreach (var doc in all) {
+            if (SeenInt(doc,30003)!=50030 || SeenBool(doc,30022) || !owners.Contains(SeenInt(doc,30002))) continue;
+            string address=StrProp(doc,30045);
+            Uri parsed;
+            if (!Object.Equals(LiveState(doc,30019),false) || !Uri.TryCreate(address,UriKind.Absolute,out parsed)
+                    || parsed.Scheme!="https" || parsed.UserInfo.Length!=0 || !parsed.IsDefaultPort) return;
+            var field=new Dictionary<string,object> { { "runtimeId",rid }, { "kind",kind } };
+            if (InspectDocumentEditors(uia,doc,address,owners,new List<Dictionary<string,object>> {field})
+                    && field.ContainsKey("inDocument") && StrProp(doc,30045)==address) result["inDocument"]=true;
+            return;
+        }
+    }
+
     private static void MarkDocumentEditors(List<Dictionary<string, object>> refs, Dictionary<string,string> editors) {
         var seen = new HashSet<string>();
         foreach (var item in refs) {
@@ -715,7 +753,7 @@ public static class NexaUia3 {
 
             if (string.IsNullOrEmpty(targetRid)) return 2;
             INexaUIAutomationElement target = null;
-            foreach (var el in all) { if (Rid(el) == targetRid) { target = el; break; } }
+            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard") break; } }
             if (target == null && targetRid[0] != '@') return 3;
             int wheel;
             if (action == "invoke" && pattern == "scroll" && int.TryParse(val, out wheel)) {
@@ -756,11 +794,23 @@ public static class NexaUia3 {
                 if (pw) { Console.WriteLine("PRIVATE"); return 0; }
                 if (!ValidRoot(root, hwnd, ownerId)) return 3;
                 string fp = name + "|" + v + "|" + tog + "|" + sel + "|" + foc + "|" + en + "|sel=" + positions;
-                Console.WriteLine(json.Serialize(new Dictionary<string, object> {
+                var inspected = new Dictionary<string, object> {
                     { "l", (int)Math.Round(b[0]) }, { "t", (int)Math.Round(b[1]) }, { "w", (int)Math.Round(b[2]) }, { "h", (int)Math.Round(b[3]) },
                     { "cl", (int)Math.Round(rb[0]) }, { "ct", (int)Math.Round(rb[1]) }, { "cw", (int)Math.Round(rb[2]) }, { "ch", (int)Math.Round(rb[3]) },
                     { "enabled", en }, { "pw", pw }, { "fp", fp }, { "val", v }, { "focused", foc }, { "allSelected", allSelected }, { "selection", positions }
-                }));
+                };
+                if (pattern=="editor_guard") {
+                    ProbeEditor(uia,target,targetRid,owners,all,inspected);
+                    if (!Object.Equals(LiveState(target,30019),false) || !owners.Contains(IntProp(target,30002))) return 3;
+                    if (inspected.ContainsKey("exactFocus")) {
+                        INexaUIAutomationElement latest;
+                        uia.GetFocusedElement(out latest);
+                        if (latest==null || Rid(latest)!=targetRid || !owners.Contains(IntProp(latest,30002))
+                                || !Object.Equals(LiveState(latest,30019),false) || !BoolProp(target,30008)) return 3;
+                    }
+                }
+                if (!ValidRoot(root,hwnd,ownerId) || targetRid!=Rid(target)) return 3;
+                Console.WriteLine(json.Serialize(inspected));
                 return 0;
             }
 

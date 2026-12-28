@@ -89,7 +89,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private WindowsUiaInspector.WindowSource liveWindows;
     private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
     private final Map<WindowRecord, Map<String, String>> controlTargets = new ConcurrentHashMap<>();
-    private record ObservedEdit(String id, boolean focused) {}
+    private record ObservedEdit(String id, boolean focused, String kind) {}
     private final Map<WindowRecord, Map<String, ObservedEdit>> editableTargets = new ConcurrentHashMap<>();
     private final ScreenAnnotator annotator;
     private final BooleanSupplier unlockedProbe;
@@ -376,7 +376,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         for (var row : packed.out().path("refs")) {
             var ref = row.path("r").asText();
             if (editableKind(row.path("k").asText()) && runtimeIds.containsKey(ref)) {
-                edits.put(ref, new ObservedEdit(runtimeIds.get(ref), row.path("f").asBoolean(false)));
+                edits.put(ref, new ObservedEdit(runtimeIds.get(ref), row.path("f").asBoolean(false), row.path("k").asText()));
             }
         }
         var record = new WindowRecord(target.hwnd(), target.pid(), target.processStartEpochMs(),
@@ -849,15 +849,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     private EntryReader entryReader = WindowInputController::readControl;
+    private EntryReader editorReader = WindowInputController::readEditor;
 
     void useEntryReaderForTest(WindowRecord record, String ref, String runtimeId, boolean focused, EntryReader reader) {
-        editableTargets.put(record, Map.of(ref, new ObservedEdit(runtimeId, focused)));
+        editableTargets.put(record, Map.of(ref, new ObservedEdit(runtimeId, focused, "edit")));
         entryReader = reader;
+        editorReader = reader;
     }
 
     // The control probe checks the live UIA runtime id in this window, not a second focused edit or the page title.
     // Selection and value stay local. A missing value is different from an empty field.
-    private String entryGap(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter) {
+    private String entryGap(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter,
+                            String verifiedKind, boolean document) {
         if (id == null || liveWindows == null) return "ENTRY_UIA_REQUIRED";
         if (!active.getAsBoolean()) return "ENTRY_CANCELLED";
         if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
@@ -865,7 +868,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (window == null || liveWindows.foregroundHwnd() != rec.hwnd()) return "ENTRY_TARGET_CHANGED";
         WindowInputController.ControlProbe state;
         try {
-            state = entryReader.read(window, id, active).orElse(null);
+            state = (verifiedKind==null ? entryReader : editorReader).read(window,id,active).orElse(null);
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             return "ENTRY_READ_FAILED";
@@ -876,8 +879,51 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
         if (liveTarget(rec) == null || liveWindows.foregroundHwnd() != rec.hwnd()) return "ENTRY_TARGET_CHANGED";
         if (!active.getAsBoolean()) return "ENTRY_CANCELLED";
+        if (verifiedKind!=null) {
+            String refusal=state.editorRefusal(verifiedKind,true,document);
+            if (refusal!=null) return refusal;
+        }
         if (text == null) return null; // separately permitted Ctrl+A on the observed focused edit
         return beforeEnter ? state.submitRefusal(text) : state.entryRefusal(text);
+    }
+
+    private String editorWindowGap(WindowRecord rec) {
+        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
+        if (liveTarget(rec)==null || liveWindows.foregroundHwnd()!=rec.hwnd()) return "EDITOR_WINDOW_CHANGED";
+        return null;
+    }
+
+    private String focusOnce(WindowRecord rec, ObservedEdit editor,
+                             WindowInputController.ControlProbe before, BooleanSupplier active) throws Exception {
+        var point=WindowInputController.safeTargetPoint(before.physicalBox(),before.clientBox());
+        if (point==null || liveWindows.windowAtPoint(point.x,point.y)!=rec.hwnd()) return "TARGET_OBSCURED";
+        var frame=prepareCuaClickFrame(rec,new int[]{point.x,point.y},active);
+        if (frame.point()==null) return frame.reason();
+        // The SDK frame lookup can outlast the UIA read. Never aim at a moved field.
+        String gap=editorWindowGap(rec);
+        if (gap!=null || !active.getAsBoolean()) return gap!=null ? gap : "ENTRY_CANCELLED";
+        var live=editorReader.read(liveTarget(rec),editor.id(),active).orElse(null);
+        if (live==null) return "ENTRY_READ_FAILED";
+        gap=live.editorRefusal(editor.kind(),false,false);
+        if (gap!=null) return gap;
+        if (!before.physicalBox().equals(live.physicalBox()) || !before.clientBox().equals(live.clientBox())
+                || liveWindows.windowAtPoint(point.x,point.y)!=rec.hwnd()) return "EDITOR_WINDOW_CHANGED";
+        if (live.focused()) return null;
+        gap=editorWindowGap(rec);
+        if (gap!=null || !active.getAsBoolean()) return gap!=null ? gap : "ENTRY_CANCELLED";
+        var input=withSession(Map.of("pid",rec.pid(),"window_id",rec.hwnd(),"delivery_mode","background",
+                "x",frame.point()[0],"y",frame.point()[1]));
+        int[] desktop={point.x,point.y};
+        showPointer(desktop,true);
+        try {
+            if (!active.getAsBoolean() || editorWindowGap(rec)!=null) return "ENTRY_CANCELLED";
+            var result=transport.invokeInput("click",input,10_000L,active);
+            if (!result.ok() || result.resultJson().path("isError").asBoolean(false))
+                return "EDITOR_CLICK_UNCERTAIN";
+            return null;
+        } finally {
+            showPointer(desktop,false);
+        }
     }
 
     private boolean focusedEditMatches(WindowRecord bound, String runtimeId, BooleanSupplier permitted) throws Exception {
@@ -1124,8 +1170,24 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         boolean selectInEditor = edit != null && "hotkey".equals(action)
                 && dev.jarvis.shared.protocol.KeyboardChord.isSelectAll(text);
         BooleanSupplier entryActive = () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean());
-        if (entry || selectInEditor) {
-            String reason = entryGap(rec, runtimeId, entryActive, entry ? text : null, false);
+        boolean needsEditor=args.containsKey("editor_guard");
+        boolean inDocument=args.getOrDefault("editor_guard","").endsWith("DOCUMENT");
+        if (needsEditor) {
+            if (edit==null || liveWindows==null || edit.id()==null || edit.id().isBlank()
+                    || edit.focused()==args.get("editor_guard").startsWith("FOCUS"))
+                return new EditorFocus.Result(null,"EDITOR_IDENTITY_UNVERIFIED",false).receipt(args);
+            runtimeId=edit.id();
+            var focus=EditorFocus.prepare(args,edit.kind(),entryActive,() -> editorWindowGap(rec),
+                    () -> editorReader.read(liveTarget(rec),edit.id(),entryActive).orElse(null),
+                    pre -> focusOnce(rec,edit,pre,entryActive));
+            if (focus.refusal()!=null) {
+                observations.remove(obsKey(bindingId,snapshotId));
+                editableTargets.remove(rec);
+                controlTargets.remove(rec);
+                return focus.receipt(args);
+            }
+        } else if (entry || selectInEditor) {
+            String reason = entryGap(rec, runtimeId, entryActive, entry ? text : null, false, null, false);
             if (reason != null) {
                 String status = switch (reason) {
                     case "ENTRY_CANCELLED" -> "CANCELLED";
@@ -1287,6 +1349,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.remove(obsKey(bindingId, snapshotId));
         editableTargets.remove(rec);
         controlTargets.remove(rec);
+        if (needsEditor && editorWindowGap(rec)!=null)
+            return new EditorFocus.Result(null,"EDITOR_WINDOW_CHANGED",true).receipt(args);
         boolean firstCharacterSent = false;
         CuaSdkTransport.InvokeResult res;
         if (cuaArgs.containsKey("delay_ms")) {
@@ -1302,7 +1366,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OPERATION_CANCELLED");
                     }
-                    if (windowOnly && liveTarget(rec) == null)
+                    if (windowOnly && liveTarget(rec) == null || needsEditor && editorWindowGap(rec)!=null)
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
                     cuaArgs.put("text", text.substring(first));
                     res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
@@ -1390,7 +1454,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
         // A type has already happened. Uncertain content must stop the run and must never be replayed.
         if (entry) {
-            String refusal = entryGap(rec, runtimeId, entryActive, text, true);
+            String refusal = entryGap(rec, runtimeId, entryActive, text, true, needsEditor ? edit.kind() : null, inDocument);
             if (refusal == null && !entryActive.getAsBoolean()) refusal = "ENTRY_CANCELLED";
             if (refusal != null) {
                 System.out.println("NEXA entry submit=NOT_SENT reason=" + refusal);

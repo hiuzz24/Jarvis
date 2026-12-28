@@ -87,8 +87,16 @@ class WebReadbackTest {
         ref.put("inDocument",true);
         assertNull(WebReadback.gate(hard,args,data));
         assertNotNull(WebReadback.gate(hard,args.deepCopy().put("ref","u2"),data));
+        assertEquals("DOCUMENT",WebReadback.editorGuard(hard,args,data));
         ref.put("f",false);
+        assertNull(WebReadback.gate(hard,args,data));
+        assertEquals("FOCUS_DOCUMENT",WebReadback.editorGuard(hard,args,data));
+        ref.put("noBounds",true);
         assertNotNull(WebReadback.gate(hard,args,data));
+        ref.remove("noBounds");
+        ref.remove("inDocument");
+        assertEquals(WebReadback.DOCUMENT_REQUIRED,WebReadback.gate(hard,args,data));
+        ref.put("inDocument",true);
         args.put("action","hotkey").put("text","Enter");
         assertNotNull(WebReadback.gate(hard,args,data));
         ref.put("f",true);

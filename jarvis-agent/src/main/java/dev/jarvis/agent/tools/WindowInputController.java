@@ -58,7 +58,23 @@ final class WindowInputController {
             boolean enabled,
             boolean passwordSurface,
             String stateFingerprint,
-            String textValue, boolean focused, boolean allSelected, String selection) {
+            String textValue, boolean focused, boolean allSelected, String selection,
+            String editorKind, boolean exactFocus, boolean inDocument) {
+        ControlProbe(Bounds physicalBox, Bounds clientBox, boolean enabled, boolean passwordSurface,
+                     String stateFingerprint, String textValue, boolean focused, boolean allSelected, String selection) {
+            this(physicalBox,clientBox,enabled,passwordSurface,stateFingerprint,textValue,focused,allSelected,selection,
+                    "",false,false);
+        }
+
+        String editorRefusal(String kind, boolean needFocus, boolean needDocument) {
+            if (passwordSurface) return "PASSWORD_FIELD_VISIBLE";
+            if (!enabled || !EDITABLE_KINDS.contains(editorKind) || kind!=null && !kind.equals(editorKind))
+                return "EDITOR_IDENTITY_UNVERIFIED";
+            if (needFocus && (!focused || !exactFocus)) return "EDITABLE_FOCUS_NOT_VERIFIED";
+            if (needDocument && !inDocument) return "DOCUMENT_EDITOR_REQUIRED";
+            return null;
+        }
+
         ControlProbe(Bounds physicalBox, Bounds clientBox, boolean enabled, boolean passwordSurface,
                 String stateFingerprint, String textValue, boolean focused, boolean allSelected) {
             this(physicalBox,clientBox,enabled,passwordSurface,stateFingerprint,textValue,focused,allSelected,null);
@@ -108,6 +124,10 @@ final class WindowInputController {
         Point cursorPos();
         long lastInputTickMs();
         Optional<ControlProbe> inspectControl(WindowCandidate target, String runtimeId, BooleanSupplier permit) throws Exception;
+        default Optional<ControlProbe> inspectEditor(WindowCandidate target, String id, BooleanSupplier permit) throws Exception {
+            return inspectControl(target,id,permit);
+        }
+
         long windowAtPoint(int physicalX, int physicalY);
         default Optional<HitWindowInfo> describeWindow(long hwnd) { return Optional.empty(); }
         default Optional<Bounds> windowGeometry(WindowCandidate target){return Optional.empty();}
@@ -255,6 +275,9 @@ final class WindowInputController {
             return result("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CONTROL_NOT_EDITABLE");
         }
 
+        final boolean needsEditor = args.containsKey("editor_guard");
+        // One physical input epoch spans the probes, focus click and typing permit.
+        final long editorEpoch=arbiter.physicalInputEpoch();
         long initialInputTick = probe.lastInputTickMs();
         Point initialCursor = probe.cursorPos();
 
@@ -290,13 +313,12 @@ final class WindowInputController {
             long physicalEpoch = arbiter.physicalInputEpoch();
             if (arbiter.isStopped()) return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OWNER_YIELD");
             boolean focusReturned;
-            arbiter.beginSession(ExecutionMode.DRIVE, initialCursor);
-            arbiter.beginInjection();
+            if (!beginDispatch(needsEditor,initialCursor,editorEpoch))
+                return new EditorFocus.Result(null,"ENTRY_CANCELLED",false).receipt(args);
             try {
                 focusReturned = probe.returnApprovedFocus(window, permit);
             } finally {
-                arbiter.endInjection(System.currentTimeMillis());
-                arbiter.endSession();
+                endDispatch(needsEditor);
             }
             if (arbiter.physicalInputEpoch() != physicalEpoch || arbiter.isStopped()) {
                 return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OWNER_INPUT_DURING_FOCUS_RETURN");
@@ -320,6 +342,51 @@ final class WindowInputController {
             initialCursor = probe.cursorPos();
         }
 
+        final boolean inDocument = args.getOrDefault("editor_guard","").endsWith("DOCUMENT");
+        if (needsEditor) {
+            Point cursor=initialCursor;
+            long tick=initialInputTick;
+            boolean[] clicked={false};
+            BooleanSupplier active=() -> permit.getAsBoolean() && !arbiter.isStopped()
+                    && editorEpoch==arbiter.physicalInputEpoch() && !Thread.currentThread().isInterrupted();
+            EditorFocus.Check check=() -> {
+                if (!probe.desktopUnlocked()) return "DESKTOP_LOCKED_OR_UAC";
+                if (probe.foregroundHwnd()!=window.hwnd()
+                        || !sameEditable(control,resolver.resolve(bindingId,snapshotId,ref))) return "EDITOR_WINDOW_CHANGED";
+                if (!clicked[0] && userIntervened(tick,cursor)) return "OWNER_YIELD";
+                return active.getAsBoolean() ? null : "ENTRY_CANCELLED";
+            };
+            var focus=EditorFocus.prepare(args,control.kind(),active,check,
+                    () -> probe.inspectEditor(window,control.runtimeId(),active).orElse(null),
+                    local -> {
+                        clearOverlay.run();
+                        var point=safeTargetPoint(local.physicalBox(),local.clientBox());
+                        if (point==null || findObscuredAt(window,point.x,point.y).isPresent()) return "TARGET_OBSCURED";
+                        String refused=check.gap();
+                        if (refused!=null) return refused;
+                        if (!arbiter.beginGuardedDrive(cursor,editorEpoch)) return "ENTRY_CANCELLED";
+                        try {
+                            if (!active.getAsBoolean() || !probe.desktopUnlocked()
+                                    || probe.foregroundHwnd()!=window.hwnd()) return "ENTRY_CANCELLED";
+                            clicked[0]=true;
+                            sender.clickAt(point.x,point.y);
+                        } catch (RuntimeException failure) {
+                            sender.releaseHeldInputs();
+                            throw failure;
+                        } finally {
+                            endDispatch(true);
+                        }
+                        return null;
+                    });
+            if (focus.refusal()!=null) {
+                resolver.invalidate(bindingId);
+                return focus.receipt(args);
+            }
+            pre=focus.control();
+            initialInputTick=probe.lastInputTickMs();
+            initialCursor=probe.cursorPos();
+            if (!active.getAsBoolean()) return new EditorFocus.Result(null,"ENTRY_CANCELLED",clicked[0]).receipt(args);
+        }
         if (requiresForeground && !pre.focused()) {
             return result("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CONTROL_NOT_FOCUSED");
         }
@@ -423,6 +490,8 @@ final class WindowInputController {
             return result(status, bindingId, snapshotId, ref, action, effectClass, "false", "NONE",
                     recheck == null ? "WINDOW_CHANGED" : recheck.reason());
         }
+        if (needsEditor && !sameEditable(control,recheck))
+            return new EditorFocus.Result(null,"EDITOR_WINDOW_CHANGED",true).receipt(args);
         if (requiresForeground && probe.foregroundHwnd() != window.hwnd()) {
             return result("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "FOREGROUND_CHANGED");
         }
@@ -439,7 +508,7 @@ final class WindowInputController {
 
         // Single-shot dispatch. Never retry once input emission begins; tag all events as NEXA-injected
         // and always release held keys/buttons on exception or stop.
-        final long dispatchOwnerEpoch = arbiter.physicalInputEpoch();
+        final long dispatchOwnerEpoch = needsEditor ? editorEpoch : arbiter.physicalInputEpoch();
         final long beforeDispatchForeground=probe.foregroundHwnd();
         final String sourceRoleAtDispatch=resolver.shellRole(window);
         if ("drag".equals(action)) {
@@ -454,10 +523,10 @@ final class WindowInputController {
                     "NOT_SENT", "NOT_SENT");
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
-                    window, control, permit, dispatchOwnerEpoch, initialCursor);
+                    window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument);
         }
-        arbiter.beginSession(ExecutionMode.DRIVE, initialCursor);
-        arbiter.beginInjection();
+        if (!beginDispatch(needsEditor,initialCursor,dispatchOwnerEpoch))
+            return new EditorFocus.Result(null,"ENTRY_CANCELLED",true).receipt(args);
         try {
             switch (action) {
                 case "click" -> sender.clickAt(targetPoint.x, targetPoint.y);
@@ -484,8 +553,7 @@ final class WindowInputController {
             }
             return result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "DISPATCH_INTERRUPTED");
         } finally {
-            arbiter.endInjection(System.currentTimeMillis());
-            arbiter.endSession();
+            endDispatch(needsEditor);
         }
 
         // Post-dispatch settle + UIA state verification (never pixel-only, never retry).
@@ -565,6 +633,23 @@ final class WindowInputController {
         return false;
     }
 
+    private boolean beginDispatch(boolean guarded,Point cursor,long epoch) {
+        if (guarded) return arbiter.beginGuardedDrive(cursor,epoch);
+        arbiter.beginSession(ExecutionMode.DRIVE,cursor);
+        arbiter.beginInjection();
+        return true;
+    }
+
+    private void endDispatch(boolean guarded) {
+        if (guarded) {
+            if (!arbiter.endGuardedDrive())
+                throw new ToolFailure(dev.jarvis.shared.protocol.ToolProtocol.Error.STOP_UNQUIESCED);
+        } else {
+            arbiter.endInjection(System.currentTimeMillis());
+            arbiter.endSession();
+        }
+    }
+
     private static boolean sameEditable(ResolvedControl expected, ResolveResult result) {
         if (result == null || result.status() != ResolveStatus.OK || result.control() == null) return false;
         var current = result.control();
@@ -577,13 +662,14 @@ final class WindowInputController {
     private JsonNode executeTypeAndSubmit(
             String bindingId, String snapshotId, String ref, String action, String effectClass, String text,
             WindowCandidate window, ResolvedControl control,
-            BooleanSupplier permit, long dispatchOwnerEpoch, Point initialCursor) {
+            BooleanSupplier permit, long dispatchOwnerEpoch, Point initialCursor, boolean needsEditor, boolean inDocument) {
         ControlProbe beforeEnter;
         String typedStatus = "NOT_SENT";
         String submitStatus = "NOT_SENT";
         int[] chunksEmitted = {0};
-        arbiter.beginSession(ExecutionMode.DRIVE, initialCursor);
-        arbiter.beginInjection();
+        if (!beginDispatch(needsEditor,initialCursor,dispatchOwnerEpoch))
+            return withSubmitReceipt(result("CANCELLED",bindingId,snapshotId,ref,action,effectClass,
+                    "false","NONE","ENTRY_CANCELLED"),"NOT_SENT","NOT_SENT");
         try {
             BooleanSupplier keepGoing = () ->
                     permit.getAsBoolean() && !arbiter.isStopped()
@@ -638,13 +724,16 @@ final class WindowInputController {
             }
             Optional<ControlProbe> preEnterControl;
             try {
-                preEnterControl = probe.inspectControl(preEnterResolve.control().window(), control.runtimeId(), permit);
+                preEnterControl = needsEditor ? probe.inspectEditor(preEnterResolve.control().window(),control.runtimeId(),permit)
+                        : probe.inspectControl(preEnterResolve.control().window(), control.runtimeId(), permit);
             } catch (Exception readErr) {
                 return withSubmitReceipt(
                         result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "PRE_SUBMIT_PROBE_FAILED"),
                         typedStatus, "NOT_SENT");
             }
             String refusal = preEnterControl.isEmpty() ? "PRE_SUBMIT_PROBE_FAILED" : preEnterControl.get().submitRefusal(text);
+            if (refusal==null && needsEditor)
+                refusal=preEnterControl.get().editorRefusal(control.kind(),true,inDocument);
             // A UIA read can outlast the permit or an Owner intervention. Never release Enter on stale evidence.
             if (refusal == null && !sameEditable(control, resolver.resolve(bindingId, snapshotId, ref))) {
                 refusal = "TARGET_CHANGED_BEFORE_SUBMIT";
@@ -667,8 +756,7 @@ final class WindowInputController {
                         typedStatus, "UNKNOWN");
             }
         } finally {
-            arbiter.endInjection(System.currentTimeMillis());
-            arbiter.endSession();
+            endDispatch(needsEditor);
         }
 
         for (int attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++) {
@@ -1041,11 +1129,23 @@ final class WindowInputController {
         public Optional<ControlProbe> inspectControl(WindowCandidate target, String runtimeId, BooleanSupplier permit) throws Exception {
             return readControl(target, runtimeId, permit);
         }
+        @Override public Optional<ControlProbe> inspectEditor(WindowCandidate target, String id, BooleanSupplier permit) throws Exception {
+            return readEditor(target,id,permit);
+        }
     }
 
     static Optional<ControlProbe> readControl(WindowCandidate target, String runtimeId, BooleanSupplier permit) throws Exception {
+        return readControl(target,runtimeId,permit,null);
+    }
+
+    static Optional<ControlProbe> readEditor(WindowCandidate target, String id, BooleanSupplier permit) throws Exception {
+        return readControl(target,id,permit,"editor_guard");
+    }
+
+    private static Optional<ControlProbe> readControl(WindowCandidate target, String runtimeId,
+                                                       BooleanSupplier permit, String check) throws Exception {
         var res = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
-                target, "probe_control", runtimeId, null, null, null, permit, 5);
+                target, "probe_control", runtimeId, check, null, null, permit, 5);
         if (res.exitCode() != 0 || res.stdout().isBlank()) return Optional.empty();
         String out = res.stdout();
         if ("PRIVATE".equals(out)) {
@@ -1057,7 +1157,8 @@ final class WindowInputController {
             Bounds client = new Bounds(node.path("cl").asInt(), node.path("ct").asInt(), node.path("cw").asInt(), node.path("ch").asInt());
             return Optional.of(new ControlProbe(box, client, node.path("enabled").asBoolean(),
                     node.path("pw").asBoolean(), node.path("fp").asText(""), node.path("val").textValue(),
-                    node.path("focused").asBoolean(false), node.path("allSelected").asBoolean(false), node.path("selection").textValue()));
+                    node.path("focused").asBoolean(false), node.path("allSelected").asBoolean(false), node.path("selection").textValue(),
+                    node.path("editorKind").asText(""),node.path("exactFocus").asBoolean(false),node.path("inDocument").asBoolean(false)));
         } catch (IOException io) {
             return Optional.empty();
         }

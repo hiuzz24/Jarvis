@@ -416,18 +416,48 @@ class WindowInputLoopTest {
         assertNotNull(NativeToolSchema.validationError(ToolCatalog.WINDOW_INPUT_ACTION,args.deepCopy().put("text","500,300")));
         assertTrue(dev.jarvis.shared.protocol.WindowInputSafety.routineControl("Lab.exe","button","drag","LOCAL_UI","u2"));
     }
-    @Test void unfocusedKeyboardProposalIsRejectedBeforePermitAndMayRepair() throws Exception {
-        for(boolean focused:List.of(false,true)) {
-            var h=new Harness();h.runVerifiedUiaSnapshot();
-            var ref=(ObjectNode)h.calls.getFirst().result().path("data").path("refs").get(0);
-            ref.put("k","edit");if(focused)ref.put("f",true);
-            var args=json.createObjectNode().put("binding_id",BINDING).put("snapshot_id",SNAP).put("ref","u1").put("action","type").put("effect_class","LOCAL_UI").put("text","NEXA TEST");
-            when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(h.tc("typing",ToolCatalog.WINDOW_INPUT_ACTION,args)),null,"tool_calls"));
+    @Test void onlyTheServerMayBindOneEditorClickAndTheSamePermitMustContainIt() throws Exception {
+        for (boolean focused : List.of(false,true)) {
+            var h=new Harness(); h.runVerifiedUiaSnapshot();
+            var ref=(ObjectNode)h.calls.getFirst().result().at("/data/refs/0");
+            ref.put("k","edit"); if(focused)ref.put("f",true);
+            var args=json.createObjectNode().put("binding_id",BINDING).put("snapshot_id",SNAP)
+                    .put("ref","u1").put("action","type").put("effect_class","LOCAL_UI").put("text","NEXA TEST");
+            assertNotNull(NativeToolSchema.validationError(ToolCatalog.WINDOW_INPUT_ACTION,
+                    args.deepCopy().put("editor_guard","FOCUS")));
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(
+                    new NativeReply(null,List.of(h.tc("typing",ToolCatalog.WINDOW_INPUT_ACTION,args)),null,"tool_calls"));
             h.coordinator.process(h.runId);
             var call=h.calls.getLast();
-            if(focused){assertNotNull(call.request());assertEquals("WAITING_APPROVAL",h.runRef.get().state());}
-            else {assertNull(call.request());assertEquals("INVALID_ARGUMENTS",call.result().path("code").asText());assertEquals("$.ref:focus_required_click_then_observe",call.result().path("path").asText());assertFalse(call.result().path("effectOccurred").asBoolean());assertTrue(call.result().path("retryable").asBoolean());assertEquals("QUEUED",h.runRef.get().state());}
+            assertNotNull(call.request());
+            assertEquals("WAITING_APPROVAL",h.runRef.get().state()); // intentionally manual in this harness
+            var bound=(ObjectNode)h.toolViews.get(call.request()).arguments();
+            assertEquals(focused ? "" : "FOCUS",bound.path("editor_guard").asText(""));
+            assertTrue(LoopCoordinator.sameCallArguments(h.calls,call,bound,"gõ bản nháp"));
+            var changed=bound.deepCopy();
+            if(focused) changed.put("editor_guard","FOCUS"); else changed.remove("editor_guard");
+            assertFalse(LoopCoordinator.sameCallArguments(h.calls,call,changed,"gõ bản nháp"));
+            assertEquals(2,h.calls.size()); // one read + one guarded type, never a separate click
+            verify(h.provider,times(2)).requestNative(anyList(),anySet());
         }
+    }
+
+    @Test void anUnboundOrUntargetableFieldStillRequiresRepairBeforeAPermit() throws Exception {
+        var h=new Harness();h.runVerifiedUiaSnapshot();
+        var ref=(ObjectNode)h.calls.getFirst().result().at("/data/refs/0");
+        ref.put("k","edit").put("noBounds",true);
+        var args=json.createObjectNode().put("binding_id",BINDING).put("snapshot_id",SNAP)
+                .put("ref","u1").put("action","type").put("effect_class","LOCAL_UI").put("text","draft");
+        when(h.provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply(null,List.of(h.tc("typing",ToolCatalog.WINDOW_INPUT_ACTION,args)),null,"tool_calls"));
+        h.coordinator.process(h.runId);
+        var call=h.calls.getLast();
+        assertNull(call.request());
+        assertEquals("INVALID_ARGUMENTS",call.result().path("code").asText());
+        assertEquals("$.ref:editor_or_focus_required",call.result().path("path").asText());
+        assertFalse(call.result().path("effectOccurred").asBoolean());
+        assertTrue(call.result().path("retryable").asBoolean());
+        assertEquals("QUEUED",h.runRef.get().state());
     }
     @Test void keyboardRequiresFocusedRefOnLatestUnconsumedSnapshot() throws Exception {
         var h=new Harness();h.runVerifiedUiaSnapshot();
@@ -522,6 +552,46 @@ class WindowInputLoopTest {
         for (String c : List.of("DESTRUCTIVE", "FINANCIAL", "EXTERNAL_DISCLOSURE", "DANGEROUS_SYSTEM")) {
             assertEquals(dev.jarvis.shared.protocol.WindowInputSafety.Tier.REVIEW,
                     dev.jarvis.shared.protocol.WindowInputSafety.classify(snap, routine.deepCopy().put("consequence", c)));
+        }
+    }
+
+
+    @Test void countProviderRequestsUpToTheTypingPermitForSeparateVersusCombinedFocus() throws Exception {
+        for (boolean separate : List.of(true,false)) {
+            var h=new Harness();
+            h.runVerifiedUiaSnapshot();
+            ((ObjectNode)h.calls.getFirst().result().at("/data/refs/0")).put("k","edit");
+            var args=json.createObjectNode().put("binding_id",BINDING).put("snapshot_id",SNAP)
+                    .put("ref","u1").put("action","click").put("effect_class","LOCAL_UI").put("text","");
+            if (separate) {
+                when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(
+                        h.tc("focus",ToolCatalog.WINDOW_INPUT_ACTION,args.deepCopy())),null,"tool_calls"));
+                h.coordinator.process(h.runId);
+                h.completeActive(ToolState.SUCCEEDED,json.createObjectNode().put("status","VERIFIED").put("bindingId",BINDING)
+                        .put("snapshotId",SNAP).put("ref","u1").put("action","click").put("effectClass","LOCAL_UI")
+                        .put("effectOccurred","true").put("verification","UIA_STATE_CHANGED"));
+                h.coordinator.reconcile();
+                when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(
+                        h.tc("focusRead","uia_snapshot",json.createObjectNode().put("app","Counter"))),null,"tool_calls"));
+                h.coordinator.process(h.runId);
+                var data=(ObjectNode)h.calls.getFirst().result().path("data").deepCopy();
+                data.put("snapshotId","uia_1111222233334444");
+                ((ObjectNode)data.at("/refs/0")).put("f",true);
+                h.completeActive(ToolState.SUCCEEDED,data);
+                h.coordinator.reconcile();
+                args.put("snapshot_id",data.path("snapshotId").asText());
+            }
+            args.put("action","type").put("text","draft");
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(
+                    h.tc("write",ToolCatalog.WINDOW_INPUT_ACTION,args)),null,"tool_calls"));
+            h.coordinator.process(h.runId);
+            var call=h.calls.getLast();
+            assertEquals("type",call.arguments().path("action").asText());
+            assertNotNull(call.request(),String.valueOf(call.result()));
+            var dispatched=h.toolViews.get(call.request()).arguments();
+            assertEquals(!separate,dispatched.has("editor_guard"));
+            verify(h.provider,times(separate ? 4 : 2)).requestNative(anyList(),anySet());
+            assertEquals(separate ? 4 : 2,h.runRef.get().requests());
         }
     }
 }

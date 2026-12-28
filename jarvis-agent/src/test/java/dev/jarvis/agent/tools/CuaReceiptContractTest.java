@@ -1654,4 +1654,68 @@ class CuaReceiptContractTest {
         ((ObjectNode)out.at("/refs/1")).put("selected",true);
         assertFalse(ToolCatalog.validOutput("uia_snapshot",out));
     }
+
+
+    @Test void boundCuaFocusClickUsesOneRefAndSendsNoTextOnAnyGap() throws Exception {
+        for (String change : List.of("ok","focus","unreadable","window","takeover","stop","password",
+                "moved","readOnly","document","privateBefore","badFrame","lostAfterType","clickError")) {
+            var sdk=new ScriptedSdk();
+            var rec=taskbarRecord();
+            var image=frame(1920,40);
+            var live=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var permitted=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var windows=new FakeWindows() {
+                @Override public long foregroundHwnd() {
+                    return "window".equals(change) && sdk.calls.contains("click(pid)") ? 123 : TASKBAR;
+                }
+            };
+            sdk.replies.put("list_windows",a->new ScriptedSdk.Reply(0,rows(TASKBAR),""));
+            sdk.replies.put("get_window_state",a->new ScriptedSdk.Reply(0,change.equals("badFrame")?"{}":image,""));
+            sdk.replies.put("click",a->{
+                assertEquals(TASKBAR,a.path("window_id").asLong());
+                assertEquals("background",a.path("delivery_mode").asText());
+                assertEquals(80,a.path("x").asInt());
+                if ("stop".equals(change)) permitted.set(false);
+                if ("takeover".equals(change)) live.set(false);
+                return new ScriptedSdk.Reply(0,change.equals("clickError")?"{\"isError\":true}":"{}","");
+            });
+            try(var backend=backend(sdk,windows)) {
+                backend.useOrbHoldForTest(() -> () -> {});
+                backend.rememberObservationForTest(rec);
+                backend.useEntryReaderForTest(rec,"u1","42,7",false,(window,id,allowed) -> {
+                    assertEquals("42,7",id);
+                    boolean clicked=sdk.calls.contains("click(pid)");
+                    boolean typed=sdk.calls.contains("type_text(pid)");
+                    if (clicked && change.equals("unreadable")) return Optional.empty();
+                    boolean shifted=change.equals("moved") && !sdk.calls.isEmpty();
+                    var box=new Bounds(shifted ? 50 : 20,1045,120,30);
+                    boolean password=change.equals("privateBefore") || clicked && change.equals("password");
+                    boolean document=!change.equals("document") && !(typed && change.equals("lostAfterType"));
+                    return Optional.of(new WindowInputController.ControlProbe(box,rec.windowBounds(),true,password,
+                            "local",typed?"z":"",clicked,false,null,change.equals("readOnly") ? "" : "edit",
+                            clicked && !change.equals("focus"),document));
+                });
+                var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                        "action","type_and_submit","effect_class","LOCAL_UI","text","z","execution_mode","DRIVE",
+                        "input_policy","ROUTINE","editor_guard","FOCUS_DOCUMENT",
+                        "permit_id","inp_"+UUID.randomUUID().toString().replace("-",""));
+                var result=backend.windowInputAction(args,permitted::get,live::get);
+                assertTrue(ToolCatalog.validOutput("window_input_action",result),change+result);
+                boolean sent=change.equals("ok") || change.equals("lostAfterType");
+                assertEquals(sent,sdk.calls.contains("type_text(pid)"),change+result);
+                assertEquals(change.equals("ok"),sdk.calls.contains("press_key(pid)"),change+result);
+                long expected=List.of("moved","privateBefore","readOnly","badFrame").contains(change)?0:1;
+                assertEquals(expected,sdk.calls.stream().filter("click(pid)"::equals).count(),change+result);
+                if (!sent) {
+                    assertEquals("NOT_SENT",result.path("typedStatus").asText(),change);
+                    assertEquals("NOT_SENT",result.path("submitStatus").asText(),change);
+                }
+                if ("ok".equals(change)) assertEquals(List.of("list_windows(pid)","get_window_state(pid)",
+                        "click(pid)","type_text(pid)","press_key(pid)"),sdk.calls);
+                int count=sdk.calls.size();
+                assertEquals("PERMIT_REPLAYED",backend.windowInputAction(args,()->true,()->true).path("reason").asText());
+                assertEquals(count,sdk.calls.size());
+            }
+        }
+    }
 }

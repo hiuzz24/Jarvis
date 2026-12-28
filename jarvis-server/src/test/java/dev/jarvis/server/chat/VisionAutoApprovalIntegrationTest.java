@@ -794,4 +794,29 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
         assertEquals("EXPECTED",out.path("transition").asText());
         assertFalse(loop.projection(OWNER,conversation).goalVerified());
     }
+
+
+    @Test void theFocusClickLivesInsideTheRoutineTypingPermitAndCannotBeForged() throws Exception {
+        String bid="win_000000000000e001",sid="uia_000000000000e001";
+        var initial=uiaSnap(bid,sid,"edit","Draft","u1");
+        ((ObjectNode)initial.at("/refs/0")).remove("f");
+        var run=observedRun(initial);
+        var type=clickArgs(bid,sid,"u1").put("action","type").put("text","synthetic");
+        replyChain(type);
+        loop.process(run);
+        UUID step=currentReq(run);
+        var payload=(ObjectNode)history.get(OWNER,step).arguments();
+        assertEquals("FOCUS",payload.path("editor_guard").asText());
+        assertEquals("DRIVE",payload.path("execution_mode").asText());
+        assertEquals("ROUTINE",payload.path("input_policy").asText());
+        assertTrue(loop.allows(step,OWNER,device,"window_input_action",payload));
+        var tampered=payload.deepCopy(); tampered.remove("editor_guard");
+        assertFalse(loop.allows(step,OWNER,device,"window_input_action",tampered));
+        assertFalse(loop.allows(step,OWNER,device,"window_input_action",payload.deepCopy().put("ref","u2")));
+        runDispatcherTick();
+        assertEquals(1,dispatched(step).size());
+        assertEquals(1,store.calls(run).stream().filter(c->"window_input_action".equals(c.code())).count());
+        answer(step,clickVerified(payload).put("action","type"));
+        assertFalse(loop.allows(step,OWNER,device,"window_input_action",payload));
+    }
 }

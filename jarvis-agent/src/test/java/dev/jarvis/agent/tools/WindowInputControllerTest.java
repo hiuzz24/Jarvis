@@ -44,6 +44,10 @@ class WindowInputControllerTest {
         boolean passwordSurface = false;
         boolean enabled = true;
         boolean focused = true;
+        boolean exact=true, document=true;
+        Runnable afterFocusClick = () -> {};
+        Runnable afterText = () -> {};
+        Runnable beforeDispatch = () -> {};
         boolean approvalHost = false;
         boolean focusReturnSucceeds = true;
         boolean interveneDuringFocusReturn = false;
@@ -79,6 +83,10 @@ class WindowInputControllerTest {
 
         WindowInputController controller() {
             TargetResolver resolver = new TargetResolver() {
+                @Override public String shellRole(WindowCandidate window) {
+                    if (!sentEvents.isEmpty()) beforeDispatch.run();
+                    return "NONE";
+                }
                 @Override
                 public ResolveResult resolve(String bindingId, String snapshotId, String ref) {
                     resolveCalls++;
@@ -134,7 +142,7 @@ class WindowInputControllerTest {
                         arbiter.onKeyEvent(0x41, true, 0, false, 20000);
                     }
                     String fp = "count=" + counter + "|val=" + textValue;
-                    return Optional.of(new ControlProbe(controlBox, clientBox, enabled, passwordSurface, fp, textValue, focused));
+                    return Optional.of(new ControlProbe(controlBox,clientBox,enabled,passwordSurface,fp,textValue,focused,false,null,controlKind,exact && focused,document));
                 }
             };
 
@@ -143,6 +151,7 @@ class WindowInputControllerTest {
                 public void clickAt(int physicalX, int physicalY) {
                     sentEvents.add("click:" + physicalX + "," + physicalY);
                     if(activateOnClick)foregroundHwnd=HWND;
+                    afterFocusClick.run();
                     if (mutateOnClick) counter++;
                 }
                 @Override public void scrollAt(int physicalX, int physicalY, String direction) { sentEvents.add("scroll:" + physicalX + "," + physicalY + ":" + direction); if (mutateOnClick) counter++; }
@@ -151,6 +160,7 @@ class WindowInputControllerTest {
                 public void typeUnicode(String text) {
                     sentEvents.add("type:" + text);
                     textValue = textValue + text;
+                    afterText.run();
                 }
 
                 @Override
@@ -710,5 +720,109 @@ class WindowInputControllerTest {
         }
     }
 
-}
 
+
+    private static Map<String,String> combined(FakeCounterFixture fx,boolean submit) {
+        var args=new java.util.HashMap<>(fx.args(submit ? "type_and_submit" : "type","LOCAL_UI","draft",PERMIT_1));
+        args.put("editor_guard",submit ? "FOCUS_DOCUMENT" : "FOCUS");
+        args.put("execution_mode","DRIVE");
+        args.put("input_policy","ROUTINE");
+        return args;
+    }
+
+    @Test void oneEditorPermitCanClickThenTypeWithoutReturningToTheModel() throws Exception {
+        var fx=new FakeCounterFixture(); fx.controlKind="edit"; fx.focused=false;
+        fx.afterFocusClick=() -> fx.focused=true;
+        var controller=fx.controller();
+        var args=combined(fx,false);
+        var result=controller.execute(args,()->true);
+        assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,result),result.toString());
+        assertEquals("VERIFIED",result.path("status").asText());
+        assertEquals(List.of("click:260,204","type:draft"),fx.sentEvents);
+        assertEquals("PERMIT_REPLAYED",controller.execute(args,()->true).path("reason").asText());
+        assertEquals(2,fx.sentEvents.size());
+    }
+
+    @Test void afterTheFocusClickNoTextCanEscapeToAnotherEditorOrWindowOrPastStop() throws Exception {
+        for(String change : List.of("unfocused","otherEditor","otherWindow","owner","stop","revoked",
+                "password","gone","unreadable","uac","document","kind")) {
+            var fx=new FakeCounterFixture(); fx.controlKind="edit"; fx.focused=false;
+            var permit=new java.util.concurrent.atomic.AtomicBoolean(true);
+            fx.afterFocusClick=() -> {
+                fx.focused=!"unfocused".equals(change);
+                switch(change) {
+                    case "otherEditor" -> fx.exact=false;
+                    case "otherWindow" -> fx.foregroundHwnd=999;
+                    case "owner" -> fx.arbiter.onMouseEvent(EmergencyStopArbiter.MouseKind.WHEEL,100,100,0,false,20000);
+                    case "stop" -> {
+                        fx.arbiter.onKeyEvent(27,true,0,false,20000);
+                        fx.arbiter.onKeyEvent(27,false,0,false,20030);
+                        fx.arbiter.onKeyEvent(27,true,0,false,20100);
+                    }
+                    case "revoked" -> permit.set(false);
+                    case "password" -> fx.passwordSurface=true;
+                    case "gone" -> fx.targetAlive=false;
+                    case "unreadable" -> fx.loseTargetAfterDispatch=true;
+                    case "uac" -> fx.unlocked=false;
+                    case "document" -> fx.document=false;
+                    case "kind" -> fx.controlKind="button";
+                }
+            };
+            var result=fx.controller().execute(combined(fx,true),permit::get);
+            assertEquals(List.of("click:260,204"),fx.sentEvents,change);
+            assertEquals("",fx.textValue,change);
+            assertEquals("NOT_SENT",result.path("typedStatus").asText(),change+result);
+            assertEquals("NOT_SENT",result.path("submitStatus").asText(),change);
+            assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,result),change+result);
+            assertFalse(result.path("reason").asText().isBlank(),change);
+        }
+    }
+
+    @Test void liveDocumentMembershipMustStillHoldWhenEnterIsAboutToBeSent() throws Exception {
+        for (boolean inside : List.of(true,false)) {
+            var fx=new FakeCounterFixture(); fx.controlKind="edit"; fx.focused=false;
+            fx.afterFocusClick=() -> fx.focused=true;
+            fx.afterText=() -> fx.document=inside;
+            var result=fx.controller().execute(combined(fx,true),()->true);
+            assertEquals(inside,fx.sentEvents.contains("hotkey:enter"),result.toString());
+            assertEquals("draft",fx.textValue);
+            assertEquals(inside ? "SENT" : "NOT_SENT",result.path("submitStatus").asText());
+        }
+    }
+
+    @Test void editorClickIsNotAvailableForPrivateCoveredOrRetryTargets() throws Exception {
+        for (String issue : List.of("private","covered","retry","background","disabled")) {
+            var fx=new FakeCounterFixture(); fx.controlKind="edit"; fx.focused=false;
+            var args=combined(fx,false);
+            switch(issue) {
+                case "private" -> fx.passwordSurface=true;
+                case "covered" -> fx.hitHwnd=600;
+                case "retry" -> args.put("retry_of","uia_0000000000000001");
+                case "background" -> args.put("execution_mode","BACKGROUND");
+                case "disabled" -> fx.enabled=false;
+            }
+            var result=fx.controller().execute(args,()->true);
+            assertTrue(fx.sentEvents.isEmpty(),issue);
+            assertFalse(result.path("reason").asText().isBlank(),issue);
+        }
+    }
+
+
+    @Test void aStopRacingTheLastDispatchCheckStaysLatchedAcrossFocusAndTyping() throws Exception {
+        for (boolean submit : List.of(false,true)) {
+            var fx=new FakeCounterFixture(); fx.focused=false; fx.controlKind="edit";
+            fx.afterFocusClick=() -> fx.focused=true;
+            fx.beforeDispatch=() -> {
+                fx.arbiter.onKeyEvent(27,true,0,false,20000);
+                fx.arbiter.onKeyEvent(27,false,0,false,20030);
+                fx.arbiter.onKeyEvent(27,true,0,false,20090);
+                assertTrue(fx.arbiter.isStopped());
+            };
+            var result=fx.controller().execute(combined(fx,submit),()->true);
+            assertTrue(fx.arbiter.isStopped(),"Stop must survive entry to text dispatch");
+            assertEquals("EMERGENCY_STOP",fx.arbiter.lastDecision().name());
+            assertEquals(List.of("click:260,204"),fx.sentEvents);
+            assertEquals("NOT_SENT",result.path("typedStatus").asText());
+        }
+    }
+}

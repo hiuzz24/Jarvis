@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.75",NativePrompt.VERSION);
+        assertEquals("native-v1.76",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
@@ -398,7 +398,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.60",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.61",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -550,6 +550,21 @@ class NativeProviderTest {
             assertFalse(text.toLowerCase(java.util.Locale.ROOT).contains("first model turn"));
             assertFalse(text.contains("on the first turn"));
             assertFalse(text.contains("Never reuse a previous address as authority"));
+        }
+    }
+
+
+    @Test void editorClickIsInternalAndAgreesWithTheOnlyTextEntryInstruction() {
+        var schema=NativeToolSchema.function("window_input_action").toString();
+        assertFalse(schema.contains("editor_guard"));
+        for (String source : List.of(NativePrompt.SYSTEM,schema)) {
+            String rule="click that field once and recheck the same editor and window before typing";
+            assertTrue(source.contains(rule));
+            assertEquals(source.indexOf(rule),source.lastIndexOf(rule));
+            assertTrue(source.contains("zero characters"));
+            assertFalse(source.contains("Never combine the focus click"));
+            assertFalse(source.contains("Before type or type_and_submit on an unfocused control, click"));
+            assertFalse(source.contains("focus_required_click_then_observe"));
         }
     }
 }

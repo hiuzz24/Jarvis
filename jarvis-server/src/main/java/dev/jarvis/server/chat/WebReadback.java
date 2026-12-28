@@ -117,6 +117,30 @@ final class WebReadback {
         return PublicNavigation.launchable(address) ? address : null;
     }
 
+    // Only a unique, observed editable control can gain focus as part of text entry.
+    // A read-only web document itself is never a substitute for an editor.
+    static boolean clickEditor(JsonNode data, JsonNode args) {
+        if (data==null || args==null || args.has("x") || args.has("retry_of")
+                || !Set.of("type","type_and_submit").contains(args.path("action").asText())) return false;
+        JsonNode editor=null;
+        for (var row : data.path("refs")) {
+            if (!args.path("ref").asText("").equals(row.path("r").asText("-"))) continue;
+            if (editor!=null) return false;
+            editor=row;
+        }
+        if (editor==null || editor.path("f").asBoolean() || editor.path("noBounds").asBoolean()) return false;
+        String kind=editor.path("k").asText();
+        return Set.of("edit","combo").contains(kind)
+                || ("document".equals(kind) && !data.has("pageHostHash") && "type".equals(args.path("action").asText()));
+    }
+
+    static String editorGuard(String owner, JsonNode args, JsonNode data) {
+        boolean focus=clickEditor(data,args);
+        boolean document=locked(owner) && PublicNavigation.enter(args.path("action").asText(),args.path("text").asText());
+        if (document) return focus ? "FOCUS_DOCUMENT" : "DOCUMENT";
+        return focus ? "FOCUS" : null;
+    }
+
     static String gate(String owner, JsonNode args, JsonNode observed) {
         if(args==null)return null;
         String action=args.path("action").asText(), text=args.path("text").asText();
@@ -136,7 +160,7 @@ final class WebReadback {
         if (observed==null || !observed.hasNonNull("pageHostHash")) return DOCUMENT_REQUIRED;
         int matches=0;
         for(var ref:observed.path("refs")) {
-            if(!ref.path("inDocument").asBoolean() || !ref.path("f").asBoolean()
+            if(!ref.path("inDocument").asBoolean() || (!ref.path("f").asBoolean() && !clickEditor(observed,args))
                     || !Set.of("edit","combo").contains(ref.path("k").asText()))continue;
             if(ref.path("r").asText("-").equals(args.path("ref").asText()))matches++;
         }
