@@ -183,13 +183,16 @@ class DirectLaunchTest {
   assertTrue(s.toolViews.isEmpty());
   assertEquals(OwnerWebLaunch.REFUSAL,s.calls.getFirst().result().path("path").asText());
  }
- @Test void aToolResultInTheInitialContextPreventsNameInference()throws Exception {
+ @Test void aToolResultDoesNotRevokeTheOwnersNameOrAuthorizeOtherNames()throws Exception {
   command("Mở YouTube");
-  s.messages.add(NativeMessage.tool("document","https://www.youtube.com/"));
+  var r=s.runRef.get();
+  s.runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),2,r.calls(),r.deadline(),
+    r.tools(),r.repairs(),r.stop(),r.promptVersion(),r.schemaVersion()));
+  s.messages.add(NativeMessage.tool("document","https://unknown.example.org/"));
   when(catalog.resolveBrowser(s.owner,s.device,"edge")).thenReturn(app());
   model("browser_open_in","url","https://www.youtube.com/","browser","edge","site_name","YouTube","site_kind","KNOWN_PUBLIC");
-  assertTrue(s.toolViews.isEmpty());
-  assertEquals(OwnerWebLaunch.REFUSAL,s.calls.getFirst().result().path("path").asText());
+  assertNotNull(s.calls.getFirst().request());
+  assertEquals("https://www.youtube.com/",s.calls.getFirst().arguments().path("url").textValue());
  }
  @Test void aMissingDeviceProgramIsRecoverable()throws Exception {
   when(catalog.resolveInstalled(s.owner,s.device,"Calculator")).thenReturn(app());

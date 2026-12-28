@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.74",NativePrompt.VERSION);
+        assertEquals("native-v1.75",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
@@ -373,7 +373,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("search with words and click an observed link"));
         assertTrue(NativePrompt.SYSTEM.contains("Check a fresh slider reading"));
         assertTrue(NativeToolSchema.function("uia_snapshot").toString().contains("read-only min/max/value"));
-        assertTrue(NativeToolSchema.function("window_input_action").toString().contains("Submit a whole URL only from the current Owner command"));
+        assertTrue(NativeToolSchema.function("window_input_action").toString().contains("Submit a whole URL only from the Owner in this same task"));
         assertTrue(NativePrompt.SYSTEM.contains("possibleNavigationCycle"));
         assertTrue(NativePrompt.SYSTEM.contains("materially different permitted approach"));
         assertTrue(NativePrompt.SYSTEM.contains("historicalObservation"));
@@ -398,7 +398,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.59",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.60",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -537,5 +537,19 @@ class NativeProviderTest {
             assertEquals("auto",provider.buildNativeRequest(List.of(plain),readers).path("tool_choice").textValue());
         }
         verifyNoInteractions(http);
+    }
+
+    @Test void ownerNamedDestinationsAreTaskScopedRatherThanTurnScoped() {
+        String open=NativeToolSchema.function("browser_open_in").toString();
+        String entry=NativeToolSchema.function("window_input_action").toString();
+        assertTrue(open.contains("On any turn"));
+        assertTrue(NativePrompt.SYSTEM.contains("on any turn use only unchanged Owner destinations in this task"));
+        assertTrue(NativePrompt.SYSTEM.contains("drop replaced destinations"));
+        assertTrue(NativePrompt.SYSTEM.contains("priorOwnerWebQuotes"));
+        for(var text:List.of(open,entry,NativePrompt.SYSTEM)) {
+            assertFalse(text.toLowerCase(java.util.Locale.ROOT).contains("first model turn"));
+            assertFalse(text.contains("on the first turn"));
+            assertFalse(text.contains("Never reuse a previous address as authority"));
+        }
     }
 }

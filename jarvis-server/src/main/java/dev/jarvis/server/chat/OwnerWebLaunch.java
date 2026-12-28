@@ -22,14 +22,7 @@ final class OwnerWebLaunch {
             "(?i)https?://|(?<![\\p{L}0-9-])[a-z0-9-]{1,63}\\.[a-z]{2,63}(?![\\p{L}0-9-])");
 
     record Source(String name, String host, boolean inferred) {}
-    static boolean endsWithCommand(List<NativeMessage> messages, String input) {
-        if (messages.isEmpty() || input == null || input.isBlank()) return false;
-        var last = messages.getLast();
-        return "user".equals(last.role()) && last.toolCalls().isEmpty() && last.toolCallId() == null
-                && input.strip().equals(last.content());
-    }
-
-    static Source source(String input, JsonNode args, boolean firstTurn) {
+    static Source source(String input, JsonNode args) {
         String url = args.path("url").asText("");
         if (input == null || !BrowserDestination.open(url) || dev.jarvis.shared.protocol.PublicNavigation.host(url)==null) return null;
         URI address = URI.create(url);
@@ -37,7 +30,8 @@ final class OwnerWebLaunch {
         if (literal(input, url)) return new Source(host, host, false);
         if (!home(address) || !address.getScheme().equals("https")) return null;
         if (literal(input.toLowerCase(Locale.ROOT), host)) return new Source(host, host, false);
-        if (!firstTurn || ADDRESS.matcher(input).find() || !"KNOWN_PUBLIC".equals(args.path("site_kind").asText()) || host.contains("xn--")) return null;
+        if (ADDRESS.matcher(input).find() || !Set.of("KNOWN_PUBLIC","GOVERNMENT").contains(args.path("site_kind").asText())
+                || host.contains("xn--")) return null;
 
         String name = args.path("site_name").asText("");
         if (!name.matches("[A-Za-z0-9-]{1,63}") || !literal(input, name)) return null;
@@ -76,13 +70,13 @@ final class OwnerWebLaunch {
         if (command == null || token == null || !token.equals(addressToken(token))) return null;
         String url = addressUrl(token);
         if (!BrowserDestination.open(url) || dev.jarvis.shared.protocol.PublicNavigation.host(url)==null) return null;
-        // No inference after a tool observation. A schemeless path must itself be an exact Owner token.
+        // Typing is stricter than launching. A schemeless path must itself be an exact Owner token.
         if (!url.equals(token) && literal(command, token)) {
             String host = URI.create(url).getHost().toLowerCase(Locale.ROOT);
             return new Source(host, host, false);
         }
         if (!url.equals(token) && !literal(command.toLowerCase(Locale.ROOT), token.toLowerCase(Locale.ROOT))) return null;
-        return source(command, com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("url",url), false);
+        return source(command, com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("url",url));
     }
 
     static String submittedToken(JsonNode args) {

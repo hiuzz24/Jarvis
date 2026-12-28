@@ -38,7 +38,7 @@ class TaskCarryoverTest {
         for (String secret : List.of("passphrase","prior-value","old-value","ABC-DRAFT","NEVER-REPLAY",
                 "must-not-cross-tasks","u0123","secret-editor","https://"))
             assertFalse(data.contains(secret),secret);
-        assertTrue(data.contains("phải quan sát, không làm lại"));
+        assertTrue(data.contains("Chỉ thử lại việc thường trong hạn mức của Server"));
         var obj = summary(data);
         assertEquals(1,obj.path("goal").size());
         assertEquals(1,obj.path("done").size());

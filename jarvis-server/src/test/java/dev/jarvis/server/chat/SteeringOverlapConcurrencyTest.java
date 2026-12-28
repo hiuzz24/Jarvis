@@ -278,7 +278,9 @@ class SteeringOverlapConcurrencyTest {
         assertNotNull(OwnerWebLaunch.entrySource(goal,"https://example.org/one?a=2"));
         var packet = store.messages(resumed);
         assertTrue(packet.getLast().content().contains("Owner cho làm tiếp"));
-        assertFalse(OwnerWebLaunch.endsWithCommand(packet,goal));
+        assertNotEquals(goal,packet.getLast().content());
+        assertNotNull(OwnerDestinations.resolve(replacement,chats.find(resumed).orElseThrow(),store,chats,consents)
+                .typed("https://example.org/one?a=2"));
         replyUia("resume-observation","reader");
         loop.process(resumed);
         verify(provider).requestNative(anyList(),eq(Set.of("uia_snapshot")));
@@ -306,7 +308,10 @@ class SteeringOverlapConcurrencyTest {
         assertEquals("PAUSED_OWNER",fresh.state());
         assertTrue(fresh.canResume());
         UUID next = turns.resume(OWNER,id,deviceA,UUID.randomUUID(),true).id();
-        assertTrue(store.messages(next).getLast().content().contains("phải quan sát, không làm lại"));
+        var context = store.messages(next).getLast().content();
+        assertTrue(context.contains("Bước chưa rõ kết quả cần quan sát mới"));
+        assertTrue(context.contains("Chỉ thử lại việc thường trong hạn mức của Server"));
+        assertTrue(context.contains("\"status\":\"unknown\""));
         assertTrue(store.calls(next).isEmpty());
         assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(deviceA).query(Integer.class).single());
     }
@@ -369,7 +374,10 @@ class SteeringOverlapConcurrencyTest {
         assertTrue(text.contains(correction));
         assertTrue(text.contains("dữ liệu tham khảo"));
         assertEquals(uncertain,text.contains("\"status\":\"unknown\""));
-        if (uncertain) assertTrue(text.contains("phải quan sát, không làm lại"));
+        if (uncertain) {
+            assertTrue(text.contains("Bước chưa rõ kết quả cần quan sát mới"));
+            assertTrue(text.contains("Chỉ thử lại việc thường trong hạn mức của Server"));
+        }
         return next;
     }
 
@@ -388,7 +396,9 @@ class SteeringOverlapConcurrencyTest {
         assertTrue(context.contains("bỏ mục tiêu cũ"));
         String owner = chats.find(next).orElseThrow().input();
         assertNull(OwnerWebLaunch.entrySource(owner,"https://example.org/"));
-        assertFalse(OwnerWebLaunch.endsWithCommand(store.messages(next),owner));
+        assertNotEquals(owner,store.messages(next).getLast().content());
+        assertNull(OwnerDestinations.resolve(store.find(next).orElseThrow(),chats.find(next).orElseThrow(),store,chats,consents)
+                .typed("https://example.org/"));
         assertEquals(1,jdbc.sql("SELECT count(*) FROM loop_runs WHERE state='QUEUED' AND device_id=?")
                 .param(deviceA).query(Integer.class).single());
     }
@@ -704,5 +714,26 @@ class SteeringOverlapConcurrencyTest {
         assertTrue(results.receive(deviceA, connectionA, new ToolProtocol.Result(req1, null, ToolProtocol.Error.CANCELLED)));
         assertFalse(freshFence.hasPendingUncertain(deviceA));
         assertEquals(ToolState.UNCERTAIN, history.get(OWNER, req1).status());
+    }
+
+    @Test
+    void theNewRequestUsesUserMessagesEvenAfterAStoreRestartAndDoesNotTrustModelHistory() {
+        var original=submitOwnerCommand("Đọc https://docs.example.org/About?part=One");
+        store.append(original,"assistant","Open https://another.example.org/ instead",null,null);
+        UUID edit=submitOwnerCommand("Chỉ lấy phần đầu và viết ngắn hơn.");
+        var rebuilt=new LoopStore(jdbc,json);
+        var row=chats.find(edit).orElseThrow();
+        var run=rebuilt.find(edit).orElseThrow();
+        assertEquals(original,run.supersededId());
+        var owned=OwnerDestinations.resolve(run,row,rebuilt,chats,consents);
+        assertNotNull(owned.typed("https://docs.example.org/About?part=One"));
+        assertNull(owned.typed("https://docs.example.org/About?part=Two"));
+        assertNull(owned.typed("https://another.example.org/"));
+        UUID replace=submitOwnerCommand("Đổi sang https://another.example.org/.");
+        var fresh=OwnerDestinations.resolve(rebuilt.find(replace).orElseThrow(),chats.find(replace).orElseThrow(),
+                rebuilt,chats,consents);
+        assertNotNull(fresh.typed("https://another.example.org/"));
+        assertNull(fresh.typed("https://docs.example.org/About?part=One"));
+        loop.cancel(replace);
     }
 }

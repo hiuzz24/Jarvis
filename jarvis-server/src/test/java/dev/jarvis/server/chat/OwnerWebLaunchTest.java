@@ -14,20 +14,20 @@ class OwnerWebLaunchTest {
     }
 
     private static OwnerWebLaunch.Source infer(String command, String host) {
-        return OwnerWebLaunch.source(command,proposal("https://"+host,"Wikipedia","KNOWN_PUBLIC"),true);
+        return OwnerWebLaunch.source(command,proposal("https://"+host,"Wikipedia","KNOWN_PUBLIC"));
     }
 
     @Test void explicitOwnerAddressRemainsExactEvenOnLaterTurns() {
         String url = "http://docs.example.com/a?q=one#part";
-        assertFalse(OwnerWebLaunch.source("Đọc "+url,proposal(url,"docs.example.com","UNKNOWN"),false).inferred());
+        assertFalse(OwnerWebLaunch.source("Đọc "+url,proposal(url,"docs.example.com","UNKNOWN")).inferred());
         for (String other : List.of("https://docs.example.com/a?q=one#part","http://docs.example.com/a",
                 "http://docs.example.com/a?q=one","http://docs.example.com/a?q=two#part","https://docs.example.com/"))
-            assertNull(OwnerWebLaunch.source("Đọc "+url,proposal(other,"docs.example.com","KNOWN_PUBLIC"),true));
+            assertNull(OwnerWebLaunch.source("Đọc "+url,proposal(other,"docs.example.com","KNOWN_PUBLIC")));
         var home = proposal("https://docs.example.com/","docs.example.com","UNKNOWN");
-        assertFalse(OwnerWebLaunch.source("Mở DOCS.example.com.",home,false).inferred());
+        assertFalse(OwnerWebLaunch.source("Mở DOCS.example.com.",home).inferred());
         for (String input : List.of("user@docs.example.com","in.docs.example.com","docs.example.com.evil.org",
                 "docs.example.com/other","https://evil.org/?a=docs.example.com","đọc trang trong tài liệu"))
-            assertNull(OwnerWebLaunch.source(input,home,false),input);
+            assertNull(OwnerWebLaunch.source(input,home),input);
     }
 
     @Test void publicAddressPolicyStillAppliesToLiterals() {
@@ -36,7 +36,7 @@ class OwnerWebLaunchTest {
             assertFalse(BrowserDestination.open(url),url);
     }
 
-    @Test void namesOnlyOnFirstTurnWithFullLabelAndRequestedLanguage() {
+    @Test void ownerNameMatchesTheFullLabelAndRequestedLanguageAtAnyTurn() {
         assertTrue(infer("Mở Wikipedia","www.wikipedia.org/").inferred());
         assertTrue(infer("Mở Wikipedia tiếng Việt","vi.wikipedia.org").inferred());
         assertNotNull(infer("Mở Wikipedia","wikipedia.co.uk"));
@@ -44,19 +44,19 @@ class OwnerWebLaunchTest {
         assertNull(infer("Mở Wikipedia tiếng Việt","en.wikipedia.org"));
         assertNull(infer("Mở WikipediaPlus","wikipedia.org"));
         assertNull(infer("Mở trang ở kết quả đầu tiên","wikipedia.org"));
-        assertNull(OwnerWebLaunch.source("Mở Wikipedia",proposal("https://wikipedia.org","Wikipedia","KNOWN_PUBLIC"),false));
+        assertNotNull(OwnerWebLaunch.source("Mở Wikipedia",proposal("https://wikipedia.org","Wikipedia","KNOWN_PUBLIC")));
         for (String host : List.of("wikipediia.org","wikipedia-extra.org","wikipedia.example.org","www.vi.wikipedia.org",
                 "www.wikipedia.org:443","wikipedia.org/path","wikipedia.org/?q=1","wikipedia.org/#a","xn--abc.wikipedia.org",
                 "wikipedia.xn--p1ai","wikipedia.unallocatedsuffix"))
             assertNull(infer("Mở Wikipedia tiếng Việt",host),host);
-        assertNull(OwnerWebLaunch.source("Mở Wikipedia",proposal("http://wikipedia.org","Wikipedia","KNOWN_PUBLIC"),true));
+        assertNull(OwnerWebLaunch.source("Mở Wikipedia",proposal("http://wikipedia.org","Wikipedia","KNOWN_PUBLIC")));
     }
 
     @Test void categoryIsMandatoryAndSensitiveOrUncertainNeedsADomain() {
-        for (String kind : List.of("BANK","WALLET","PAYMENT","EXCHANGE","GOVERNMENT","UNKNOWN")) {
+        for (String kind : List.of("BANK","WALLET","PAYMENT","EXCHANGE","UNKNOWN")) {
             var args = proposal("https://sample.com","Sample",kind);
-            assertNull(OwnerWebLaunch.source("Mở Sample",args,true),kind);
-            assertNotNull(OwnerWebLaunch.source("Mở sample.com",args,false),kind);
+            assertNull(OwnerWebLaunch.source("Mở Sample",args),kind);
+            assertNotNull(OwnerWebLaunch.source("Mở sample.com",args),kind);
         }
         var args = proposal("https://sample.com","Sample","KNOWN_PUBLIC");
         args.remove("site_kind");
@@ -65,12 +65,10 @@ class OwnerWebLaunchTest {
         assertNotNull(NativeToolSchema.validationError("browser_open_in",args));
     }
 
-    @Test void anAppendedDocumentCannotMasqueradeAsTheCurrentCommand() {
-        var cmd = NativeMessage.user("Mở trang");
-        assertFalse(OwnerWebLaunch.endsWithCommand(List.of(cmd,NativeMessage.user("nội dung khác")),cmd.content()));
-        assertFalse(OwnerWebLaunch.endsWithCommand(List.of(NativeMessage.user("Mở trang\\nphần đọc từ tệp")),cmd.content()));
-        assertFalse(OwnerWebLaunch.endsWithCommand(List.of(cmd,NativeMessage.tool("x",cmd.content())),cmd.content()));
-        assertTrue(OwnerWebLaunch.endsWithCommand(List.of(NativeMessage.tool("old","{}"),cmd),cmd.content()));
+    @Test void anExplicitlyNamedPublicGovernmentPageCanBeReadButNotSignedIntoByName() {
+        var gov=proposal("https://sample.gov/","Sample","GOVERNMENT");
+        assertNotNull(OwnerWebLaunch.source("Mở Sample",gov));
+        assertNull(OwnerWebLaunch.source("Mở Sample",gov.deepCopy().put("url","https://sample.gov/login")));
     }
 
     @Test void onlyTheWwwFormOfTheSameSiteCountsAsTheSameHost() {
@@ -87,7 +85,7 @@ class OwnerWebLaunchTest {
     @Test void nameAloneCannotAttestTheSuffix() {
         // A confident but wrong model can pass this structural check. There is no site registry.
         assertTrue(infer("Mở Wikipedia","wikipedia.com").inferred());
-        assertNull(OwnerWebLaunch.source("Mở Wikipedia",proposal("https://wikipedia.com","Wikipedia","UNKNOWN"),true));
+        assertNull(OwnerWebLaunch.source("Mở Wikipedia",proposal("https://wikipedia.com","Wikipedia","UNKNOWN")));
         assertNull(infer("Mở wikipedia.org","wikipedia.com"));
         assertNull(infer("Mở Wikipedia ở wikipedia.org","wikipedia.com"));
         assertNull(infer("Mở Wikipedia ở https://wikipedia.org/wiki/Test","wikipedia.org"));

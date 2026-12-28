@@ -34,7 +34,7 @@ class UiaLoopTest {
         assertNotNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().put("citation_for","")));
         assertNotNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().put("citation_for","a".repeat(97))));
         assertNotNull(NativeToolSchema.validationError("uia_snapshot",args.deepCopy().put("app","DESKTOP_SHELL")));
-        assertNull(OwnerWebLaunch.source("Cho mình hai link.",json.createObjectNode().put("url","https://example.org/article"),false));
+        assertNull(OwnerWebLaunch.source("Cho mình hai link.",json.createObjectNode().put("url","https://example.org/article")));
     }
 
     @Test void detailReferencesUseOnlyVerifiedSameRunReceiptsAndPreserveMixedCase() {

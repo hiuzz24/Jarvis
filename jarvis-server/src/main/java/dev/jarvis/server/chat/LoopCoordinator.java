@@ -565,8 +565,14 @@ import java.util.*;
         return app==null?null:json.createObjectNode().put("applicationId",app.id()).put("fingerprint",app.fingerprint())
                 .put("mode","normal").put("browser",family).put("url",call.arguments().path("url").asText());
     }
+    private String webConstraints(LoopStore.Run run,String current) {
+        if(current==null || run.supersededId()==null && run.resumedFromId()==null)return current;
+        var row=chats.find(run.id()).orElseThrow();
+        return OwnerDestinations.resolve(run,row,loops,chats,consents).constraints(current);
+    }
+
     record Work(UUID id,long revision,long epoch,List<NativeMessage> messages,Set<String> tools,
-                boolean currentCommandAtTail, ReplyPresentation.Draft draft) {
+                OwnerDestinations destinations, ReplyPresentation.Draft draft) {
         boolean rewrite() { return draft != null; }
     }
 
@@ -620,7 +626,7 @@ import java.util.*;
                 abort(r, "FAILED", "PROVIDER_RESPONSE_INVALID");
                 return null;
             }
-            return reserveWork(r, row, List.of(pending.draft().request(json)), Set.of(), false, pending.draft());
+            return reserveWork(r, row, List.of(pending.draft().request(json)), Set.of(), OwnerDestinations.NONE, pending.draft());
         }
         var allMessages=loops.messages(id);
         var messages=Optional.ofNullable(loops.modelMessages(id,allMessages)).filter(view->!view.isEmpty()).orElse(allMessages);
@@ -636,10 +642,6 @@ import java.util.*;
             LOG.info("Native context checkpoint historyEpoch={} sourceMessages={} modelMessages={} historicalReadings={} bytes={}",
                     r.historyEpoch(), allMessages.size(), messages.size(), readings, ChatText.bytes(loops.write(messages)));
         }
-        // Conversation history can include results belonging to past requests. Inspect the original and
-        // projected tail before appending runtime facts. A repair, tool response or resume cannot reset this gate.
-        boolean currentCommandAtTail = OwnerWebLaunch.endsWithCommand(allMessages, row.input())
-                && OwnerWebLaunch.endsWithCommand(messages, row.input());
         var runCalls=loops.calls(id);
         var feedback=NativeFeedback.latest(runCalls);
         var readCycle=NativeReadCycle.find(runCalls,feedback);
@@ -674,14 +676,16 @@ import java.util.*;
             provider.buildNativeRequest(messages,r.tools());
             messages=NativeRunContext.restricted(messages,offered,runCalls);
         }
+        var destinations=offered.contains("browser_open_in") || offered.contains(ToolCatalog.WINDOW_INPUT_ACTION)
+                ? OwnerDestinations.resolve(r,row,loops,chats,consents) : OwnerDestinations.NONE;
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls,finalReport);
-        return reserveWork(r, row, messages, offered, currentCommandAtTail, null);
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls,finalReport,destinations);
+        return reserveWork(r, row, messages, offered, destinations, null);
     }
 
     private Work reserveWork(LoopStore.Run r, ChatStore.Row row, List<NativeMessage> messages, Set<String> tools,
-                             boolean currentCommandAtTail, ReplyPresentation.Draft draft) {
+                             OwnerDestinations destinations, ReplyPresentation.Draft draft) {
         if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;}
         int bytes=ChatText.bytes(loops.write(messages));
         if(r.requests()>=MAX_MODEL_REQUESTS) {
@@ -701,7 +705,7 @@ import java.util.*;
         loops.reserve(r);
         r=loops.transition(r,"THINKING");
         chats.state(row,ChatStore.State.RUNNING,null,row.tool());
-        return new Work(r.id(),r.revision(),r.epoch(),messages,tools,currentCommandAtTail,draft);
+        return new Work(r.id(),r.revision(),r.epoch(),messages,tools,destinations,draft);
     }
     private void complete(Work work,NativeReply reply,long latencyMs,Map<String,JsonNode> bindings) {
         var r=locked(work.id());
@@ -748,7 +752,7 @@ import java.util.*;
             }
             // Execution receipts remain authoritative. Never let free text assert an OS effect.
             var runCalls = loops.calls(r.id());
-            if (!WebReadback.canAnswer(chats.find(r.id()).orElseThrow().input(),runCalls)) {
+            if (!WebReadback.canAnswer(webConstraints(r,chats.find(r.id()).orElseThrow().input()),runCalls)) {
                 terminal(r,"FAILED",WebReadback.SOURCE_MISSING);
                 return;
             }
@@ -970,7 +974,7 @@ import java.util.*;
                 String token = OwnerWebLaunch.submittedToken(c.arguments());
                 String split = token == null ? OwnerWebLaunch.pendingAddress(old, c.arguments()) : null;
                 if (token != null || split != null) {
-                    var source = OwnerWebLaunch.entrySource(chats.find(r.id()).orElseThrow().input(), token != null ? token : split);
+                    var source = work.destinations().typed(token != null ? token : split);
                     if (source == null) schemaErr = OwnerWebLaunch.ENTRY_REFUSAL;
                     else if (split != null) schemaErr = OwnerWebLaunch.SPLIT_REFUSAL;
                     else if (!r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(old.size(),2))
@@ -984,10 +988,8 @@ import java.util.*;
             if (schemaErr == null && "browser_open_in".equals(c.name())) {
                 var command = chats.find(r.id()).orElseThrow().input();
                 boolean localLink="UIA_LINK".equals(c.arguments().path("site_kind").asText());
-                var source = localLink ? null : OwnerWebLaunch.source(command,c.arguments(),
-                        r.requests() - unanswered.getOrDefault(r.id(), 0) == 1 && old.isEmpty() && r.resumedFromId() == null
-                                && r.supersededId() == null && work.currentCommandAtTail());
-                if (localLink && !windowOnly && !WebReadback.locked(command)) {
+                var source = localLink ? null : work.destinations().launch(c.arguments());
+                if (localLink && !windowOnly && !WebReadback.locked(work.destinations().constraints(command))) {
                     String value=WebReadback.resolveLink(r.owner(),r.device(),old,c.arguments(),history);
                     if (value!=null && bindings.get(c.id()) instanceof ObjectNode bound) {
                         String host=dev.jarvis.shared.protocol.PublicNavigation.host(value);
@@ -1357,7 +1359,8 @@ import java.util.*;
                     stopBatch(r,c,envelope("denied",effectIssue,false,false),effectIssue);
                     return;
                 }
-                String navigationIssue=WebReadback.gate(ownerText,c.arguments(),observed);
+                String webScope=webConstraints(r,ownerText);
+                String navigationIssue=WebReadback.gate(webScope,c.arguments(),observed);
                 if(navigationIssue!=null) {
                     stopBatch(r,c,envelope("denied",navigationIssue,false,false),navigationIssue);
                     return;
@@ -1403,7 +1406,7 @@ import java.util.*;
                 // The model cannot supply this field. Bind the address constraint into the one-use permit.
                 String hostHash = OwnerWebLaunch.clickHost(calls, c, observed);
                 if (hostHash != null) copy.put("expected_host_hash", hostHash);
-                String linkPolicy = OwnerWebLaunch.linkPolicy(chats.find(r.id()).orElseThrow().input(), calls, c, observed);
+                String linkPolicy = OwnerWebLaunch.linkPolicy(webScope, calls, c, observed);
                 if (linkPolicy != null) copy.put("link_policy",linkPolicy);
                 if (recovery.appendAfter()!=null) copy.put("retry_of",recovery.appendAfter());
                 if (!permits.bindPayload(issued.permitId(), copy)) {
@@ -1434,7 +1437,7 @@ import java.util.*;
             var detailed=history.detail(r.owner(),c.request());
             if(detailed!=null)v=detailed;
         }
-        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments(),chats.find(id).map(ChatStore.Row::input).orElse(null))) {
+        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments(),webConstraints(r,chats.find(id).map(ChatStore.Row::input).orElse(null)))) {
             requests.cancelRunStep(r.owner(),c.request());
             stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false));
             return;
@@ -1463,7 +1466,7 @@ import java.util.*;
             receipt.put("nextStep", "Existing window only. Use a precise selector for the requested window or report that it is unavailable. Never open another window.");
         }
         if ("uia_snapshot".equals(c.code()) && !"waiting_user".equals(result.path("status").asText())) {
-            String issue = WebReadback.observe(chats.find(r.id()).orElseThrow().input(),calls,c,(ObjectNode)result);
+            String issue = WebReadback.observe(webConstraints(r,chats.find(r.id()).orElseThrow().input()),calls,c,(ObjectNode)result);
             if(OwnerWebLaunch.LINK_ASK.equals(issue)) {
                 handoffToUser(r,c,envelope("waiting_user",issue,false,false),"WAITING_USER");
                 return;
@@ -2660,7 +2663,7 @@ import java.util.*;
      */
     static void repairHint(ObjectNode result, String path, List<LoopStore.Call> calls, JsonNode args) {
         if (OwnerWebLaunch.ENTRY_REFUSAL.equals(path)) {
-            result.put("nextStep","No submit was sent. Only an exact public address from this Owner command is allowed. Use search words or click an observed link. Do not paste or retry the address.");
+            result.put("nextStep","No submit was sent. Only an exact public address the Owner supplied for this task is allowed. Use search words or click an observed link. Do not paste or retry the address.");
         } else if (OwnerWebLaunch.SPLIT_REFUSAL.equals(path)) {
             result.put("nextStep","Enter was not sent. For an Owner address, observe the focused edit and select all before a single type_and_submit with local readback.");
         } else if (UNCHANGED_OBSERVATION_PATH.equals(path)) {
@@ -2891,9 +2894,9 @@ import java.util.*;
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;
         return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{
-            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args,ownerCommand.get())||!c.target().equals(target(device,code)))return false;
+            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args,webConstraints(r,ownerCommand.get()))||!c.target().equals(target(device,code)))return false;
             if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code)
-                    && (WebReadback.gate(ownerCommand.get(),c.arguments(),boundObservation(calls,c))!=null
+                    && (WebReadback.gate(webConstraints(r,ownerCommand.get()),c.arguments(),boundObservation(calls,c))!=null
                     || ExplicitEffect.refusal(ownerCommand.get(),boundObservation(calls,c),c.arguments())!=null)) return false;
             var stripped = stripServerArgs(code, args);
             if (!c.fingerprint().equals(fingerprint(code, stripped, device))) {
