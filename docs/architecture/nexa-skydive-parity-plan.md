@@ -2,6 +2,7 @@
 
 Ngày viết: 27/12/2026. Mã đã đọc: nhánh `duet/windows-integration-20261225`, commit `85bcf40` (27/12/2026 13:24 giờ Việt Nam).
 Sửa ngày 28/12/2026 trên bản ở commit `799addd`: Owner duyệt nới các luật chặt hơn Skydive. Xem mục 0.6 trước.
+Bổ sung chiều 28/12/2026 trên bản ở commit `fe679f0`: nhận xét của Skydive đã lọc, xem mục 0.7.
 Người thực hiện: Codex, trên máy Windows của Owner. Owner là hiu.
 Người viết plan chỉ đọc mã và tài liệu. Không sửa mã, không chạy test, không đo trên máy của Owner.
 
@@ -94,6 +95,24 @@ N1 làm cùng commit với từng luật N2 đến N12, không để model và m
 Xong N1 đến N10 thì **ngừng nới luật** và đo một đợt: bộ web 16 ca và bộ Windows 23 ca. Báo số đạt, số sai đích, số báo xong sai, thời gian, số lượt model. Kết quả ghi riêng, không gộp với điểm trước ngày 28/12. Có ca sai đích hoặc báo xong sai thì báo Owner ngay, kèm mã N gây ra nếu xác định được. Dùng trần request của gói B.
 
 Bộ chạy sau N10 ngày 28/12/2026 ở FIXES-20261225.md mục 83–87. Tách 16 ca Brave Private, 16 ca Edge InPrivate và 23 ca Windows. Lượt đầu trên `12a0d2c` có 4/4 mục tiêu Windows đạt, trong đó Paint báo chưa xác minh, Edge 0/1, Brave chưa gửi được lệnh. G4 tắt ở các lượt sau theo D2. Không gộp với kết quả trước ngày 28/12. V01 G4 tắt trên `c62e784` với bộ đo `3976216` có 0/1 Brave và 0/1 Edge. Brave đạt 4/75 giây, Server SUCCEEDED sai so với mục tiêu. Edge chỉ đến trang chủ. I01 và V02 trên `cace8c8` có 0/2 ở mỗi trình duyệt. Xem mục 86 và 87 của FIXES. Còn 13 ca mỗi trình duyệt, 19 ca Windows.
+
+### 0.7 Bổ sung sau khi Skydive đọc plan (28/12/2026)
+
+Skydive đọc bản plan và so với phiên Windows của chính nó. Nó không đọc mã và không chạy NEXA, nên nhận xét của nó là gợi ý, không phải số đo. Phần nhận được viết thẳng vào thẻ tương ứng, mang mã S. Không đổi thứ tự ở mục 0.6: làm xong N9, N10 và đợt đo rồi mới làm S, trừ S1.
+
+| Mã | Bổ sung | Chi tiết ở | Lúc làm |
+| --- | --- | --- | --- |
+| S1 | Thao tác bị ngắt khi mới xong một phần | B1 bước 5 | Ngay sau N10, trước đợt đo |
+| S2 | Dừng một việc không tắt nghe và không đóng phiên | E2 bước 6 | Cùng E2 |
+| S3 | Nhiều việc độc lập trong một phiên | C5 bước 6 | Cùng C5, sau A4 |
+| S4 | Ảnh chi tiết và nét vẽ theo từng màn hình | C2 bước 8 | Cùng C2 |
+| S5 | Đo thay đổi ngắn bị bỏ lỡ | D1 bước 8 | Cùng D1 |
+| S6 | Chạy cùng bộ ca trên NEXA và Skydive, thêm sáu ca công việc | Gói G bước 6 và 7 | Cùng gói G |
+
+**Không nhận hai điểm:**
+
+- Làm trước khi Owner nói hết câu. Giữ luật 0 thao tác trước khi câu kết thúc.
+- Chụp ảnh mới và hỏi lại model sau mỗi lần đổi focus, menu hoặc nội dung ô. Agent tự kiểm trên máy trước bước kế là đủ (N6, N7). Đổi trang hoặc đổi app thì vẫn phải quan sát mới như bảng B1.
 
 ---
 
@@ -223,7 +242,7 @@ Cách đọc một thẻ: *Người dùng được gì* là đích. *Hướng l�
 
 ### 6. Phản ứng nhanh
 
-- **Skydive:** 281 ms mỗi lần nhìn rồi bấm ở bản mặc định, 173 ms ở bản nhanh nhất; hơn 300 cú bấm mỗi phút. [T][V][L 21:32] cao.
+- **Skydive:** nguồn công bố 281 ms mỗi lần nhìn rồi bấm ở bản mặc định, 173 ms ở bản nhanh nhất; hơn 300 cú bấm mỗi phút. Đây là số của nhà làm, chưa đo trên máy Owner. [T][V][L 21:32] cao.
 - **NEXA hiện có:** mục tiêu di động khoảng 3,2 giây mỗi lần; mở app 4 đến 5 giây; phép tính 29 đến 33 giây với 10 đến 11 lượt model. Mỗi thao tác tốn ít nhất một lượt DeepSeek.
 - **Hướng làm:** không đuổi con số 281 ms bằng cách bỏ kiểm tra. Rút ngắn từng chặng: chờ theo sự kiện thay vì chờ cố định (dùng D1), dùng lại kết quả quan sát còn mới, đo việc bật truyền chữ dần từ DeepSeek, và đo G4 để Owner quyết. Riêng mục tiêu Agent tự nhận ra được bằng UIA hoặc so khung hình thì bám trên máy (D4).
 - **Khác Skydive:** với DeepSeek, phản ứng cần suy nghĩ sẽ tính bằng giây. Chỉ các phản ứng không cần model mới xuống dưới 1 giây.
@@ -504,8 +523,9 @@ Agent và server cùng tính một mã `transition` từ quan sát trước và 
 2. Thời gian chờ thay đổi: theo sự kiện khi có D1. Trước D1 dùng cách chờ hiện có, không thêm khoảng ngủ cố định.
 3. Điều kiện mục tiêu: ở lượt đầu, model khai điều kiện kiểm được của việc (ví dụ "ô kết quả hiện 6000"). Coordinator chỉ cho `goalVerified=true` khi có quan sát mới sau thao tác cuối khớp điều kiện. Không khai được thì kết quả là "đã làm, chưa xác minh được".
 4. **Thử lại việc thường (N3).** Sau một quan sát mới cho thấy đích vẫn còn và trạng thái chưa đổi, được thử lại tối đa 2 lần, ưu tiên cách khác: phím thay cho bấm, ref khác, bấm theo ảnh. Mỗi lần thử có permit mới. Gõ chữ: đọc lại ô trước, chỉ gõ phần còn thiếu, không gõ chồng. Không đọc được ô thì không gõ lại. Nút bật tắt: chỉ bấm lại khi đọc được trạng thái chưa đổi. Server khóa số lần và loại thao tác, không tin lời model.
+5. **Bị ngắt giữa chừng (S1).** Dừng, nhường chuột, đổi lệnh hoặc mất kết nối có thể tới khi lệnh mới chạy một phần. Agent nhả hết phím và nút chuột, rồi báo phần đã phát: số ký tự đã gõ, đã nhấn hay đã thả chuột. Chỉ ghi số lượng, không ghi nội dung. Ba trạng thái tách riêng: đã nhận lệnh, đã phát, đã xác minh kết quả. Bị ngắt thì không bao giờ là `EXPECTED`. Lần làm tiếp đọc lại màn hình trước và chỉ làm phần còn thiếu theo bước 4. Ở `fe679f0`, `WindowInputController` đã báo `PARTIAL` khi gõ dở; giữ cách đó, kiểm thêm đường Cua và kéo thả. Kéo thả bị ngắt thì quan sát vị trí hiện tại, không kéo lại từ đầu theo tọa độ cũ. Dừng thì không tự làm tiếp.
 
-Test: 14 tình huống dựng sẵn, mỗi mã hai. Thêm: cú bấm không ăn rồi thử lại thành công; ô đã có đủ chữ thì không gõ lại; nút gửi chưa rõ kết quả thì 0 lần phát lại; lần thử thứ ba bị từ chối. Đo Orb: bộ Windows riêng 23 ca, gồm 8 ca `heldout`.
+Test: 14 tình huống dựng sẵn, mỗi mã hai. Thêm: cú bấm không ăn rồi thử lại thành công; ô đã có đủ chữ thì không gõ lại; nút gửi chưa rõ kết quả thì 0 lần phát lại; lần thử thứ ba bị từ chối. S1: ngắt ở giữa lúc gõ và giữa lúc kéo, mỗi loại 5 lần; 0 phím hay nút chuột còn giữ, 0 ký tự bị gõ lặp, 0 thao tác hệ trọng phát lại. Đo Orb: bộ Windows riêng 23 ca, gồm 8 ca `heldout`.
 
 #### B2. Thoát vòng lặp (chức năng 10)
 
@@ -568,6 +588,7 @@ Làm C1 trong gói A sau A3 và trước phần còn lại của A4. Chưa hoàn
 5. **Thời gian sống.** Mặc định 12 giây; "giữ đó" thì giữ tới khi xóa, đổi cửa sổ, Stop hoặc hết phiên. Mỗi hình có X hiện khi rê chuột; chỉ nút X nhận chuột, còn lại cho chuột đi qua.
 6. **Model biết hình của mình.** Phần dữ kiện ghi "đang có N hình do NEXA vẽ" kèm mã, để không nhầm hình vẽ với giao diện app.
 7. Hình chỉ để xem. Không dùng làm đích bấm.
+8. **Ảnh chi tiết và nhiều màn hình (S4).** Chữ nhỏ hoặc biểu đồ khó đọc thì Agent cắt vùng cần xem ở độ phân giải gốc, trong đúng phạm vi đang được phép xem, thay vì gửi lại cả ảnh thu nhỏ. Mỗi hình vẽ ghi mã màn hình của nó. Màn hình đó đổi độ phân giải, đổi DPI hoặc bị rút thì tính lại vị trí từ neo; không tính được thì ẩn. Chưa làm chọn, dời, chép và dán nét vẽ.
 
 Test: Rust cho ghép lớp và đổi tọa độ (âm, 100/125/150%, hai màn khác DPI), Java cho neo và hết hạn, web cho X và chuột đi qua. Đo Orb: theo thẻ 12. Kiểm cả khi cửa sổ thu nhỏ, bị che, chuyển màn hình.
 
@@ -599,6 +620,7 @@ Test: Rust cho ghép lớp và đổi tọa độ (âm, 100/125/150%, hai màn k
 3. Lưu theo cuộc trò chuyện, xóa khi Owner xóa hoặc sau 24 giờ (đề xuất).
 4. Hiện bằng ghi chú ghim của lớp phủ, kéo được, không che cửa sổ đích.
 5. Ý Owner nói ra được ghi theo lời Owner. Trước E4, ý được thêm sau mỗi câu, không phải theo từng chữ.
+6. **Nhiều việc độc lập (S3).** Mỗi việc là một nhóm có tên ngắn, bước và trạng thái riêng: đang làm, đang chờ, xong. Mỗi lúc chỉ một việc được thao tác trên máy, không chạy song song. Lệnh sửa gắn vào đúng việc cũ qua `TaskCarryover`; không rõ việc nào thì hỏi một câu. Xong hoặc dừng một việc không đổi trạng thái việc khác. Việc đang chờ không tự chạy sau khi Owner bấm Dừng. Test: làm A, chuyển sang B, sửa A, rồi tiếp tục B; mỗi việc giữ đúng mục tiêu, giới hạn cửa sổ và bước đã xong.
 
 #### C6. Kiểu chữ trả lời (chức năng 15)
 
@@ -620,6 +642,7 @@ Test: Rust cho ghép lớp và đổi tọa độ (âm, 100/125/150%, hai màn k
 5. Đường Cua phải dùng được bộ này. Sửa hoặc bỏ hẳn tham số `observeMs` đang bị lờ đi; không để tham số giả.
 6. Bộ đệm trong RAM, có trần và hạn. Riêng tư, UAC, khóa máy, Stop, mất quyền: dừng thu và xóa bộ đệm.
 7. Đo CPU, RAM, pin 30 phút khi đứng yên và khi có video chạy.
+8. **Đo phần bị bỏ lỡ (S5).** Trang thử trên máy cho hiện một thông báo trong 100, 300, 500 và 1.000 ms, 20 lần mỗi mức, ở app có UIA và ở vùng canvas. Ghi tỷ lệ bắt được, độ trễ và CPU. Kết quả là số thật để ghi vào bảng mục 2, không đặt ngưỡng trước khi đo. Vùng canvas không có sự kiện UIA thì dựa vào so khung hình, vẫn không gửi ảnh định kỳ cho model.
 
 Đo Orb: theo thẻ 1.
 
@@ -683,6 +706,7 @@ Test: mặc định tắt thì 0 ảnh toàn màn hình; tắt giữa chừng; m
 3. Câu nghe được là lệnh dừng thì đi thẳng hàm Stop. Nhận lệnh dừng bằng danh sách từ dừng ngắn, tiếng Việt và tiếng Anh, so nguyên câu sau tên gọi. Danh sách này chỉ làm việc dừng dễ hơn, không cấp thêm quyền, nên không trái luật cấm regex lệnh.
 4. Câu khác đi đường A4.
 5. Kiểm xem mô hình Sherpa đang dùng có nhận thêm cụm "NEXA dừng" không (CHƯA BIẾT). Có thì thêm cụm đó để dừng không cần Groq. Không thì ghi lại và giữ cách ở mục 3.
+6. **Dừng việc, không tắt nghe (S2).** Dừng chỉ kết thúc việc đang chạy. Orb vẫn mở và vẫn nghe tên gọi nếu trước đó mic đang bật. Chỉ tắt nghe khi Owner tắt mic, thoát NEXA hoặc yêu cầu kết thúc phiên. Test: dừng rồi giao việc mới bằng giọng, 10/10 không phải bật lại mic.
 
 Đo Orb: dừng bằng giọng 20 lần; ghi riêng thời gian từ lúc nói xong tên gọi tới lúc ngừng phát thao tác, đích ≤ 500 ms p95 (đề xuất).
 
@@ -747,6 +771,8 @@ Test: mặc định tắt thì 0 ảnh toàn màn hình; tắt giữa chừng; m
 3. Ngưỡng phát hành đã chốt: ≥ 70% trên 8 ca `heldout`, một tuần dùng thật, bản đóng gói niêm phong. Cài lên máy chỉ khi Owner duyệt đúng lần đó.
 4. Chạy đo hằng đêm không cần người là việc còn mở của giai đoạn 0. Chỉ làm với các ca không dùng chuột thật, sau khi Owner cho phép giờ chạy.
 5. Cập nhật bảng mục 2. Chức năng không giống hệt được phải ghi rõ khác ở đâu, không ghi "đạt như Skydive".
+6. **So trực tiếp hai sản phẩm (S6).** Cùng bộ ca, cùng dữ liệu thử, cùng máy và quyền gần nhất có thể. Mỗi ca chạy ít nhất 3 lần mỗi bên. Owner chạy phía Skydive, Codex không điều khiển Skydive. Ghi phiên bản, model, ngày, số đạt, số sai đích, số báo xong sai, số lần Owner phải can thiệp, thời gian trung vị và p95. Mốc 70% của ca `heldout` chỉ là ngưỡng phát hành, không phải bằng chứng ngang Skydive. Chưa chạy đủ hai bên thì ghi CHƯA SO.
+7. **Sáu ca công việc (S6).** Ghi riêng, chưa tính vào ngưỡng phát hành: tổng hợp hai nguồn có link, ngày và chỗ mâu thuẫn; so hai tài liệu dài, sửa đúng một đoạn và kiểm đã lưu; tái hiện một lỗi giao diện rồi báo mong đợi, thực tế và bằng chứng; đọc biểu đồ kèm đơn vị và nói rõ chỗ mờ; soạn nháp giữ giọng, kiểm người nhận, không gửi; sửa mã trong trình soạn thảo ở repo mẫu, việc chạy lệnh và test do Owner làm vì NEXA không chạy lệnh tùy ý.
 
 ### Gói N. Đồng bộ và nới luật ngày 28/12/2026
 
