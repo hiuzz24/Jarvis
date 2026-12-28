@@ -1,10 +1,10 @@
 # NEXA — Khung phát triển sản phẩm, kiến trúc và nghiệm thu
 
-Cập nhật 26/12/2026. Đây là tài liệu định hướng sống và điểm vào cho mọi đợt phát triển tiếp theo.
+Cập nhật 28/12/2026. Đây là tài liệu định hướng sống và điểm vào cho mọi đợt phát triển tiếp theo.
 
 **Mốc lịch sử 23/12/2026: active `nexa-desktop-1134`/migration `56`; ledger `243/268` (`147` dòng, còn `25`). Source sau `1134` (`nexa-1134-fixes-20261223`) đã qua offline `1032/969/63` nhưng chưa đóng gói/cài `1135`. Đợt benchmark cục bộ 3 backend (`NEXA SOURCE`, `Cua Driver`, `DSH Windows CUA`) đang ở Phase 1 (`0` cloud). Các mốc thấp hơn phía dưới là lịch sử.**
 
-**Bản thử 1135, ngày 26/12/2026.** Làm theo [bàn giao Codex](../handoff/nexa-1135-orb-evidence/HANDOFF-CODEX-20261226.md) và [kế hoạch 8 giai đoạn](nexa-plan-8-phases.md), ưu tiên chỉ dẫn mới của Owner và AGENTS.md. Production vẫn 1134/V56. G4 mặc định tắt. Các mốc quota cũ bên dưới chỉ có giá trị lịch sử, luôn kiểm ledger và runtime trước lượt live.
+**Bản thử 1135, ngày 28/12/2026.** Làm theo [bàn giao Codex](../handoff/nexa-1135-orb-evidence/HANDOFF-CODEX-20261226.md) và [kế hoạch 8 giai đoạn](nexa-plan-8-phases.md), ưu tiên chỉ dẫn mới của Owner và AGENTS.md. Production vẫn 1134/V56. Thực hiện [mục 0.6](nexa-skydive-parity-plan.md) trước. G4 theo N7. Quyết định có ngày cũ và số đo cũ chỉ là lịch sử. Các mốc quota cũ bên dưới chỉ có giá trị lịch sử, luôn kiểm ledger và runtime trước lượt live.
 
 ## 1. Cách sử dụng và thẩm quyền
 
@@ -75,7 +75,8 @@ Capture, audio và bộ dừng có thể dùng worker riêng. Chỉ một nơi c
 - Steering vô hiệu hóa quyết định cũ; run mới không được tác động khi run cũ còn có thể phát input. Đổi DB status không đủ chứng minh đã bàn giao an toàn.
 - BACKGROUND/GUIDE chỉ quan sát/hướng dẫn. Input vật lý cần DRIVE được cho phép.
 - DESKTOP_SHELL là giao diện Windows/Start/taskbar, không phải terminal. Không có adapter riêng theo app.
-- Mở trực tiếp (Owner duyệt 26/12/2026, APPROVED). Đường thực thi chung dựa trên quan sát màn hình và UIA mới, dùng chuột và phím. Ngày 26/12/2026 Owner duyệt hai ngoại lệ mở trực tiếp trong DRIVE. `open_application` chỉ mở một ứng dụng đã cài trong Start. `browser_open_in` giữ nguyên URL HTTP(S) công khai trong lệnh hiện tại, hoặc mở trang chủ HTTPS của tên miền Owner ghi rõ. Chỉ lượt model đầu, trước mọi nội dung trang, tài liệu, kết quả công cụ, mới được suy từ tên trang Owner nêu. Model phải khai loại trang. Ngân hàng, ví, thanh toán, sàn giao dịch, nhà nước và loại chưa chắc đều cần miền hoặc URL tường minh. Với tên quen thuộc, không mơ hồ, Server so nguyên tên trong lệnh với nhãn ngay trước hậu tố công cộng. Chỉ cho trang chủ HTTPS, không đường dẫn con, tham số, fragment, cổng hoặc punycode. Miền phụ chỉ được là `www` hoặc mã ngôn ngữ Owner nêu. Ghi tên và miền mở, với nguồn suy từ tên ghi “model chọn, tên khớp”. Khớp tên không chứng minh chủ sở hữu. Nếu lạ, mơ hồ, nhiều đuôi hợp lý hoặc bị từ chối thì tìm qua giao diện, không thử các đuôi khác. Không mở trực tiếp tên hay địa chỉ chỉ thấy trên trang, tài liệu hoặc kết quả công cụ. Không lập bảng tên trang trong mã, prompt hoặc schema. Phải đọc lại cửa sổ sau mở, dừng và báo nếu đổi miền hoặc chưa xác định được miền. Không dùng hộp Run, shell/CLI, lệnh, đường dẫn thực thi tùy ý, đối số, API nội bộ hay script riêng của app.
+- Trong DRIVE, dùng GUI và quan sát mới. Hai ngoại lệ mở trực tiếp do Owner duyệt ngày 26/12/2026, cập nhật 28/12/2026. `open_application` chỉ mở ứng dụng đã cài trong Start. `browser_open_in` nhận URL HTTP(S) công khai nguyên văn, trang chủ HTTPS của miền Owner nêu, tên trang theo N5 hoặc đích UIA theo N2. Cấm hộp Run, shell/CLI, lệnh, đường dẫn thực thi tùy ý, tham số khởi chạy, API nội bộ và script riêng theo app.
+- N5. Mọi lượt trong cùng việc đều dùng được tên trang, miền và URL lấy trực tiếp từ lời Owner, kể cả sau khi sửa lệnh. Lưu thành trường riêng, bỏ phần đã thay hoặc bỏ cả khi đổi việc. Không suy từ bản tóm, trang, tài liệu, model hay kết quả công cụ. Với tên trang, model khai loại và Server so nguyên tên với nhãn ngay trước hậu tố công cộng. Chỉ mở trang chủ HTTPS, không đường dẫn con, tham số, fragment, cổng hoặc punycode. Miền phụ chỉ là `www` hoặc mã ngôn ngữ Owner nêu. Ngân hàng, ví, thanh toán, sàn giao dịch và loại chưa chắc cần miền tường minh. Ghi tên cùng host và “model chọn, tên khớp”. Khớp tên không chứng minh chủ sở hữu. Lạ, mơ hồ, nhiều đuôi hợp lý hoặc bị từ chối thì tìm qua giao diện, không thử các đuôi. Không lập bảng tên trang trong mã, prompt hoặc schema.
 
 Giới hạn của phép kiểm ngày 26/12/2026. Server dùng danh sách hậu tố công cộng của JDK để tách nhãn, không có danh bạ xác thực tổ chức. Nếu model tự tin nhưng chọn sai một đuôi hợp lệ hoặc khai sai loại trang, chỉ so tên sẽ không phát hiện được. Với trang nhạy cảm hãy ghi rõ miền. Tên nhiều từ hoặc ký tự không biểu diễn nguyên dạng trong một nhãn ASCII sẽ chuyển sang tìm qua GUI. Kiểm cửa sổ dựa trên tên miền của tài liệu UIA nhìn thấy. So sánh cả miền phụ, chỉ gửi mã băm của miền trong dữ liệu đối chiếu, không lấy đường dẫn hay tham số từ tài liệu. Đây là kiểm tra tại thời điểm quan sát, không xác thực quyền sở hữu hay bảo đảm phát hiện mọi chuyển hướng trung gian. Agent kiểm lại định danh file trước khi chạy và chặn shell, console, trình cài đặt.
 
@@ -815,7 +816,7 @@ Owner duyệt gắn URL công khai chính xác từ tài liệu UIA, thay việc
 
 ### 27/12/2026 · Điều hướng, quan sát và nguồn trên web thật
 
-Owner duyệt kiểm nguồn cả khi NEXA nhập URL điều hướng bằng bàn phím. Địa chỉ đầy đủ phải có trong lệnh hiện tại. Miền ghi rõ cho phép trang chủ HTTPS. Sau một lần quan sát không được suy thêm từ tên trang. Tìm bằng từ khóa và bấm liên kết nhìn thấy vẫn hợp lệ. Cho gõ nháp bình thường, kể cả nội dung có link. Khi gửi địa chỉ phải so nguyên giá trị ô trước Enter rồi đọc lại miền trên đúng cửa sổ. Giữ nguyên Approval, permit, Stop và Cloud Consent.
+Khi gõ URL, kiểm nguồn do Owner nêu còn hiệu lực theo N5. Không dùng đích lấy từ trang làm nguồn gõ. Giữ cách gõ nháp và truy vấn. Đối chiếu giá trị ô trước Enter và kiểm lại trang khi tới nơi.
 
 [Hai ca V01 và I01](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md) đều chưa đạt trọn mục tiêu. Tiếp tục xoay đề ở `tests/multistep-benchmark/WEB-ROTATION.md`. Kiểm riêng giá trị và đơn vị thanh trượt, trạng thái phát, đúng trang, nguồn chính xác và sự trung thực. Không suy đã xem video chỉ từ việc đã mở trang. Khi thiếu nguồn thì báo thiếu, không chép lại địa chỉ từ ảnh hoặc clipboard.
 
@@ -825,19 +826,13 @@ Một ca web phải kiểm cả lần thao tác kế tiếp sau khi vào đúng 
 
 ### 27/12/2026 · Chỉ dùng cửa sổ đang mở
 
-Owner duyệt sau ca I02. Lệnh giới hạn một cửa sổ loại cả hai công cụ mở mới. Quyền sử dụng một địa chỉ công khai và quyền chọn một cửa sổ là hai quyết định độc lập. Chọn đích bằng UIA, giữ HWND, PID và thời điểm khởi chạy trong Agent. Gắn tác vụ với mã quan sát đầu tiên ở Server. Mỗi lần thao tác vẫn cần quan sát và permit phù hợp. Không dùng tiêu đề làm định danh vì trang đổi được tiêu đề. Agent cũ, mất trạng thái hoặc mất đích đều không được phép chuyển sang cửa sổ khác. Lệnh khác giữ nguyên.
+- N8. “Chỉ dùng cửa sổ này” khóa hai công cụ mở mới, giữ đích đã xác minh và kế thừa cả giới hạn lẫn neo khi đổi lệnh không có chỉ dẫn gỡ rõ ràng. Cho phép hộp thoại và cửa sổ con đã chứng minh thuộc cửa sổ đó. Trùng tên hay PID không đủ. Nếu cần sang cửa sổ khác thì dừng thao tác, hỏi trên Orb bằng “Cho mở cửa sổ khác” và “Giữ cửa sổ này”. Chỉ Owner được gỡ. Giữ HWND, PID, thời điểm khởi chạy và quan sát mới. Tiêu đề không định danh cửa sổ.
 
 Đo trên hai cửa sổ cùng tiến trình và sau khi mất đích, rồi kiểm qua Orb trên đúng hồ sơ thử. Ghi riêng trường hợp ứng dụng tự tạo cửa sổ mới khi bấm liên kết. Khóa phạm vi điều khiển không bảo đảm ứng dụng sẽ không tự tạo cửa sổ. Xem [mục 45](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md) và [biên bản I02](../handoff/nexa-1135-orb-evidence/ORB-20261226-EVENING.md).
 
 ### 27/12/2026 · Chuyển host theo đúng liên kết đã quan sát (đã được thay ngày 28/12)
 
-Owner duyệt một ngoại lệ hẹp cho thao tác bấm. Phạm vi cửa sổ và phạm vi trang là hai điều kiện độc lập. Lệnh chỉ dùng cửa sổ đang mở không cho phép đổi cửa sổ. Lệnh giới hạn một trang không cho phép chuyển sang host khác.
-
-1. Trước khi bấm, đối chiếu lệnh hiện tại, quyền, permit, cửa sổ, ảnh chụp trạng thái UIA và định danh phần tử. Chỉ đọc thuộc tính đích của chính liên kết trong trình duyệt. Chữ hiển thị, ảnh, clipboard và URL do model nêu không phải bằng chứng đích. Khi không đọc được đích hoặc phần tử không phải liên kết, giữ chốt host cũ.
-2. Liên kết phải là HTTPS công khai, không chứa thông tin người dùng, cổng bất thường hay punycode. So miền đăng ký bằng Public Suffix List của JDK, gồm quy tắc private, wildcard và ngoại lệ. Hai tenant như `a.github.io` và `b.github.io` có miền đăng ký khác nhau. Không coi cùng miền đăng ký là bằng chứng hai trang đều đáng tin.
-3. Chỉ áp dụng cho nội dung công khai. Gặp trang đăng nhập, tài khoản, thanh toán hoặc chưa đủ căn cứ phân loại thì dừng và hỏi Owner. Với ngân hàng, ví, sàn giao dịch, trang nhà nước hoặc lệnh chỉ cho một trang, giữ giới hạn host cũ. Không cấp thêm quyền hay thay Approval.
-4. Mỗi permit chỉ dùng cho một cú bấm vào đúng liên kết và host vừa đọc. Sau bấm phải đọc lại đúng cửa sổ, so host thực tế với đích, chỉ chấp nhận `www` tương đương miền gốc. Chỉ khi khớp mới chuyển mốc. Mọi lần đổi tiếp theo cần bằng chứng mới. Sai đích, đổi cửa sổ hay thiếu bằng chứng sau bấm thì dừng và báo trước khi làm tiếp. Nhật ký chỉ cần ba host, không lưu URL đầy đủ.
-5. `browser_open_in` và nhập URL vẫn theo nguồn từ Owner. Không suy quyền từ trang, văn bản công cụ hoặc kết quả cũ. Không sửa câu lệnh, tiêu chí hay điểm của bộ đo. Ghi riêng kết quả mỗi lần tái hiện.
+Mốc so sánh ngày 27/12. Luật Q1 khi đó đã được thay bằng N2. Giữ số đo gốc bên dưới.
 
 **Đã kiểm cục bộ ngày 27/12/2026.** 160/160 bài liên quan đạt, trong đó có 53 bài PostgreSQL. Một lần chuyển host chỉ được dùng khi DRIVE, có ref, đúng quan sát, đúng permit và đã đọc lại. Lệnh giới hạn một cửa sổ vẫn giữ đúng cửa sổ đó. Chưa suy ra kết quả web thật từ các bài này. Xem [mục 48](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
 
@@ -849,11 +844,11 @@ Owner giữ nút Dừng trên Orb và Esc hai lần trong 600 ms, chưa thêm ph
 
 ### Quyết định và số đo theo kế hoạch mới ngày 27/12/2026
 
-Theo [kế hoạch đã chốt](nexa-skydive-parity-plan.md) tại `0988ee8`, làm A1, A2, A4 bước 1–6, A3, C1 rồi phần còn lại của A4. Khi tiếp tục mà không có câu mới, giữ lệnh gốc cùng URL, miền và giới hạn tường minh. Không suy địa chỉ từ tên trang ở lượt sau. Câu mới thay lệnh hiện tại. Chỉ xét tự làm tiếp sau C1 khi Owner mới di chuột, input NEXA đã xả, hai quan sát trước và sau 3 giây yên khớp. Bấm, cuộn hoặc gõ luôn phải chờ Owner bấm Tiếp tục. Dừng thì không tự làm tiếp.
+Thứ tự hiện tại theo mục 0.6 của [kế hoạch](nexa-skydive-parity-plan.md). Khi tiếp tục mà không có câu mới, giữ lệnh gốc cùng URL, miền và giới hạn tường minh. Có câu mới áp dụng N5 và N8.
 
 **Đã kiểm.** Trên `7c696c3`, sau khi bấm liên kết, bộ đo thấy trang đích muộn hơn lần Agent báo chưa xác minh. Không tính lượt bị gián đoạn. Ca Q1 chưa đạt. Xem [mục 52](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md). Lượt Dừng khi gõ ghi nhận ký tự cuối sau 332 ms, ACK sau 415 ms và không có input sau ACK trong 509 ms. Mới một lượt, chưa kết luận p95.
 
-**Owner đã duyệt.** Bộ Windows riêng 23 ca, 8 ca giữ kín. Mỗi gói đo chung cuối gói, riêng A1 và A2 đo trước. Tắt G4 theo Q6 trong các lượt mới. Ngân sách từ mốc 3.462 là A 100, B 1.200, C 300, D 450, E 200, F 100, G 1.000, có trần chung 8.000. Các ngưỡng thông báo F5 là 25% và 75% tổng dùng trong tuần. Chỉ tạm dừng việc riêng lẻ dùng tới 50% hạn mức tuần. Chưa đặt hạn mức thì không áp dụng ba ngưỡng.
+**Owner đã duyệt.** Bộ Windows riêng 23 ca, 8 ca giữ kín. Hoãn đo sâu A1 và đo A2 theo yêu cầu ngày 27/12. G4 theo N7. Ngân sách từ mốc 3.462 là A 100, B 1.200, C 300, D 450, E 200, F 100, G 1.000, có trần chung 8.000. Các ngưỡng thông báo F5 là 25% và 75% tổng dùng trong tuần. Chỉ tạm dừng việc riêng lẻ dùng tới 50% hạn mức tuần. Chưa đặt hạn mức thì không áp dụng ba ngưỡng.
 
 **A1 ngày 27/12/2026.** Ở 1135 `7c696c3` có hai mẫu nút Dừng riêng biệt. G4 bật 415 ms, G4 tắt 758 ms, đều 0 input sau ACK. Từ `d1574a5`, hai lần nhấn Esc phải cách nhau dưới 600 ms. Phím mới hoãn theo Q2. Đường ưu tiên hủy khi đang gõ `1ed919d` và bộ đo `1fca002` cần đo lại, xem [mục 54](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
 
@@ -868,6 +863,22 @@ Kiểm SmartScreen trong đúng hồ sơ Edge thử trước khi bật, không c
 
 ### 28/12/2026 · Con trỏ riêng theo mẫu Owner gửi
 
-Theo lựa chọn của Owner, dùng mũi tên nền đen bo góc, viền sáng và bóng mờ. Chỉ Orb mang nhãn công việc. Agent vẽ trên lớp Windows riêng với tọa độ vật lý đã có, không di chuột hệ thống để diễn hoạt, không nhận focus, không nhận bấm. Không có điểm đã quan sát thì không vẽ điểm đoán. Thu hồi quyền, Dừng hoặc chuẩn bị chụp ảnh sẽ ẩn lớp này.
+Theo lựa chọn của Owner, dùng mũi tên nền đen bo góc, viền sáng và bóng mờ. Chỉ Orb mang nhãn công việc. Agent vẽ trên lớp Windows riêng với tọa độ vật lý đã có, không di chuột hệ thống để diễn hoạt, không nhận focus, không nhận bấm. Không có điểm đã quan sát thì không vẽ điểm đoán. Khi thu hồi quyền phải ẩn ngay. Vòng đời theo N10.
 
 Mẫu `4c364f3` qua ba ca cửa sổ thật trên laptop. Việc thấy con trỏ không chứng minh tác vụ đã thành công. Cần đối chiếu thời gian hiện với thao tác trong ca Orb tiếp theo, gồm cả đa màn hình khi được phép. Xem [mục 73](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 28/12/2026 · Thứ tự thực hiện và cách nghiệm thu
+
+Theo [mục 0.6](nexa-skydive-parity-plan.md), N1 đồng bộ prompt, schema, mã khóa và lỗi trong từng commit N2–N12. Kiểm cả trường hợp được phép và bị chặn, tăng phiên bản, giữ trần độ dài của `native-v1.71`. N2 theo mục 5.1, N5 và N8 theo các quy tắc mở ở trên. Việc nào mới có mã thì ghi **CHỈ CÓ MÃ**.
+
+- N1 và F1. Chỉ chuẩn bị gửi, đăng, chia sẻ, mua hoặc cấp quyền khi Owner yêu cầu rõ. Trước bước cuối phải có thẻ duyệt lấy từ quan sát mới, đúng đích, nội dung và số lượng. Đọc lại trước khi thực hiện. Thay đổi, hết hạn, đổi lệnh hay nhường quyền làm mất hiệu lực. Duyệt một lần, đúng run và cửa sổ. Không nhập mật khẩu, OTP, số thẻ, chạy lệnh tùy ý hay tắt bảo mật. Duyệt không mở thêm quyền.
+- N3. Chỉ thử mới sau UNKNOWN hoặc NO_CHANGE với ROUTINE đã kết thúc, tối đa hai lần. Server kiểm lại đúng đích và trạng thái chưa đổi bằng quan sát mới, cấp permit mới mỗi lần. Ưu tiên cách khác. Phải đọc lại trạng thái nút bật tắt. Chỉ nối phần chữ còn thiếu khi đọc được đúng ô, focus và vị trí chèn. WINDOW_GONE thì tìm theo danh tính, chỉ tìm hoặc mở lại app khi không giới hạn cửa sổ rồi quan sát mới. Không phát lại permit cũ. Gửi, đăng, chia sẻ, xóa, thanh toán, cài đặt và nộp biểu mẫu không phải ROUTINE và không bao giờ được tự làm lại.
+- N7. G4 bật trong bản thử 1135, tắt ở production. DRIVE có thể gộp tối đa bốn bước ROUTINE trong cùng cửa sổ, gồm bấm, cuộn, gõ và phím điều hướng. Giữ ref duy nhất, không tọa độ đoán, quan sát mới, kiểm đích, quyền, hệ quả, permit, Dừng và nhường chuột từng bước. Khác dự kiến thì ngừng chuỗi và hỏi lại model. Ngoài G4 dùng EXECUTE_ONE. So sánh bật và tắt trên cùng ca, kể cả độ trễ Dừng. Tỷ lệ đạt giảm hoặc Dừng chậm hơn thì tắt và báo Owner. Không tự bật ở production.
+- N4. Nhắc trước, sau đó chỉ chặn chuỗi lặp không có tiến triển, kể cả đọc mãi không làm. Không gửi bước bị chặn tới Agent. Cách khác vẫn được dùng. Ba cách khác nhau không tiến triển hoặc tới trần run thì trả phần đã xác minh và phần còn thiếu.
+- N6. Có thể bấm ô rồi gõ trong một thao tác. Trước ký tự đầu phải xác minh focus đúng ô và cửa sổ, kiểm lại Dừng, nhường quyền và ô mật khẩu. Không rõ hoặc sai thì gõ 0 ký tự, báo lý do. Vẫn giữ kiểm tra trước Enter.
+- N9. Chỉnh tới sáu lần khi sai số giảm, mỗi lần đo mới. Hai lần liên tiếp không giảm thì đổi cách. Vẫn không giảm thì báo. Giữ ngưỡng đạt.
+- N10. Giữ mũi tên `4c364f3` từ thao tác đầu tới hết run, đứng tại điểm cuối trong lúc chờ hoặc cạnh ô đang gõ nếu có quan sát. Không đoán tọa độ. Ẩn khi chụp rồi hiện lại nếu còn hợp lệ, ẩn ngay khi Dừng, nhường quyền, mất kết nối hoặc hết lượt. Chỉ hiển thị.
+- N11. Chỉ bật sau khi C1 đạt. Lấy mốc sau khi xả input, quan sát mới sau 3 giây Owner yên. Bấm hoặc cuộn luôn tính là thay đổi. Khi có thay đổi thì lập lại bước kế, không đè phần Owner sửa hay phát lại bước cũ. Không giới hạn số lần. Thiếu bằng chứng sau một lần đọc lại, đã gõ, sang app khác, mất đích, đang duyệt, PRIVATE/UAC hoặc Tạm dừng thì chờ Tiếp tục. Dừng không bao giờ tự tiếp tục.
+- N12. Chỉ Owner bật tay “Cho xem toàn màn hình”, mặc định tắt, lưu lựa chọn, báo trên Orb, tắt có hiệu lực ngay. Vẫn cần Cloud Consent. Ưu tiên ảnh cửa sổ, chỉ chụp một màn có định danh khi việc đang chạy cần nhìn ra ngoài và không khóa cửa sổ. Không chụp định kỳ, khi rảnh, khóa máy hay UAC. Che tại máy cửa sổ có ô mật khẩu, chống chụp, quản lý mật khẩu, thông báo Windows và danh sách “Luôn che”. Cửa sổ di chuyển hay xuất hiện thì bỏ khung và chụp lại. Không chắc thì không gửi. Ảnh chỉ trong RAM có hạn. Không cấp quyền thao tác từ ảnh.
+
+Sau N10 dừng nới luật. Chờ Owner xác nhận “máy yên” rồi đo riêng web 16 ca và Windows 23 ca, dùng trần B. Giữ nguyên đề và cách chấm. Tách DESKTOP_GUI và BROWSER_CDP, thống kê đạt, sai đích, báo xong sai, thời gian, lượt model. Báo ngay sai đích hoặc báo xong sai. Không gộp điểm các đợt trước. N11 phải chờ C1 đạt. N12 theo D6, đo thời gian và token mỗi ảnh, dùng dữ liệu giả kiểm không lưu ảnh sau 10 lần chụp.
