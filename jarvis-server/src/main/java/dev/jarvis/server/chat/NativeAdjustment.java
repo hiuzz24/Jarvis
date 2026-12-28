@@ -2,18 +2,23 @@ package dev.jarvis.server.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.jarvis.shared.protocol.KeyboardChord;
 import dev.jarvis.shared.protocol.ToolCatalog;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Advisory numeric evidence and a per-goal correction bound. Never selects a control or dispatches an action. */
 final class NativeAdjustment {
     static final String FIELD="adjust_to";
-    static final int MAX_ATTEMPTS=3;
+    static final int MAX_ATTEMPTS=6;
+    static final int MAX_NON_DECREASING_STREAK=2;
     private static final Pattern DECLARATION=Pattern.compile(
             "(range:[1-8]|seconds:[1-8]|vertical:u[1-9][0-9]{0,3}|horizontal:u[1-9][0-9]{0,3}|clock)=(-?(?:0|[1-9][0-9]{0,9})(?:[.][0-9]{1,5})?)");
     private static final String TIME="(?:[0-9]{1,3}:)?[0-5]?[0-9]:[0-5][0-9]";
@@ -151,7 +156,95 @@ final class NativeAdjustment {
         return null;
     }
 
-    private record Planned(Goal goal,Sample sample,int attempt) {}
+    private record Method(String mode,String action,String subject) {
+        @Override public String toString() { return "[local adjustment method]"; }
+    }
+
+    private record Progress(int attempts,int nonDecreasingStreak,boolean switchMethodRequired,
+                            boolean exhaustedByStall,Set<Method> stalledMethods) {
+        boolean exhausted() { return attempts>=MAX_ATTEMPTS || exhaustedByStall; }
+        int remainingAttempts() { return exhausted() ? 0 : Math.max(0,MAX_ATTEMPTS-attempts); }
+        Progress record(boolean errorDecreased,Method used) {
+            if (errorDecreased) return new Progress(attempts+1,0,false,exhaustedByStall,Set.of());
+            if (switchMethodRequired) return new Progress(attempts+1,nonDecreasingStreak+1,true,true,stalledMethods);
+            var nextFailed=new HashSet<>(stalledMethods);
+            nextFailed.add(used);
+            int streak=nonDecreasingStreak+1;
+            return new Progress(attempts+1,streak,streak>=MAX_NON_DECREASING_STREAK,false,Set.copyOf(nextFailed));
+        }
+    }
+
+    private static Method method(JsonNode view,JsonNode args) {
+        String action=args.path("action").asText("");
+        if (args.hasNonNull("x") && args.hasNonNull("y")) return new Method("image",action,"point");
+        if ("hotkey".equals(action)) {
+            String chord;
+            try {
+                int[] keys=KeyboardChord.parse(args.path("text").asText(""));
+                chord=keys==null ? "" : Arrays.toString(keys);
+            } catch (IllegalArgumentException invalid) {
+                chord="invalid";
+            }
+            return new Method("uia","hotkey",chord);
+        }
+        if ("scroll".equals(action)) {
+            String dir=args.path("direction").asText(args.path("text").asText("")).strip().toLowerCase(Locale.ROOT);
+            String axis=Set.of("up","down","left","right").contains(dir) ? dir : Integer.toString(Integer.signum(args.path("steps").asInt()));
+            return new Method("uia","scroll",axis);
+        }
+        String subject="";
+        if (view!=null) {
+            for (var ref:view.path("refs")) {
+                if (ref.path("r").equals(args.path("ref"))) {
+                    subject=ref.path("k").asText("")+"|"+ref.path("n").asText("").strip();
+                    break;
+                }
+            }
+        }
+        return new Method("uia",action,subject);
+    }
+
+    private static Sample afterReading(List<LoopStore.Call> calls,int actionIndex,int limitExclusive,
+                                       LoopStore.Call action,Goal old,JsonNode previous,Sample beforeSample) {
+        for (int j=actionIndex+1;j<limitExclusive;j++) {
+            var r=calls.get(j);
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(r.code()) && delivered(r)
+                    || Set.of("open_application","browser_open_in").contains(r.code())) return null;
+            if ("uia_snapshot".equals(r.code()) && freshTree(calls,r)) {
+                var rv=data(r);
+                if (sameView(previous,rv) && NativeFeedback.provesWindow(action,rv)) {
+                    var after=reading(old,rv,beforeSample);
+                    return after!=null && after.contains(old.target()) ? after : null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Progress progress(List<LoopStore.Call> calls,Goal goal,JsonNode view,Sample observed,int upToExclusive) {
+        var p=new Progress(0,0,false,false,Set.of());
+        for (int i=0;i<upToExclusive;i++) {
+            var c=calls.get(i);
+            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || !delivered(c)) continue;
+            var old=parse(c.result().at("/adjustment/intent").textValue());
+            if (old==null || old.target().compareTo(goal.target())!=0) continue;
+            var previous=source(calls.subList(0,i),c.arguments());
+            if (previous==null || !sameView(view,previous)) continue;
+            if (goal.scroll()!=old.scroll() || goal.scroll() && !goal.kind().equals(old.kind())) continue;
+            var beforeSample=reading(old,previous,null);
+            if (!observed.sameScale(beforeSample)) continue;
+            var afterSample=afterReading(calls,i,upToExclusive,c,old,previous,beforeSample);
+            BigDecimal errBefore=old.target().subtract(beforeSample.value()).abs();
+            boolean decreased=afterSample!=null && old.target().subtract(afterSample.value()).abs().compareTo(errBefore)<0;
+            p=p.record(decreased,method(previous,c.arguments()));
+        }
+        return p;
+    }
+
+    private record Planned(Goal goal,Sample sample,Progress progress,Method method) {
+        int attempt() { return progress.attempts()+1; }
+        boolean mustSwitchMethod() { return progress.switchMethodRequired() && progress.stalledMethods().contains(method); }
+    }
 
     private static Planned plan(List<LoopStore.Call> calls,JsonNode args,String declaration) {
         var goal=parse(declaration);
@@ -160,18 +253,7 @@ final class NativeAdjustment {
         if (view==null) return null;
         var observed=reading(goal,view,null);
         if (observed==null || !observed.contains(goal.target())) return null;
-        int attempt=1;
-        for (int i=calls.size()-1;i>=0;i--) {
-            var c=calls.get(i);
-            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || !delivered(c)) continue;
-            var old=parse(c.result().at("/adjustment/intent").textValue());
-            if (old==null || old.target().compareTo(goal.target())!=0) continue;
-            var previous=source(calls.subList(0,i),c.arguments());
-            if (previous==null || !sameView(view,previous)) continue;
-            if (goal.scroll()!=old.scroll() || goal.scroll() && !goal.kind().equals(old.kind())) continue;
-            if (observed.sameScale(reading(old,previous,null))) attempt++;
-        }
-        return new Planned(goal,observed,attempt);
+        return new Planned(goal,observed,progress(calls,goal,view,observed,calls.size()),method(view,args));
     }
 
     private static boolean delivered(LoopStore.Call c) {
@@ -184,7 +266,8 @@ final class NativeAdjustment {
     static String rejection(List<LoopStore.Call> calls,JsonNode args,String declaration) {
         var plan=plan(calls,args,declaration);
         if (plan==null) return "$.adjust_to:read_unique_range_before_adjusting";
-        if (plan.attempt()>MAX_ATTEMPTS) return "$.adjust_to:limit_report_remaining";
+        if (plan.progress().exhausted()) return "$.adjust_to:limit_report_remaining";
+        if (plan.mustSwitchMethod()) return "$.adjust_to:switch_method_after_two_stalls";
         if (within(plan.goal(),plan.sample().value())) return "$.adjust_to:already_at_target_check_state";
         return null;
     }
@@ -192,7 +275,7 @@ final class NativeAdjustment {
     static void dispatched(List<LoopStore.Call> calls,LoopStore.Call action,String declaration,ObjectNode receipt) {
         if (declaration==null || declaration.isBlank()) return;
         var plan=plan(calls,action.arguments(),declaration);
-        if (plan==null || plan.attempt()>MAX_ATTEMPTS) return;
+        if (plan==null || plan.progress().exhausted() || plan.mustSwitchMethod()) return;
         receipt.putObject("adjustment").put("intent",declaration).put("attempt",plan.attempt())
                 .put("before",plan.sample().value()).put("target",plan.goal().target())
                 .put("min",plan.sample().low()).put("max",plan.sample().high());
@@ -224,14 +307,24 @@ final class NativeAdjustment {
                 result.put("measurementUnavailable",true);
                 return;
             }
-            int attempt=intent.path("attempt").asInt();
+            var priorProgress=progress(completed,goal,before,initial,i);
+            BigDecimal errBefore=goal.target().subtract(initial.value()).abs();
+            BigDecimal errAfter=goal.target().subtract(now.value()).abs();
+            boolean errorDecreased=errAfter.compareTo(errBefore)<0;
+            var updated=priorProgress.record(errorDecreased,method(before,prior.arguments()));
+            int attempt=Math.max(intent.path("attempt").asInt(),updated.attempts());
+            boolean inTol=within(goal,now.value());
             BigDecimal delta=now.value().subtract(initial.value());
             BigDecimal error=goal.target().subtract(now.value());
             boolean changedAsRequested=delta.signum()!=0 && delta.signum()==goal.target().compareTo(initial.value());
             var evidence=result.putObject("measurement").put("unit",goal.kind()).put("attempt",attempt)
                     .put("value",now.value()).put("remaining",error).put("change",delta)
-                    .put("requestedDirection",changedAsRequested).put("inTolerance",within(goal,now.value()))
-                    .put("remainingAttempts",Math.max(0,MAX_ATTEMPTS-attempt));
+                    .put("requestedDirection",changedAsRequested).put("inTolerance",inTol)
+                    .put("remainingAttempts",updated.remainingAttempts())
+                    .put("errorDecreased",errorDecreased)
+                    .put("nonDecreasingStreak",updated.nonDecreasingStreak())
+                    .put("switchMethodRequired",updated.switchMethodRequired() && !updated.exhausted() && !inTol)
+                    .put("stalled",updated.exhaustedByStall());
             if (goal.timed()) {
                 long gap=gap(result,goal,now);
                 evidence.put("samePositionGapMs",gap).put("samePositionFor2s",gap>=2000);

@@ -1847,14 +1847,17 @@ class LoopCoordinatorTest {
             var out=adjust(path,"seconds:1=90");
             assertEquals(90-position,out.at("/measurement/remaining").doubleValue(),1e-8);
             assertEquals(position>=88 && position<=92,out.at("/measurement/inTolerance").booleanValue());
-            assertEquals(2,out.at("/measurement/remainingAttempts").intValue());
+            assertEquals(5,out.at("/measurement/remainingAttempts").intValue());
+            assertTrue(out.at("/measurement/errorDecreased").asBoolean());
             assertTrue(out.at("/measurement/requestedDirection").asBoolean());
             assertFalse(out.at("/measurement/samePositionFor2s").asBoolean());
             assertFalse(out.has("goalVerified"));
             checkReaction(path,"EXPECTED",false);
         }
         var wrong=adjustmentPath(95,99);
-        assertFalse(adjust(wrong,"seconds:1=90").at("/measurement/requestedDirection").asBoolean());
+        var wrongOut=adjust(wrong,"seconds:1=90");
+        assertFalse(wrongOut.at("/measurement/requestedDirection").asBoolean());
+        assertFalse(wrongOut.at("/measurement/errorDecreased").asBoolean());
         checkReaction(wrong,"UNKNOWN",true);
         var still=adjustmentPath(7,7);
         adjust(still,"seconds:1=90");
@@ -1992,14 +1995,19 @@ class LoopCoordinatorTest {
         }
     }
 
-    @Test void correctionBudgetCountsFreshStepsEvenAfterRefChurnAndStopsAtThree() {
-        var path=adjustmentPath(0,55);
+    @Test void correctionBudgetCountsUpToSixDecreasingStepsEvenAfterRefChurn() {
+        var path=adjustmentPath(0,30);
+        int[] values={30,50,65,75,82,86};
         var name="seconds:1=90";
-        for(int i=1;i<=3;i++) {
+        for(int i=1;i<=6;i++) {
             var out=adjust(path,name);
             assertEquals(i,out.at("/measurement/attempt").intValue());
-            assertEquals(3-i,out.at("/measurement/remainingAttempts").asInt(-1));
-            checkReaction(path,"EXPECTED",i==3);
+            assertEquals(6-i,out.at("/measurement/remainingAttempts").asInt(-1));
+            assertTrue(out.at("/measurement/errorDecreased").asBoolean());
+            assertEquals(0,out.at("/measurement/nonDecreasingStreak").intValue());
+            assertFalse(out.at("/measurement/switchMethodRequired").asBoolean());
+            assertFalse(out.at("/measurement/stalled").asBoolean());
+            checkReaction(path,"EXPECTED",i==6);
             var template=path.get(1);
             var last=path.getLast();
             var current=facts(path,path.size()-1);
@@ -2011,7 +2019,7 @@ class LoopCoordinatorTest {
             ack.remove("adjustment");
             ((ObjectNode)ack.path("data")).put("bindingId",args.path("binding_id").asText())
                     .put("snapshotId",args.path("snapshot_id").asText()).put("ref",args.path("ref").asText());
-            if(i==3) {
+            if(i==6) {
                 assertEquals("$.adjust_to:limit_report_remaining",NativeAdjustment.rejection(path,args,"range:1=90.0"));
                 return;
             }
@@ -2019,9 +2027,181 @@ class LoopCoordinatorTest {
             path.add(anotherReading(last,path.size()));
             var view=facts(path,path.size()-1);
             ((ObjectNode)view.path("reactionTo")).put("snapshotId",args.path("snapshot_id").asText());
-            ((ObjectNode)view.at("/sliders/0")).put("value",55+i*10);
+            ((ObjectNode)view.at("/sliders/0")).put("value",values[i]);
             ((ObjectNode)view.at("/refs/0")).put("r","u"+(i+5));
         }
+    }
+
+    private LoopStore.Call nextAdjustmentStep(List<LoopStore.Call> path,ObjectNode args,double nextValue,String newRef) {
+        var last=path.getLast();
+        var ack=((ObjectNode)path.get(1).result()).deepCopy();
+        ack.remove("adjustment");
+        var data=(ObjectNode)ack.path("data");
+        data.put("bindingId",args.path("binding_id").asText())
+                .put("snapshotId",args.path("snapshot_id").asText())
+                .put("ref",args.path("ref").asText())
+                .put("action",args.path("action").asText());
+        var step=new LoopStore.Call("act"+path.size(),path.size(),dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION,
+                args,"a"+path.size(),"t","FINAL",UUID.randomUUID(),ack);
+        path.add(step);
+        var read=anotherReading(last,path.size());
+        path.add(read);
+        var view=facts(path,path.size()-1);
+        ((ObjectNode)view.path("reactionTo")).put("snapshotId",args.path("snapshot_id").asText());
+        ((ObjectNode)view.at("/sliders/0")).put("value",nextValue);
+        ((ObjectNode)view.at("/refs/0")).put("r",newRef);
+        return read;
+    }
+
+    private ObjectNode visionReadResult(String app,String title,String bid,String sid) {
+        var out=json.createObjectNode().put("status","verified").put("code","AGENT_READBACK");
+        out.putObject("data").put("status","VERIFIED").put("app",app).put("title",title)
+                .put("bindingId",bid).put("snapshotId",sid)
+                .put("coordinateSpace","IMAGE_PIXELS").put("ref","u1");
+        return out;
+    }
+
+    @Test void twoNonDecreasingAttemptsForceMethodSwitchAndThirdFailureExhausts() {
+        var name="seconds:1=90";
+        // Branch 1: two stalls on UIA click reject same click (even new ref), allow hotkey switch, and recover.
+        var recover=adjustmentPath(0,0);
+        var m1=adjust(recover,name);
+        assertFalse(m1.at("/measurement/errorDecreased").asBoolean());
+        assertEquals(1,m1.at("/measurement/nonDecreasingStreak").intValue());
+        assertFalse(m1.at("/measurement/switchMethodRequired").asBoolean());
+        assertEquals(5,m1.at("/measurement/remainingAttempts").intValue());
+
+        var v1=facts(recover,recover.size()-1);
+        ((ObjectNode)v1.at("/refs/0")).put("r","u6");
+        var click2=((ObjectNode)recover.get(1).arguments()).deepCopy()
+                .put("binding_id",v1.path("bindingId").asText())
+                .put("snapshot_id",v1.path("snapshotId").asText())
+                .put("ref","u6");
+        nextAdjustmentStep(recover,click2,0,"u7");
+        var m2=adjust(recover,name);
+        assertFalse(m2.at("/measurement/errorDecreased").asBoolean());
+        assertEquals(2,m2.at("/measurement/nonDecreasingStreak").intValue());
+        assertTrue(m2.at("/measurement/switchMethodRequired").asBoolean());
+        assertFalse(m2.at("/measurement/stalled").asBoolean());
+        assertEquals(4,m2.at("/measurement/remainingAttempts").intValue());
+
+        var v2=facts(recover,recover.size()-1);
+        var click3=((ObjectNode)recover.get(1).arguments()).deepCopy()
+                .put("binding_id",v2.path("bindingId").asText())
+                .put("snapshot_id",v2.path("snapshotId").asText())
+                .put("ref","u7");
+        assertEquals("$.adjust_to:switch_method_after_two_stalls",NativeAdjustment.rejection(recover,click3,name));
+
+        var hotkey3=click3.deepCopy().put("action","hotkey").put("text","right");
+        assertNull(NativeAdjustment.rejection(recover,hotkey3,name));
+        nextAdjustmentStep(recover,hotkey3,50,"u8");
+        var m3=adjust(recover,name);
+        assertTrue(m3.at("/measurement/errorDecreased").asBoolean());
+        assertEquals(0,m3.at("/measurement/nonDecreasingStreak").intValue());
+        assertFalse(m3.at("/measurement/switchMethodRequired").asBoolean());
+        assertFalse(m3.at("/measurement/stalled").asBoolean());
+        assertEquals(3,m3.at("/measurement/remainingAttempts").intValue());
+
+        // Branch 2: switched method still non-decreasing (symmetric overshoot 80 -> 100 for target 90) exhausts.
+        var stalled=adjustmentPath(80,80);
+        adjust(stalled,name);
+        var sv1=facts(stalled,stalled.size()-1);
+        var sc2=((ObjectNode)stalled.get(1).arguments()).deepCopy()
+                .put("binding_id",sv1.path("bindingId").asText())
+                .put("snapshot_id",sv1.path("snapshotId").asText())
+                .put("ref",sv1.at("/refs/0/r").asText());
+        nextAdjustmentStep(stalled,sc2,80,"u6");
+        adjust(stalled,name);
+        var sv2=facts(stalled,stalled.size()-1);
+        var sh3=((ObjectNode)stalled.get(1).arguments()).deepCopy()
+                .put("binding_id",sv2.path("bindingId").asText())
+                .put("snapshot_id",sv2.path("snapshotId").asText())
+                .put("ref","u6").put("action","hotkey").put("text","right");
+        nextAdjustmentStep(stalled,sh3,100,"u7");
+        var sm3=adjust(stalled,name);
+        assertFalse(sm3.at("/measurement/errorDecreased").asBoolean());
+        assertTrue(sm3.at("/measurement/stalled").asBoolean());
+        assertFalse(sm3.at("/measurement/switchMethodRequired").asBoolean());
+        assertEquals(0,sm3.at("/measurement/remainingAttempts").intValue());
+        assertTrue(NativeFeedback.latest(stalled).needsRead());
+        var sv3=facts(stalled,stalled.size()-1);
+        var scroll4=((ObjectNode)stalled.get(1).arguments()).deepCopy()
+                .put("binding_id",sv3.path("bindingId").asText())
+                .put("snapshot_id",sv3.path("snapshotId").asText())
+                .put("ref","u7").put("action","scroll").put("direction","down");
+        assertEquals("$.adjust_to:limit_report_remaining",NativeAdjustment.rejection(stalled,scroll4,name));
+
+        // Branch 3: one stall followed by progress resets streak.
+        var reset=adjustmentPath(0,0);
+        assertEquals(1,adjust(reset,name).at("/measurement/nonDecreasingStreak").intValue());
+        var rv1=facts(reset,reset.size()-1);
+        var rclick2=((ObjectNode)reset.get(1).arguments()).deepCopy()
+                .put("binding_id",rv1.path("bindingId").asText())
+                .put("snapshot_id",rv1.path("snapshotId").asText())
+                .put("ref",rv1.at("/refs/0/r").asText());
+        nextAdjustmentStep(reset,rclick2,40,"u6");
+        var rm2=adjust(reset,name);
+        assertTrue(rm2.at("/measurement/errorDecreased").asBoolean());
+        assertEquals(0,rm2.at("/measurement/nonDecreasingStreak").intValue());
+        assertFalse(rm2.at("/measurement/switchMethodRequired").asBoolean());
+    }
+
+    @Test void imageAdjustmentMethodEnforcesSwitchAfterTwoStalls() {
+        var name="seconds:1=90";
+        var path=new ArrayList<LoopStore.Call>();
+        var base=adjustmentPath(0,0);
+        var firstRead=base.getFirst();
+        String app=facts(base,0).path("app").asText();
+        String title=facts(base,0).path("title").asText();
+        var visArgs=json.createObjectNode().put("app",firstRead.arguments().path("app").asText()).put("question","track");
+        var vis1=new LoopStore.Call("v1",1,"window_vision_read",visArgs,"fv1","t","FINAL",UUID.randomUUID(),
+                visionReadResult(app,title,"win_0000000000000011","uia_0000000000000011"));
+        path.add(firstRead);
+        path.add(vis1);
+        var imgClick1=json.createObjectNode().put("binding_id","win_0000000000000011").put("snapshot_id","uia_0000000000000011")
+                .put("ref","u1").put("action","click").put("effect_class","LOCAL_UI").put("text","").put("x",400).put("y",500);
+        var ack1=((ObjectNode)base.get(1).result()).deepCopy();
+        ack1.remove("adjustment");
+        ((ObjectNode)ack1.path("data")).put("bindingId","win_0000000000000011").put("snapshotId","uia_0000000000000011").put("ref","u1");
+        assertNull(NativeAdjustment.rejection(path,imgClick1,name));
+        NativeAdjustment.dispatched(path,new LoopStore.Call("i1",2,dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION,imgClick1,"fi1","t","FINAL",UUID.randomUUID(),ack1),name,ack1);
+        path.add(new LoopStore.Call("i1",2,dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION,imgClick1,"fi1","t","FINAL",UUID.randomUUID(),ack1));
+        var read2=anotherReading(firstRead,3);
+        ((ObjectNode)read2.result().path("data")).putObject("reactionTo").put("snapshotId","uia_0000000000000011").put("relation","FOREGROUND");
+        ((ObjectNode)read2.result().at("/data/sliders/0")).put("value",0);
+        path.add(read2);
+        NativeAdjustment.readback(path.subList(0,3),read2,(ObjectNode)read2.result());
+        assertEquals(1,read2.result().at("/measurement/nonDecreasingStreak").intValue());
+
+        var vis2=new LoopStore.Call("v2",4,"window_vision_read",visArgs,"fv2","t","FINAL",UUID.randomUUID(),
+                visionReadResult(app,title,"win_0000000000000012","uia_0000000000000012"));
+        path.add(vis2);
+        var imgClick2=imgClick1.deepCopy().put("binding_id","win_0000000000000012").put("snapshot_id","uia_0000000000000012").put("x",430);
+        var ack2=((ObjectNode)base.get(1).result()).deepCopy();
+        ack2.remove("adjustment");
+        ((ObjectNode)ack2.path("data")).put("bindingId","win_0000000000000012").put("snapshotId","uia_0000000000000012").put("ref","u1");
+        assertNull(NativeAdjustment.rejection(path,imgClick2,name));
+        NativeAdjustment.dispatched(path,new LoopStore.Call("i2",5,dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION,imgClick2,"fi2","t","FINAL",UUID.randomUUID(),ack2),name,ack2);
+        path.add(new LoopStore.Call("i2",5,dev.jarvis.shared.protocol.ToolCatalog.WINDOW_INPUT_ACTION,imgClick2,"fi2","t","FINAL",UUID.randomUUID(),ack2));
+        var read3=anotherReading(firstRead,6);
+        ((ObjectNode)read3.result().path("data")).putObject("reactionTo").put("snapshotId","uia_0000000000000012").put("relation","FOREGROUND");
+        ((ObjectNode)read3.result().at("/data/sliders/0")).put("value",0);
+        path.add(read3);
+        NativeAdjustment.readback(path.subList(0,6),read3,(ObjectNode)read3.result());
+        assertEquals(2,read3.result().at("/measurement/nonDecreasingStreak").intValue());
+        assertTrue(read3.result().at("/measurement/switchMethodRequired").asBoolean());
+
+        var vis3=new LoopStore.Call("v3",7,"window_vision_read",visArgs,"fv3","t","FINAL",UUID.randomUUID(),
+                visionReadResult(app,title,"win_0000000000000013","uia_0000000000000013"));
+        path.add(vis3);
+        var imgClick3=imgClick1.deepCopy().put("binding_id","win_0000000000000013").put("snapshot_id","uia_0000000000000013").put("x",460);
+        assertEquals("$.adjust_to:switch_method_after_two_stalls",NativeAdjustment.rejection(path,imgClick3,name));
+        var imgDrag3=imgClick3.deepCopy().put("action","drag").put("x2",520).put("y2",500);
+        assertNull(NativeAdjustment.rejection(path,imgDrag3,name));
+        var hotkey3=json.createObjectNode().put("binding_id",facts(path,6).path("bindingId").asText())
+                .put("snapshot_id",facts(path,6).path("snapshotId").asText())
+                .put("ref","u1").put("action","hotkey").put("effect_class","LOCAL_UI").put("text","right");
+        assertNull(NativeAdjustment.rejection(path.subList(0,7),hotkey3,name));
     }
 
     @Test void toggleEvidenceMustBePresentBeforeAndAfterOnTheSameUniqueButton() {
