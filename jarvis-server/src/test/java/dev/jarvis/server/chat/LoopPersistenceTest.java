@@ -46,7 +46,15 @@ import static org.mockito.Mockito.*;
     @Autowired ApplicationContext app;
     @Autowired ObjectMapper json;
     @MockitoBean DeepSeekCloudProvider provider;
-    @MockitoBean AgentConnections agents;
+    // Reconciliation can read this mock while the next case is being prepared.
+    // Keep its answers stable and publish only the exact, active synthetic device.
+    @MockitoBean(reset=org.springframework.test.context.bean.override.mockito.MockReset.NONE)
+    AgentConnections agents;
+    private static final Map<UUID,UUID> activeConnections = new java.util.concurrent.ConcurrentHashMap<>();
+    @BeforeAll static void configureConnections(@Autowired AgentConnections registry) {
+        when(registry.online(any(UUID.class))).thenAnswer(c -> activeConnections.containsKey(c.getArgument(0)));
+        when(registry.toolConnection(any(UUID.class), anyString())).thenAnswer(c -> activeConnections.get(c.getArgument(0)));
+    }
     @MockitoBean AiWorker worker;
     @MockitoBean(name="toolDispatcher") Object dispatcher;
     private UUID device,conversation,connection;
@@ -54,6 +62,7 @@ import static org.mockito.Mockito.*;
     // The temporary schema allows one Owner. Do not let a completed synthetic conversation
     // consume another test's minute. Never change limits or clear another conversation's rows.
     @org.junit.jupiter.api.AfterEach void discardSyntheticUsage() {
+        if (device != null && connection != null) activeConnections.remove(device, connection);
         assertEquals(SCHEMA, jdbc.sql("SELECT current_schema()").query(String.class).single());
         jdbc.sql("""
                 DELETE FROM ai_usage u USING ai_requests r
@@ -71,8 +80,7 @@ import static org.mockito.Mockito.*;
         jdbc.sql("INSERT INTO tool_permissions(id,device_id,tool_id,allowed) SELECT gen_random_uuid(),?,id,true FROM tools WHERE code IN ('list_open_windows','uia_snapshot','window_vision_read','window_input_action','screen_annotate')").param(device).update();
         jdbc.sql("UPDATE tools SET risk_level='LOW' WHERE code IN ('list_open_windows','uia_snapshot')").update();
         jdbc.sql("INSERT INTO app_metadata(metadata_key,metadata_value) VALUES (?,'true')").param("ai_auto_approve:"+device).update();
-        when(agents.online(device)).thenReturn(true);
-        when(agents.toolConnection(eq(device),anyString())).thenReturn(connection);
+        assertNull(activeConnections.putIfAbsent(device, connection));
         when(provider.buildNativeRequest(anyList(),anySet())).thenAnswer(c->json.createObjectNode().set("messages",json.valueToTree(c.getArgument(0))));
         when(provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Thông tin đã sẵn sàng.",List.of(),new AiProvider.Usage(10,5),"stop"));
     }

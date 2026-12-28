@@ -53,10 +53,14 @@ class ExecutionSummaryTruthTest {
         assertNull(LoopCoordinator.observedOutcome(List.of(effect,snap)));
         assertNull(LoopCoordinator.observedOutcome(List.of(look)));
     }
-    @Test void readOnlySuccessIsNotGoalCompletionAndUnknownIsNotRetried() {
+    @Test void readOnlySuccessIsNotGoalCompletionAndUnresolvedEffectsAreReportedStopped() {
         var calls=List.of(read("a","uia_snapshot","OK"));
         assertTrue(LoopCoordinator.summary(calls,null).contains("Chưa có bằng chứng"));
-        assertTrue(LoopCoordinator.summary(calls,"UNKNOWN").contains("không tự bấm lại"));
+        for (String status : List.of("UNKNOWN", "SENT_UNVERIFIED")) {
+            String stopped = LoopCoordinator.summary(calls, status);
+            assertTrue(stopped.endsWith("Chưa xác minh được kết quả. NEXA đã dừng."), stopped);
+            assertFalse(stopped.contains("đã hoàn tất"));
+        }
         assertTrue(LoopCoordinator.summary(calls,"CLOUD_TOKEN_BUDGET").contains("trước khi hoàn tất"));
         assertTrue(LoopCoordinator.summary(List.of(),"NATIVE_NO_PROGRESS").contains("không tự lặp lại"));
     }
