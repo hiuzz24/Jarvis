@@ -894,3 +894,11 @@ Bản sửa `6e17fae` và bộ chạy ở FIXES-20261225.md mục 84 được ki
 ### Đo trình duyệt và Windows sau N10 · 28/12/2026
 
 Xem FIXES-20261225.md mục 85. Bản `12a0d2c` được đo từng phần trên Orb. Tách mục tiêu thực với phản hồi NEXA, gồm trường hợp mở đúng Paint nhưng trả FAILED. G4 tắt trong đợt tiếp theo theo D2 vì một cặp Dừng có ACK khi bật 214 ms, khi tắt 203 ms. Chưa có phân bố độ trễ. Phải đối chiếu chính URL đã có trong lệnh, kể cả khi nằm ở câu sau giới hạn cửa sổ. Chỉ cờ khớp chính xác được ghi vào bằng chứng. Đợt sau tách G4 và trình duyệt, không đổi đề hoặc cách chấm.
+
+### N4 trong đợt đo sau N10 · 28/12/2026
+
+Xem FIXES mục 86. Hai ca V01 trên `c62e784` chưa đạt. Cửa sổ Edge đã đổi trang nhưng việc đối chiếu bỏ sót cây giao diện khi một ảnh được đọc ngay trước bước gõ. Brave mở được video, chưa tua, lượt xử lý lại ghi SUCCEEDED. Phải báo riêng trạng thái xử lý, mục tiêu thực và bằng chứng lời báo xong. Việc xác minh dùng đúng cây được tiêu thụ và ảnh hợp lệ cùng ngữ cảnh, không phát sinh quyền điều khiển. Khi model tự kết thúc sau một lượt đọc bị chặn mà tác động vẫn chưa xác minh, trả phần còn thiếu. Không ép dừng sớm hoặc thay ngưỡng ba cách. Hai sửa đổi `916d147` và `cace8c8` là CHỈ CÓ MÃ tới khi có bằng chứng tương ứng trên Orb.
+
+### N4, N6, N9 và N10 trên trình duyệt · 28/12/2026
+
+Orb 1135 `cace8c8` qua GUI, G4 tắt. I01 và V02 đều chưa đạt trên hai trình duyệt. Edge V02 cho thấy Server đã đối chiếu được cây giao diện qua lần xem ảnh trước khi gõ địa chỉ. Brave V02 đã tua và tạm dừng, nhưng còn lệch 3 giây, không có link. Trạng thái SUCCEEDED sai với mục tiêu. Đọc lại thành công không đủ để xác minh một tác động còn UNKNOWN. Cần kiểm cả trường hợp model tự kết thúc sau các lần đọc thành công mà chưa đủ bằng chứng, cũng như trường hợp đọc bị chặn. Giữ nguyên điều kiện xác minh và quyền. Chưa đủ dữ liệu kết luận lỗi do thay đổi N nào. Xem FIXES mục 87.
