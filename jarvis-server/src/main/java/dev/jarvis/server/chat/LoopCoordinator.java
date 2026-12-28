@@ -990,8 +990,14 @@ import java.util.*;
                 terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
                 return;
             }
-            if (!r.tools().contains(c.name()) || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(c.name())
+            boolean granted=r.tools().contains(c.name());
+            boolean desktopTool=dev.jarvis.shared.protocol.DesktopInteractionPolicy.allows(c.name());
+            if (!granted || !desktopTool
                     || !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(anchor, c.name(), c.arguments().path("app").asText())) {
+                LOG.info("NEXA native tool denied run={} gate={} acquireWindow={} tool={}",
+                        r.id(), !granted ? "NOT_GRANTED" : !desktopTool ? "UNSUPPORTED" : "WINDOW_SCOPE",
+                        dev.jarvis.shared.protocol.ToolProtocol.ACQUIRE_WINDOW.equals(anchor),
+                        desktopTool ? c.name() : "other");
                 terminal(r,"FAILED","NATIVE_TOOL_UNAUTHORIZED");
                 return;
             }

@@ -203,6 +203,19 @@ if(Test-PrivateIndicator other Button 'InPrivate'){exit 8}
         self.assertIn("WHERE m.request_id=c.request_id AND m.kind='USER'", sql)
         self.assertNotIn("SELECT m.content", sql)
 
+    def test_entry_and_host_probes_do_not_export_text_addresses_or_control_names(self):
+        sql = read(HERE / "orb-web-evidence.sql")
+        probe = sql[sql.index("'entryProbe',"):sql.index(" ) ORDER BY c.ordinal)")]
+        for field in ("explicitNullX", "explicitNullY", "controlMatches", "focusGuard", "documentGuard",
+                      "agentHostBound", "agentHasHost", "agentPublicWeb", "hostRetained", "sameAppAsPriorRead"):
+            self.assertEqual(1, probe.count("'" + field + "',"))
+        self.assertIn("prior.request_id=c.request_id AND prior.ordinal<c.ordinal", probe)
+        for private in ("->>'text'", "->>'n'", "->>'title'", "->>'url'", "m.content", "reasoning_content"):
+            self.assertNotIn(private, probe)
+        self.assertIn("length(e.output->>'pageHost')>0", probe)
+        self.assertIn("e.output->>'pageHostHash' ~ ", probe)
+        self.assertIn("lower(e.output->>'app')=lower(", probe)
+
     def test_input_before_permission_or_expired_is_refused(self):
         with self.assertRaisesRegex(ValueError, "WAIT_FOR_OWNER"):
             run(Path("."), 0, "")

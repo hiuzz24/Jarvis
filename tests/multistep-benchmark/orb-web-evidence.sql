@@ -177,6 +177,30 @@ SELECT jsonb_build_object('run',to_jsonb(runs),'steps',(
       CASE WHEN jsonb_typeof(c.result#>'{data,refs}')='array' THEN c.result#>'{data,refs}' ELSE '[]'::jsonb END) j WHERE (j ? 'toggled' OR j ? 'selected' OR j ? 'expanded')),
  'agentStatus',e.output->>'status','reason',e.output->>'reason','role',e.output->>'surfaceRole','focus',e.output->>'focus',
  'scroll',(SELECT jsonb_agg(x->'scroll') FROM jsonb_array_elements(CASE jsonb_typeof(e.output->'refs') WHEN 'array' THEN e.output->'refs' ELSE '[]'::jsonb END) x WHERE x ? 'scroll')
+ ) || jsonb_build_object(
+ 'entryProbe',CASE WHEN c.tool_code='window_input_action' AND c.arguments->>'action' IN ('type','type_and_submit') THEN
+   jsonb_build_object(
+     'explicitNullX',coalesce(c.arguments->'x'='null'::jsonb,false),
+     'explicitNullY',coalesce(c.arguments->'y'='null'::jsonb,false),
+     'focusGuard',t.arguments::jsonb->>'editor_guard' IN ('FOCUS','FOCUS_DOCUMENT'),
+     'documentGuard',t.arguments::jsonb->>'editor_guard' IN ('DOCUMENT','FOCUS_DOCUMENT'),
+     'controlMatches',(SELECT count(*) FROM loop_calls prior
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(prior.result#>'{data,refs}')='array'
+            THEN prior.result#>'{data,refs}' ELSE '[]'::jsonb END) ref
+        WHERE prior.request_id=c.request_id AND prior.ordinal<c.ordinal AND prior.tool_code='uia_snapshot'
+          AND prior.result#>>'{data,snapshotId}'=c.arguments->>'snapshot_id'
+          AND prior.result#>>'{data,bindingId}'=c.arguments->>'binding_id'
+          AND ref->>'r'=c.arguments->>'ref')) END,
+ 'pageProbe',CASE WHEN c.tool_code='uia_snapshot' AND e.output IS NOT NULL THEN
+   jsonb_build_object(
+     'agentHostBound',coalesce(e.output->>'pageHostHash' ~ '^[a-f0-9]{64}$',false),
+     'agentHasHost',coalesce(length(e.output->>'pageHost')>0,false),
+     'agentPublicWeb',coalesce(e.output->>'webSafety' IN ('HTTP','HTTPS'),false),
+     'hostRetained',coalesce(c.result#>>'{data,pageHostHash}' ~ '^[a-f0-9]{64}$',false),
+     'sameAppAsPriorRead',(SELECT lower(e.output->>'app')=lower(prior.result#>>'{data,app}')
+        FROM loop_calls prior WHERE prior.request_id=c.request_id AND prior.ordinal<c.ordinal
+         AND prior.tool_code='uia_snapshot' AND prior.result#>>'{data,status}'='OK'
+        ORDER BY prior.ordinal DESC LIMIT 1)) END
  ) ORDER BY c.ordinal)
  FROM loop_calls c LEFT JOIN tool_requests t ON c.tool_request_id=t.id LEFT JOIN tool_executions e ON e.request_id=t.id
  WHERE c.request_id=runs.id)) FROM runs;

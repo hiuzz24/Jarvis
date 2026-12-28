@@ -20,6 +20,22 @@ class GenericDesktopBoundaryTest {
  @Test void everyRetiredAppShortcutIsRejectedBeforeAnyToolRequestEvenInPersistedRuns()throws Exception {
   for(var code:NativeToolSchema.PILOT)if(!DesktopInteractionPolicy.allows(code))legacyRejected(code);
  }
+ @Test void anExistingWindowRequestNeverExpandsToDesktopBeforeAcquiringTheWindow() throws Exception {
+  for (var selector : List.of("DESKTOP","DESKTOP_SHELL")) {
+   var s=new Phase11RealPathVerificationTest.Scenario();
+   var row=s.chats.find(s.runId).orElseThrow();
+   var locked=spy(row);
+   doReturn("Chỉ dùng cửa sổ đang mở.").when(locked).input();
+   when(s.chats.find(s.runId)).thenReturn(Optional.of(locked));
+   var args=s.json.createObjectNode().put("app",selector);
+   when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(
+           s.tc("unauthorized","uia_snapshot",args)),null,"tool_calls"));
+   s.coordinator.process(s.runId);
+   verify(s.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_TOOL_UNAUTHORIZED"),nullable(UUID.class));
+   assertTrue(s.calls.isEmpty());
+   assertTrue(s.toolViews.isEmpty());
+  }
+ }
  static void privateAndUacHandoff()throws Exception {
   for(var status:List.of("PRIVATE","UAC_SECURE_DESKTOP")){
    var s=new Phase11RealPathVerificationTest.Scenario();
