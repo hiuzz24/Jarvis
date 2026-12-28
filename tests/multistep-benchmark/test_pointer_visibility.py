@@ -55,7 +55,9 @@ class VisibilityTest(unittest.TestCase):
     def test_refuses_invalid_identity_before_opening_a_window(self):
         self.meta.write_text('{"agentPid":true,"agentStartMs":101}', encoding="utf-8")
         monitor(self.temp, self.done, self.path, lambda *args: self.fail("touched window"))
-        self.assertEqual("UNAVAILABLE", json.loads(self.path.read_text())["status"])
+        data = json.loads(self.path.read_text())
+        self.assertEqual("UNAVAILABLE", data["status"])
+        self.assertEqual("INVALID_IDENTITY", data["reason"])
 
     def test_changed_identity_stops_sampling_and_preserves_prior_evidence(self):
         class Wrong:
@@ -66,12 +68,61 @@ class VisibilityTest(unittest.TestCase):
         monitor(self.temp, self.done, self.path, Wrong)
         data = self.path.read_bytes()
         self.assertEqual("UNAVAILABLE", json.loads(data)["status"])
+        self.assertEqual("UNCLASSIFIED", json.loads(data)["reason"])
         self.assertNotIn(b"private", data)
         with self.assertRaises(FileExistsError):
             PointerWatch(self.temp, "v08")
         with self.assertRaises(ValueError):
             PointerWatch(self.temp, "../other")
         self.assertEqual(data, self.path.read_bytes())
+
+    def test_closed_agent_and_failed_handle_check_are_not_the_same_reason(self):
+        from pointer_visibility import OwnWindow
+
+        class Ends:
+            sample = OwnWindow.sample
+
+            def __init__(self, pid, birth):
+                self.proc = pid
+
+            def alive(self, proc, delay):
+                return wait_status
+
+            def close(self):
+                pass
+
+        for wait_status, reason in ((0, "AGENT_EXITED"), (0xffffffff, "PROCESS_CHECK_FAILED")):
+            path = self.path.with_name(f"probe-{wait_status}.json")
+            monitor(self.temp, self.done, path, Ends)
+            data = json.loads(path.read_text())
+            self.assertEqual("UNAVAILABLE", data["status"])
+            self.assertEqual(reason, data["reason"])
+            self.assertEqual(0, data["samples"])
+
+    def test_lost_witness_preserves_observed_samples_and_never_stops_the_run(self):
+        from pointer_visibility import ObservationGap
+
+        class Lost:
+            count = 0
+
+            def __init__(self, pid, birth):
+                pass
+
+            def sample(self):
+                self.count += 1
+                if self.count == 1:
+                    return Sample("visible", True, True, False)
+                raise OSError(ObservationGap.NO_HIT_WITNESS)
+
+            def close(self):
+                pass
+
+        monitor(self.temp, self.done, self.path, Lost)
+        data = json.loads(self.path.read_text())
+        self.assertEqual(("UNAVAILABLE", "NO_HIT_WITNESS"), (data["status"], data["reason"]))
+        self.assertEqual(1, data["samples"])
+        self.assertEqual(1, data["visibleEpisodes"][0]["visibleSamples"])
+        self.assertFalse((self.temp / "stop.request").exists())
 
     def test_read_only_observer_does_not_write_coordinates_or_stop(self):
         stopped = self.done
@@ -91,6 +142,7 @@ class VisibilityTest(unittest.TestCase):
         monitor(self.temp, self.done, self.path, Window)
         data = json.loads(self.path.read_text())
         self.assertEqual("OBSERVED", data["status"])
+        self.assertNotIn("reason", data)
         self.assertEqual(1, data["samples"])
         self.assertEqual({"firstUtc","visibleSamples","spanMs","passive","topmost","interceptsPoint"},
                          set(data["visibleEpisodes"][0]))
