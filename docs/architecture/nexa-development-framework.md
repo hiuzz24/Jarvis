@@ -921,4 +921,12 @@ Trên `68aff30`, lần đọc bổ sung đã chạy ở Brave V03 nhưng không 
 
 ### 28/12/2026 · N10 khi khung hình con trỏ đổi trong lúc vẽ
 
-Bản `247a2b1` tách quyết định bỏ khung cũ khỏi việc ẩn con trỏ. Chỉ giữ điểm cuối đã hiện khi chính lượt còn hoạt động có khung hợp lệ thay thế. Dừng, nhường chuột, thu hồi quyền hay cần che lúc chụp vẫn ẩn ngay. Lớp này chỉ hiển thị. Kiểm thử đã tái hiện tình huống thả nút trong lúc vẽ và kiểm các trường hợp không được giữ con trỏ. CHỈ CÓ MÃ. Chưa xác nhận trên Orb hoặc đủ ba mức DPI. Xem [FIXES mục 93](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+Bản `247a2b1` tách quyết định bỏ khung cũ khỏi việc ẩn con trỏ. Chỉ giữ điểm cuối đã hiện khi chính lượt còn hoạt động có khung hợp lệ thay thế. Dừng, nhường chuột, thu hồi quyền hay cần che lúc chụp vẫn ẩn ngay. Lớp này chỉ hiển thị. Kiểm thử đã tái hiện tình huống thả nút trong lúc vẽ và kiểm các trường hợp không được giữ con trỏ. Đã chạy I03 trên Orb, nhưng bộ theo dõi báo `UNAVAILABLE`. Chưa xác nhận hiển thị liên tục hoặc đủ ba mức DPI. Xem [FIXES mục 93–94](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 29/12/2026 · B1 sau khi một nút mở ô nhập trong trang
+
+Đo DESKTOP_GUI sau N10, G4 tắt, đến mốc 3.830/8.000. Brave 0/6, Edge 0/4 qua nhiều bản. Có 28 lượt đọc ảnh được xác nhận. Hai ca Brave mang trạng thái thành công khi thiếu mục tiêu. Thiếu bằng chứng về lời hiển thị cuối để kết luận cả hai báo xong sai trên Orb. BROWSER_CDP chưa đo.
+
+Brave I03 trên `247a2b1` đã nhìn thấy một ô mới có focus trong tài liệu. Server vẫn yêu cầu đọc sau cú bấm menu. Bản `81cd2b0` kiểm riêng trường hợp một nút thường có tên rõ ràng mở đúng một ô nhập cùng tên trong chính tài liệu. Giữ nguyên kiểm tra đích và quyền ở bước kế. Không dùng thay đổi focus để kết luận đã hoàn thành. CHỈ CÓ MÃ. Không có nhãn gốc của I03 để khẳng định đây là cùng trường hợp.
+
+Bộ theo dõi `c411ff3` chỉ thêm mã chẩn đoán cố định nếu mất mẫu. Giữ nguyên trạng thái `UNAVAILABLE` và cách chấm. CHỈ CÓ MÃ. Xem [FIXES mục 94–96](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
