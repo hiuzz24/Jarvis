@@ -75,6 +75,12 @@ final class BrowserLinkGuard {
 
     static JsonNode click(Map<String, String> args, WindowCandidate window, String runtime,
                           BooleanSupplier active, Reader reader, Click send) throws Exception {
+        return click(args,window,runtime,active,reader,send,System::nanoTime);
+    }
+
+    static JsonNode click(Map<String, String> args, WindowCandidate window, String runtime,
+                          BooleanSupplier active, Reader reader, Click send,
+                          java.util.function.LongSupplier clock) throws Exception {
         String scope = args.get("link_policy");
         if (scope == null) return send.send();
         if (!BrowserLinkPolicy.SCOPES.contains(scope) || !"click".equals(args.get("action"))
@@ -113,7 +119,7 @@ final class BrowserLinkGuard {
         String status = receipt.path("status").asText();
         if (!"SENT_UNVERIFIED".equals(status) && !"VERIFIED".equals(status)) return receipt;
         // The final host, not the syntax of the intermediate URL, determines the next binding.
-        long until = System.nanoTime() + 2_500_000_000L;
+        var budget = new DocumentReadback.Budget(clock);
         String actual = null;
         do {
             WindowsTools.check(active);
@@ -130,16 +136,15 @@ final class BrowserLinkGuard {
             WindowsTools.check(active);
             // Only an explicitly loading document in the same bound window may be read again.
             // A new page is checked independently. Never issue the click again.
-            if (after != null && after.pending() && System.nanoTime() < until) {
+            if (after != null && after.pending() && budget.waitForDocument(active)) {
                 audit(oldHost,target,null,"DOCUMENT_PENDING");
-                Thread.sleep(60);
                 continue;
             }
             if(after!=null && !after.pending() && denied(after.state())!=null) {
                 audit(oldHost,target,after.host(),denied(after.state()));
                 return fail(args,true,denied(after.state()));
             }
-            if (after == null || after.host() == null || after.pending() || System.nanoTime() >= until) {
+            if (after == null || after.host() == null || after.pending() || !budget.available()) {
                 audit(oldHost,target,null,"UNREADABLE");
                 return fail(args,true,UNKNOWN);
             }
@@ -167,7 +172,7 @@ final class BrowserLinkGuard {
             var proof=verified.putObject("linkTransition").put("from",oldHost).put("to",target).put("actual",actual);
             if(redirected) proof.put("checked",after.state().name());
             return verified;
-        } while (System.nanoTime() < until);
+        } while (budget.available());
         audit(oldHost,target,actual,"UNVERIFIED");
         return fail(args,true,UNKNOWN);
     }

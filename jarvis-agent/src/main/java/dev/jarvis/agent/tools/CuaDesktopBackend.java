@@ -72,19 +72,6 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             Instant capturedAt,
             List<String> validRefs) {}
 
-    private static final class PrivateSurfacePolicy {
-        private static final Set<String> BLOCKED_HINTS = Set.of(
-                "bitwarden", "1password", "keepass", "lastpass", "dashlane", "credential manager");
-
-        static boolean isPrivate(String app, String title) {
-            String hay = ((app == null ? "" : app) + " " + (title == null ? "" : title)).toLowerCase(Locale.ROOT);
-            for (String h : BLOCKED_HINTS) {
-                if (hay.contains(h)) return true;
-            }
-            return false;
-        }
-    }
-
     private final CuaSdkTransport transport;
     private WindowsUiaInspector.WindowSource liveWindows;
     private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
