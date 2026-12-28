@@ -205,6 +205,15 @@ class ToolRequestStore {
                 .params(now, row.view.id()).update();
     }
 
+    /** Append evidence once to the accepted, finished request. No change to status, error or timestamps. */
+    void recordInterruption(Row row, JsonNode counts) {
+        jdbc.sql("""
+                UPDATE tool_executions SET output = CAST(? AS jsonb)
+                WHERE request_id = ? AND connection_id = ? AND accepted_at IS NOT NULL
+                  AND finished_at IS NOT NULL AND output IS NULL
+                """).params(counts.toString(),row.view().id(),row.connection()).update();
+    }
+
     void finish(Row row, ToolState status, String error, JsonNode output, OffsetDateTime now) {
         change(row.view.id(), ToolState.RUNNING, status, error, null);
         // Only definite pre-send cancellation may release a claim without an Agent terminal receipt.

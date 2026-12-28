@@ -252,4 +252,62 @@ class ToolRunnerTest {
             } finally { release.countDown(); }
         }
     }
+
+    @Test void interruptedCountsSurviveStopOwnerYieldSteeringAndConfirmedReconnect() throws Exception {
+        for (String kind:java.util.List.of("OVERLAY_STOP","OWNER_POINTER_MOVED","STEER","DISCONNECT","FAILED_DRAIN")) {
+            var started=new CountDownLatch(1);
+            var release=new CountDownLatch(1);
+            var sent=new AtomicInteger();
+            var task=new ToolProtocol.ExecutionTask(UUID.randomUUID(),Instant.now().minusSeconds(1).toString());
+            var args=Map.of("binding_id","win_0123456789abcdef","snapshot_id","uia_0123456789abcdef",
+                    "ref","u1","action","type","text","synthetic","effect_class","LOCAL_UI","execution_mode","DRIVE",
+                    "permit_id","inp_"+"a".repeat(32),"input_policy","ROUTINE");
+            var id=UUID.randomUUID();
+            var req=new Execute(id,"window_input_action",args,Instant.now().plusSeconds(30).toString(),task);
+            var progress=dev.jarvis.shared.protocol.InputInterruption.text(3,true);
+            try (var runner=new ToolRunner((execution,permit)->{
+                sent.incrementAndGet();
+                started.countDown();
+                try { assertTrue(release.await(3,TimeUnit.SECONDS)); }
+                catch(InterruptedException e){throw new AssertionError(e);}
+                assertFalse(permit.getAsBoolean());
+                var data=ReceiptGuard.unknownInputReceipt(execution);
+                data.put("typedStatus","PARTIAL").put("reason","DISPATCH_INTERRUPTED").set("interruption",progress);
+                return new Result(id,new ToolProtocol.Output(data),null);
+            },reason->"FAILED_DRAIN".equals(kind)
+                    ? DesktopControlBackend.StopOutcome.failed("sdk","test",false,true,java.util.List.of("LEFT"),null,"UNCONFIRMED")
+                    : DesktopControlBackend.StopOutcome.clean("sdk","test",true,1L,1L))) {
+                assertTrue(runner.submit(req,route,()->true,replies::add));
+                assertInstanceOf(Accepted.class,replies.poll(2,TimeUnit.SECONDS));
+                assertTrue(started.await(2,TimeUnit.SECONDS));
+                if (kind.equals("STEER")) runner.cancel(id,route);
+                else if (kind.equals("DISCONNECT")) {
+                    runner.onRouteDisconnected(route);
+                    assertTrue(runner.reconnectHalts(java.util.Set.of()).isEmpty());
+                    assertThrows(IllegalArgumentException.class,()->runner.haltConfirmation(java.util.List.of(id)));
+                } else runner.emergencyStop(kind);
+                release.countDown();
+                var result=assertInstanceOf(Result.class,replies.poll(2,TimeUnit.SECONDS),kind);
+                if (kind.equals("DISCONNECT")) {
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
+                    while (runner.reconnectHalts(java.util.Set.of()).isEmpty() && System.nanoTime()<deadline)
+                        Thread.sleep(5);
+                    var ids=runner.reconnectHalts(java.util.Set.of());
+                    assertEquals(java.util.List.of(id),ids);
+                    assertEquals(progress,runner.haltConfirmation(ids).interruptions().get(id));
+                } else if (kind.equals("OWNER_POINTER_MOVED")) {
+                    assertNull(result.errorCode());
+                    assertEquals("UNKNOWN",result.output().data().path("status").asText());
+                    assertEquals(progress,result.output().data().path("interruption"));
+                    assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput(req.toolCode(),result.output().data()));
+                } else {
+                    assertEquals(kind.equals("FAILED_DRAIN") ? Error.STOP_UNQUIESCED : Error.CANCELLED,result.errorCode(),kind);
+                    assertEquals(progress,result.interruption());
+                    assertNull(result.output());
+                }
+                assertFalse(result.toString().contains("synthetic"));
+                assertEquals(1,sent.get());
+            } finally { release.countDown(); }
+        }
+    }
 }

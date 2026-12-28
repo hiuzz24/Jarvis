@@ -17,6 +17,8 @@ final class DraftAppend {
     private final long hwnd, start, inputEpoch;
     private final int pid, length;
     private final String runtime, snapshot, baseline, requested;
+    private final int wanted;
+    private final String targetDigest;
 
     private DraftAppend(WindowCandidate window, String runtime, String snapshot, long epoch,
                         String before, String requested) {
@@ -29,7 +31,30 @@ final class DraftAppend {
         this.length=before.length();
         this.baseline=digest(before);
         this.requested=requested;
+        this.wanted=requested.length();
+        this.targetDigest=digest(requested);
     }
+
+    // Only for the exact request selected by the Server on explicit continuation. Rebind
+    // the input epoch, not the baseline, target or focus. Neither this nor a receipt
+    // attests the current value. Both the readback and the dispatch must read it again.
+    private DraftAppend(DraftAppend prior,long epoch) {
+        hwnd=prior.hwnd;
+        start=prior.start;
+        pid=prior.pid;
+        runtime=prior.runtime;
+        snapshot=prior.snapshot;
+        length=prior.length;
+        baseline=prior.baseline;
+        // A cross-turn witness retains neither editor text nor the requested delta.
+        requested=null;
+        wanted=prior.wanted;
+        targetDigest=prior.targetDigest;
+        inputEpoch=epoch;
+    }
+
+    DraftAppend sealed() { return new DraftAppend(this,inputEpoch); }
+    DraftAppend resume(long epoch) { return new DraftAppend(this,epoch); }
 
     private static String digest(String text) {
         return dev.jarvis.shared.protocol.LargePayloadProtocol.sha256Hex(
@@ -63,10 +88,13 @@ final class DraftAppend {
                 || hwnd!=current.hwnd() || pid!=current.pid() || start!=current.processStartEpochMs()
                 || inputEpoch!=epoch || !runtime.equals(id)) return -1;
         String value=readableEnd(probe);
-        if (value==null || value.length()<length || value.length()>length+requested.length()
+        if (value==null || value.length()<length || value.length()>length+wanted
                 || !baseline.equals(digest(value.substring(0,length)))) return -1;
         String tail=value.substring(length);
-        if (!requested.startsWith(tail) || (!tail.isEmpty() && Character.isHighSurrogate(tail.charAt(tail.length()-1)))) return -1;
+        // Across a turn boundary this number is only a candidate length. Before
+        // dispatch accepts() must match the whole observed tail + proposed suffix.
+        if (requested!=null && !requested.startsWith(tail)
+                || !tail.isEmpty() && Character.isHighSurrogate(tail.charAt(tail.length()-1))) return -1;
         return tail.length();
     }
 
@@ -74,8 +102,10 @@ final class DraftAppend {
     boolean accepts(WindowCandidate window,String id,Map<String,String> next,long epoch,
                     WindowInputController.ControlProbe probe) {
         int n=appended(window,id,epoch,probe);
-        return n>=0 && n<requested.length() && snapshot.equals(next.get("retry_of"))
-                && !snapshot.equals(next.get("snapshot_id")) && requested.substring(n).equals(next.get("text"))
+        String suffix=next.get("text");
+        return n>=0 && n<wanted && suffix!=null && suffix.length()==wanted-n
+                && snapshot.equals(next.get("retry_of")) && !snapshot.equals(next.get("snapshot_id"))
+                && targetDigest.equals(digest(probe.textValue().substring(length)+suffix))
                 && "type".equals(next.get("action")) && "ROUTINE".equals(next.get("input_policy"))
                 && "DRIVE".equals(next.get("execution_mode"));
     }

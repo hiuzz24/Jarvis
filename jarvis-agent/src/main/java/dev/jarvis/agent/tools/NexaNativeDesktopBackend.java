@@ -68,7 +68,12 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
                         () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean()));
                 if (refused != null) return refused;
             }
-            return cursorController.executeByMode(arguments, permitted, sessionActive);
+            var out=cursorController.executeByMode(arguments, permitted, sessionActive);
+            if (windowInput.hasHeldInputs()) {
+                windowInput.releaseHeldInputs();
+                if (windowInput.hasHeldInputs()) throw new WindowsTools.UnconfirmedRelease(out);
+            }
+            return out;
         } finally {
             uia.invalidateAll("AFTER_ACTION_FINALLY");
         }
@@ -79,6 +84,8 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
         windowInput.releaseHeldInputs();
         uia.invalidateAll(reason == null ? "CANCEL_REQUEST" : reason);
         vision.resetObservationState(ObservationEventBuffer.Health.READY);
+        if (windowInput.hasHeldInputs()) return StopOutcome.failed(ID,TRANSPORT,false,false,
+                java.util.List.of("INPUT_RELEASE_UNCONFIRMED"),null,"INPUT_RELEASE_UNCONFIRMED");
         long now = System.nanoTime();
         return StopOutcome.clean(ID, TRANSPORT, true, now, now);
     }
@@ -88,6 +95,8 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
         windowInput.releaseHeldInputs();
         uia.invalidateAll(reason == null ? "EMERGENCY_STOP" : reason);
         vision.resetObservationState(ObservationEventBuffer.Health.READY);
+        if (windowInput.hasHeldInputs()) return StopOutcome.failed(ID,TRANSPORT,false,false,
+                java.util.List.of("INPUT_RELEASE_UNCONFIRMED"),null,"INPUT_RELEASE_UNCONFIRMED");
         long now = System.nanoTime();
         return StopOutcome.clean(ID, TRANSPORT, true, now, now);
     }

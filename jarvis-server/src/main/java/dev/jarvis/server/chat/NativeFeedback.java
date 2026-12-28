@@ -34,6 +34,8 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (!matchesReceipt(step))
                 return waitFor(WindowTransition.UNKNOWN,step,null,null);
             var before=boundView(calls,i,step);
+            if (dev.jarvis.shared.protocol.InputInterruption.interrupted(output))
+                return waitFor(WindowTransition.UNKNOWN,step,before,null);
             var kind=WindowTransition.receipt(output);
             if (step.result().hasNonNull("matchedLinkHostHash") && kind==WindowTransition.UNKNOWN)
                 kind=WindowTransition.PAGE_CHANGED; // validated at ingress, raw host fields already removed

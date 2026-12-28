@@ -145,7 +145,7 @@ public class AgentConnections extends TextWebSocketHandler {
         if (message instanceof ToolProtocol.Halted halted) {
             var active = connections.get(identity.id());
             if (ready(active) && active.socket.getId().equals(session.getId()) && active.haltSession != null) {
-                var processed = toolResults.reconcileHalts(identity.id(), active.haltSession, halted.requestIds());
+                var processed = toolResults.reconcileHalts(identity.id(), active.haltSession, halted);
                 if (!processed.isEmpty()) {
                     synchronized (active.socket) {
                         if (active.socket.isOpen()) active.socket.sendMessage(

@@ -34,6 +34,7 @@ final class VisualInputController {
   // A pixel and a caret cannot prove which edit owns a value. Re-observe a UIA ref before sending any text.
   if("type_and_submit".equals(action))return out(args,"TARGET_MISMATCH",false,"ENTRY_UIA_REQUIRED");
   if("type".equals(action)&&!probe.textFocusConfirmed(first.window()))return out(args,"FOCUS_CHANGED",false,"TEXT_FOCUS_REQUIRED");
+  var emission=new InputEmission();
   clear.run();boolean sent=false;arbiter.beginSession(ExecutionMode.DRIVE,probe.cursorPos());arbiter.beginInjection();
   try{
    if(!live.getAsBoolean())return out(args,"CANCELLED",false,"AUTHORITY_OR_TARGET_CHANGED");
@@ -47,18 +48,26 @@ final class VisualInputController {
     case "hotkey" -> sender.sendHotkey(text);
     case "type" -> {
      BooleanSupplier typing=()->live.getAsBoolean()&&probe.textFocusConfirmed(first.window());
-     sender.typeUnicodeInterruptibly(text,typing);
+     sender.typeTracked(text,typing,emission);
     }
     case "drag" -> {
-     sender.movePointer(point.x,point.y);check(live);sender.pressLeft();
+     sender.movePointer(point.x,point.y);check(live);emission.press(sender);
      for(int i=1;i<=32;i++){check(live);sender.movePointer(point.x+(last.point().x-point.x)*i/32,point.y+(last.point().y-point.y)*i/32);sleeper.sleepMillis(12);}
-     check(live);if(!sender.releasePointer())throw new IllegalStateException("RELEASE_UNCONFIRMED");
+     check(live);if(!emission.release(sender))throw new IllegalStateException("RELEASE_UNCONFIRMED");
     }
     default -> {sent=false;return out(args,"STALE_TARGET",false,"UNSUPPORTED_ACTION");}
    }
    check(live);
    return out(args,"SENT_UNVERIFIED",true,"OBSERVE_AFTER_INPUT");
-  }catch(RuntimeException|InterruptedException failure){if(failure instanceof InterruptedException)Thread.currentThread().interrupt();return out(args,sent?"UNKNOWN":"CANCELLED",sent,"INPUT_INTERRUPTED");}
+  }catch(RuntimeException|InterruptedException failure){
+   if(failure instanceof InterruptedException)Thread.currentThread().interrupt();
+   var receipt=out(args,sent?"UNKNOWN":"CANCELLED",sent,"INPUT_INTERRUPTED");
+   if(sent && "drag".equals(action)){
+    try{emission.release(sender);}catch(RuntimeException ignored){/* No evidence of button-up. */}
+    return emission.interrupted(receipt,"");
+   }
+   return sent && "type".equals(action) ? emission.interrupted(receipt,text) : receipt;
+  }
   finally{try{sender.releaseHeldInputs();}finally{arbiter.endInjection(System.currentTimeMillis());arbiter.endSession();resolver.invalidate(b);}}
  }
  private static boolean same(VisualTarget a,VisualTarget b){return b!=null&&a.window().hwnd()==b.window().hwnd()&&a.window().pid()==b.window().pid()&&a.window().processStartEpochMs()==b.window().processStartEpochMs()&&a.point().equals(b.point());}

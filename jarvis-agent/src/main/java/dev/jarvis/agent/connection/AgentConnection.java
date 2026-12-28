@@ -184,7 +184,7 @@ public final class AgentConnection {
                 if (outcome instanceof HeartbeatAck reply && Boolean.TRUE.equals(reply.reconcileStops())) {
                     var halted = tools.reconnectHalts(listener.reportedHalts);
                     if (!halted.isEmpty()) {
-                        send(connection, new ToolProtocol.Halted(halted));
+                        send(connection, tools.haltConfirmation(halted));
                     }
                 }
                 if (!online) {

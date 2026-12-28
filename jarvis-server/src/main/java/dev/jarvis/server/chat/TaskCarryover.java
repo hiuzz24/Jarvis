@@ -66,7 +66,11 @@ final class TaskCarryover {
                 var result = call.result();
                 if (result == null || !"FINAL".equals(call.state())) continue;
                 String status = result.path("status").asText();
-                boolean unsure = "unknown".equals(status) || "unknown".equals(result.path("effectOccurred").asText())
+                var progress=result.at("/data/interruption");
+                boolean interrupted=ToolCatalog.WINDOW_INPUT_ACTION.equals(call.code())
+                        && dev.jarvis.shared.protocol.InputInterruption.matches(progress,
+                            call.arguments().path("action").asText(),call.arguments().path("text").asText(""));
+                boolean unsure = interrupted || "unknown".equals(status) || "unknown".equals(result.path("effectOccurred").asText())
                         || "unknown".equals(result.path("data").path("effectOccurred").asText());
                 if (!unsure && !"verified".equals(status)) continue;
                 var steps = unsure ? unknown : done;
@@ -77,6 +81,7 @@ final class TaskCarryover {
                 var step = steps.addObject().put("tool", call.code()).put("status", unsure ? "unknown" : "verified");
                 String action = call.arguments().path("action").asText("");
                 if (action.matches("[a-z_]{1,32}")) step.put("action", action);
+                if (interrupted) step.set("interruption",progress.deepCopy());
                 // No title, selectors, OCR, draft, URL, window identity or provider-chosen arguments.
                 String app = result.path("data").path("app").asText("");
                 if (app.matches("[\\p{L}0-9_. -]{1,48}") && !ToolCatalog.containsTypeCredential(app))

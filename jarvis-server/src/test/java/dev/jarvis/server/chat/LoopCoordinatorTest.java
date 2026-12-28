@@ -2719,4 +2719,96 @@ class LoopCoordinatorTest {
         assertFalse(LoopCoordinator.sameBlankMethod(calls,"window_vision_read",request));
         assertFalse(LoopCoordinator.sameBlankMethod(calls,"uia_snapshot",request.deepCopy().put("offset",40)));
     }
+
+    @Test void interruptedDraftCannotBecomeExpectedOrAuthorizeAFullRetypeAfterSteering() {
+        var path=submittedSearch();
+        var input=path.get(1);
+        var old=(ObjectNode)input.arguments();
+        old.put("action","type").put("text","🦊abcdef");
+        ((ObjectNode)input.result()).put("status","unknown").put("effectOccurred","unknown");
+        var out=facts(path,1);
+        out.remove(List.of("targetState","transition","submitStatus"));
+        out.put("action","type").put("status","UNKNOWN").put("typedStatus","PARTIAL").put("verification","NONE")
+                .set("interruption",dev.jarvis.shared.protocol.InputInterruption.text(3,true));
+        var view=facts(path,2);
+        var next=old.deepCopy().put("binding_id",view.path("bindingId").asText())
+                .put("snapshot_id",view.path("snapshotId").asText()).put("ref","u3").put("text","cdef");
+        var read=List.of(path.getLast());
+        var fence=new InterruptedRecovery(input,facts(path,0),1);
+        assertEquals(input,InterruptedRecovery.lastInterrupted(path));
+        assertFalse(fence.hasRead(List.of()));
+        assertTrue(fence.hint(List.of()).contains("\"routineRetriesLeft\":0"));
+        assertFalse(fence.hasRead(List.of(path.getFirst())));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,List.of(),next));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next));
+        var proof=(ObjectNode)view.path("reactionTo");
+        proof.put("appended",4).put("appendRef","u3");
+        checkReaction(path,"UNKNOWN",true);
+        assertTrue(fence.hint(read).contains("\"routineRetriesLeft\":2"));
+        assertFalse(fence.hint(read).contains("abcdef"));
+        var recovery=InterruptedRecovery.decision(fence,read,next);
+        assertEquals(RoutineRecovery.Verdict.RETRY,recovery.verdict());
+        assertEquals(old.path("snapshot_id").asText(),recovery.appendAfter());
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next.deepCopy().put("text","🦊abcdef")));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next.deepCopy().put("action","type_and_submit")));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next.deepCopy().put("ref","u4")));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(new InterruptedRecovery(input,facts(path,0),3),read,next));
+        proof.put("relation","DIFFERENT");
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next));
+        proof.put("relation","FOREGROUND").put("appended",8);
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next));
+        proof.put("appended",1);
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next.deepCopy().put("text","🦊abcdef".substring(1))));
+        proof.put("appended",4);
+        ((ObjectNode)view.at("/refs/0")).put("f",false);
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next));
+        assertFalse(input.result().toString().contains("🦊"));
+    }
+
+    @Test void interruptedDragRequiresANewPositionAndFreshBoundObservation() {
+        var path=tracked("TRACKED","FOREGROUND");
+        var input=path.get(1);
+        var old=(ObjectNode)input.arguments();
+        old.put("action","drag").put("x",30).put("y",20).put("x2",300).put("y2",200).put("effect_class","LOCAL_UI");
+        var prev=facts(path,0);
+        var view=facts(path,2);
+        var next=old.deepCopy().put("binding_id",view.path("bindingId").asText())
+                .put("snapshot_id",view.path("snapshotId").asText()).put("ref","u3");
+        var fence=new InterruptedRecovery(input,prev,1);
+        var read=List.of(path.getLast());
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,List.of(),next));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next));
+        next.put("x","30").put("y","20").put("x2",400);
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next));
+        next.put("x",145);
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,read,next),"pixels require a new image");
+        var image=new LoopStore.Call("pic",4,"window_vision_read",json.createObjectNode(),"hash","device","FINAL",
+                UUID.randomUUID(),path.getLast().result().deepCopy());
+        var shot=(ObjectNode)image.result().path("data");
+        shot.put("status","VERIFIED").put("coordinateSpace","IMAGE_PIXELS");
+        prev.put("status","VERIFIED").put("coordinateSpace","IMAGE_PIXELS");
+        assertEquals(RoutineRecovery.Verdict.RETRY,InterruptedRecovery.decision(fence,List.of(image),next).verdict());
+        next.put("binding_id",old.path("binding_id").asText());
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,List.of(image),next));
+    }
+
+    @Test void scopeCannotPromoteSubmissionOrDangerousConsequencesIntoResumableActions() {
+        var path=submittedSearch();
+        var input=path.get(1);
+        var old=(ObjectNode)input.arguments();
+        var view=facts(path,2);
+        var next=old.deepCopy().put("binding_id",view.path("bindingId").asText())
+                .put("snapshot_id",view.path("snapshotId").asText()).put("ref","u3");
+        var fence=new InterruptedRecovery(input,facts(path,0),1);
+        var fresh=List.of(path.getLast());
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,fresh,next));
+        assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,fresh,next.deepCopy().put("action","hotkey").put("text","Enter")));
+        old.put("action","click");
+        next.put("action","click");
+        for (String effect:List.of("FINANCIAL","EXTERNAL_DISCLOSURE","DESTRUCTIVE","DANGEROUS_SYSTEM")) {
+            old.put("effect_class",effect);
+            next.put("effect_class","LOCAL_UI");
+            assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,fresh,next));
+        }
+    }
 }

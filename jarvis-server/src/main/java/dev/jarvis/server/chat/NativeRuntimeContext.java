@@ -30,6 +30,12 @@ final class NativeRuntimeContext {
     static List<NativeMessage> project(List<NativeMessage> history,String mode,boolean observed,
                                        NativeNavigationCycle cycle,boolean windowOnly,int blocks,NativeFeedback feedback,
                                        List<LoopStore.Call> calls,boolean finalReport,OwnerDestinations destinations) {
+        return project(history,mode,observed,cycle,windowOnly,blocks,feedback,calls,finalReport,destinations,null);
+    }
+    static List<NativeMessage> project(List<NativeMessage> history,String mode,boolean observed,
+                                       NativeNavigationCycle cycle,boolean windowOnly,int blocks,NativeFeedback feedback,
+                                       List<LoopStore.Call> calls,boolean finalReport,OwnerDestinations destinations,
+                                       InterruptedRecovery interrupted) {
         if(!Set.of("GUIDE","BACKGROUND","DRIVE").contains(mode))throw new IllegalArgumentException("Unknown execution mode");
         var out=new ArrayList<>(history);
         out.add(NativeMessage.facts("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
@@ -43,7 +49,8 @@ final class NativeRuntimeContext {
                 +(feedback==null ? "" : ",\"transition\":\""+feedback.transition().name()
                         +"\",\"requiresObservation\":"+feedback.needsRead())
                 +(RoutineRecovery.ready(feedback) ? ",\"routineRetriesLeft\":"
-                        +Math.max(0,1+RoutineRecovery.MAX_RETRIES-RoutineRecovery.attempts(calls,feedback)) : "")
+                        +Math.max(0,1+RoutineRecovery.MAX_RETRIES-RoutineRecovery.attempts(calls,feedback))
+                        : interrupted==null || finalReport || !"DRIVE".equals(mode) ? "" : interrupted.hint(calls))
                 +destinations.visibleQuotes(history)
                 +navigationHint(cycle)+"}",finalReport || blocks>=NativeNavigationCycle.MAX_BLOCKS));
         return List.copyOf(out);

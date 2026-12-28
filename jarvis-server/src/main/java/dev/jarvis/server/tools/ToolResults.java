@@ -1,6 +1,8 @@
 package dev.jarvis.server.tools;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import dev.jarvis.shared.protocol.InputInterruption;
 import dev.jarvis.server.devices.AgentConnections.Disconnected;
 import dev.jarvis.shared.protocol.AgentProtocol.Message;
 import dev.jarvis.shared.protocol.ToolCatalog;
@@ -34,6 +36,12 @@ public class ToolResults {
 
     @Transactional
     public java.util.List<UUID> reconcileHalts(UUID device, String agentSession, java.util.List<UUID> ids) {
+        return reconcileHalts(device,agentSession,new ToolProtocol.Halted(ids));
+    }
+
+    @Transactional
+    public java.util.List<UUID> reconcileHalts(UUID device, String agentSession, ToolProtocol.Halted halted) {
+        var ids=halted.requestIds();
         if (executionFence == null) return java.util.List.of();
         var processed = new java.util.ArrayList<UUID>();
         for (UUID id : ids) {
@@ -45,11 +53,33 @@ public class ToolResults {
             // A halt can arrive before the disconnect transition commits. Retry in that case.
             if (row.view().status() == ToolState.RUNNING) continue;
             if (row.view().status() == ToolState.UNCERTAIN) {
-                executionFence.markReconnectedAgentHalted(device, id, agentSession);
+                if (executionFence.markReconnectedAgentHalted(device,id,agentSession)) {
+                    var progress=halted.interruptions().get(id);
+                    if (progress!=null && matches(row,progress))
+                        store.recordInterruption(row,interruptedOutput(progress));
+                }
             }
             processed.add(id);
         }
         return processed;
+    }
+
+    private static boolean matches(ToolRequestStore.Row row,JsonNode progress) {
+        var v=row.view();
+        var args=v.arguments();
+        return ToolCatalog.WINDOW_INPUT_ACTION.equals(v.toolCode()) && v.execution()!=null
+                && v.execution().dispatchedAt()!=null && v.execution().acceptedAt()!=null
+                && InputInterruption.matches(progress,args.path("action").asText(),args.path("text").asText(""));
+    }
+
+    private JsonNode interruptedOutput(JsonNode progress) {
+        return json.createObjectNode().put("status","UNKNOWN").put("effectOccurred","unknown")
+                .put("verification","NONE").set("interruption",progress.deepCopy());
+    }
+
+    private static JsonNode counts(Result result) {
+        if (result.interruption()!=null) return result.interruption();
+        return result.output()==null || result.output().data()==null ? null : result.output().data().get("interruption");
     }
 
     /** Why the Server refused an Agent receipt; the socket is then closed with 1008 (policy violation). */
@@ -69,7 +99,26 @@ public class ToolResults {
         String tool = row.view().toolCode();
         if (!device.equals(row.view().deviceId())) return new Rejection("DEVICE_MISMATCH", requestId, tool, "");
         if (!connection.equals(row.connection())) return new Rejection("CONNECTION_MISMATCH", requestId, tool, "");
+        var progress=frame instanceof Result r ? counts(r) : null;
+        if (progress!=null) {
+            if (!matches(row,progress)) return new Rejection("INTERRUPTION_MISMATCH",requestId,tool,"");
+            var out=((Result)frame).output();
+            if (out!=null) {
+                var args=row.view().arguments();
+                var data=out.data();
+                if (!ToolCatalog.validOutput(tool,data)
+                        || !InputInterruption.bound(data,args.path("action").asText(),args.path("text").asText(""))
+                        || !args.path("binding_id").equals(data.path("bindingId"))
+                        || !args.path("snapshot_id").equals(data.path("snapshotId"))
+                        || !args.path("action").equals(data.path("action"))
+                        || !args.path("ref").equals(data.path("ref"))
+                        || !args.path("effect_class").equals(data.path("effectClass")))
+                    return new Rejection("INTERRUPTION_BINDING_MISMATCH",requestId,tool,"");
+            }
+        }
         if (row.view().status() != ToolState.RUNNING) {
+            if (progress!=null && row.view().status()==ToolState.UNCERTAIN)
+                store.recordInterruption(row,interruptedOutput(progress));
             // Positive Agent halt confirmation clears the per-device steering fence without overwriting UNCERTAIN/FINAL DB state.
             // Keep the durable fence active if Agent reported STOP_FAILED or OPERATION_STILL_ALIVE!
             if (frame instanceof Result result && executionFence != null && !reportsStopUnquiesced(result)) {
@@ -83,11 +132,12 @@ public class ToolResults {
         }
         var now = store.now();
         if (!now.isBefore(row.executionExpires())) {
-            store.finish(row, ToolState.UNCERTAIN, "RESULT_TIMEOUT", null, now);
+            store.finish(row, ToolState.UNCERTAIN, "RESULT_TIMEOUT",
+                    progress==null ? null : interruptedOutput(progress), now);
         } else if (frame instanceof Accepted) {
             store.accepted(row, now);
         } else if (frame instanceof Result result) {
-            com.fasterxml.jackson.databind.JsonNode output = null;
+            JsonNode output = progress==null ? null : interruptedOutput(progress);
             String failure = result.errorCode() == null ? null : result.errorCode().name();
             if (result.output() != null) {
                 boolean isolated = ToolProtocol.OPEN_APPLICATION.equals(row.view().toolCode())

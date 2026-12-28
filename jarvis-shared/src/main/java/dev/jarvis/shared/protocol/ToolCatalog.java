@@ -1071,7 +1071,7 @@ public final class ToolCatalog {
             if (!output.get("reason").isTextual() || !REASON_CODE.matcher(output.get("reason").asText()).matches()) return false;
         }
         var required = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification");
-        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState");
+        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState","interruption");
         if (!WindowTransition.consistent(output)) return false;
         if (output.has("linkTransition")) {
             JsonNode link = output.path("linkTransition");

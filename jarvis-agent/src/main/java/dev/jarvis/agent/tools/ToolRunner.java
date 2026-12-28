@@ -3,6 +3,8 @@ package dev.jarvis.agent.tools;
 import dev.jarvis.shared.protocol.AgentProtocol.Message;
 import dev.jarvis.shared.protocol.ToolProtocol;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.InputInterruption;
+import com.fasterxml.jackson.databind.JsonNode;
 import dev.jarvis.shared.protocol.AgentProtocol;
 import dev.jarvis.shared.protocol.ToolProtocol.Error;
 import dev.jarvis.shared.protocol.ToolProtocol.Execute;
@@ -224,6 +226,42 @@ public final class ToolRunner implements AutoCloseable {
                 .map(Map.Entry::getKey).limit(64).toList();
     }
 
+    public synchronized ToolProtocol.Halted haltConfirmation(java.util.List<UUID> ids) {
+        var progress=new HashMap<UUID,JsonNode>();
+        for (var id:ids) {
+            var job=seen.get(id);
+            if (job==null || !job.halted) throw new IllegalArgumentException("Unconfirmed halt");
+            if (job.interruption!=null) progress.put(id,job.interruption);
+        }
+        return new ToolProtocol.Halted(ids,progress);
+    }
+
+    /** Cancellation is stronger than a late success. Retain only counts for the accepted, bound request. */
+    private static JsonNode interruptedProgress(Execute request, Result result, boolean cancelled) {
+        if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(request.toolCode())) return null;
+        var args=request.arguments();
+        if (result.output()==null) return InputInterruption.matches(result.interruption(),args.get("action"),args.get("text"))
+                ? result.interruption().deepCopy() : null;
+        var data=result.output().data();
+        if (data==null || !ToolCatalog.validOutput(request.toolCode(),data)
+                || !data.path("bindingId").asText().equals(args.get("binding_id"))
+                || !data.path("snapshotId").asText().equals(args.get("snapshot_id"))
+                || !data.path("ref").asText().equals(args.get("ref"))
+                || !data.path("action").asText().equals(args.get("action"))
+                || !data.path("effectClass").asText().equals(args.get("effect_class"))) return null;
+        String action=args.get("action"), text=args.getOrDefault("text","");
+        var progress=data.get("interruption");
+        if (InputInterruption.bound(data,action,text)) return progress.deepCopy();
+        if (!cancelled) return null;
+        boolean completed=java.util.Set.of("SENT_UNVERIFIED","VERIFIED").contains(data.path("status").asText());
+        if (("type".equals(action) || "type_and_submit".equals(action))
+                && (completed || "COMPLETE".equals(data.path("typedStatus").asText())))
+            return InputInterruption.text(InputEmission.characters(text),true);
+        if ("drag".equals(action) && completed)
+            return InputInterruption.drag(InputInterruption.Edge.UNKNOWN,InputInterruption.Edge.UNKNOWN);
+        return null;
+    }
+
     private void execute(Execute request, Job job, BooleanSupplier connected, Sender sender) {
         if (!connected.getAsBoolean()) {
             return;
@@ -261,19 +299,31 @@ public final class ToolRunner implements AutoCloseable {
                     ? launcher.apply(request, permitted) : tools.run(request, permitted, sessionActive);
             if (tools != null) result = ReceiptGuard.check(request, result);
             synchronized (this) {
+                job.interruption=interruptedProgress(request,result,job.cancelled);
                 if (job.cancelled && job.stopOutcome != null) {
                     if (result.errorCode() == Error.STOP_UNQUIESCED || !job.cleanStop()) {
-                        result = new Result(id,null,Error.STOP_UNQUIESCED);
+                        result = new Result(id,null,Error.STOP_UNQUIESCED,job.interruption);
                     } else if (job.ownerYield && job.runningDrive && connected.getAsBoolean()
+                            && (result.output()!=null || job.interruption==null)
                             && Instant.now().isBefore(Instant.parse(request.expiresAt()))
                             && !Thread.currentThread().isInterrupted()) {
                         // A real key may have arrived after a partial write. Preserve the effect as unknown,
                         // never replay it, and identify the intervention separately from an Orb/Double-Esc Stop.
                         var data = ReceiptGuard.unknownInputReceipt(request);
-                        result = data == null ? new Result(id,null,Error.CANCELLED)
+                        if (data!=null && job.interruption!=null) {
+                            data.set("interruption",job.interruption.deepCopy());
+                            var detail=result.output().data();
+                            if (detail.has("typedStatus")) data.set("typedStatus",detail.get("typedStatus"));
+                            else if (!detail.has("interruption") && job.interruption.has("charactersSent"))
+                                data.put("typedStatus","COMPLETE");
+                            if (detail.has("submitStatus")) data.set("submitStatus",detail.get("submitStatus"));
+                        }
+                        result = data == null ? new Result(id,null,Error.CANCELLED,job.interruption)
                                 : new Result(id,new ToolProtocol.Output(data.put("reason","OWNER_INPUT_DURING_DISPATCH")),null);
-                    } else result = new Result(id,null,Error.CANCELLED);
+                    } else result = new Result(id,null,Error.CANCELLED,job.interruption);
                 }
+                if (job.interruption!=null)
+                    System.out.println("NEXA INPUT_INTERRUPTED request="+id+" accepted=true verified=false counts="+job.interruption);
                 job.runningDrive = false;
                 job.finished = true;
                 job.finishedAtNanos = System.nanoTime();
@@ -347,6 +397,7 @@ public final class ToolRunner implements AutoCloseable {
         volatile long finishedAtNanos;
         volatile String resultCode = "";
         boolean halted;
+        JsonNode interruption;
         boolean finished;
         boolean runningDrive;
         boolean ownerYield;

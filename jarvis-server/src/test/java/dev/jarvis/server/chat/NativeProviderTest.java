@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.80",NativePrompt.VERSION);
+        assertEquals("native-v1.81",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("up to six times while error decreases"));
@@ -407,7 +407,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.65",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.66",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -600,5 +600,18 @@ class NativeProviderTest {
             assertFalse(source.contains("Before type or type_and_submit on an unfocused control, click"));
             assertFalse(source.contains("focus_required_click_then_observe"));
         }
+    }
+
+    @Test void interruptionIsNotEvidenceOfSuccessOrPermissionToReplay() {
+        String prompt=NativePrompt.SYSTEM;
+        String schema=NativeToolSchema.function("window_input_action").toString();
+        for (String fact:java.util.List.of("Interruption is never EXPECTED","Counts describe emission only",
+                "never its old start point","Without that evidence do not retype","resume automatically")) {
+            assertTrue(prompt.contains(fact),fact);
+            assertEquals(prompt.indexOf(fact),prompt.lastIndexOf(fact));
+        }
+        assertTrue(schema.contains("only the proven missing draft suffix"));
+        assertFalse(schema.contains("interruptedRequest"));
+        assertFalse(schema.contains("retry_of"));
     }
 }

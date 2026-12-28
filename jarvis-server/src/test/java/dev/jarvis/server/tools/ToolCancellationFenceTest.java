@@ -206,4 +206,52 @@ class ToolCancellationFenceTest {
         assertEquals("UNKNOWN_TOOL", requests.validateProposal(owner, device, "window_assist", args));
         verifyNoInteractions(store);
     }
+
+    @Test void onlyTheAcceptedInputOnTheBoundConnectionCanAnnotateAnUncertainRequest() {
+        var results=new ToolResults(store,AgentProtocol.mapper(),mock(ToolHistory.class));
+        var progress=dev.jarvis.shared.protocol.InputInterruption.text(2,true);
+        var frame=new ToolProtocol.Result(id,null,ToolProtocol.Error.CANCELLED,progress);
+        var args=AgentProtocol.mapper().createObjectNode().put("action","type").put("text","🦊zx");
+        var row=interruptedRow(args,now);
+        when(store.lock(id)).thenReturn(Optional.of(row));
+        assertFalse(results.receive(UUID.randomUUID(),connection,frame));
+        assertFalse(results.receive(device,UUID.randomUUID(),frame));
+        assertFalse(results.receive(device,connection,new ToolProtocol.Result(id,null,ToolProtocol.Error.CANCELLED,
+                dev.jarvis.shared.protocol.InputInterruption.text(4,true))));
+        when(store.lock(id)).thenReturn(Optional.of(interruptedRow(args,null)));
+        assertFalse(results.receive(device,connection,frame));
+        when(store.lock(id)).thenReturn(Optional.of(interruptedRow(args.deepCopy().put("action","drag"),now)));
+        assertFalse(results.receive(device,connection,frame));
+        verify(store,never()).recordInterruption(any(),any());
+        when(store.lock(id)).thenReturn(Optional.of(row));
+        assertTrue(results.receive(device,connection,frame));
+        verify(store).recordInterruption(eq(row),argThat(out->out.size()==4 && "UNKNOWN".equals(out.path("status").asText())
+                && "NONE".equals(out.path("verification").asText()) && out.path("interruption").equals(progress)
+                && !out.toString().contains("🦊")));
+        verify(store,never()).finish(any(),any(),any(),any(),any());
+    }
+
+    private ToolRequestStore.Row interruptedRow(com.fasterxml.jackson.databind.JsonNode args, OffsetDateTime accepted) {
+        var view=new ToolHistory.View(id,device,"fixture","window_input_action",args,"LOW",ToolState.UNCERTAIN,
+                "CONNECTION_LOST",now,now,null,new ToolHistory.Execution(now,accepted,now,null),true,null);
+        return new ToolRequestStore.Row(owner,now.plusSeconds(10),connection,now.plusSeconds(20),grant,view);
+    }
+
+    @Test void onlyReconciledSameSessionHaltsStoreProgressAndNeverReplayOrChangeTheOutcome() {
+        var row=interruptedRow(AgentProtocol.mapper().createObjectNode().put("action","drag"),now);
+        var fence=mock(DeviceExecutionFence.class);
+        var results=new ToolResults(store,AgentProtocol.mapper(),mock(ToolHistory.class));
+        results.executionFence(fence);
+        var edges=dev.jarvis.shared.protocol.InputInterruption.drag(
+                dev.jarvis.shared.protocol.InputInterruption.Edge.YES,dev.jarvis.shared.protocol.InputInterruption.Edge.YES);
+        var frame=new ToolProtocol.Halted(List.of(id),java.util.Map.of(id,edges));
+        when(store.lock(id)).thenReturn(Optional.of(row));
+        when(fence.markReconnectedAgentHalted(device,id,"same")).thenReturn(true);
+        results.reconcileHalts(device,"different",frame);
+        results.reconcileHalts(UUID.randomUUID(),"same",frame);
+        verify(store,never()).recordInterruption(any(),any());
+        assertEquals(List.of(id),results.reconcileHalts(device,"same",frame));
+        verify(store).recordInterruption(eq(row),argThat(x->x.path("interruption").equals(edges)));
+        verify(store,never()).finish(any(),any(),any(),any(),any());
+    }
 }

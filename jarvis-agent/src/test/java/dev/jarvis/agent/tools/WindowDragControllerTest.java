@@ -28,4 +28,19 @@ class WindowDragControllerTest {
  @Test void foreignDestinationAndOcclusionNeverEmitInput()throws Exception{var f=new Fixture();f.foreignDestination=true;assertEquals("STALE_TARGET",f.run().path("status").asText());assertEquals(0,f.moves);var g=new Fixture();g.blocked=true;assertEquals("TARGET_MISMATCH",g.run().path("status").asText());assertEquals(0,g.moves);}
  @Test void completedDispatchWithoutChangedStateDoesNotClaimSuccess()throws Exception{var f=new Fixture();f.changed=false;var out=f.run();assertEquals("SENT_UNVERIFIED",out.path("status").asText());assertEquals("unknown",out.path("effectOccurred").asText());assertEquals(1,f.releases);}
  @Test void unconfirmedReleaseCannotBeVerifiedEvenIfGeometryChanged()throws Exception{var f=new Fixture();f.releaseSucceeds=false;assertEquals("UNKNOWN",f.run().path("status").asText());assertTrue(f.releases>0);}
+
+ @Test void fivePartialDragsReportTheActualCleanupAndNeverRestart() throws Exception {
+  for (int cut : List.of(1,3,7,11,15)) {
+   var f=new Fixture();
+   f.onStep=()->{if(f.sleeps==cut)f.authorized=false;};
+   var out=f.run();
+   assertEquals(1,f.downs);
+   assertEquals(1,f.releases);
+   assertEquals(cut+1,f.moves);
+   assertEquals("UNKNOWN",out.path("status").asText());
+   assertEquals("YES",out.at("/interruption/buttonPressed").asText());
+   assertEquals("YES",out.at("/interruption/buttonReleased").asText());
+   assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput("window_input_action",out));
+  }
+ }
 }

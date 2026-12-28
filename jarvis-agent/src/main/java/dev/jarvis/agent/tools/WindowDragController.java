@@ -43,12 +43,13 @@ final class WindowDragController {
         Point cursor=probe.cursorPos();
         if(arbiter.physicalInputEpoch()!=ownerEpoch||probe.lastInputTickMs()!=initialTick||initialCursor==null||cursor==null||initialCursor.distance(cursor)>8)return result("USER_INTERVENED",binding,snapshot,source,effect,false,"USER_INPUT_DETECTED");
         if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))return result("CANCELLED",binding,snapshot,source,effect,false,"DRAG_PRECONDITION_CHANGED");
-        boolean emitted=false;boolean released=false;
+        var gesture=new InputEmission();
+        boolean emitted=false, released=false, interrupted=false;
         arbiter.beginSession(ExecutionMode.DRIVE,initialCursor);arbiter.beginInjection();
         try{
             emitted=true;sender.movePointer(start.x,start.y);
             if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))throw new IllegalStateException("DRAG_INTERRUPTED");
-            sender.pressLeft();
+            gesture.press(sender);
             for(int i=1;i<=16;i++){
                 if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))throw new IllegalStateException("DRAG_INTERRUPTED");
                 Point point=new Point((int)Math.round(start.x+(end.x-start.x)*i/16.0),(int)Math.round(start.y+(end.y-start.y)*i/16.0));
@@ -56,13 +57,22 @@ final class WindowDragController {
                 sender.movePointer(point.x,point.y);sleeper.sleepMillis(25);
             }
             if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))throw new IllegalStateException("DRAG_INTERRUPTED");
-            if(!sender.releasePointer())throw new IllegalStateException("DRAG_RELEASE_UNCONFIRMED");released=true;
-        }catch(RuntimeException|InterruptedException failure){if(failure instanceof InterruptedException)Thread.currentThread().interrupt();return result(emitted?"UNKNOWN":"CANCELLED",binding,snapshot,source,effect,emitted,"DRAG_INTERRUPTED");}
-        finally{try{if(!released)sender.releasePointer();}catch(RuntimeException releaseUnknown){/* Outcome remains UNKNOWN; never replay the gesture. */}finally{arbiter.endInjection(System.currentTimeMillis());arbiter.endSession();}}
-        if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))return result("UNKNOWN",binding,snapshot,source,effect,true,"DRAG_TARGET_CHANGED_AFTER_DISPATCH");
+            if(!gesture.release(sender)) throw new IllegalStateException("DRAG_RELEASE_UNCONFIRMED");
+            released=true;
+        } catch(RuntimeException | InterruptedException failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            interrupted=true;
+        } finally {
+            try { if(!released) gesture.release(sender); }
+            catch (RuntimeException releaseUnknown) { interrupted=true; }
+            finally { arbiter.endInjection(System.currentTimeMillis()); arbiter.endSession(); }
+        }
+        if (interrupted) return gesture.interrupted(
+                result("UNKNOWN",binding,snapshot,source,effect,emitted,"DRAG_INTERRUPTED"),"");
+        if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))return gesture.interrupted(result("UNKNOWN",binding,snapshot,source,effect,true,"DRAG_TARGET_CHANGED_AFTER_DISPATCH"),"");
         var sourceAfter=probe.inspectControl(window,from.runtimeId(),permit);var targetAfter=probe.inspectControl(window,to.runtimeId(),permit);
-        if(arbiter.physicalInputEpoch()!=ownerEpoch||arbiter.isStopped()||!permit.getAsBoolean()||!probe.desktopUnlocked()||probe.foregroundHwnd()!=window.hwnd())return result("UNKNOWN",binding,snapshot,source,effect,true,"OWNER_INPUT_DURING_VERIFICATION");
-        if(sourceAfter.isEmpty()||targetAfter.isEmpty()||sourceAfter.get().passwordSurface()||targetAfter.get().passwordSurface())return result("UNKNOWN",binding,snapshot,source,effect,true,"EVIDENCE_LOST_AFTER_DISPATCH");
+        if(arbiter.physicalInputEpoch()!=ownerEpoch||arbiter.isStopped()||!permit.getAsBoolean()||!probe.desktopUnlocked()||probe.foregroundHwnd()!=window.hwnd())return gesture.interrupted(result("UNKNOWN",binding,snapshot,source,effect,true,"OWNER_INPUT_DURING_VERIFICATION"),"");
+        if(sourceAfter.isEmpty()||targetAfter.isEmpty()||sourceAfter.get().passwordSurface()||targetAfter.get().passwordSurface())return gesture.interrupted(result("UNKNOWN",binding,snapshot,source,effect,true,"EVIDENCE_LOST_AFTER_DISPATCH"),"");
         if(changed(pre,sourceAfter.get())||changed(target,targetAfter.get()))return WindowInputController.result("VERIFIED",binding,snapshot,source,"drag",effect,"true","UIA_STATE_CHANGED",null);
         return WindowInputController.result("SENT_UNVERIFIED",binding,snapshot,source,"drag",effect,"unknown","UNVERIFIED","NO_UIA_STATE_CHANGE");
     }

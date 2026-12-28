@@ -1330,4 +1330,48 @@ import static org.mockito.Mockito.*;
         org.mockito.Mockito.verify(agents, org.mockito.Mockito.atLeastOnce()).clearPointer(OWNER, device);
         assertNull(loop.projection(OWNER, conversation).actionLabel());
     }
+
+    @Test void reconnectOnlyAddsCountToTheOriginalUncertainExecution() throws Exception {
+        UUID id=run();
+        observeInputFixture(id,"draft-editor");
+        reply(toolCall("write","window_input_action",inputArgs("type","X🦊yz-keep-private")));
+        loop.process(id);
+        UUID request=current(id);
+        started(request);
+        assertTrue(results.receive(device,connection,new ToolProtocol.Accepted(request)));
+        String session=UUID.randomUUID().toString();
+        var fence=app.getBean(DeviceExecutionFence.class);
+        fence.markPendingCancel(device,request,connection,session);
+        results.disconnected(new AgentConnections.Disconnected(connection));
+        var old=history.get(OWNER,request);
+        assertEquals(ToolState.UNCERTAIN,old.status());
+        assertEquals("CONNECTION_LOST",old.errorCode());
+        assertNotNull(old.execution().acceptedAt());
+        assertNotNull(old.execution().finishedAt());
+        var count=InputInterruption.text(2,false);
+        var halt=new ToolProtocol.Halted(List.of(request),Map.of(request,count));
+        results.reconcileHalts(device,UUID.randomUUID().toString(),halt);
+        assertTrue(fence.hasPendingUncertain(device));
+        assertNull(history.get(OWNER,request).execution().output());
+        assertEquals(List.of(request),results.reconcileHalts(device,session,halt));
+        assertFalse(fence.hasPendingUncertain(device));
+        var after=history.get(OWNER,request);
+        assertEquals(old.status(),after.status());
+        assertEquals(old.errorCode(),after.errorCode());
+        assertEquals(old.execution().finishedAt(),after.execution().finishedAt());
+        var out=json.readTree(jdbc.sql("SELECT output::text FROM tool_executions WHERE request_id=?")
+                .param(request).query(String.class).single());
+        assertEquals(count,out.get("interruption"));
+        assertEquals("UNKNOWN",out.path("status").asText());
+        assertEquals("NONE",out.path("verification").asText());
+        assertEquals(4,out.size());
+        assertFalse(out.toString().contains("keep-private"));
+        assertTrue(results.receive(device,connection,new ToolProtocol.Result(request,null,ToolProtocol.Error.CANCELLED,
+                InputInterruption.text(4,true))));
+        assertEquals(out,json.readTree(jdbc.sql("SELECT output::text FROM tool_executions WHERE request_id=?")
+                .param(request).query(String.class).single()),"a duplicate must not replace the first receipt");
+        loop.reconcile();
+        assertEquals(1,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        assertFalse("COMPLETED".equals(store.find(id).orElseThrow().state()));
+    }
 }

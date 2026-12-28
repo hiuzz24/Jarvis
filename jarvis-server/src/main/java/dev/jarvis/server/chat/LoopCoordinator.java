@@ -711,7 +711,7 @@ import java.util.*;
                 ? OwnerDestinations.resolve(r,row,loops,chats,consents) : OwnerDestinations.NONE;
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls,finalReport,destinations);
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls,finalReport,destinations,interrupted(r));
         return reserveWork(r, row, messages, offered, destinations, null);
     }
 
@@ -1111,7 +1111,7 @@ import java.util.*;
             if (index==0 && chainRefused==null && schemaErr==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
                     && (NativeNavigationCycle.wouldRepeat(old,c.arguments())
-                    || RoutineRecovery.decision(old,feedback,c.arguments()).verdict()==RoutineRecovery.Verdict.BLOCK)) blockedId=c.id();
+                    || InterruptedRecovery.decision(interrupted(r),old,c.arguments()).verdict()==RoutineRecovery.Verdict.BLOCK)) blockedId=c.id();
             boolean repeatedRead=schemaErr==null && readCycle!=null && readCycle.wouldRepeat(old,c.name(),c.arguments());
             if (repeatedRead && blockedId==null) blockedId=c.id();
             if(blockedId==null && !repeatedRead && isNoProgressDuplicate(old,c.name(),fp)) {
@@ -1436,7 +1436,8 @@ import java.util.*;
                     return;
                 }
                 int dispatchOrdinal=c.ordinal();
-                var recovery=RoutineRecovery.decision(calls.stream().filter(prior -> prior.ordinal()<dispatchOrdinal).toList(),c.arguments());
+                var recovery=InterruptedRecovery.decision(interrupted(r),
+                        calls.stream().filter(prior -> prior.ordinal()<dispatchOrdinal).toList(),c.arguments());
                 if (recovery.verdict()==RoutineRecovery.Verdict.BLOCK) {
                     stopBatch(r,c,envelope("failed",NativeNavigationCycle.BLOCKED,false,false),NativeNavigationCycle.PARTIAL);
                     return;
@@ -1515,7 +1516,7 @@ import java.util.*;
             var detailed=history.detail(r.owner(),c.request());
             if(detailed!=null)v=detailed;
         }
-        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments(),webConstraints(r,chats.find(id).map(ChatStore.Row::input).orElse(null)))) {
+        if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments(),webConstraints(r,chats.find(id).map(ChatStore.Row::input).orElse(null)),interrupted(r))) {
             requests.cancelRunStep(r.owner(),c.request());
             stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false));
             return;
@@ -1865,8 +1866,14 @@ import java.util.*;
     }
     private static final Set<String> RESUME_OBSERVATIONS = Set.of("uia_snapshot","window_vision_read","surface_snapshot");
 
-    private static boolean requiresReadback(LoopStore.Run r, List<LoopStore.Call> calls) {
+    private InterruptedRecovery interrupted(LoopStore.Run r) {
+        return InterruptedRecovery.from(r,loops,chats);
+    }
+
+    private boolean requiresReadback(LoopStore.Run r, List<LoopStore.Call> calls) {
         if (RoutineRecovery.launchNeedsObservation(calls)) return true;
+        var previous=interrupted(r);
+        if (previous!=null && !previous.hasRead(calls)) return true;
         if (r.resumedFromId() == null || !NativeGuidancePolicy.isHandoffCode(r.handoffReason())) return false;
         return calls.stream().noneMatch(c -> c.request() != null && "FINAL".equals(c.state())
                 && RESUME_OBSERVATIONS.contains(c.code()) && c.result() != null
@@ -2284,6 +2291,8 @@ import java.util.*;
                     history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
                     var safe = json.createObjectNode().put("status", ownerInterrupted ? "USER_INTERVENED" : status);
                     if (ownerInterrupted) safe.put("effectOccurred", "unknown");
+                    if (ownerInterrupted && data.has("interruption"))
+                        safe.set("interruption",data.get("interruption").deepCopy());
                     if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
                     else if("USER_INTERVENED".equals(status)) safe.put("reason", "USER_INTERVENED");
                     else if("BACKGROUND_UNSUPPORTED".equals(status)) safe.put("reason", "REQUIRES_DRIVE_MODE");
@@ -2408,57 +2417,6 @@ import java.util.*;
                 out.set("data", data);
                 return out;
             }
-            if(ToolCatalog.WINDOW_INPUT_ACTION.equals(v.toolCode())) {
-                if(permits!=null)permits.consume(v.arguments().path("permit_id").asText(""));
-                if(!ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
-                String status = data.path("status").asText();
-                boolean ownerInterrupted = "USER_INTERVENED".equals(status)
-                        || ("UNKNOWN".equals(status) && Set.of("OWNER_INPUT_DURING_DISPATCH",
-                            "OWNER_INPUT_DURING_VERIFICATION").contains(data.path("reason").asText()));
-                if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)||ownerInterrupted||"BACKGROUND_UNSUPPORTED".equals(status)) {
-                    String handoffCode = (ownerInterrupted || "BACKGROUND_UNSUPPORTED".equals(status)) ? "WAITING_USER" : status;
-                    var handoff = envelope("waiting_user", handoffCode,
-                            ownerInterrupted ? null : false, false);
-                    history.executionId(owner,v.id()).ifPresent(execution->handoff.put("executionId",execution.toString()));
-                    var safe = json.createObjectNode().put("status", ownerInterrupted ? "USER_INTERVENED" : status);
-                    if (ownerInterrupted) safe.put("effectOccurred", "unknown");
-                    if(data.hasNonNull("reason")) safe.put("reason", data.path("reason").asText());
-                    else if("USER_INTERVENED".equals(status)) safe.put("reason", "USER_INTERVENED");
-                    else if("BACKGROUND_UNSUPPORTED".equals(status)) safe.put("reason", "REQUIRES_DRIVE_MODE");
-                    handoff.set("data", safe);
-                    return handoff;
-                }
-                if("GUIDE_SHOWN".equals(status)) {
-                    var guided = envelope("verified", "GUIDE_SHOWN", false, false);
-                    history.executionId(owner,v.id()).ifPresent(execution->guided.put("executionId",execution.toString()));
-                    guided.set("data", data);
-                    return guided;
-                }
-                if("SENT_UNVERIFIED".equals(status)||"UNKNOWN".equals(status)) {
-                    var unk = envelope("unknown", status, null, false);
-                    history.executionId(owner,v.id()).ifPresent(execution->unk.put("executionId",execution.toString()));
-                    unk.set("data", data);
-                    return unk;
-                }
-                if(!"VERIFIED".equals(status)) {
-                    String reason = data.path("reason").asText("");
-                    boolean recoverable = RECOVERABLE_INPUT_STATUSES.contains(status)
-                            && !NON_RECOVERABLE_INPUT_REASONS.contains(reason)
-                            && "false".equals(data.path("effectOccurred").asText(""));
-                    String code = "TARGET_OBSCURED".equals(reason) ? "TARGET_OBSCURED" : status;
-                    var failed = envelope("failed", code, false, recoverable);
-                    if (recoverable) {
-                        failed.put("nextObservation", v.arguments().hasNonNull("x") ? "window_vision_read" : "uia_snapshot");
-                    }
-                    history.executionId(owner,v.id()).ifPresent(execution->failed.put("executionId",execution.toString()));
-                    failed.set("data", data);
-                    return failed;
-                }
-                var out=envelope("verified",data.path("verification").asText(),true,false);
-                history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
-                out.set("data", data);
-                return out;
-            }
             if(ToolCatalog.SCREEN_ANNOTATE.equals(v.toolCode())) {
                 if(!ToolCatalog.validOutput(ToolCatalog.SCREEN_ANNOTATE, data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
                 String status = data.path("status").asText();
@@ -2519,6 +2477,15 @@ import java.util.*;
             history.executionId(owner,v.id()).ifPresent(execution->out.put("executionId",execution.toString()));
             out.set("data",safeSystemData(data));
             return out;
+        }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(v.toolCode()) && v.execution()!=null
+                && v.execution().output()!=null && v.execution().acceptedAt()!=null
+                && dev.jarvis.shared.protocol.InputInterruption.matches(v.execution().output().get("interruption"),
+                   v.arguments().path("action").asText(),v.arguments().path("text").asText(""))) {
+            var unknown=envelope("unknown",v.status()==ToolState.UNCERTAIN ? "EXECUTION_UNKNOWN" : "INPUT_INTERRUPTED",null,false);
+            unknown.putObject("data").put("status","UNKNOWN").put("effectOccurred","unknown").put("verification","NONE")
+                    .set("interruption",v.execution().output().get("interruption").deepCopy());
+            return unknown;
         }
         if(v.status()==ToolState.FAILED && "open_application".equals(v.toolCode())
                 && "vscode".equals(v.arguments().path("appKey").asText())
@@ -2622,7 +2589,7 @@ import java.util.*;
         return device+":global-media";
     }
     // Use the exact same verified observation when issuing a permit, checking dispatch and reconciling.
-    private static JsonNode boundObservation(List<LoopStore.Call> calls, LoopStore.Call input) {
+    static JsonNode boundObservation(List<LoopStore.Call> calls, LoopStore.Call input) {
         String binding = input.arguments().path("binding_id").asText("");
         String snapshot = input.arguments().path("snapshot_id").asText("");
         for (var previous : calls.reversed()) {
@@ -2665,6 +2632,10 @@ import java.util.*;
         return sameCallArguments(calls,call,dispatchedArgs,null);
     }
     static boolean sameCallArguments(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode dispatchedArgs, String ownerCommand) {
+        return sameCallArguments(calls,call,dispatchedArgs,ownerCommand,null);
+    }
+    static boolean sameCallArguments(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode dispatchedArgs,
+                                     String ownerCommand, InterruptedRecovery priorInput) {
         String code = call.code();
         JsonNode callArgs = call.arguments();
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code)) {
@@ -2678,7 +2649,7 @@ import java.util.*;
             if (expectedChain==null ? actualChain!=null : actualChain==null || !expectedChain.equals(actualChain.textValue()))
                 return false;
             var prior=calls.stream().filter(item -> item.ordinal()<call.ordinal()).toList();
-            var retry=RoutineRecovery.decision(prior,callArgs);
+            var retry=InterruptedRecovery.decision(priorInput,prior,callArgs);
             if (retry.verdict()==RoutineRecovery.Verdict.BLOCK
                     || !Objects.equals(retry.appendAfter(),dispatchedArgs.path("retry_of").textValue())
                     || dispatchedArgs.has("retry_of") && retry.appendAfter()==null) return false;
@@ -3015,7 +2986,10 @@ import java.util.*;
             var run=loops.find(id).orElseThrow();
             String anchor=run.windowAnchor();
             if (anchor==null && ExistingWindowIntent.limited(run,row.input())) anchor=ExistingWindowIntent.anchor(loops.calls(id));
-            return new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(id, row.createdAt().toInstant().toString(), anchor);
+            var previous=interrupted(run);
+            return new dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask(id, row.createdAt().toInstant().toString(), anchor,
+                    previous==null || !Set.of("type","drag").contains(previous.input().arguments().path("action").asText())
+                            ? null : previous.input().request());
         });
     }
     @Override public boolean allows(UUID request,UUID owner,UUID device,String code,JsonNode args) {
@@ -3031,14 +3005,14 @@ import java.util.*;
         var feedback=NativeFeedback.latest(calls);
         if (!RoutineRecovery.permits(feedback,code,ExistingWindowIntent.limited(r,ownerCommand.orElse("")))
                 || ToolCatalog.WINDOW_INPUT_ACTION.equals(code) && args!=null
-                && RoutineRecovery.decision(calls,feedback,args).verdict()==RoutineRecovery.Verdict.BLOCK) return false;
+                && InterruptedRecovery.decision(interrupted(r),calls,args).verdict()==RoutineRecovery.Verdict.BLOCK) return false;
         if (ownerCommand.isEmpty() || (requiresReadback(r,calls) || NativeNavigationCycle.readOnly(calls))
                 && !RESUME_OBSERVATIONS.contains(code)) return false;
         if ((ExistingWindowIntent.limited(r,ownerCommand.get()))
                 && !dev.jarvis.shared.protocol.DesktopInteractionPolicy.inWindowScope(
                         ExistingWindowIntent.anchor(calls), code, args == null ? null : args.path("app").asText())) return false;
         return calls.stream().filter(c->request.equals(c.request())).anyMatch(c->{
-            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args,webConstraints(r,ownerCommand.get()))||!c.target().equals(target(device,code)))return false;
+            if(c.state().equals("FINAL")||!c.code().equals(code)||!sameCallArguments(calls,c,args,webConstraints(r,ownerCommand.get()),interrupted(r))||!c.target().equals(target(device,code)))return false;
             if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code)
                     && (WebReadback.gate(webConstraints(r,ownerCommand.get()),c.arguments(),boundObservation(calls,c))!=null
                     || ExplicitEffect.refusal(ownerCommand.get(),boundObservation(calls,c),c.arguments())!=null)) return false;

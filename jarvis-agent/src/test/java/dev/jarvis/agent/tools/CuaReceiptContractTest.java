@@ -1858,4 +1858,110 @@ class CuaReceiptContractTest {
             assertTrue(events.isEmpty(), "hotkey without editor bounds must not guess a point: " + events);
         }
     }
+
+    @Test void revokeAfterFirstScalarKeepsTheConfirmedPrefixWithoutLeakingText() throws Exception {
+        var sdk=new ScriptedSdk();
+        var live=new java.util.concurrent.atomic.AtomicBoolean(true);
+        sdk.replies.put("type_text", a -> {
+            assertEquals("🦊", a.path("text").asText());
+            live.set(false);
+            return new ScriptedSdk.Reply(0,"{}","");
+        });
+        var backend = new CuaDesktopBackend(new CuaSdkTransport(sdk, List::of), null, () -> true, () -> "t");
+        var rec=taskbarRecord();
+        backend.rememberObservationForTest(rec);
+        var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                "action","type","effect_class","LOCAL_UI","text","🦊never-echo",
+                "permit_id","inp_"+"2".repeat(32));
+        var out=backend.windowInputAction(args,live::get,()->true);
+        assertEquals("UNKNOWN",out.path("status").asText());
+        assertEquals("PARTIAL",out.path("typedStatus").asText());
+        assertEquals(1,out.at("/interruption/charactersSent").asInt(-1));
+        assertTrue(out.at("/interruption/exact").asBoolean());
+        assertFalse(out.toString().contains("🦊"));
+        assertFalse(out.toString().contains("never-echo"));
+        assertEquals(List.of("type_text(pid)"),sdk.calls);
+        assertTrue(ToolCatalog.validOutput("window_input_action",out));
+    }
+
+    @Test void cancelledSdkDragWithoutHookEvidenceCannotClaimNothingWasSent() throws Exception {
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("drag", a -> new ScriptedSdk.Reply(5,"","ignored"));
+        var backend = backend(sdk, new FakeWindows());
+        var rec = new CuaDesktopBackend.WindowRecord(TASKBAR, EXPLORER_PID, 77L, "explorer.exe", "",
+                new Bounds(0,1040,1920,40),1,1920,40,1920,40,"win_0000000000000001", "uia_0000000000000001",
+                "IMAGE_PIXELS","",Instant.now(),List.of("u1"));
+        backend.rememberObservationForTest(rec);
+        var args = Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                "action","drag","x","81","y","19","x2","500","y2","31",
+                "effect_class","LOCAL_UI","permit_id","inp_"+"3".repeat(32));
+        var out=backend.windowInputAction(args,()->true,()->true);
+        assertEquals("UNKNOWN",out.path("status").asText());
+        assertEquals("unknown",out.path("effectOccurred").asText());
+        assertEquals("UNKNOWN",out.at("/interruption/buttonPressed").asText());
+        assertEquals("UNKNOWN",out.at("/interruption/buttonReleased").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action",out));
+        assertEquals("PERMIT_REPLAYED",backend.windowInputAction(args,()->true,()->true).path("reason").asText());
+    }
+
+    @Test void fiveCancelledSdkWritesCountOnlyWholeScalarsAndNeverReplayOrLeakTheDelta() throws Exception {
+        for (int i=1;i<=5;i++) {
+            final int units=i;
+            var sdk=new ScriptedSdk();
+            try (var b=new CuaDesktopBackend(new CuaSdkTransport(sdk,List::of),null,()->true,()->"t")) {
+                var rec=taskbarRecord();
+                b.rememberObservationForTest(rec);
+                sdk.replies.put("type_text",a->{
+                    if (sdk.calls.size()==1) return new ScriptedSdk.Reply(0,"{}","");
+                    for (int j=0;j<units;j++) {
+                        b.emissionSignals.packet(true);
+                        b.emissionSignals.packet(false);
+                    }
+                    return new ScriptedSdk.Reply(5,"","never-echo");
+                });
+                var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                        "action","type","effect_class","LOCAL_UI","text","A🦊never-echo",
+                        "permit_id","inp_"+"a".repeat(32));
+                var out=b.windowInputAction(args,()->true,()->true);
+                assertEquals("UNKNOWN",out.path("status").asText());
+                assertEquals("PARTIAL",out.path("typedStatus").asText());
+                // A completed first call and an interrupted batch. A lone high surrogate is not a character.
+                assertEquals(Math.max(1,units),out.at("/interruption/charactersSent").asInt(-1));
+                assertFalse(out.at("/interruption/exact").asBoolean(true),"no quiescent barrier");
+                assertFalse(out.toString().contains("never-echo"));
+                assertTrue(ToolCatalog.validOutput("window_input_action",out));
+                assertEquals("PERMIT_REPLAYED",b.windowInputAction(args,()->true,()->true).path("reason").asText());
+                assertEquals(List.of("type_text(pid)","type_text(pid)"),sdk.calls);
+            }
+        }
+    }
+
+    @Test void fiveCancelledSdkDragsReportBothEdgesFromTheLiveOperationOnly() throws Exception {
+        for (int i=0;i<5;i++) {
+            final boolean release=i!=4;
+            var sdk=new ScriptedSdk();
+            try(var b=backend(sdk,new FakeWindows())) {
+                b.emissionSignals.left(true); // not inside the SDK call
+                sdk.replies.put("drag",a->{
+                    b.emissionSignals.left(true);
+                    if (release) b.emissionSignals.left(false);
+                    return new ScriptedSdk.Reply(5,"","interrupted");
+                });
+                var rec=new CuaDesktopBackend.WindowRecord(TASKBAR,EXPLORER_PID,77L,"explorer.exe","",
+                        new Bounds(0,1040,1920,40),1,1920,40,1920,40,"win_0000000000000001","uia_0000000000000001",
+                        "IMAGE_PIXELS","",Instant.now(),List.of("u1"));
+                b.rememberObservationForTest(rec);
+                var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                        "action","drag","x","81","y","19","x2",Integer.toString(500+i),"y2","31",
+                        "effect_class","LOCAL_UI","permit_id","inp_"+"3".repeat(32));
+                var out=b.windowInputAction(args,()->true,()->true);
+                assertEquals("UNKNOWN",out.path("status").asText());
+                assertEquals("YES",out.at("/interruption/buttonPressed").asText());
+                assertEquals(release?"YES":"UNKNOWN",out.at("/interruption/buttonReleased").asText());
+                assertTrue(ToolCatalog.validOutput("window_input_action",out));
+                assertEquals("PERMIT_REPLAYED",b.windowInputAction(args,()->true,()->true).path("reason").asText());
+                assertEquals(1,sdk.calls.size());
+            }
+        }
+    }
 }

@@ -1101,8 +1101,28 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         return out;
     }
 
+    final SdkEmission.Signals emissionSignals = new SdkEmission.Signals();
+
     @Override
     public JsonNode windowInputAction(Map<String, String> args, BooleanSupplier permitted, BooleanSupplier sessionActive) throws Exception {
+        var emission=new SdkEmission(emissionSignals);
+        JsonNode result;
+        try {
+            result=dispatch(args,permitted,sessionActive,emission);
+        } catch (Exception failure) {
+            if (!emission.started()) throw failure;
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            result=wireResult("UNKNOWN",args.get("binding_id"),args.get("snapshot_id"),args.get("ref"),
+                    args.get("action"),args.get("effect_class"),"unknown","NONE","DISPATCH_INTERRUPTED");
+            if ("type_and_submit".equals(args.get("action")) && emission.fullyTyped(args.getOrDefault("text","")))
+                ((ObjectNode)result).put("submitStatus","UNKNOWN");
+        }
+        return emission.finish(result,args.getOrDefault("text",""),
+                permitted.getAsBoolean() && (sessionActive==null || sessionActive.getAsBoolean()));
+    }
+
+    private JsonNode dispatch(Map<String,String> args,BooleanSupplier permitted,
+                              BooleanSupplier sessionActive,SdkEmission emission) throws Exception {
         String bindingId = args.getOrDefault("binding_id", "");
         String snapshotId = args.getOrDefault("snapshot_id", "");
         String ref = args.getOrDefault("ref", "");
@@ -1370,7 +1390,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 // character goes alone below.
                 // shortcut: texts over 700 characters stay unpaced to fit the tool's 15 s limit; split them when that matters.
                 // Short texts need it too: Notepad showed "256 x 3 = 768 NX218736" as "256 XXXXXXXXXX218736" (1135 a96fae8).
-                if (text.codePointCount(0, text.length()) > 1 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
+                if (InputEmission.characters(text) > 1 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
             }
             case "hotkey" -> {
                 if (selectInEditor && editorProbe != null) shownPoint = besideEditorPoint(editorProbe);
@@ -1408,9 +1428,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             // Stop can reach it (1135 5968430).
             Runnable releaseOrb = orbHold.get();
             try {
-                int first = text.offsetByCodePoints(0, 1);
+                int first = text.startsWith("\r\n") ? 2 : text.offsetByCodePoints(0, 1);
                 cuaArgs.put("text", text.substring(0, first));
-                res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
+                res = emission.invoke(transport,cuaTool,withSession(cuaArgs),entryActive);
                 firstCharacterSent = res.ok() && !res.resultJson().path("isError").asBoolean(false);
                 if (firstCharacterSent) {
                     if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
@@ -1419,7 +1439,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     if (windowOnly && liveTarget(rec) == null || needsEditor && editorWindowGap(rec)!=null)
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_IDENTITY_CHANGED");
                     cuaArgs.put("text", text.substring(first));
-                    res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
+                    res = emission.invoke(transport,cuaTool,withSession(cuaArgs),entryActive);
                 }
             } finally {
                 releaseOrb.run();
@@ -1428,7 +1448,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             showPointer(shownPoint, pointerClick || "drag".equals(action));
             if ("scroll".equals(action))
                 System.out.println("NEXA scroll phase=BEGIN route=SDK_WHEEL utc=" + Instant.now());
-            res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
+            res = emission.invoke(transport,cuaTool,withSession(cuaArgs),entryActive);
             if (pointerClick && backgroundUnavailable(res) && permitted.getAsBoolean()
                     && (sessionActive == null || sessionActive.getAsBoolean())) {
                 if (windowOnly && liveTarget(rec) == null) {
@@ -1437,7 +1457,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 }
                 System.out.println("NEXA pointer=REAL reason=BACKGROUND_UNAVAILABLE action=" + action + " hwnd=" + rec.hwnd());
                 cuaArgs.put("delivery_mode", "foreground");
-                res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
+                res = emission.invoke(transport,cuaTool,withSession(cuaArgs),entryActive);
             } else if ("scroll".equals(action)) {
                 System.out.println("NEXA pointer=REAL reason=NO_UIA_SCROLL action=scroll hwnd=" + rec.hwnd());
                 // The SDK turns the wheel at most 5 notches per call and does not say so (1135 Edge run dedab26d).
@@ -1496,8 +1516,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass,
                         "false", "NONE", "CURSOR_NOT_PLACED").set("errorDetail", failure);
             }
+            // A native error may echo a prefix of the draft. Only keep diagnostics for non-text tools.
             System.out.println("NEXA backend=cua_sdk transport=" + transportName() + " action=" + action
-                    + " receipt=UNKNOWN rawCuaError=" + failure);
+                    + " receipt=UNKNOWN" + (typing ? "" : " rawCuaError=" + failure));
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass,
                     "unknown", "NONE", "CUA_ACTION_FAILED").set("errorDetail", failure);
         }
@@ -1516,7 +1537,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             )), 10_000L, entryActive);
             if (!enterRes.ok() || enterRes.resultJson().path("isError").asBoolean(false)) {
                 var failure = cuaFailure(enterRes, text);
-                System.out.println("NEXA backend=cua_sdk action=submit receipt=UNKNOWN rawCuaError=" + failure);
+                System.out.println("NEXA backend=cua_sdk action=submit receipt=UNKNOWN");
                 return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass,
                         "unknown", "NONE", "ENTER_UNVERIFIED").put("typedStatus", "COMPLETE")
                         .put("submitStatus", "UNKNOWN").set("errorDetail", failure);

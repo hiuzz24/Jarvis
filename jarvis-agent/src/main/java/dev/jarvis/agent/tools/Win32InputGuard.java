@@ -67,8 +67,15 @@ final class Win32InputGuard implements AutoCloseable {
     private volatile LowLevelKeyboardProc kbdProc;
     private volatile LowLevelMouseProc mouseProc;
 
+    private final SdkEmission.Signals emissions;
+
     Win32InputGuard(EmergencyStopArbiter arbiter) {
+        this(arbiter,null);
+    }
+
+    Win32InputGuard(EmergencyStopArbiter arbiter, SdkEmission.Signals emissions) {
         this.arbiter = arbiter;
+        this.emissions = emissions;
     }
 
     static java.awt.Point currentCursor() {
@@ -93,6 +100,7 @@ final class Win32InputGuard implements AutoCloseable {
                     if (down || up) {
                         long extra = info.dwExtraInfo == null ? 0L : info.dwExtraInfo.longValue();
                         boolean injected = (info.flags & LLKHF_INJECTED) != 0;
+                        if (injected && emissions!=null && info.vkCode==0xe7) emissions.packet(down); // VK_PACKET
                         arbiter.onKeyEvent(info.vkCode, down, extra, injected, System.currentTimeMillis());
                     }
                 }
@@ -113,6 +121,8 @@ final class Win32InputGuard implements AutoCloseable {
                         boolean injected = (info.flags & LLMHF_INJECTED) != 0;
                         int x = info.pt == null ? 0 : info.pt.x;
                         int y = info.pt == null ? 0 : info.pt.y;
+                        if (injected && emissions!=null && (wParam.intValue()==WM_LBUTTONDOWN || wParam.intValue()==WM_LBUTTONUP))
+                            emissions.left(wParam.intValue()==WM_LBUTTONDOWN);
                         arbiter.onMouseEvent(kind, x, y, extra, injected, System.currentTimeMillis());
                     }
                 }

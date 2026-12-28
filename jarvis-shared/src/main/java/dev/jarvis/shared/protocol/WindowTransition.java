@@ -15,7 +15,7 @@ public enum WindowTransition {
 
     /** Only a same-device observation can set targetState. Ignore the claimed transition, recompute it. */
     public static WindowTransition receipt(JsonNode output) {
-        if (output==null || !output.isObject()) return UNKNOWN;
+        if (output==null || !output.isObject() || InputInterruption.interrupted(output)) return UNKNOWN;
         String status=output.path("status").asText("");
         if ("FOCUS_CHANGED".equals(status) && LOST_FOCUS.contains(output.path("reason").asText("")))
             return FOCUS_LOST;
@@ -40,7 +40,7 @@ public enum WindowTransition {
     /** A completed SDK invocation is distinct from a timeout, takeover or lost connection.
      * This only permits observation. A fresh window witness is separately required for any retry. */
     public static boolean settledUnknown(JsonNode out) {
-        return out!=null && "UNKNOWN".equals(out.path("status").asText())
+        return out!=null && !InputInterruption.interrupted(out) && "UNKNOWN".equals(out.path("status").asText())
                 && "CUA_ACTION_FAILED".equals(out.path("reason").asText())
                 && "unknown".equals(out.path("effectOccurred").asText());
     }
@@ -55,6 +55,7 @@ public enum WindowTransition {
     }
 
     public static boolean consistent(JsonNode out) {
+        if (!InputInterruption.consistent(out)) return false;
         if (out.has("targetState") && (!out.path("targetState").isTextual()
                 || !Set.of("GONE","OWNED_MODAL","LOST_FOREGROUND","TRACKED","UNAVAILABLE").contains(out.path("targetState").asText())
                 || !Set.of("VERIFIED","SENT_UNVERIFIED").contains(out.path("status").asText()) || !out.has("transition"))) return false;

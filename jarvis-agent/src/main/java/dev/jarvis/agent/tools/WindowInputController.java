@@ -149,11 +149,15 @@ final class WindowInputController {
             if (!keepGoing.getAsBoolean()) throw new IllegalStateException("INPUT_INTERRUPTED");
             typeUnicode(text);
         }
+        default void typeTracked(String text, BooleanSupplier allowed, InputEmission emission) {
+            emission.send(text,this,allowed);
+        }
         void sendHotkey(String chord);
         default void movePointer(int x,int y){throw new UnsupportedOperationException("POINTER_MOVE_UNSUPPORTED");}
         default void pressLeft(){throw new UnsupportedOperationException("POINTER_PRESS_UNSUPPORTED");}
         default boolean releasePointer(){releaseHeldInputs();return false;}
         default void releaseHeldInputs() {}
+        default boolean hasHeldInputs() { return false; }
     }
 
     interface Sleeper {
@@ -220,10 +224,19 @@ final class WindowInputController {
     void releaseHeldInputs() {
         sender.releaseHeldInputs();
     }
+    boolean hasHeldInputs() { return sender.hasHeldInputs(); }
     void pointerObserver(java.util.function.Consumer<NativePointerOverlay.Event> observer){if(sender instanceof Win32InputSender nativeSender)nativeSender.observer=observer;}
 
 
     JsonNode execute(Map<String, String> args, BooleanSupplier permit) throws Exception {
+        var emission=new InputEmission();
+        var out=executeChecked(args,permit,emission);
+        if (emission.mayHaveTyped() && !out.has("interruption") && "UNKNOWN".equals(out.path("status").asText()))
+            return emission.interrupted(out,args.getOrDefault("text",""));
+        return out;
+    }
+
+    private JsonNode executeChecked(Map<String,String> args,BooleanSupplier permit,InputEmission emission) throws Exception {
         String bindingId = args.getOrDefault("binding_id", "");
         String snapshotId = args.getOrDefault("snapshot_id", "");
         String ref = args.getOrDefault("ref", "");
@@ -524,7 +537,7 @@ final class WindowInputController {
             showBesideEditor(pre);
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
-                    window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument);
+                    window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument, emission);
         }
         if (!beginDispatch(needsEditor,initialCursor,dispatchOwnerEpoch))
             return new EditorFocus.Result(null,"ENTRY_CANCELLED",true).receipt(args);
@@ -537,10 +550,10 @@ final class WindowInputController {
                 case "scroll" -> {for(int notch=0;notch<Integer.parseInt(args.getOrDefault("steps","1"));notch++){WindowsTools.check(permit);if(arbiter.isStopped()||arbiter.physicalInputEpoch()!=dispatchOwnerEpoch)throw new IllegalStateException("INTERRUPTED");sender.scrollAt(targetPoint.x,targetPoint.y,text);}}
                 case "type" -> {
                     showBesideEditor(pre);
-                    sender.typeUnicodeInterruptibly(text, () ->
+                    sender.typeTracked(text, () ->
                             permit.getAsBoolean() && !arbiter.isStopped()
                             && arbiter.physicalInputEpoch() == dispatchOwnerEpoch
-                            && probe.foregroundHwnd() == window.hwnd() && probe.desktopUnlocked());
+                            && probe.foregroundHwnd() == window.hwnd() && probe.desktopUnlocked(),emission);
                 }
                 case "hotkey" -> sender.sendHotkey(text.strip().toLowerCase(Locale.ROOT));
                 default -> {
@@ -549,6 +562,13 @@ final class WindowInputController {
             }
         } catch (RuntimeException failure) {
             sender.releaseHeldInputs();
+            if ("type".equals(action)) {
+                boolean owner=arbiter.physicalInputEpoch()!=dispatchOwnerEpoch
+                        || arbiter.lastDecision()==EmergencyStopArbiter.Decision.OWNER_YIELD;
+                if (owner) resolver.invalidate(bindingId);
+                return emission.interrupted(result("UNKNOWN",bindingId,snapshotId,ref,action,effectClass,
+                        "unknown","NONE",owner?"OWNER_INPUT_DURING_DISPATCH":"DISPATCH_INTERRUPTED"),text);
+            }
             if (arbiter.physicalInputEpoch() != dispatchOwnerEpoch
                     || arbiter.lastDecision() == EmergencyStopArbiter.Decision.OWNER_YIELD) {
                 resolver.invalidate(bindingId);
@@ -677,11 +697,11 @@ final class WindowInputController {
     private JsonNode executeTypeAndSubmit(
             String bindingId, String snapshotId, String ref, String action, String effectClass, String text,
             WindowCandidate window, ResolvedControl control,
-            BooleanSupplier permit, long dispatchOwnerEpoch, Point initialCursor, boolean needsEditor, boolean inDocument) {
+            BooleanSupplier permit, long dispatchOwnerEpoch, Point initialCursor, boolean needsEditor, boolean inDocument,
+            InputEmission emission) {
         ControlProbe beforeEnter;
         String typedStatus = "NOT_SENT";
         String submitStatus = "NOT_SENT";
-        int[] chunksEmitted = {0};
         if (!beginDispatch(needsEditor,initialCursor,dispatchOwnerEpoch))
             return withSubmitReceipt(result("CANCELLED",bindingId,snapshotId,ref,action,effectClass,
                     "false","NONE","ENTRY_CANCELLED"),"NOT_SENT","NOT_SENT");
@@ -691,20 +711,19 @@ final class WindowInputController {
                     && arbiter.physicalInputEpoch() == dispatchOwnerEpoch
                     && probe.foregroundHwnd() == window.hwnd() && probe.desktopUnlocked();
             try {
-                typeChunks(text, keepGoing, chunk -> {
-                    sender.typeUnicodeInterruptibly(chunk, keepGoing);
-                    chunksEmitted[0]++;
-                });
+                emission.type(text,sender,keepGoing);
                 typedStatus = "COMPLETE";
             } catch (RuntimeException interrupted) {
                 sender.releaseHeldInputs();
-                typedStatus = chunksEmitted[0] > 0 ? "PARTIAL" : "NOT_SENT";
+                if (emission.mayHaveTyped()) return emission.interrupted(
+                        result("UNKNOWN",bindingId,snapshotId,ref,action,effectClass,
+                                "unknown","NONE","TYPE_INTERRUPTED_BEFORE_SUBMIT"),text);
                 String status = (arbiter.physicalInputEpoch() != dispatchOwnerEpoch
                         || arbiter.lastDecision() == EmergencyStopArbiter.Decision.OWNER_YIELD)
                         ? "USER_INTERVENED" : !permit.getAsBoolean() ? "CANCELLED" : "FOCUS_CHANGED";
                 return withSubmitReceipt(
-                        result(chunksEmitted[0] > 0 ? "UNKNOWN" : status, bindingId, snapshotId, ref, action,
-                                effectClass, chunksEmitted[0] > 0 ? "unknown" : "false", "NONE",
+                        result(status, bindingId, snapshotId, ref, action,
+                                effectClass, "false", "NONE",
                                 "TYPE_INTERRUPTED_BEFORE_SUBMIT"),
                         typedStatus, "NOT_SENT");
             }
@@ -1188,6 +1207,10 @@ final class WindowInputController {
         private volatile int pointerX,pointerY;
         private void feedback(int x,int y,boolean held){pointerX=x;pointerY=y;try{observer.accept(new NativePointerOverlay.Event(x,y,held));}catch(RuntimeException ignored){}}
 
+        @Override public void typeTracked(String text, BooleanSupplier allowed, InputEmission emission) {
+            emission.type(text,this,allowed);
+        }
+
         @Override public void typeUnicodeInterruptibly(String text, BooleanSupplier keepGoing) {
             String normalized=text.replace("\r\n","\n").replace('\r','\n');
             var lines=normalized.split("\n",-1);
@@ -1203,6 +1226,17 @@ final class WindowInputController {
         private static final int KEYEVENTF_UNICODE = 0x0004;
         private static final BaseTSD.ULONG_PTR NEXA_TAG = new BaseTSD.ULONG_PTR(EmergencyStopArbiter.NEXA_INJECTED_TAG);
 
+        @FunctionalInterface interface SendBatch {
+            int send(INPUT[] events);
+        }
+        private final SendBatch batches;
+        Win32InputSender() {
+            this(events -> User32.INSTANCE.SendInput(new DWORD(events.length),events,events[0].size()).intValue());
+        }
+        Win32InputSender(SendBatch batches) { this.batches=batches; }
+
+        // Only an unpaired Unicode DOWN from our own short write may require this matching UP.
+        private INPUT[] pendingUnicodeUp;
         private volatile boolean rightButtonHeld;
         private final java.util.Set<Integer> heldKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
         private volatile boolean leftButtonHeld = false;
@@ -1217,12 +1251,14 @@ final class WindowInputController {
         @Override public synchronized void pressLeft(){
             leftButtonHeld=true;
             INPUT[] inputs=(INPUT[])new INPUT().toArray(1);inputs[0].type=new DWORD(INPUT.INPUT_MOUSE);inputs[0].input.setType("mi");inputs[0].input.mi=new MOUSEINPUT();inputs[0].input.mi.dwFlags=new DWORD(MOUSEEVENTF_LEFTDOWN);inputs[0].input.mi.dwExtraInfo=NEXA_TAG;
-            DWORD sent=User32.INSTANCE.SendInput(new DWORD(1),inputs,inputs[0].size());
-            if(sent.intValue()!=1)throw new IllegalStateException("PRESS_SENDINPUT_FAILED");
+            if (batches.send(inputs)!=1) {
+                leftButtonHeld=false;
+                throw new IllegalStateException("PRESS_SENDINPUT_FAILED");
+            }
             feedback(pointerX,pointerY,true);
         }
         @Override
-        public void clickAt(int physicalX, int physicalY) {
+        public synchronized void clickAt(int physicalX, int physicalY) {
             leftButtonHeld = true;
             try {
                 INPUT[] inputs = clickInputs(physicalX, physicalY,
@@ -1237,7 +1273,7 @@ final class WindowInputController {
                 if (leftButtonHeld) releaseHeldInputs();
             }
         }
-        @Override public void rightClickAt(int x,int y){
+        @Override public synchronized void rightClickAt(int x,int y){
             INPUT[] inputs=clickInputs(x,y,new Bounds(User32.INSTANCE.GetSystemMetrics(76),User32.INSTANCE.GetSystemMetrics(77),User32.INSTANCE.GetSystemMetrics(78),User32.INSTANCE.GetSystemMetrics(79)));
             inputs[1].input.mi.dwFlags=new DWORD(0x0008);inputs[2].input.mi.dwFlags=new DWORD(0x0010);
             rightButtonHeld=true;
@@ -1296,8 +1332,9 @@ final class WindowInputController {
         }
 
         @Override
-        public void typeUnicode(String text) {
+        public synchronized void typeUnicode(String text) {
             if (text == null || text.isEmpty()) return;
+            if (pendingUnicodeUp!=null) throw new IllegalStateException("INPUT_RELEASE_UNCONFIRMED");
             int len = text.length();
             INPUT[] inputs = (INPUT[]) new INPUT().toArray(len * 2);
             for (int i = 0; i < len; i++) {
@@ -1316,17 +1353,23 @@ final class WindowInputController {
                 inputs[i * 2 + 1].input.ki.dwFlags = new DWORD(KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
                 inputs[i * 2 + 1].input.ki.dwExtraInfo = NEXA_TAG;
             }
-            DWORD sent = User32.INSTANCE.SendInput(new DWORD(inputs.length), inputs, inputs[0].size());
-            if (sent.intValue() != inputs.length) throw new IllegalStateException("TYPE_SENDINPUT_FAILED");
+            int sent=batches.send(inputs);
+            if (sent==inputs.length) return;
+            if (sent<0 || sent>inputs.length) throw new IllegalStateException("TYPE_SENDINPUT_FAILED");
+            if ((sent&1)!=0) {
+                pendingUnicodeUp=new INPUT[]{inputs[sent]};
+                releaseHeldInputs();
+            }
+            throw new InputEmission.ShortWrite(text,(sent+1)/2);
         }
 
         static int[] hotkeyVks(String chord) {
             return dev.jarvis.shared.protocol.KeyboardChord.parse(chord);
         }
         @Override
-        public void sendHotkey(String chord) {
+        public synchronized void sendHotkey(String chord) {
             int[] vks = hotkeyVks(chord);
-            for (int vk : vks) heldKeys.add(vk);
+            if (hasHeldInputs()) throw new IllegalStateException("INPUT_RELEASE_UNCONFIRMED");
             try {
                 INPUT[] inputs = (INPUT[]) new INPUT().toArray(vks.length * 2);
                 int idx = 0;
@@ -1348,9 +1391,14 @@ final class WindowInputController {
                     inputs[idx].input.ki.dwExtraInfo = NEXA_TAG;
                     idx++;
                 }
-                DWORD sent = User32.INSTANCE.SendInput(new DWORD(inputs.length), inputs, inputs[0].size());
-                if (sent.intValue() != inputs.length) throw new IllegalStateException("HOTKEY_SENDINPUT_FAILED");
-                heldKeys.clear();
+                int sent=batches.send(inputs);
+                if (sent!=inputs.length) {
+                    // Chords are sent as downs followed by ups in reverse order. Do not
+                    // release keys which were never inserted or are already up.
+                    int held=Math.min(sent,inputs.length-sent);
+                    for (int i=0;i<held;i++) heldKeys.add(vks[i]);
+                    throw new IllegalStateException("HOTKEY_SENDINPUT_FAILED");
+                }
             } finally {
                 if (!heldKeys.isEmpty()) releaseHeldInputs();
             }
@@ -1359,15 +1407,27 @@ final class WindowInputController {
         @Override public synchronized boolean releasePointer(){
             if(!leftButtonHeld)return true;
             INPUT[] up=(INPUT[])new INPUT().toArray(1);up[0].type=new DWORD(INPUT.INPUT_MOUSE);up[0].input.setType("mi");up[0].input.mi=new MOUSEINPUT();up[0].input.mi.dwFlags=new DWORD(MOUSEEVENTF_LEFTUP);up[0].input.mi.dwExtraInfo=NEXA_TAG;
-            try{if(User32.INSTANCE.SendInput(new DWORD(1),up,up[0].size()).intValue()!=1)return false;leftButtonHeld=false;feedback(pointerX,pointerY,false);return true;}catch(RuntimeException failed){return false;}
+            try {
+                if (batches.send(up)!=1) return false;
+                leftButtonHeld=false;
+                feedback(pointerX,pointerY,false);
+                return true;
+            } catch (RuntimeException failed) { return false; }
         }
         @Override
-        public void releaseHeldInputs() {
+        public synchronized boolean hasHeldInputs() {
+            return pendingUnicodeUp!=null || leftButtonHeld || rightButtonHeld || !heldKeys.isEmpty();
+        }
+        @Override
+        public synchronized void releaseHeldInputs() {
+            if (pendingUnicodeUp!=null) {
+                try { if (batches.send(pendingUnicodeUp)==1) pendingUnicodeUp=null; }
+                catch (RuntimeException failed) { /* held until a later drain confirms release */ }
+            }
             if(rightButtonHeld){INPUT[] up=(INPUT[])new INPUT().toArray(1);up[0].type=new DWORD(INPUT.INPUT_MOUSE);up[0].input.setType("mi");up[0].input.mi=new MOUSEINPUT();up[0].input.mi.dwFlags=new DWORD(0x0010);up[0].input.mi.dwExtraInfo=NEXA_TAG;try{if(User32.INSTANCE.SendInput(new DWORD(1),up,up[0].size()).intValue()==1)rightButtonHeld=false;}catch(RuntimeException ignored){}}
             releasePointer();
             if (!heldKeys.isEmpty()) {
                 var keys = java.util.List.copyOf(heldKeys);
-                heldKeys.clear();
                 INPUT[] ups = (INPUT[]) new INPUT().toArray(keys.size());
                 for (int i = 0; i < keys.size(); i++) {
                     ups[i].type = new DWORD(INPUT.INPUT_KEYBOARD);
@@ -1377,7 +1437,10 @@ final class WindowInputController {
                     ups[i].input.ki.dwFlags = new DWORD(KEYEVENTF_KEYUP | (dev.jarvis.shared.protocol.KeyboardChord.extended(keys.get(i)) ? 1 : 0));
                     ups[i].input.ki.dwExtraInfo = NEXA_TAG;
                 }
-                try { User32.INSTANCE.SendInput(new DWORD(ups.length), ups, ups[0].size()); } catch (RuntimeException ignored) {}
+                try {
+                    int sent=batches.send(ups);
+                    if (sent>=0 && sent<=keys.size()) heldKeys.removeAll(keys.subList(0,sent));
+                } catch (RuntimeException failed) { /* never acknowledge an unconfirmed release */ }
             }
         }
     }

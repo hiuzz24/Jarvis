@@ -106,4 +106,21 @@ class TaskCarryoverTest {
             assertEquals(source.indexOf(ExistingWindowIntent.ASK),source.lastIndexOf(ExistingWindowIntent.ASK));
         }
     }
+
+    @Test void interruptedStepContainsCountsOnlyEvenIfItsEnvelopeClaimsSuccess() throws Exception {
+        var call=edit("DELTA-DRAFT","verified","true","Editor");
+        var detail=(com.fasterxml.jackson.databind.node.ObjectNode)call.result().path("data");
+        detail.set("interruption",dev.jarvis.shared.protocol.InputInterruption.text(3,true));
+        var turns=List.of(new TaskCarryover.Turn("Gõ DELTA-DRAFT",List.of(call)));
+        var data=TaskCarryover.summarize(turns,false,"DRIVE");
+        var parsed=summary(data);
+        assertEquals(0,parsed.path("done").size());
+        assertEquals(3,parsed.at("/unknown/0/interruption/charactersSent").asInt(-1));
+        for (var raw:List.of("DELTA-DRAFT","secret-editor","must-not-cross","https://","u0123"))
+            assertFalse(data.contains(raw));
+        ((com.fasterxml.jackson.databind.node.ObjectNode)detail.path("interruption")).put("text","untrusted");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)call.result()).put("status","unknown");
+        assertFalse(TaskCarryover.summarize(turns,false,"DRIVE").contains("untrusted"));
+        assertFalse(summary(TaskCarryover.summarize(turns,false,"DRIVE")).at("/unknown/0").has("interruption"));
+    }
 }

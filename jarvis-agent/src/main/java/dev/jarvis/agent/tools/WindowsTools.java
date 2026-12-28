@@ -95,7 +95,8 @@ final class WindowsTools implements AutoCloseable {
         boolean guardEnabled = "Windows".equals(Platform.current())
                 && !"false".equalsIgnoreCase(System.getProperty("jarvis.input.guard", "true"));
         if (guardEnabled) {
-            this.inputGuard = new Win32InputGuard(emergencyStop);
+            this.inputGuard = new Win32InputGuard(emergencyStop,
+                    backend instanceof CuaDesktopBackend cua ? cua.emissionSignals : null);
             this.inputGuard.start();
         } else {
             this.inputGuard = null;
@@ -186,9 +187,9 @@ final class WindowsTools implements AutoCloseable {
                 JsonNode out;
                 if ("DRIVE".equals(mode) && backend instanceof CuaDesktopBackend) {
                     out = guardedDrive(emergencyStop, Win32InputGuard::currentCursor, this::inputGuardActive,
-                            permitted,sessionActive,(allowed,live) -> desktopAction(args,mode,allowed,live));
+                            permitted,sessionActive,(allowed,live) -> desktopAction(id,args,mode,allowed,live));
                 } else {
-                    out = desktopAction(args,mode,permitted,sessionActive);
+                    out = desktopAction(id,args,mode,permitted,sessionActive);
                 }
                 backend.markActionOccurred();
                 return new Result(id, new Output(out), null);
@@ -197,14 +198,14 @@ final class WindowsTools implements AutoCloseable {
             if (action == null) throw new ToolFailure(Error.UNSUPPORTED_TOOL);
             var output = action.run(request.arguments(), permitted);
             if (limited != null && "uia_snapshot".equals(request.toolCode())) limited.observe(output, backend);
-            var witness=lastInput;
+            var witness=lastInput==null && resumingInput!=null ? resumingInput.window() : lastInput;
             if (witness!=null && "uia_snapshot".equals(request.toolCode())
                     && output instanceof com.fasterxml.jackson.databind.node.ObjectNode view
                     && "OK".equals(view.path("status").asText()) && permitted.getAsBoolean() && sessionActive.getAsBoolean()) {
                 try {
                     var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
                     output=witness.readback(view,target,uia.reactionSource());
-                    var draft=lastDraft;
+                    var draft=lastDraft==null && resumingInput!=null ? resumingInput.draft() : lastDraft;
                     if (draft!=null)
                         output=draft.observe(output,target,backend,emergencyStop.physicalInputEpoch(),
                                 () -> permitted.getAsBoolean() && sessionActive.getAsBoolean() && !emergencyStop.isStopped());
@@ -213,6 +214,8 @@ final class WindowsTools implements AutoCloseable {
                 }
             }
             return new Result(id, new Output(output), null);
+        } catch (UnconfirmedRelease failure) {
+            return new Result(id,null,Error.STOP_UNQUIESCED,failure.progress);
         } catch (ToolFailure failure) {
             return new Result(id, null, failure.code);
         } catch (NoSuchFileException missing) {
@@ -228,6 +231,15 @@ final class WindowsTools implements AutoCloseable {
             return new Result(id, null, Error.NATIVE_ERROR);
         } catch (Exception failed) {
             return new Result(id, null, Error.NATIVE_ERROR);
+        }
+    }
+
+    static final class UnconfirmedRelease extends ToolFailure {
+        final JsonNode progress;
+        UnconfirmedRelease(JsonNode out) {
+            super(Error.STOP_UNQUIESCED);
+            var p=out==null ? null : out.get("interruption");
+            progress=dev.jarvis.shared.protocol.InputInterruption.valid(p) ? p.deepCopy() : null;
         }
     }
 
@@ -247,17 +259,21 @@ final class WindowsTools implements AutoCloseable {
             throw new ToolFailure(Error.CANCELLED);
         BooleanSupplier live = () -> !guard.isStopped() && hookActive.getAsBoolean() && sessionActive.getAsBoolean();
         BooleanSupplier allowed = () -> live.getAsBoolean() && permitted.getAsBoolean();
+        JsonNode result=null;
         try {
             check(allowed);
-            return operation.send(allowed,live);
+            result=operation.send(allowed,live);
+            return result;
         } finally {
-            if (!guard.endGuardedDrive()) throw new ToolFailure(Error.STOP_UNQUIESCED);
+            if (!guard.endGuardedDrive()) throw new UnconfirmedRelease(result);
         }
     }
 
-    private JsonNode desktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
+    private JsonNode desktopAction(java.util.UUID requestId, Map<String,String> args, String mode, BooleanSupplier permitted,
                                    BooleanSupplier sessionActive) throws Exception {
-        var previousDraft=lastDraft;
+        var continuation=resumingInput;
+        var previousDraft=continuation!=null && continuation.draft()!=null && args.containsKey("retry_of")
+                ? continuation.draft() : lastDraft;
         var previousChain=lastChain;
         lastChain=null;
         long inputEpoch=emergencyStop.physicalInputEpoch();
@@ -298,6 +314,9 @@ final class WindowsTools implements AutoCloseable {
                 if (!allowed.getAsBoolean() || !chainFocus(focus)) return chainRefusal(args,"CHAIN_FOCUS_CHANGED");
             }
         }
+        if (missingReadback && java.util.Set.of("drag","type","type_and_submit").contains(args.get("action"))
+                || continuation!=null && !continuation.allows(before,args))
+            return chainRefusal(args,"INTERRUPTED_TARGET_CHANGED");
         DraftAppend draft=null;
         boolean retry=args.containsKey("retry_of");
         if (retry || "DRIVE".equals(mode) && "type".equals(args.get("action"))
@@ -319,7 +338,11 @@ final class WindowsTools implements AutoCloseable {
             draft=DraftAppend.begin(bound,rid,args,epoch,state);
         }
         if (source!=null && !allowed.getAsBoolean()) return chainRefusal(args,"CHAIN_INTERRUPTED");
+        // Register before dispatch. The old worker can lose its socket or finish before
+        // cancellation reaches it. Only the Server can identify a subsequent continuation.
+        interruptedInput.beginning(requestId,before,draft,args.get("action"),System.nanoTime());
         var result=sendDesktopAction(args,mode,allowed,sessionActive);
+        if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
         if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
                 || dev.jarvis.shared.protocol.WindowTransition.settledUnknown(result)
@@ -406,16 +429,26 @@ final class WindowsTools implements AutoCloseable {
     private volatile WindowReaction lastInput;
     private volatile WindowReaction.ChainWitness lastChain;
     private volatile DraftAppend lastDraft;
+    private final InterruptedInput interruptedInput=new InterruptedInput();
+    private InterruptedInput.Readback resumingInput;
+    private boolean missingReadback;
     private ExistingWindowScope existingWindow;
     boolean prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task) {
+        if (backend instanceof NexaNativeDesktopBackend && windowInput.hasHeldInputs()) {
+            windowInput.releaseHeldInputs();
+            if (windowInput.hasHeldInputs()) return false;
+        }
         if (!emergencyStop.readyForNewTask() || emergencyStop.isStopped() && !emergencyStop.reset()) return false;
         java.util.UUID next=task==null?null:task.id();
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
             lastChain=null;
             pointerOverlay.clear();
             backend.resetObservationState();
-            lastInput=null;
-            lastDraft=null;
+            resumingInput=interruptedInput.take(task==null ? null : task.interruptedRequest(),
+                    emergencyStop.physicalInputEpoch(),System.nanoTime());
+            missingReadback=task!=null && task.interruptedRequest()!=null && resumingInput==null;
+            lastInput=resumingInput==null ? null : resumingInput.window();
+            lastDraft=resumingInput==null ? null : resumingInput.draft();
             currentExecutionTask = next;
             boolean wasLimited = existingWindow != null;
             existingWindow = ExistingWindowScope.start(task, existingWindow, uia.reactionSource());
@@ -486,6 +519,10 @@ final class WindowsTools implements AutoCloseable {
     }
 
     @Override public void close() {
+        interruptedInput.clear();
+        resumingInput=null;
+        lastInput=null;
+        lastDraft=null;
         pointerOverlay.close();
         surfaces.close();
         if (inputGuard != null) inputGuard.close();
