@@ -93,6 +93,37 @@ class CoordinatorProjectionTest {
         assertFalse(stopped.canResume());
     }
 
+    @Test void getAndPauseNegotiateLabelsWithoutChangingActionAuthority() throws Exception {
+        var owner = UUID.randomUUID();
+        var auth = new org.springframework.security.authentication.TestingAuthenticationToken(owner.toString(), null);
+        var turns = org.mockito.Mockito.mock(AiTurns.class);
+        var worker = org.mockito.Mockito.mock(AiWorker.class);
+        var loops = org.mockito.Mockito.mock(LoopCoordinator.class);
+        var controller = new ChatController(null, turns, null, worker, null, null, loops);
+        var current = CoordinatorProjection.fromRun(run("EXECUTING", 5, 1, null), null,
+                List.of(call("window_input_action", "EXECUTING", null)), "DRIVE", false, null, "Bấm nút tìm");
+        var device = UUID.randomUUID();
+        var conversation = UUID.randomUUID();
+        var paused = CoordinatorProjection.fromRun(run("WAITING_USER", 6, 1, "OWNER_PAUSED"),
+                null, List.of(), "DRIVE");
+        org.mockito.Mockito.when(loops.projection(owner, conversation)).thenReturn(current);
+        org.mockito.Mockito.when(turns.pause(owner, current.runId(), device)).thenReturn(paused);
+        var latest = controller.projection(auth, conversation, "projection-v2").getBody();
+        assertEquals("projection-v2", latest.schemaVersion());
+        assertEquals("Bấm nút tìm", latest.actionLabel());
+        for (String client : new String[]{null, "projection-v1", "projection-unknown"}) {
+            var legacy = controller.projection(auth, conversation, client).getBody();
+            assertEquals("projection-v1", legacy.schemaVersion());
+            var expected = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.valueToTree(current);
+            expected.remove("actionLabel");
+            expected.put("schemaVersion", "projection-v1");
+            assertEquals(expected, JSON.valueToTree(legacy));
+        }
+        var request = new ChatController.Pause(device);
+        assertEquals("projection-v1", controller.pause(auth, current.runId(), request, null).schemaVersion());
+        assertEquals(paused, controller.pause(auth, current.runId(), request, "projection-v2"));
+    }
+
     @Test void actionLabelAppearsOnlyWhileExecuting() throws Exception {
         var executing = CoordinatorProjection.fromRun(
                 run("EXECUTING", 4, 1, null), null,

@@ -13,7 +13,7 @@ import {
 
 function proj(overrides: Partial<CoordinatorProjection> = {}): CoordinatorProjection {
   return {
-    schemaVersion: 'projection-v1',
+    schemaVersion: 'projection-v2',
     runId: 'run-1',
     conversationId: 'conv-1',
     epoch: 1,
@@ -122,4 +122,20 @@ test('shows filtered actionLabel only during EXECUTING and falls back safely', (
   }
   assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: 'Bấm nút tìm' }), false, ''), 'Mất kết nối máy chủ.');
   assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: 'Bấm nút tìm' }), true, 'Đang dừng cục bộ.'), 'Đang dừng cục bộ.');
+});
+
+test('v2 requests and v1 fallback preserve Stop and choice, reject unknown and stale snapshots', () => {
+  const legacy = proj({ schemaVersion: 'projection-v1', state: 'EXECUTING', actionLabel: 'Nhãn không tin' });
+  assert.equal(applyProjection(null, legacy).accepted, true);
+  assert.equal(whisperCaptionFromState(legacy, true, ''), 'Đang thao tác…');
+  assert.equal(pauseAction(legacy, 'run-1', true, false), 'pause');
+  const asking = { ...legacy, state: 'WAIT_USER' as const, canResume: true, reasonCode: 'WINDOW_SCOPE_CHOICE' };
+  assert.equal(windowChoiceTurn(asking, 'run-1', 'conv-1', true, false), 'run-1');
+  const current = proj({ state: 'STOPPED', revision: 4, canStop: false });
+  assert.equal(applyProjection(legacy, current).projection, current);
+  assert.equal(applyProjection(current, legacy).projection, current);
+  const unsupported = { ...asking, schemaVersion: 'projection-v3', revision: 5 };
+  assert.equal(applyProjection(current, unsupported).accepted, false);
+  assert.equal(windowChoiceTurn(unsupported, 'run-1', 'conv-1', true, false), null);
+  assert.equal(pauseAction({ ...unsupported, state: 'EXECUTING' }, 'run-1', true, false), null);
 });

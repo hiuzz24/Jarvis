@@ -683,7 +683,7 @@ class SteeringOverlapConcurrencyTest {
         assertTrue(store.find(run1).orElseThrow().epoch() > epoch0);
 
         var proj = loop.projection(OWNER, conversation);
-        assertEquals("projection-v1", proj.schemaVersion());
+        assertEquals("projection-v2", proj.schemaVersion());
         assertEquals("STOPPED", proj.state());
         assertFalse(proj.canStop());
         var prior = store.find(run1).orElseThrow();

@@ -98,4 +98,31 @@ class NativePointerLifecycleTest {
             assertEquals(0, stops.get());
         }
     }
+
+    @Test void timeoutAndInterruptDoNotLeaveTheRunHidden() throws Exception {
+        try (var overlay = new NativePointerOverlay(true)) {
+            var event = new NativePointerOverlay.Event(23, 42, false);
+            overlay.beginRun(UUID.randomUUID(), () -> true).accept(event);
+            // Hold the compositor busy without creating an HWND or sending input.
+            var presenting = NativePointerOverlay.class.getDeclaredField("presenting");
+            presenting.setAccessible(true);
+            presenting.setBoolean(overlay, true);
+            assertFalse(overlay.hideForCaptureAndAwait());
+            assertFalse(overlay.isCaptureHidden(), "timeout must release the capture mask");
+            assertEquals(event, overlay.lastPublishedEvent());
+            try {
+                Thread.currentThread().interrupt();
+                assertFalse(overlay.hideForCaptureAndAwait());
+                assertTrue(Thread.currentThread().isInterrupted());
+                assertFalse(overlay.isCaptureHidden(), "interrupt must release the capture mask");
+            } finally {
+                Thread.interrupted();
+            }
+            presenting.setBoolean(overlay, false);
+            assertTrue(overlay.hideForCaptureAndAwait());
+            overlay.clear();
+            overlay.resumeAfterCapture();
+            assertFalse(overlay.hasActiveSession());
+        }
+    }
 }

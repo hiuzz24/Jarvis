@@ -41,14 +41,15 @@ class ChatController {
     @GetMapping("/ai/projection")
     org.springframework.http.ResponseEntity<CoordinatorProjection> projection(
             Authentication authentication,
-            @RequestParam(required = false) UUID conversationId) {
+            @RequestParam(required = false) UUID conversationId,
+            @RequestParam(required = false) String projectionSchema) {
         UUID ownerId = owner(authentication);
         var body = loops == null
                 ? CoordinatorProjection.idle(conversationId, executionModes.get(ownerId))
                 : loops.projection(ownerId, conversationId);
         return org.springframework.http.ResponseEntity.ok()
                 .cacheControl(org.springframework.http.CacheControl.noStore())
-                .body(body);
+                .body(body.forClient(projectionSchema));
     }
 
     @GetMapping("/ai/tasks/{id}")
@@ -110,10 +111,11 @@ class ChatController {
     record Resume(@jakarta.validation.constraints.NotNull UUID deviceId, boolean cloudConsent) {}
 
     @PostMapping("/ai/turns/{id}/pause")
-    CoordinatorProjection pause(Authentication authentication, @PathVariable UUID id, @Valid @RequestBody Pause request) {
+    CoordinatorProjection pause(Authentication authentication, @PathVariable UUID id, @Valid @RequestBody Pause request,
+            @RequestParam(required = false) String projectionSchema) {
         var paused = turns.pause(owner(authentication), id, request.deviceId());
         worker.interrupt(id);
-        return paused;
+        return paused.forClient(projectionSchema);
     }
 
     @PostMapping("/ai/turns/{id}/resume")

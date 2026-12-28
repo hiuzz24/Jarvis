@@ -28,6 +28,7 @@ import {
 } from '../../core/skydive/skydive-model';
 import {
   completionShownAsDone,
+  isSupportedProjection,
   orbModeFromProjection,
   pauseAction,
   windowChoiceTurn,
@@ -533,7 +534,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
     if (this.activeApproval() || this.showOneTimeConsent() || this.windowChoiceTurn()) return 'approval';
     if (this.sending()) return 'executing';
     const proj = this.state.coordinatorProjection();
-    if (proj && proj.schemaVersion === 'projection-v1') {
+    if (isSupportedProjection(proj)) {
       return orbModeFromProjection(proj, false, this.textMode());
     }
     if (this.state.chatThinking() || this.state.activeRunningTool()) return 'executing';

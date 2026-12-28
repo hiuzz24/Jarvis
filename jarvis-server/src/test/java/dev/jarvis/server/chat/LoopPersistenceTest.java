@@ -1021,7 +1021,7 @@ import static org.mockito.Mockito.*;
         assertEquals("CANCELLED", afterFirst.state());
         assertTrue(afterFirst.epoch() > epochBefore);
         var proj = loop.projection(OWNER, conversation);
-        assertEquals("projection-v1", proj.schemaVersion());
+        assertEquals("projection-v2", proj.schemaVersion());
         assertEquals("STOPPED", proj.state());
         assertFalse(proj.canStop());
     }

@@ -17,6 +17,8 @@ export type ProjectionState =
   | 'PARTIAL'
   | 'COMPLETED';
 
+export const PROJECTION_SCHEMA = 'projection-v2';
+
 export interface CoordinatorProjection {
   readonly schemaVersion: string;
   readonly runId: string | null;
@@ -40,9 +42,13 @@ export interface CoordinatorProjection {
   readonly actionLabel?: string | null;
 }
 
+export function isSupportedProjection(value: CoordinatorProjection | null): value is CoordinatorProjection {
+  return value?.schemaVersion === PROJECTION_SCHEMA || value?.schemaVersion === 'projection-v1';
+}
+
 /** The Orb shows "done" only for an effect observed afterwards: an answer such as "Chưa làm được" did nothing (1135 3722271). */
 export function completionShownAsDone(projection: CoordinatorProjection | null): boolean {
-  return projection?.state === 'COMPLETED' && projection.goalVerified === true;
+  return isSupportedProjection(projection) && projection.state === 'COMPLETED' && projection.goalVerified === true;
 }
 
 export interface ProjectionReduceResult {
@@ -59,7 +65,7 @@ export function applyProjection(
   current: CoordinatorProjection | null,
   incoming: CoordinatorProjection | null,
 ): ProjectionReduceResult {
-  if (!incoming || incoming.schemaVersion !== 'projection-v1') {
+  if (!isSupportedProjection(incoming)) {
     return { projection: current, accepted: false, needsSnapshotResync: false };
   }
   if (!current || !current.runId || !incoming.runId || current.runId !== incoming.runId) {
@@ -87,7 +93,7 @@ export function windowChoiceTurn(
   connected: boolean,
   cancelled: boolean,
 ): string | null {
-  if (!connected || cancelled || !turnId || !conversationId || projection?.schemaVersion !== 'projection-v1' ||
+  if (!connected || cancelled || !turnId || !conversationId || !isSupportedProjection(projection) ||
       projection.runId !== turnId || projection.conversationId !== conversationId ||
       projection.state !== 'WAIT_USER' || projection.reasonCode !== 'WINDOW_SCOPE_CHOICE' ||
       !projection.canStop || !projection.canResume || projection.approvalPending) return null;
@@ -102,7 +108,7 @@ export function pauseAction(
   connected: boolean,
   cancelled: boolean,
 ): PauseAction | null {
-  if (!connected || cancelled || !turnId || projection?.schemaVersion !== 'projection-v1' ||
+  if (!connected || cancelled || !turnId || !isSupportedProjection(projection) ||
       projection.runId !== turnId || !projection.canStop) return null;
   if (projection.state === 'PAUSED_OWNER') return projection.canResume && !projection.approvalPending ? 'resume' : null;
   return ['OBSERVING', 'DECIDING', 'EXECUTING', 'VERIFYING', 'WAIT_APPROVAL'].includes(projection.state)
@@ -143,7 +149,7 @@ export function whisperCaptionFromState(
     case 'DECIDING':
       return 'Đang suy nghĩ…';
     case 'EXECUTING': {
-      const label = projection.actionLabel?.trim();
+      const label = projection.schemaVersion === PROJECTION_SCHEMA ? projection.actionLabel?.trim() : null;
       return label ? label : 'Đang thao tác…';
     }
     case 'VERIFYING':

@@ -337,7 +337,12 @@ export class WorkspaceState {
             .pipe(catchError(() => of(null)))
             .subscribe((snapshot) => {
               this.projectionResyncInFlight = false;
-              if (snapshot) this.coordinatorProjection.set(snapshot);
+              if (snapshot && this.activeConversationId() === convId) {
+                this.coordinatorProjection.update((current) => {
+                  if (current?.runId !== incoming.runId || snapshot.runId !== incoming.runId) return current;
+                  return applyProjection(current, snapshot).projection;
+                });
+              }
             });
         }
       });

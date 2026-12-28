@@ -31,7 +31,17 @@ public record CoordinatorProjection(
         String outcome,
         @JsonInclude(JsonInclude.Include.NON_NULL) String actionLabel) {
 
-    public static final String SCHEMA_VERSION = "projection-v1";
+    public static final String SCHEMA_VERSION = "projection-v2";
+
+    /** Clients predating labels omit the query parameter, and reject unknown schema versions. */
+    CoordinatorProjection forClient(String requestedSchema) {
+        if (SCHEMA_VERSION.equals(requestedSchema)) return this;
+        return new CoordinatorProjection(
+                "projection-v1", runId, conversationId, epoch, revision, state, mode,
+                actionId, observationId, effectStatus, evidenceRef, canStop, canResume,
+                approvalPending, reasonCode, summary, goalVerified, outcome, null);
+    }
+
     private static final Set<String> OBSERVE_TOOLS = Set.of(
             "list_open_windows", "uia_snapshot", "window_vision_read");
     private static final Set<String> OWNER_PAUSE_REASONS = Set.of(

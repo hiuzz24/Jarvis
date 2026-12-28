@@ -4,6 +4,7 @@ import { timeout } from 'rxjs';
 
 import { ToolRequest } from '../models/tool';
 import { AuthService } from './auth-service';
+import { PROJECTION_SCHEMA } from '../skydive/skydive-projection';
 
 import { ChatModel, Provider } from '../models/ai-models';
 export { modelDisplayName, providerForModel, providerDisplayName } from '../models/ai-models';
@@ -130,7 +131,8 @@ export class ChatService {
   }
 
   projection(conversationId?: string | null) {
-    const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+    const query = '?projectionSchema=' + PROJECTION_SCHEMA +
+      (conversationId ? '&conversationId=' + encodeURIComponent(conversationId) : '');
     return this.http.get<import('../skydive/skydive-projection').CoordinatorProjection>(
       '/api/v1/ai/projection' + query,
     ).pipe(timeout(5000));
@@ -142,7 +144,7 @@ export class ChatService {
 
   pause(id: string, deviceId: string) {
     return this.auth.mutate<import('../skydive/skydive-projection').CoordinatorProjection>(
-      'POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/pause', { deviceId });
+      'POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/pause?projectionSchema=' + PROJECTION_SCHEMA, { deviceId });
   }
 
   resume(id: string, deviceId: string, key: string, cloudConsent: boolean) {

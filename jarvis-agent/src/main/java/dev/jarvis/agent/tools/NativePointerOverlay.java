@@ -127,8 +127,15 @@ final class NativePointerOverlay implements AutoCloseable {
 
     boolean hideForCaptureAndAwait() {
         captureHidden = true;
-        wake();
-        return awaitHidden();
+        boolean ready = false;
+        try {
+            wake();
+            ready = awaitHidden();
+            return ready;
+        } finally {
+            // A failed wait aborts before the caller owns the mask. Never rebuild a cleared session.
+            if (!ready) resumeAfterCapture();
+        }
     }
 
     void resumeAfterCapture() {

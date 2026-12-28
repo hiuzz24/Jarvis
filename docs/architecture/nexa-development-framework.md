@@ -882,3 +882,7 @@ Theo [mục 0.6](nexa-skydive-parity-plan.md), N1 đồng bộ prompt, schema, m
 - N12. Chỉ Owner bật tay “Cho xem toàn màn hình”, mặc định tắt, lưu lựa chọn, báo trên Orb, tắt có hiệu lực ngay. Vẫn cần Cloud Consent. Ưu tiên ảnh cửa sổ, chỉ chụp một màn có định danh khi việc đang chạy cần nhìn ra ngoài và không khóa cửa sổ. Không chụp định kỳ, khi rảnh, khóa máy hay UAC. Che tại máy cửa sổ có ô mật khẩu, chống chụp, quản lý mật khẩu, thông báo Windows và danh sách “Luôn che”. Cửa sổ di chuyển hay xuất hiện thì bỏ khung và chụp lại. Không chắc thì không gửi. Ảnh chỉ trong RAM có hạn. Không cấp quyền thao tác từ ảnh.
 
 Sau N10 dừng nới luật. Chờ Owner xác nhận “máy yên” rồi đo riêng web 16 ca và Windows 23 ca, dùng trần B. Giữ nguyên đề và cách chấm. Tách DESKTOP_GUI và BROWSER_CDP, thống kê đạt, sai đích, báo xong sai, thời gian, lượt model. Báo ngay sai đích hoặc báo xong sai. Không gộp điểm các đợt trước. N11 phải chờ C1 đạt. N12 theo D6, đo thời gian và token mỗi ảnh, dùng dữ liệu giả kiểm không lưu ảnh sau 10 lần chụp.
+
+### Cập nhật N10 sau 363ffbb · 28/12/2026
+
+Owner yêu cầu kiểm lại năm điểm chuẩn bị Orb. IMPLEMENTED và VERIFIED OFFLINE cho cờ tạm ẩn và hợp đồng nhãn. Lỗi đợi lớp vẽ không được làm con trỏ biến mất suốt lượt. Nếu hết hạn thì bỏ lần chụp và nhả cờ. Chỉ phiên còn hiệu lực được tiếp tục hiển thị. Client mới yêu cầu projection-v2, client cũ giữ v1. Xem FIXES-20261225.md mục 83. DESKTOP_GUI · CHỈ CÓ MÃ, chưa xác nhận độ trễ hoặc DPI. Production 1134 giữ nguyên.
