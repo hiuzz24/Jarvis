@@ -10,7 +10,7 @@ from uuid import UUID
 
 from orb_progress import ProgressWriter
 from pointer_visibility import PointerWatch
-from orb_desktop import laptop, require, verify_running
+from orb_desktop import bound_display, require, verify_running
 
 
 FINAL = {"COMPLETED", "SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED", "STOPPED", "UNKNOWN", "DONE"}
@@ -47,7 +47,7 @@ def run(mode, tag, goal):
             info["arm"] != "stop", "WRONG_ARM")
     require(os.environ.get("NEXA_BENCH_QUIET") == live.parent.name, "QUIET_MONITOR_REQUIRED")
     db, arm = info["db"], info["g4"]
-    panel = laptop()
+    panel = bound_display(info["arm"], os.environ)
     identity = verify_running(live, arm, False)
     web = mode == "Web"
     sql = (rt / ("orb-web-evidence.sql" if web else "receipts-readonly.sql")).read_text(encoding="utf-8-sig")
@@ -70,7 +70,7 @@ def run(mode, tag, goal):
         deadline = min(float(os.environ["NEXA_BENCH_END"]), time.time() + (600 if web or observer == "watch-real.ps1" else 170))
         while not halt.exists() and time.time() < deadline:
             require(proc.poll() is None, "OBSERVER_ENDED")
-            require(laptop() == panel, "DISPLAY_CHANGED")
+            require(bound_display(info["arm"], os.environ) == panel, "DISPLAY_CHANGED")
             rows = query(db, sql)
             if rows:
                 require(len(rows) == 1, "AMBIGUOUS_RECEIPT")
@@ -94,7 +94,7 @@ def run(mode, tag, goal):
         if web:
             q = (rt / "orb-web-delivery.sql").read_text(encoding="utf-8").replace("REQUEST_UUID", rid)
             save(ev / (tag + "-delivery.json"), query(db, q))
-        require(laptop() == panel and not halt.exists(), "TRIAL_INVALIDATED")
+        require(bound_display(info["arm"], os.environ) == panel and not halt.exists(), "TRIAL_INVALIDATED")
         pointer_count = 0
         for path, offset in offsets.items():
             with path.open("rb") as logfile:

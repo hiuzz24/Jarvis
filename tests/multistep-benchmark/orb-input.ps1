@@ -35,8 +35,21 @@ function Write-Observation($data) {
 }
 function Assert-Laptop($r) {
     $screens=[Windows.Forms.Screen]::AllScreens
-    $b=$screens[0].Bounds
-    if($screens.Count -ne 1 -or "$($b.X),$($b.Y),$($b.Width),$($b.Height)" -ne $env:NEXA_BENCH_DISPLAY){
+    if($env:NEXA_BENCH_WEB_LAYOUT) {
+        if($Case -notin 'Web','CheckPrivate' -or $env:NEXA_BENCH_BROWSER -notin 'brave','msedge' -or
+           $screens.Count -ne 2 -or $env:NEXA_BENCH_WEB_LAYOUT -cnotmatch '^[0-9a-f]{64}$'){throw 'DISPLAY_CHANGED'}
+        $selected=@($screens | Where-Object {$_.Primary -and $_.DeviceName -eq $env:NEXA_BENCH_PRIMARY})
+        $other=@($screens | Where-Object {-not $_.Primary})
+        if($selected.Count -ne 1 -or $other.Count -ne 1){throw 'DISPLAY_CHANGED'}
+        $b=$selected[0].Bounds
+        $a=$other[0].Bounds
+        $check="$($other[0].DeviceName),$($a.X),$($a.Y),$($a.Width),$($a.Height)"
+        if($check -ne $env:NEXA_BENCH_INTERNAL -or $b.X -ne 0 -or $b.Y -ne 0 -or $b.IntersectsWith($a)){throw 'DISPLAY_CHANGED'}
+    }else{
+        if($screens.Count -ne 1){throw 'DISPLAY_CHANGED'}
+        $b=$screens[0].Bounds
+    }
+    if("$($b.X),$($b.Y),$($b.Width),$($b.Height)" -ne $env:NEXA_BENCH_DISPLAY){
         throw 'DISPLAY_CHANGED'
     }
     if($r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1 -or $r.Left -lt $b.Left -or $r.Right -gt $b.Right -or $r.Top -lt $b.Top -or $r.Bottom -gt $b.Bottom){

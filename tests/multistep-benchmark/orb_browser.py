@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess as sp
 import time
 
-from orb_desktop import laptop, require
+from orb_desktop import bound_display, require
 from orb_prepare import ROOT
 from orb_smartscreen import check
 
@@ -51,7 +51,7 @@ class PrivateBrowser:
                    NEXA_BENCH_BROWSER=exe.stem)
 
     def open(self):
-        panel = laptop()
+        panel = bound_display(self.arm, self.env)
         require(panel.contains(88, 112, 1304, 672), "EMPTY_BROWSER_WOULD_NOT_FIT")
         exe, mode, _ = APPS[self.arm]
         require(not self.profile.exists() and not (self.live / "runtime/stop.request").exists(), "USED_PROFILE")
@@ -71,7 +71,7 @@ class PrivateBrowser:
                                 NEXA_BENCH_BOUNDARY=f"{self.proc.pid}:{int(stamp)//10000 - 11644473600000}:{handle}")
                 break
             time.sleep(.25)
-        require(self.env.get("WEB_TEST_HWND") and laptop() == panel, "PRIVATE_WINDOW_UNAVAILABLE")
+        require(self.env.get("WEB_TEST_HWND") and bound_display(self.arm, self.env) == panel, "PRIVATE_WINDOW_UNAVAILABLE")
         if self.arm == "edge":
             state = "UNCONFIRMED"
             while time.monotonic() < timeout:

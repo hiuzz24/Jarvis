@@ -9,7 +9,7 @@ import sys
 import time
 
 from orb_case import save
-from orb_desktop import laptop, require
+from orb_desktop import display, require, EXTERNAL_PRIMARY
 from orb_prepare import HERE, ROOT, verify_trial, package_for, windows_case, read
 
 LEDGER = Path("D:/jarvis/.local/nexa-fence-fix-20261221/deepseek-ledger.ndjson")
@@ -78,7 +78,7 @@ def booted(log):
     return log.exists() and b"CANDIDATE_1135_READY" in log.read_bytes()
 
 
-def run(live, until, acknowledged):
+def run(live, until, acknowledged, web_display="laptop"):
     require(acknowledged == "máy yên", "WAIT_FOR_OWNER")
     require(105 < until - time.time() <= 3600, "CONFIRMED_TIME_REQUIRED")
     meta = verify_trial(live)
@@ -90,7 +90,7 @@ def run(live, until, acknowledged):
     halt = rt / "stop.request"
     flag = ev / "owner-interrupt.json"
     bootlog = ev / "boot.log"
-    panel = laptop()
+    panel = display(arm, web_display)
     panel.probe()
     end = until - 25
     env = child_environment(live, panel, end)
@@ -132,7 +132,7 @@ def run(live, until, acknowledged):
             browser.open()
             browser.check()
         active()
-        require(laptop() == panel and latest() == start_count, "PRECONDITION_CHANGED")
+        require(display(arm, web_display) == panel and latest() == start_count, "PRECONDITION_CHANGED")
         with bootlog.open("xb") as log:
             starter = sp.Popen(PS + ["-File", str(rt / "start-1135.ps1")], env=env, cwd=rt,
                                stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
@@ -149,7 +149,7 @@ def run(live, until, acknowledged):
             check = sp.run(PS + ["-File", str(live / "driver/web-observe.ps1"), "CheckPrivate"],
                            capture_output=True, env=env, cwd=live, timeout=20)
             verify_private_check(check)
-        require(time.time() < end - 50 and laptop() == panel and latest() == start_count, "NOT_READY_FOR_INPUT")
+        require(time.time() < end - 50 and display(arm, web_display) == panel and latest() == start_count, "NOT_READY_FOR_INPUT")
         active()
         (rt / "driver.ready").touch(exist_ok=False)
         print("ORB_READY", meta["case"], "G4", meta["g4"], flush=True)
@@ -199,7 +199,7 @@ def run(live, until, acknowledged):
             sent += sum(1 for row in read(path).splitlines() if row and json.loads(row).get("event") == "SUBMITTED")
         summary = dict(**meta, submittedCommands=sent, ordinalBefore=start_count, ordinalAfter=final_count,
                        requests=final_count-start_count, bRemaining=4662-final_count, cleanup=cleanup,
-                       observerReturned=worker_ok, interrupted=flag.exists(), ended=datetime.datetime.now(datetime.timezone.utc).isoformat())
+                       observerReturned=worker_ok, display=web_display, interrupted=flag.exists(), ended=datetime.datetime.now(datetime.timezone.utc).isoformat())
         save(ev / "trial-end.json", summary)
         print("END", arm, meta["case"], "submitted", sent, "observer", worker_ok, "cleanup", cleanup,
               "usage", start_count, "->", final_count, flush=True)
@@ -212,5 +212,7 @@ if __name__ == "__main__":
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--until", type=float, required=True, help="end of the current Owner-confirmed interval (unix seconds)")
     parser.add_argument("--owner-confirmation", required=True)
+    parser.add_argument("--web-display", choices=("laptop", EXTERNAL_PRIMARY), default="laptop",
+                        help="Owner-approved external primary for a private browser trial only")
     args = parser.parse_args()
-    run(args.live, args.until, args.owner_confirmation)
+    run(args.live, args.until, args.owner_confirmation, args.web_display)

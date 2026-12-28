@@ -1,6 +1,7 @@
 """Read-only display and startup checks shared by the isolated Windows and Stop runs."""
 import ctypes as c
 import json
+import hashlib
 import os
 import re
 import struct
@@ -71,9 +72,61 @@ def sole_panel(rows):
     # A cloned source may have multiple targets even if the desktop reports one monitor.
     require(len(rows) == 1, "WINDOW_PLACE_UNKNOWN")
     name, kind, x, y, width, height = rows[0][:6]
-    require(name and kind in (0x80000000, 11, 13, 6) and width > 0 and height > 0,
+    require(name and kind in INTERNAL and width > 0 and height > 0,
             "WINDOW_PLACE_UNKNOWN")
     return Laptop(x, y, width, height)
+
+
+INTERNAL = (0x80000000, 11, 13, 6)
+EXTERNAL_PRIMARY = "external-primary"
+DISPLAY_KEY = "NEXA_BENCH_WEB_LAYOUT"
+
+
+@dataclass(frozen=True)
+class ExternalWebPanel(Laptop):
+    name: str
+    other: tuple
+    layout: str
+
+    def env(self):
+        return {**super().env(), DISPLAY_KEY: self.layout, "NEXA_BENCH_PRIMARY": self.name,
+                "NEXA_BENCH_INTERNAL": ",".join(map(str, self.other))}
+
+
+def external_web_panel(rows, arm):
+    # Only an explicit web trial on one internal panel and one extended primary
+    # HDMI / external DisplayPort panel. Coordinates are physical and never remapped.
+    require(arm in ("edge", "brave") and len(rows) == 2, "EXTERNAL_WEB_ONLY")
+    external = [r for r in rows if r[1] in (5, 10)]
+    internal = [r for r in rows if r[1] in INTERNAL]
+    require(len(external) == len(internal) == 1, "UNKNOWN_DISPLAY_PAIR")
+    name, _, left, top, width, height = external[0][:6]
+    laptop_name, _, x, y, w, h = internal[0][:6]
+    require(name and laptop_name and name != laptop_name and left == top == 0
+            and min(width, height, w, h) > 0, "EXTERNAL_NOT_PRIMARY")
+    require(x + w <= 0 or y + h <= 0 or x >= width or y >= height, "OVERLAPPING_DISPLAYS")
+    digest = hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":")).encode("utf8")).hexdigest()
+    return ExternalWebPanel(left, top, width, height, name, (laptop_name, x, y, w, h), digest)
+
+
+def display(arm, selection="laptop"):
+    require(selection in ("laptop", EXTERNAL_PRIMARY), "BAD_DISPLAY_CHOICE")
+    if selection == "laptop":
+        return laptop()
+    require(os.name == "nt" and u.SetThreadDpiAwarenessContext(c.c_void_p(-4)), "DPI_CONTEXT_UNAVAILABLE")
+    first = describe(capture())
+    panel = external_web_panel(first, arm)
+    require(first == describe(capture()), "DISPLAY_CHANGED")
+    return panel
+
+
+def bound_display(arm, env):
+    if DISPLAY_KEY not in env:
+        require(not env.get("NEXA_BENCH_PRIMARY") and not env.get("NEXA_BENCH_INTERNAL"), "MISSING_DISPLAY_KEY")
+        return laptop()
+    panel = display(arm, EXTERNAL_PRIMARY)
+    require(all(env.get(key) == value for key, value in panel.env().items()), "DISPLAY_CHANGED")
+    return panel
 
 
 def laptop():

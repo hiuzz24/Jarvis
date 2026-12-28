@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from orb_desktop import Laptop, require_g4, sole_panel
+from orb_desktop import Laptop, bound_display, display, external_web_panel, require_g4, sole_panel
 from orb_prepare import HERE, STOP, read, web_case, windows_case, once
 from orb_batch import command, latest, run, verify_private_check
 from orb_case import query
@@ -80,6 +80,42 @@ class TrialContracts(unittest.TestCase):
         for rows in ([], [p,p], [("screen",5,0,0,1920,1080)], [("",11,0,0,222,222)], [p,("other",5,0,0,1600,900)]):
             with self.assertRaises(ValueError):
                 sole_panel(rows)
+
+    def test_extended_primary_is_an_explicit_web_choice_and_layout_pinned(self):
+        inner = ("internal", 0x80000000, -1920, 0, 1920, 1080, 1, 1, 60000, 1000, 4, 1, 2)
+        big = ("external", 5, 0, 0, 1920, 1080, 1, 1, 60000, 1000, 4, 0, 4)
+        for arm in ("brave", "edge"):
+            panel = external_web_panel([inner, big], arm)
+            self.assertEqual(panel, external_web_panel([big, inner], arm))
+            self.assertTrue(panel.contains(88,112,1304,672))
+            self.assertFalse(panel.contains(-1,0,1920,1080))
+            self.assertEqual(panel.env()["NEXA_BENCH_PRIMARY"], "external")
+            with patch("orb_desktop.display", return_value=panel):
+                self.assertEqual(panel, bound_display(arm,panel.env()))
+                for key in panel.env():
+                    altered = {**panel.env(),key:"other"}
+                    with self.assertRaises(ValueError):
+                        bound_display(arm,altered)
+            for changed in (inner[:2]+(-1920,1)+inner[4:], inner[:-1]+(3,), ("other",)+inner[1:]):
+                altered = external_web_panel([changed,big],arm)
+                with patch("orb_desktop.display", return_value=altered), self.assertRaises(ValueError):
+                    bound_display(arm,panel.env())
+        for arm in ("windows","stop",""):
+            with self.assertRaises(ValueError):
+                external_web_panel([big,inner],arm)
+        with patch("orb_desktop.laptop", side_effect=ValueError("single panel only")), self.assertRaises(ValueError):
+            display("brave")
+        with self.assertRaises(ValueError):
+            display("edge","guessed")
+
+    def test_dual_clone_unknown_or_non_primary_are_never_eligible(self):
+        i = ("I", 11, -1920, 0, 1920,1080)
+        e = ("E", 5, 0, 0, 1920,1080)
+        for pair in ([],[i],[e],[i,i],[e,e],[i,e,i],[i,("I",)+e[1:]],
+                     [i,("E",99)+e[2:]],[i,("E",10,1920,0,1920,1080)],
+                     [e,("I",6,0,0,1920,1080)],[e,("I",6,-1919,0,1920,1080)]):
+            with self.assertRaises(ValueError):
+                external_web_panel(pair,"brave")
 
     def test_windows_all_23_and_no_reaction(self):
         spec = json.loads(read(HERE / "windows-cases.json"))

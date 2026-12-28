@@ -63,7 +63,7 @@ assert not (d/'runtime/stop.request').exists()
 flag=d/'runtime/evidence/owner-interrupt.json'
 if flag.exists():sys.exit('OWNER_ACTION_PENDING')
 from input_timing import tick_delta
-from orb_desktop import laptop,require
+from orb_desktop import bound_display,require
 
 def last():
     fields=(w.DWORD*2)(8,0)
@@ -112,7 +112,8 @@ phase='before-launch'
 try:
     require(len(sys.argv)==2 and os.environ.get('NEXA_BENCH_QUIET')==d.parent.name,'UNEXPECTED_TRIAL')
     require(not any(i.exists() for i in (ready,done,driver,halt,flag)), 'USED_TRIAL')
-    panel=laptop()
+    arm=json.loads((d/"trial.json").read_text(encoding="utf-8-sig"))["arm"]
+    panel=bound_display(arm,os.environ)
     stamp=wait_for_quiet()
     require(u.GetCursorPos(c.byref(p)), 'CURSOR_STATE_UNAVAILABLE')
     ready.touch(exist_ok=False)
@@ -132,12 +133,12 @@ try:
             interrupt('QUIET_INTERVAL_EXPIRED')
             break
         if time.monotonic()>=next_check:
-            require(laptop()==panel, 'DISPLAY_CHANGED')
+            require(bound_display(arm,os.environ)==panel, 'DISPLAY_CHANGED')
             next_check=time.monotonic()+.25
         time.sleep(.006)
     if active():interrupt('NOT_SCORED_INPUT_SIGNAL')
     # No cursor restoration after a takeover or desktop change.
-    if not flag.exists() and phase=='orb' and done.exists() and laptop()==panel and not active():
+    if not flag.exists() and phase=='orb' and done.exists() and bound_display(arm,os.environ)==panel and not active():
         restored=bool(u.SetCursorPos(p.x,p.y))
 except BaseException:
     interrupt('GUARD_UNAVAILABLE')
