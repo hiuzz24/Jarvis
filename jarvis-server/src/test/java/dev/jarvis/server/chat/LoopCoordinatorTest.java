@@ -1238,6 +1238,71 @@ class LoopCoordinatorTest {
         }
     }
 
+    @Test void successfulWindowReadsCannotCertifyAnUnresolvedPointActionAtVoluntaryFinish() throws Exception {
+        for (boolean claim:List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            // A verified image locates a point, but the new range value is not proof of the requested value.
+            h.calls.addAll(imageScrollWithTransientChild());
+            var args=(ObjectNode)h.calls.get(2).arguments();
+            args.put("action","click").put("text","").remove("steps");
+            facts(h.calls,2).put("action","click");
+            for (int i:List.of(0,3)) {
+                var tree=facts(h.calls,i);
+                tree.putArray("sliders").addObject().put("name","Position").put("min",0).put("max",228)
+                        .put("value",i==0 ? 3 : 42);
+                tree.putArray("texts").add(i==0 ? "0:03" : "0:42");
+            }
+            for (int i=4;i<=6;i++) h.calls.add(anotherReading(h.calls.getLast(),i));
+            assertNotNull(LoopCoordinator.boundImage(h.calls.get(2),h.calls));
+            assertEquals(0,NativeNavigationCycle.blocks(h.calls));
+            checkReaction(h.calls,"UNKNOWN",true);
+            assertTrue(CoordinatorProjection.lastEffectObserved(h.calls));
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                List<NativeMessage> packet=inv.getArgument(0);
+                assertFalse(packet.getLast().reportOnly());
+                assertFalse(inv.getArgument(1,Set.class).contains("window_input_action"));
+                return new NativeReply(claim ? "Đã tua đến 0:45." : "Vị trí hiện tại là 0:42.",
+                        List.of(),new AiProvider.Usage(9,5),"stop");
+            });
+            h.coordinator.process(h.runId);
+            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_RESULT_UNVERIFIED"),any());
+            verify(h.provider,times(1)).requestNative(anyList(),anySet());
+            assertTrue(h.toolViews.isEmpty());
+            assertEquals(7,h.calls.size());
+            assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
+            assertFalse(h.replies.getLast().contains("0:45"));
+            if (!claim) assertTrue(h.replies.getLast().contains("0:42"));
+        }
+    }
+
+    @Test void anExactDeclaredGoalUsesTheProjectionEvidenceEvenWhenTheReactionIsUnknown() throws Exception {
+        for (boolean matches : List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            h.calls.addAll(submittedSearch());
+            checkReaction(h.calls,"UNKNOWN",true);
+            var goal=matches ? "text:Mưa sao" : "text:Different";
+            when(h.store.firstGoal(h.runId,h.calls.getFirst().id())).thenReturn(goal);
+            assertEquals(matches,CoordinatorProjection.exactGoalReached(h.calls,goal));
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(
+                    "Ô hiển thị Mưa sao.",List.of(),new AiProvider.Usage(9,5),"stop"));
+            h.coordinator.process(h.runId);
+            assertEquals(matches ? "COMPLETED" : "FAILED",h.runRef.get().state());
+            assertTrue(h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void aFreshReadThatResolvesTheInputStillAllowsAContentReply() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+        h.calls.addAll(submittedAfterPicture());
+        checkReaction(h.calls,"PAGE_CHANGED",false);
+        when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(
+                "Tiêu đề hiện tại là New document.",List.of(),new AiProvider.Usage(9,5),"stop"));
+        h.coordinator.process(h.runId);
+        assertEquals("COMPLETED",h.runRef.get().state());
+        assertTrue(h.toolViews.isEmpty());
+        assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
+    }
+
     @Test void resolvedInputOrPureReadingDoesNotInheritAnEarlierUnverifiedOutcome() throws Exception {
         for (boolean pureRead : List.of(false,true)) {
             var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));

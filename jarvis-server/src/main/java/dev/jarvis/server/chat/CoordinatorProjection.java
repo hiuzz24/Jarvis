@@ -168,6 +168,12 @@ public record CoordinatorProjection(
         return OUTCOME_UNVERIFIED;
     }
 
+    static boolean exactGoalReached(List<LoopStore.Call> calls, String goal) {
+        if (goal==null) return false;
+        int[] marks=effectAndObservation(calls);
+        return NativeGoal.reached(goal,calls,marks[0],marks[1]);
+    }
+
     private static boolean observedApplicationOpen(LoopStore.Call call) {
         var result = call.result();
         return "open_application".equals(call.code()) && "FINAL".equals(call.state()) && call.request() != null

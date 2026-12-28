@@ -83,9 +83,7 @@ import java.util.*;
         var calls = run == null ? List.<LoopStore.Call>of() : loops.calls(run.id());
         boolean fencePending = executionFence != null && run != null && run.device() != null
                 && executionFence.hasPendingUncertain(run.device());
-        String goal = run != null && "COMPLETED".equals(run.state()) && !calls.isEmpty()
-                && NativeGoal.accepts(calls.getFirst().code()) && calls.getFirst().request() != null
-                ? loops.firstGoal(run.id(), calls.getFirst().id()) : null;
+        String goal = run != null && "COMPLETED".equals(run.state()) ? declaredGoal(run, calls) : null;
         String actionLabel = null;
         if (run != null && "EXECUTING".equals(run.state()) && !calls.isEmpty()) {
             var activeCall = calls.stream().filter(c -> "EXECUTING".equals(c.state())).findFirst()
@@ -794,17 +792,17 @@ import java.util.*;
                 terminal(r,"FAILED","NATIVE_CITATION_INVALID");
                 return;
             }
-            // A voluntary final reply does not certify a pending effect. Do not
-            // narrow the available methods or force a report before the usual cap.
-            var pending=!runCalls.isEmpty() && NativeNavigationCycle.blocked(runCalls.getLast())
-                    ? NativeFeedback.latest(runCalls) : null;
-            if (NativeNavigationCycle.readOnly(runCalls)
-                    || NativeNavigationCycle.lastTurn(runCalls,r.requests()-1,r.calls())
-                    || (!r.stop() && pending!=null && pending.needsRead())) {
+            // A successful read can still leave the last input unresolved. This check
+            // applies only to a voluntary final answer. It never restricts the next tool.
+            boolean limited=NativeNavigationCycle.readOnly(runCalls)
+                    || NativeNavigationCycle.lastTurn(runCalls,r.requests()-1,r.calls());
+            boolean blocked=!runCalls.isEmpty() && NativeNavigationCycle.blocked(runCalls.getLast());
+            if (limited || (!r.stop() && unresolvedFinalEffect(r,runCalls,blocked))) {
                 String part = ChatText.unverifiedPartialAction(text)
                         ? null : WebSearchCitations.formatWithSources(text, citationCheck.citedSources());
                 if (part != null) part=LocalPageCitations.display(part,r.owner(),r.device(),runCalls,history);
-                terminal(r,"FAILED",NativeNavigationCycle.PARTIAL,part!=null&&!sensitive(part)?part:null);
+                String why=limited || blocked ? NativeNavigationCycle.PARTIAL : "NATIVE_RESULT_UNVERIFIED";
+                terminal(r,"FAILED",why,part!=null&&!sensitive(part)?part:null);
                 return;
             }
             boolean hasFreshVerified = runCalls.stream().anyMatch(c->c.result()!=null&&c.result().path("status").asText().equals("verified"));
@@ -1994,6 +1992,23 @@ import java.util.*;
         pendingBriefs.remove(r.id());
         cancelObservationLeases(r);
     }
+    private boolean unresolvedFinalEffect(LoopStore.Run run, List<LoopStore.Call> calls, boolean blocked) {
+        var pending=NativeFeedback.latest(calls);
+        if (pending==null || !pending.needsRead()) return false;
+        if (blocked) return true;
+        // A directly verified mutation can finish without a separate read for the next action.
+        var result=pending.action().result();
+        if ("verified".equals(result.path("status").asText()) && result.path("effectOccurred").asBoolean()
+                && "VERIFIED".equals(result.at("/data/status").asText())
+                && NativeFeedback.matchesReceipt(pending.action())) return false;
+        return !CoordinatorProjection.exactGoalReached(calls,declaredGoal(run,calls));
+    }
+
+    private String declaredGoal(LoopStore.Run run, List<LoopStore.Call> calls) {
+        return !calls.isEmpty() && NativeGoal.accepts(calls.getFirst().code()) && calls.getFirst().request()!=null
+                ? loops.firstGoal(run.id(),calls.getFirst().id()) : null;
+    }
+
     private void terminal(LoopStore.Run r,String state,String code) {
         terminal(r,state,code,null);
     }
@@ -2025,8 +2040,8 @@ import java.util.*;
         if(state.equals("COMPLETED"))loops.append(r.id(),"assistant",observed!=null?"Đã quan sát lại sau thao tác cuối; kết quả nằm trong lần đọc đó.":text,null,null);
         if(observed!=null&&!sensitive(observed))text=observed;
         chats.taskSummary(r.id(),row.conversation(),text);
-        chats.controlReply(row,NativeNavigationCycle.PARTIAL.equals(code) && partialReply!=null
-                ? text+"\n\n"+partialReply : text);
+        boolean partial=NativeNavigationCycle.PARTIAL.equals(code) || "NATIVE_RESULT_UNVERIFIED".equals(code);
+        chats.controlReply(row,partial && partialReply!=null ? text+"\n\n"+partialReply : text);
         chats.state(row,state.equals("COMPLETED")?ChatStore.State.SUCCEEDED:state.equals("CANCELLED")?ChatStore.State.CANCELLED:ChatStore.State.FAILED,code,row.tool());
     }
     private static final String CHAIN_REFUSED="CHAIN_REFUSED";
