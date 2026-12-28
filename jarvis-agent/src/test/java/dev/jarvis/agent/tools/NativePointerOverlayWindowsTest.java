@@ -20,4 +20,30 @@ class NativePointerOverlayWindowsTest {
   }
   assertFalse(User32.INSTANCE.IsWindow(new HWND(Pointer.createConstant(handle))));
  }
+
+ @Test void oneClickHasAnObservableLifetimeWithoutRepublishing() throws Exception {
+  try (var overlay = new NativePointerOverlay()) {
+   var events = overlay.begin(() -> true);
+   // As with a very fast background click, the input side never waits on drawing.
+   events.accept(new NativePointerOverlay.Event(116, 130, true));
+   events.accept(new NativePointerOverlay.Event(116, 130, false));
+   waitFor(() -> overlay.hwnd() != 0 && overlay.diagnostics().get("painted") > 0
+           && User32.INSTANCE.IsWindowVisible(new HWND(Pointer.createConstant(overlay.hwnd()))));
+   var h = new HWND(Pointer.createConstant(overlay.hwnd()));
+   var point = new POINT.ByValue();
+   point.x = 116;
+   point.y = 130;
+   var target = Hit.API.WindowFromPoint(point);
+   assertNotEquals(h, target);
+   assertNotEquals(h, User32.INSTANCE.GetForegroundWindow());
+   assertFalse(Hit.API.IsWindowEnabled(h));
+   long firstVisible = System.nanoTime();
+   waitFor(() -> !User32.INSTANCE.IsWindowVisible(h));
+   long observedMs = (System.nanoTime() - firstVisible) / 1_000_000L;
+   assertEquals(2L, overlay.diagnostics().get("published"));
+   assertEquals(0L, overlay.diagnostics().get("failures"));
+   assertTrue(observedMs > 0);
+   System.out.println("NEXA one click observedToHiddenMs=" + observedMs);
+  }
+ }
 }

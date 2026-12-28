@@ -27,3 +27,9 @@ Tham khảo Microsoft về [RAWINPUTHEADER](https://learn.microsoft.com/en-us/wi
 Mỗi ca có một bộ ghi. Sau khi đã kiểm thư mục còn trống, khởi tạo `ProgressWriter(evidence, case)` từ `orb_progress.py` trước khi gửi đề. Mỗi lượt đọc được dữ liệu đã lọc từ DB, gọi `publish(snapshot)` trong khối xử lý lỗi của bộ đo. Tệp được đóng và chuyển sang tên mới ở `<case>-progress/00000001.json` và các số tiếp theo. Giữ nguyên tệp đã công bố dù có trình đọc đang mở. Khi đang đo, dùng `latest_progress(evidence, case)` để theo dõi. Trả về `None` khi chưa có tệp hoàn chỉnh.
 
 Tệp tạm, bản tiến độ và cờ đã thoát đều không chứng minh ca hoàn tất. Chỉ dùng biên nhận cuối và quan sát độc lập để chấm. Lỗi ghi hoặc đổi tên vẫn phải dừng đợt. Chạy `python -B test_orb_progress.py` để kiểm đồng thời hai phía trên Windows mà không cần mở Orb.
+
+### Đo con trỏ riêng qua cửa sổ của Agent
+
+Khi đã được phép chạy Orb, gọi `PointerWatch(runtime, case).start()` trên một đối tượng giữ tới hết lượt. Gọi `finish()` khi kết thúc, kể cả lúc ngắt. Bộ đo chỉ đọc cửa sổ lớp `NexaPointer_` của tiến trình Agent có đúng PID và thời điểm tạo trong hồ sơ thử. Không lấy ảnh, đường đi của chuột, nội dung gõ hay tiêu đề ứng dụng đang dùng. Không phát input và không quyết định điểm.
+
+Trong `<case>-pointer-windows.json`, `spanMs` tính từ mẫu đầu tới mẫu cuối của một đợt hiện. Một mẫu có độ dài 0. Báo kèm `maxGapMs`, tình trạng không giành focus và kết quả kiểm điểm bấm. Một cửa sổ được Windows báo đang hiện chưa chứng minh người dùng đã nhìn thấy hoặc thao tác thành công. Không có mẫu có thể vì đợt hiện ngắn hơn khoảng lấy mẫu. `UNAVAILABLE` không được tính là đạt. Kiểm ngoại tuyến bằng `python -B tests/multistep-benchmark/test_pointer_visibility.py`.
