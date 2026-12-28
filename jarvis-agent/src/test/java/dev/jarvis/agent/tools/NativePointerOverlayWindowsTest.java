@@ -21,6 +21,30 @@ class NativePointerOverlayWindowsTest {
   assertFalse(User32.INSTANCE.IsWindow(new HWND(Pointer.createConstant(handle))));
  }
 
+ @Test void markerCanMoveBetweenTwoReportedPositionsWithoutTakingFocus() throws Exception {
+  try (var overlay = new NativePointerOverlay()) {
+   var feed = overlay.begin(() -> true);
+   feed.accept(new NativePointerOverlay.Event(220,180,false));
+   waitFor(() -> overlay.hwnd()!=0 && overlay.diagnostics().get("painted")>0);
+   var handle = new HWND(Pointer.createConstant(overlay.hwnd()));
+   var box = new RECT();
+   assertTrue(User32.INSTANCE.GetWindowRect(handle,box));
+   int first = box.left;
+   assertTrue(first <= 220 && box.right > 220);
+   feed.accept(new NativePointerOverlay.Event(590,320,false));
+   waitFor(() -> User32.INSTANCE.GetWindowRect(handle,box) && box.left > first
+           && box.left <= 590 && box.right > 590 && box.top <= 320 && box.bottom > 320);
+   var point = new POINT.ByValue();
+   point.x = 590;
+   point.y = 320;
+   assertNotEquals(handle, Hit.API.WindowFromPoint(point));
+   assertNotEquals(handle, User32.INSTANCE.GetForegroundWindow());
+   assertTrue(overlay.hideAndAwait());
+   assertEquals(2,overlay.diagnostics().get("published"));
+   assertEquals(0,overlay.diagnostics().get("failures"));
+  }
+ }
+
  @Test void oneClickHasAnObservableLifetimeWithoutRepublishing() throws Exception {
   try (var overlay = new NativePointerOverlay()) {
    var events = overlay.begin(() -> true);

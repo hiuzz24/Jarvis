@@ -306,7 +306,7 @@ final class WindowsTools implements AutoCloseable {
         }
         return null;
     }
-    void revokeOverlay() { annotator.revokePermission(); }
+    void revokeOverlay() { pointerOverlay.clear(); annotator.revokePermission(); }
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
@@ -315,6 +315,7 @@ final class WindowsTools implements AutoCloseable {
         if (!emergencyStop.readyForNewTask() || emergencyStop.isStopped() && !emergencyStop.reset()) return false;
         java.util.UUID next=task==null?null:task.id();
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
+            pointerOverlay.clear();
             backend.resetObservationState();
             lastInput=null;
             currentExecutionTask = next;

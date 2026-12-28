@@ -637,9 +637,12 @@ class CuaReceiptContractTest {
             try { return backend.windowInputAction(args, () -> true, () -> true); } catch (Exception e) { throw new AssertionError(e); }
         };
 
+        var markers = new java.util.concurrent.CopyOnWriteArrayList<NativePointerOverlay.Event>();
+        backend.pointerObserver(markers::add);
         var wrong = act.apply(Map.of("text", "sideways"));
         assertEquals("INVALID_SCROLL_DIRECTION", wrong.path("reason").asText());
         assertTrue(scrolls.isEmpty(), "an unknown direction sends nothing");
+        assertTrue(markers.isEmpty());
 
         var sent = act.apply(Map.of("text", "up", "steps", "5"));
         assertEquals("SENT_UNVERIFIED", sent.path("status").asText(), sent.toString());
@@ -649,6 +652,8 @@ class CuaReceiptContractTest {
         assertEquals(5, scrolls.get(0).path("amount").asInt());
         assertEquals(960, scrolls.get(0).path("x").asInt());
         assertEquals(20, scrolls.get(0).path("y").asInt());
+        assertFalse(markers.isEmpty());
+        assertTrue(markers.stream().allMatch(e -> e.equals(new NativePointerOverlay.Event(960,1060,false))));
 
         // 1135 Edge run dedab26d: the SDK turns at most 5 notches per call, so 12 need three calls.
         scrolls.clear();
@@ -660,7 +665,9 @@ class CuaReceiptContractTest {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         backend.useUiaActionForTest((target, id, pattern, value, direction, permit) -> asked.add(id + "|" + value + "|" + direction));
         scrolls.clear();
+        markers.clear();
         act.apply(Map.of("text", "down", "steps", "30", "x", "100", "y", "20"));
+        assertEquals(List.of(new NativePointerOverlay.Event(100,1060,false)),markers);
         assertEquals(List.of("@100,1060|30|down"), asked);
         assertTrue(scrolls.isEmpty());
     }
@@ -1128,6 +1135,29 @@ class CuaReceiptContractTest {
         refusal.set("click failed");
         assertEquals("UNKNOWN", clickTaskbar(backend).path("status").asText());
         assertEquals(List.of("background"), modes, "a click that may have gone out is never repeated");
+    }
+
+    @Test
+    void dragDoesNotShowACompletedDropOnAnSdkRefusal() throws Exception {
+        for (boolean reject : List.of(false,true)) {
+            var sdk = new ScriptedSdk();
+            sdk.replies.put("drag", a -> new ScriptedSdk.Reply(0, reject
+                    ? JSON.createObjectNode().put("isError",true).toString() : "{}", ""));
+            var backend = backend(sdk, new FakeWindows());
+            var rec = new CuaDesktopBackend.WindowRecord(TASKBAR, EXPLORER_PID, 77L, "explorer.exe", "",
+                    new Bounds(0,1040,1920,40),1,1920,40,1920,40,"win_0000000000000001", "img_0000000000000001",
+                    "IMAGE_PIXELS","",Instant.now(),List.of("u1"));
+            backend.rememberObservationForTest(rec);
+            var marks = new java.util.concurrent.CopyOnWriteArrayList<NativePointerOverlay.Event>();
+            backend.pointerObserver(marks::add);
+            var args = Map.of("binding_id", rec.bindingId(), "snapshot_id",rec.snapshotId(), "ref","u1",
+                    "action", "drag", "x","81","y","19","x2","500","y2","31",
+                    "effect_class","LOCAL_UI","permit_id","inp_" + UUID.randomUUID().toString().replace("-",""));
+            var result = backend.windowInputAction(args, () -> true, () -> true);
+            assertEquals(reject ? "UNKNOWN" : "SENT_UNVERIFIED", result.path("status").asText(),result.toString());
+            assertEquals(List.of(new NativePointerOverlay.Event(81,1059,true),
+                    new NativePointerOverlay.Event(reject ? 81 : 500, reject ? 1059 : 1071,false)),marks);
+        }
     }
 
     @Test

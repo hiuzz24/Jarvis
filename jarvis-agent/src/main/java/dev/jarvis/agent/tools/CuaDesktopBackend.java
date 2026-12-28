@@ -1153,6 +1153,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         // fallback when the SDK says this window cannot take them and nothing was sent.
         cuaArgs.put("delivery_mode", pointerClick ? "background" : "foreground");
         int[] shownPoint = null;
+        int[] dragEnd = null;
 
         switch (action) {
             case "click", "double_click", "right_click", "hover" -> {
@@ -1182,6 +1183,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (p1 == null || p2 == null) {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
                 }
+                shownPoint = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
+                dragEnd = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x2")), Integer.parseInt(args.get("y2")));
                 cuaTool = "drag";
                 cuaArgs.put("from_x", p1[0]);
                 cuaArgs.put("from_y", p1[1]);
@@ -1201,6 +1204,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     int[] at = mapImagePointToDesktop(rec,
                             Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
                             Integer.parseInt(args.getOrDefault("y", String.valueOf(rec.imageHeight() / 2))));
+                    shownPoint = at;
                     scrolled = at == null ? null : "@" + at[0] + "," + at[1];
                 }
                 var scrollTarget = liveTarget(rec);
@@ -1219,6 +1223,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                         observations.remove(obsKey(bindingId, snapshotId));
                         editableTargets.remove(rec);
                         controlTargets.remove(rec);
+                        // ScrollPattern does not itself move a pointer. Only display an actual observed point.
+                        showPointer(shownPoint, false);
                         System.out.println("NEXA pointer=VIRTUAL route=UIA_SCROLL action=scroll hwnd=" + rec.hwnd());
                         return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
                                 "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
@@ -1230,6 +1236,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     var frame = refFrame(rec, ref, permitted);
                     if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
                     pt = frame.point();
+                    shownPoint = frame.desktopPoint();
                 } else {
                     pt = mapToSdkPixels(rec,
                             Integer.parseInt(args.getOrDefault("x", String.valueOf(rec.imageWidth() / 2))),
@@ -1304,7 +1311,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 releaseOrb.run();
             }
         } else {
-            showPointer(shownPoint, true);
+            showPointer(shownPoint, pointerClick || "drag".equals(action));
             if ("scroll".equals(action))
                 System.out.println("NEXA scroll phase=BEGIN route=SDK_WHEEL utc=" + Instant.now());
             res = transport.invokeInput(cuaTool, withSession(cuaArgs), 45_000L, entryActive);
@@ -1338,7 +1345,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             } else if (pointerClick) {
                 System.out.println("NEXA pointer=VIRTUAL route=SDK_BACKGROUND action=" + action + " hwnd=" + rec.hwnd());
             }
-            showPointer(shownPoint, false);
+            boolean acceptedDrag = dragEnd != null && res.ok() && !res.refusedOverlap()
+                    && !res.resultJson().path("isError").asBoolean(false);
+            showPointer(acceptedDrag ? dragEnd : shownPoint, false);
         }
         if (res.refusedOverlap() && firstCharacterSent) {
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", res.errorCode());
