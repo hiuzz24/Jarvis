@@ -212,8 +212,10 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         if (!Set.of("click","double_click","hotkey").contains(action)) return false;
         var target=ref(before,args.path("ref").asText(""));
         boolean byPoint=args.hasNonNull("x");
+        if ((byPoint || args.hasNonNull("y")) && !imageBound) return false;
         if (!byPoint && "click".equals(action) && target!=null) {
             if (expansionChanged(step,before,after,target)) return true;
+            if (!imageBound && editorProof(step,before,after,target)==EditorProof.MATCHED) return true;
             for (var field:List.of("toggled","selected")) {
                 if (!target.path(field).isBoolean()) continue;
                 var prior=uniqueState(before,target,field);
@@ -232,6 +234,66 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (!wasFocused) return true;
         }
         return false;
+    }
+
+    // A trigger and the editor it reveals have different roles and different IDs.
+    // No labels or page contents leave the comparison. This only explains focus.
+    enum EditorProof { NOT_APPLICABLE, UNBOUND, UNSAFE, AMBIGUOUS, LABEL_MISMATCH, MATCHED }
+
+    EditorProof editorProof() {
+        if (before==null || after==null || !"uia_snapshot".equals(before.code()) || !"uia_snapshot".equals(after.code())
+                || !"click".equals(action.arguments().path("action").asText())) return EditorProof.NOT_APPLICABLE;
+        return editorProof(action,data(before),data(after),ref(data(before),action.arguments().path("ref").asText("")));
+    }
+
+    private static EditorProof editorProof(LoopStore.Call step,JsonNode before,JsonNode after,JsonNode target) {
+        if (target==null || !Set.of("menuitem","button").contains(target.path("k").asText("")))
+            return EditorProof.NOT_APPLICABLE;
+        var args=step.arguments();
+        if (!Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText())
+                || args.hasNonNull("x") || args.hasNonNull("y") || !completeForegroundPair(step,before,after)
+                || !before.path("app").equals(after.path("app")) || before.path("app").asText("").isBlank()
+                || !"MATCHED".equals(before.path("focus").asText()) || !"MATCHED".equals(after.path("focus").asText())
+                || !before.path("pageHostHash").asText("").matches("[0-9a-f]{64}")) return EditorProof.UNBOUND;
+        if (!RoutineRecovery.routine(before,args) || target.hasNonNull("expanded") || target.hasNonNull("toggled")
+                || target.hasNonNull("selected") || !ordinary(after)) return EditorProof.UNSAFE;
+        String label=normalized(target.path("n").asText(""));
+        if (label.codePoints().noneMatch(Character::isLetterOrDigit) || label.startsWith("[")
+                || label.contains("[đã ẩn]") || label.endsWith("…") || label.endsWith("...")) return EditorProof.AMBIGUOUS;
+        JsonNode document=null;
+        int triggers=0;
+        for (var item:before.path("refs")) {
+            if (item.path("inDocument").asBoolean()) return EditorProof.AMBIGUOUS;
+            if (Set.of("button","menuitem").contains(item.path("k").asText(""))
+                    && label.equals(normalized(item.path("n").asText("")))) triggers++;
+            if (!item.path("f").asBoolean()) continue;
+            if (document!=null || !"document".equals(item.path("k").asText())) return EditorProof.AMBIGUOUS;
+            document=item;
+        }
+        if (document==null || triggers!=1 || document.path("n").asText("").isBlank()) return EditorProof.AMBIGUOUS;
+        JsonNode editor=null;
+        int documents=0;
+        for (var item:after.path("refs")) {
+            if (sameControl(item,document)) documents++;
+            boolean inPage=item.path("inDocument").booleanValue();
+            boolean focused=item.path("f").booleanValue();
+            if (!inPage && !focused) continue;
+            if (editor!=null || !inPage || !focused || !"edit".equals(item.path("k").asText()))
+                return EditorProof.AMBIGUOUS;
+            editor=item;
+        }
+        if (editor==null || documents!=1) return EditorProof.AMBIGUOUS;
+        if (!ordinary(editor) || editor.path("noBounds").asBoolean() || !editor.path("p").isArray())
+            return EditorProof.UNSAFE;
+        boolean editable=false;
+        for (var pattern:editor.path("p")) if ("value".equals(pattern.asText())) editable=true;
+        if (!editable) return EditorProof.UNSAFE;
+        return label.equals(normalized(editor.path("n").asText(""))) ? EditorProof.MATCHED : EditorProof.LABEL_MISMATCH;
+    }
+
+    private static boolean ordinary(JsonNode subject) {
+        return !subject.path("private").asBoolean() && !subject.path("password").asBoolean()
+                && "NONE".equals(subject.path("consequence").asText("NONE"));
     }
 
     /** Compare explicit states on complete trees. A new paragraph, a new ref id or

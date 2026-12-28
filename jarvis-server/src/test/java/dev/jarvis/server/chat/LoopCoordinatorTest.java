@@ -499,6 +499,135 @@ class LoopCoordinatorTest {
         checkReaction(path,"UNKNOWN",true);
     }
 
+    // A menu command may reveal an editor without expanding the menu item itself.
+    private List<LoopStore.Call> openedEditor() {
+        var path=tracked("TRACKED","FOREGROUND");
+        for (int i:List.of(0,2)) {
+            var view=facts(path,i).put("truncated",false).put("offset",0).put("focus","MATCHED");
+            ((ObjectNode)view.at("/refs/0")).put("k","menuitem").put("n","Tìm trong tài liệu");
+            var doc=(ObjectNode)view.at("/refs/1");
+            doc.put("k","document").put("n","Chapter");
+            doc.putArray("p").add("scroll");
+            if (i==0) doc.put("f",true);
+            view.withArray("refs").addObject().put("r","u5").put("k","edit").put("n","Address")
+                    .putArray("p").add("value");
+        }
+        facts(path,2).withArray("refs").addObject().put("r","u6").put("k","edit").put("n","Tìm trong tài liệu")
+                .put("inDocument",true).put("f",true).putArray("p").add("value");
+        return path;
+    }
+
+    @Test void menuCanRevealANewMatchingFocusedPageEditorWithoutVerifyingTheGoal() {
+        var path=openedEditor();
+        checkReaction(path.subList(0,2),"UNKNOWN",true);
+        var reaction=checkReaction(path,"EXPECTED",false);
+        assertSame(path.getLast(),reaction.after());
+        assertEquals(NativeFeedback.EditorProof.MATCHED,reaction.editorProof());
+        assertFalse(NativeGoal.reached("text:A checked result",path,1,2));
+        assertEquals("unknown",path.get(1).result().path("status").asText());
+        assertEquals("SENT_UNVERIFIED",path.get(1).result().path("code").asText());
+    }
+
+    @Test void menuReactionCannotComeFromAnUnrelatedOrUnsafeEditor() {
+        for (var fault:List.of("address","other","substring","unnamed","redacted","oldEditor","otherEditor",
+                "duplicate","noFocus","ambiguousFocus","otherFocus","notDoc","background","notBound","reused",
+                "noHost","paged","cropped","missingProof","private","password","unreadable","review","point",
+                "badMenu","otherType","toggle","wrongTarget","noHit","movedApp","wrongBefore","conflictingTrigger",
+                "differentDocument","missingTitle","sameHostOtherPage","differentOrigin","unsafeNewField","refused","interrupted")) {
+            var path=openedEditor();
+            var before=facts(path,0);
+            var after=facts(path,2);
+            var menu=(ObjectNode)before.at("/refs/0");
+            var field=(ObjectNode)after.at("/refs/3");
+            switch(fault) {
+                case "address" -> field.remove("inDocument");
+                case "other" -> field.put("n","Email");
+                case "substring" -> field.put("n","Tìm trong tài liệu chi tiết");
+                case "unnamed" -> {menu.put("n","");field.put("n","");}
+                case "redacted" -> {menu.put("n","[đã ẩn]");field.put("n","[đã ẩn]");}
+                case "oldEditor" -> before.withArray("refs").add(field.deepCopy().put("r","u7").put("f",false));
+                case "otherEditor" -> after.withArray("refs").add(field.deepCopy().put("r","u7").put("n","Other").put("f",false));
+                case "duplicate" -> before.withArray("refs").add(menu.deepCopy().put("r","u8"));
+                case "noFocus" -> field.remove("f");
+                case "ambiguousFocus" -> ((ObjectNode)after.at("/refs/2")).put("f",true);
+                case "otherFocus" -> after.put("focus","NONE");
+                case "notDoc" -> ((ObjectNode)before.at("/refs/1")).put("k","tab");
+                case "background" -> ((ObjectNode)after.path("reactionTo")).put("relation","BACKGROUND");
+                case "notBound" -> ((ObjectNode)after.path("reactionTo")).put("snapshotId","uia_ee00000000000000");
+                case "reused" -> after.set("snapshotId",before.path("snapshotId"));
+                case "noHost" -> { before.remove("pageHostHash");after.remove("pageHostHash"); }
+                case "paged" -> {before.put("offset",10);after.put("offset",10);}
+                case "cropped" -> before.put("truncated",true);
+                case "missingProof" -> after.remove("reactionTo");
+                case "private" -> field.put("private",true);
+                case "password" -> field.put("password",true);
+                case "unreadable" -> field.putArray("p").add("invoke");
+                case "review" -> menu.put("consequence","EXTERNAL_DISCLOSURE");
+                case "point" -> ((ObjectNode)path.get(1).arguments()).put("x",52).put("y",7);
+                case "badMenu" -> menu.put("k","link");
+                case "otherType" -> field.put("k","button");
+                case "toggle" -> menu.put("toggled",false);
+                case "wrongTarget" -> facts(path,1).put("ref","u999");
+                case "noHit" -> menu.put("noBounds",true);
+                case "movedApp" -> after.put("app","Other");
+                case "wrongBefore" -> before.put("focus","NONE");
+                case "conflictingTrigger" -> before.withArray("refs").add(menu.deepCopy().put("r","u8").put("k","button"));
+                case "differentDocument" -> ((ObjectNode)after.at("/refs/1")).put("n","Other");
+                case "missingTitle" -> {before.remove("title");after.remove("title");}
+                case "sameHostOtherPage" -> after.put("title","Next");
+                case "differentOrigin" -> after.put("pageHostHash","b".repeat(64));
+                case "unsafeNewField" -> field.put("consequence","FINANCIAL");
+                case "refused" -> facts(path,1).put("status","STALE_TARGET");
+                case "interrupted" -> facts(path,1).put("reason","OWNER_POINTER_MOVED").put("status","UNKNOWN");
+            }
+            var reaction=NativeFeedback.latest(path);
+            assertNotNull(reaction,fault);
+            assertNotEquals(NativeFeedback.EditorProof.MATCHED,reaction.editorProof(),fault);
+            if (fault.equals("sameHostOtherPage") || fault.equals("differentOrigin")) {
+                assertEquals("PAGE_CHANGED",reaction.transition().name(),fault);
+                continue;
+            }
+            assertTrue(reaction.needsRead(),fault);
+            assertFalse(reaction.permits("window_input_action"),fault);
+        }
+    }
+
+    @Test void editorProofUsesTheFullAccessibleNameAndCannotCopyItIntoDiagnostics() {
+        var path=openedEditor();
+        ((ObjectNode)facts(path,0).at("/refs/0")).put("k","button").put("n","Find in page");
+        var field=(ObjectNode)facts(path,2).at("/refs/3");
+        field.put("n","FIND   IN PAGE");
+        checkReaction(path,"EXPECTED",false);
+        field.put("n","Find in page for private-sample");
+        var reason=checkReaction(path,"UNKNOWN",true).editorProof();
+        assertEquals(NativeFeedback.EditorProof.LABEL_MISMATCH,reason);
+        assertFalse(reason.toString().contains("private-sample"));
+    }
+
+    @Test void subsequentDecisionGetsFreshInputToolsOnlyAfterTheMenuEditorIsProven() throws Exception {
+        for (boolean match:List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            var path=openedEditor();
+            if (!match) ((ObjectNode)facts(path,2).at("/refs/3")).put("n","Unrelated");
+            h.calls.addAll(path);
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                List<NativeMessage> messages=inv.getArgument(0);
+                var facts=messages.getLast().content();
+                var state=json.readTree(facts.substring(facts.indexOf('\n')+1));
+                assertEquals(match?"EXPECTED":"UNKNOWN",state.path("transition").asText());
+                assertEquals(!match,state.path("requiresObservation").asBoolean());
+                assertFalse(facts.contains("Tìm trong tài liệu"));
+                Set<String> offered=inv.getArgument(1);
+                assertEquals(match,offered.contains("window_input_action"));
+                return new NativeReply(null,List.of(h.tc("observe","uia_snapshot",
+                        json.createObjectNode().put("app","Reader"))),new AiProvider.Usage(9,5),"tool_calls");
+            });
+            h.coordinator.process(h.runId);
+            verify(h.provider).requestNative(anyList(),anySet());
+            assertEquals(1,h.calls.stream().filter(c->"window_input_action".equals(c.code())).count());
+        }
+    }
+
     @Test void expectedScrollRequiresTheSameAxisInTheRightDirectionOnOneControl() {
         var path=tracked("TRACKED","FOREGROUND");
         ((ObjectNode)path.get(1).arguments()).put("action","scroll").put("text","down").put("steps",3);
