@@ -906,3 +906,9 @@ Orb 1135 `cace8c8` qua GUI, G4 tắt. I01 và V02 đều chưa đạt trên hai 
 ### Xác minh thao tác qua Orb 1135 · 28/12/2026
 
 Gói `e0bed61` có N6 `29aa242` và N4 `6c7ae0f`. Tọa độ không có giá trị trong schema vẫn theo đường ref UIA, có đủ điều kiện kiểm focus. Lúc model tự trả lời, đọc được cửa sổ sau thao tác không tự xác minh tác động. Có thể công nhận receipt trực tiếp hợp lệ hoặc đối chiếu chính xác điều kiện đích của việc. Chi tiết kiểm thử và phạm vi ở FIXES mục 88. Chưa suy ra tỷ lệ đạt Orb từ hồi quy ngoại tuyến.
+
+### 28/12/2026 · Đọc lại trang khi trình duyệt chuyển tài liệu
+
+I02 thực hiện qua Orb trên Brave và Edge (1135 `3e3e335`, G4 tắt) dùng 6 request và chưa đạt đích. Trong cả hai lượt, quá trình dừng ở lúc xác minh tên miền trước khi dùng ảnh. Không kết luận chậm tải trên Brave. Chi tiết ở FIXES mục 90.
+
+`68aff30` · CHỈ CÓ MÃ. Khi tài liệu đang chuyển, Agent có thể đọc lại trong cùng cửa sổ với thời gian giới hạn. Tên miền phải đến từ quan sát mới hợp lệ. Không lấy tên miền từ lệnh thay kết quả đọc lại, không phát lại thao tác, không mở rộng quyền. Đánh giá riêng các ca sau sửa.
