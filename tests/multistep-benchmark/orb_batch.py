@@ -63,6 +63,17 @@ def command(live, meta):
     return base + [str(HERE / "web-bench.py"), str(live)]
 
 
+def verify_private_check(result):
+    # Keep a closed set of diagnostic codes. Never put window text / stderr in the proof.
+    if result.returncode == 0 and result.stdout.strip() == b"VERIFIED_PRIVATE_WINDOW":
+        return
+    for reason in ("UNEXPECTED_BROWSER", "BROWSER_IDENTITY_CHANGED", "BROWSER_HANDLE_CHANGED",
+                   "PRIVATE_CHROME_NOT_CONFIRMED", "OUTSIDE_LAPTOP", "DISPLAY_CHANGED", "UIA_OBSERVER_ERROR"):
+        if result.stdout.strip() == ("PRIVATE_CHECK_ERROR=" + reason).encode("ascii"):
+            raise ValueError("PRIVATE_PROBE_FAILED_" + reason)
+    raise ValueError("PRIVATE_PROBE_FAILED")
+
+
 def booted(log):
     return log.exists() and b"CANDIDATE_1135_READY" in log.read_bytes()
 
@@ -137,7 +148,7 @@ def run(live, until, acknowledged):
             browser.check()
             check = sp.run(PS + ["-File", str(live / "driver/web-observe.ps1"), "CheckPrivate"],
                            capture_output=True, env=env, cwd=live, timeout=20)
-            require(check.returncode == 0 and b"VERIFIED_PRIVATE_WINDOW" in check.stdout, "PRIVATE_PROBE_FAILED")
+            verify_private_check(check)
         require(time.time() < end - 50 and laptop() == panel and latest() == start_count, "NOT_READY_FOR_INPUT")
         active()
         (rt / "driver.ready").touch(exist_ok=False)

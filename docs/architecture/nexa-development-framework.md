@@ -890,3 +890,7 @@ Owner yêu cầu kiểm lại năm điểm chuẩn bị Orb. IMPLEMENTED và VER
 ### Đo sau N10 · 28/12/2026
 
 Bản sửa `6e17fae` và bộ chạy ở FIXES-20261225.md mục 84 được kiểm riêng. Sau mỗi lệnh, đối chiếu kết quả thực và tuyên bố hoàn thành. Tách G4 bật với G4 tắt, Edge InPrivate với Brave Private, Windows 15 thường với 8 heldout. Chỉ trạng thái do tiến trình thực xác nhận mới là cấu hình đo. Trước phép đo qua Orb ghi **CHỈ CÓ MÃ**. Lượt khởi động dở không tính là lệnh đã gửi. Lượt gián đoạn không tính điểm nhưng vẫn tính quota thực tế.
+
+### Đo trình duyệt và Windows sau N10 · 28/12/2026
+
+Xem FIXES-20261225.md mục 85. Bản `12a0d2c` được đo từng phần trên Orb. Tách mục tiêu thực với phản hồi NEXA, gồm trường hợp mở đúng Paint nhưng trả FAILED. G4 tắt trong đợt tiếp theo theo D2 vì một cặp Dừng có ACK khi bật 214 ms, khi tắt 203 ms. Chưa có phân bố độ trễ. Phải đối chiếu chính URL đã có trong lệnh, kể cả khi nằm ở câu sau giới hạn cửa sổ. Chỉ cờ khớp chính xác được ghi vào bằng chứng. Đợt sau tách G4 và trình duyệt, không đổi đề hoặc cách chấm.

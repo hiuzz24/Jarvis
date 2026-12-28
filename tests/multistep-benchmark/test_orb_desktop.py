@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from orb_desktop import Laptop, require_g4, sole_panel
 from orb_prepare import HERE, STOP, read, web_case, windows_case, once
-from orb_batch import command, latest, run
+from orb_batch import command, latest, run, verify_private_check
 from orb_case import query
 
 
@@ -122,6 +123,49 @@ class TrialContracts(unittest.TestCase):
         for params in (("brave", -1), ("edge",16), ("other",0)):
             with self.assertRaises(ValueError):
                 web_case(*params)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell contract")
+    def test_private_indicator_belongs_to_test_browser_chrome(self):
+        # Run the pure predicate from the same observer, never UIA or desktop bootstrap.
+        source = read(HERE / "web-observe.ps1")
+        test = source[source.index("function Test-PrivateIndicator"):source.index("function Get-PrivateBrowser")]
+        self.assertNotIn("FromHandle", test)
+        self.assertIn("if($node.Current.ControlType -eq $CT::Document){break}", source)
+        self.assertIn("$b.Current.IsOffscreen", source)
+        script = test + """
+if(-not (Test-PrivateIndicator brave BraveAvatarToolbarButton 'Private')){exit 1}
+if(-not (Test-PrivateIndicator brave BraveAvatarToolbarButton 'Private (1)')){exit 2}
+if(Test-PrivateIndicator brave Button 'Private'){exit 3}
+if(Test-PrivateIndicator brave BraveAvatarToolbarButton 'NotPrivate'){exit 4}
+if(Test-PrivateIndicator brave BraveAvatarToolbarButton 'Profile'){exit 5}
+if(Test-PrivateIndicator msedge BraveAvatarToolbarButton 'Private'){exit 6}
+if(-not (Test-PrivateIndicator msedge Button 'InPrivate')){exit 7}
+if(Test-PrivateIndicator other Button 'InPrivate'){exit 8}
+"""
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                       capture_output=True, stdin=subprocess.DEVNULL, check=True, timeout=20)
+
+    def test_probe_diagnostics_never_succeed_on_ambiguous_or_leak_raw_errors(self):
+        def probe(code, data):
+            return verify_private_check(subprocess.CompletedProcess([], code, data, b"secret"))
+        probe(0, b"VERIFIED_PRIVATE_WINDOW\r\n")
+        for code, raw in ((1,b"VERIFIED_PRIVATE_WINDOW"),(0,b"NOT_VERIFIED_PRIVATE_WINDOW"),
+                          (0,b""),(1,b"PRIVATE_CHECK_ERROR=PERSONAL_DATA")):
+            with self.assertRaisesRegex(ValueError, "^PRIVATE_PROBE_FAILED$"):
+                probe(code,raw)
+        with self.assertRaisesRegex(ValueError, "^PRIVATE_PROBE_FAILED_PRIVATE_CHROME_NOT_CONFIRMED$"):
+            probe(2, b"PRIVATE_CHECK_ERROR=PRIVATE_CHROME_NOT_CONFIRMED\r\n")
+
+    def test_web_diagnostics_include_pre_dispatch_validation_and_only_boolean_url_evidence(self):
+        first = runpy.run_path(str(HERE / "web-bench.py"))["first_error"]
+        self.assertIsNone(first([dict(status="verified",result="AGENT_READBACK")]))
+        self.assertEqual("INVALID_ARGUMENTS", first([dict(status="failed",result="INVALID_ARGUMENTS"),
+                                                     dict(error="TOOL_FAILED")]))
+        self.assertEqual("TOOL_FAILED", first([dict(status="failed",error="TOOL_FAILED",result="X")]))
+        sql = read(HERE / "orb-web-evidence.sql")
+        self.assertIn("'exactOwnerUrlToken',CASE", sql)
+        self.assertIn("WHERE m.request_id=c.request_id AND m.kind='USER'", sql)
+        self.assertNotIn("SELECT m.content", sql)
 
     def test_input_before_permission_or_expired_is_refused(self):
         with self.assertRaisesRegex(ValueError, "WAIT_FOR_OWNER"):

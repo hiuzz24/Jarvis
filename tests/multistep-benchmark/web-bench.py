@@ -10,6 +10,15 @@ from orb_prepare import HERE, read, web_case
 from orb_desktop import require
 
 
+def first_error(steps):
+    for step in steps:
+        if step.get("error"):
+            return step["error"]
+        if step.get("status") == "failed" and step.get("result"):
+            return step["result"]
+    return None
+
+
 def dispatch(live):
     meta = json.loads(read(live / "trial.json"))
     selected = web_case(meta["arm"], meta["submitted"])
@@ -40,7 +49,7 @@ def dispatch(live):
     seconds = round((datetime.fromisoformat(run["updated_at"]) - datetime.fromisoformat(run["created_at"])).total_seconds(), 3)
     row = dict(**meta, seconds=seconds, status=run["status"], error=run.get("error_code"), turns=run["model_requests"],
                images=sum(s["tool"] == "window_vision_read" for s in steps), tools=len(steps), realMouse=record["realMouse"],
-               firstError=next((s.get("error") for s in steps if s.get("error")), None),
+               firstError=first_error(steps),
                samples=len(samples), scopeIssue=bool(violation), target="UNREVIEWED", falseDone=None, passed=None,
                criteria=["UNREVIEWED"] * len(selected["verify"]))
     save(ev / "web-row.json", row)

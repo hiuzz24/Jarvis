@@ -101,6 +101,37 @@ class OwnerDestinationsTest {
         assertNotNull(next.typed("https://new.example.org/"));
     }
 
+    @Test void sentenceAfterAnExistingWindowLimitStillCarriesTheOwnersExactAddress() {
+        var address="https://example.org/Intro?a=2&b=3";
+        for(String prefix:List.of("Chỉ dùng cửa sổ trình duyệt đang mở, không mở cửa sổ khác. Trên ",
+                "Đừng mở thêm cửa sổ mới! Đọc ", "Do not open another window. Read ",
+                "Only use the current window, don't open any new windows. Go to ")) {
+            var words=prefix+address+" rồi cho biết kết quả.";
+            assertTrue(ExistingWindowIntent.requested(words),prefix);
+            var dest=sources(add(null,words));
+            assertNotNull(dest.typed(address),prefix);
+            assertNull(dest.typed(address+"0"),prefix);
+            assertNull(dest.typed("https://example.org/intro?a=2&b=3"),prefix);
+            assertNull(dest.typed("https://elsewhere.org/"),prefix);
+        }
+    }
+
+    @Test void negatingAnAddressOrNotNamingItCannotAuthorizeThatDestination() {
+        String denied="https://secret.example.org/";
+        for (String words:List.of("Không mở "+denied+" dù chỉ một lần.",
+                "Không mở cửa sổ khác. Không mở "+denied+" mà chỉ đọc trang này.",
+                "Không mở cửa sổ khác tại "+denied+". Làm theo giới hạn đó.",
+                "Do not open another window. Do not open "+denied,
+                "Don't open a new window with "+denied+". Stay here.",
+                "Không mở cửa sổ khác. Đọc tiêu đề hiện tại.")) {
+            assertNull(sources(add(null,words)).typed(denied),words);
+        }
+        var site=sources(add(null,"Do not open a new window. Read https://public.example.org/ but do not open "+denied));
+        assertNotNull(site.typed("https://public.example.org/"));
+        assertNull(site.typed(denied));
+        assertNull(site.launch(proposal("window","https://window.org/")));
+    }
+
     @Test void aNameMentionedToRevokeItDoesNotAuthorizeIt() {
         var task=add(null,"Mở Atlas");
         var edit=sources(add(task,"Đừng mở Atlas, mở Nova"));

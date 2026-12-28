@@ -4,6 +4,14 @@ if($Case -notin 'Web','CheckPrivate'){throw 'WEB_ONLY'}
 . "$PSScriptRoot/orb-input.ps1"
 # Read-only UIA measurements of the exact private test window. No input to the browser.
 function Is($property,$value){ $PC::new($property,$value) }
+# Test-profile verification only. A document, page title, or arbitrary button named "Private"
+# is never proof. The generic HWND/epoch, profile and command line checks are still mandatory.
+function Test-PrivateIndicator([string]$browser,[string]$buttonClass,[string]$label) {
+    if($browser -eq 'msedge'){return $label -match 'InPrivate'}
+    if($browser -ne 'brave'){return $false}
+    if($label -match 'Private (?:Window|browsing)|Incognito|Cửa sổ riêng tư|riêng tư|ẩn danh'){return $true}
+    return $buttonClass -ceq 'BraveAvatarToolbarButton' -and $label -match '\bPrivate\b'
+}
 function Get-PrivateBrowser {
     if($env:NEXA_BENCH_BROWSER -notin 'brave','msedge'){throw 'UNEXPECTED_BROWSER'}
     $pr=Get-Process -Id ([int]$env:WEB_TEST_PID) -ErrorAction Stop
@@ -19,11 +27,11 @@ function Get-PrivateBrowser {
     Assert-Laptop $window.Current.BoundingRectangle
     # The title's page-controlled portion cannot prove private browsing. Check browser chrome,
     # plus the launched executable, new profile directory and actual private command line.
-    $label=if($pr.ProcessName -eq 'msedge'){'InPrivate'}else{'Private (?:Window|browsing)|Incognito|Cửa sổ riêng tư|riêng tư|ẩn danh'}
     $proof=$false
     $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
     foreach ($b in $window.FindAll('Descendants',(Is $A::ControlTypeProperty $CT::Button))) {
-        if($b.Current.IsOffscreen -or $b.Current.Name -notmatch $label){continue}
+        if($b.Current.IsOffscreen -or
+           -not (Test-PrivateIndicator $pr.ProcessName $b.Current.ClassName $b.Current.Name)){continue}
         $node=$b
         for($i=0;$i -lt 20 -and $node;$i++){
             if($node.Current.ControlType -eq $CT::Document){break}
@@ -261,9 +269,16 @@ function Sample {
 }
 
 if($Case -eq 'CheckPrivate'){
-    Assert-PrivateBrowser
-    'VERIFIED_PRIVATE_WINDOW'
-    exit 0
+    try {
+        Assert-PrivateBrowser
+        'VERIFIED_PRIVATE_WINDOW'
+        exit 0
+    }catch{
+        $code=$_.Exception.Message
+        if($code -notmatch '^[A-Z_]{3,64}$'){$code='UIA_OBSERVER_ERROR'}
+        "PRIVATE_CHECK_ERROR=$code"
+        exit 2
+    }
 }
 try {
     $before=@(Sample)

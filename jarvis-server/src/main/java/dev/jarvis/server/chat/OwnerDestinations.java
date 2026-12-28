@@ -92,20 +92,40 @@ final class OwnerDestinations {
                 .replaceAll("[^\\p{L}\\p{N}]+"," ");
     }
 
+    private static final java.util.regex.Pattern SENTENCE_END =
+            java.util.regex.Pattern.compile("[.!?](?=[\\s\\p{Z}]+\\S)");
+    private static final List<String> NEGATIONS = List.of("không dùng ","không mở ","đừng dùng ","đừng mở ",
+            "do not use ","do not open ","don't use ","don't open ","ignore ","bỏ qua ");
+
+    /** A complete restriction on opening windows can precede a separate instruction in one
+     * comma-delimited clause. Never treat the restriction itself as site words. Preserve exact
+     * destination spelling and keep the old cutoff for any other negation, including a URL. */
+    private static void keepDestinations(StringBuilder kept, String piece) {
+        String lower=" "+piece.toLowerCase(Locale.ROOT);
+        var boundary=SENTENCE_END.matcher(piece);
+        int start=0;
+        while(start<piece.length()) {
+            int neg=piece.length();
+            for(String marker:NEGATIONS) {
+                int at=lower.indexOf(" "+marker,start);
+                if(at>=0)neg=Math.min(neg,at);
+            }
+            kept.append(piece,start,neg);
+            if(neg==piece.length() || !boundary.find(neg)
+                    || !ExistingWindowIntent.standaloneLimit(piece.substring(neg,boundary.start())))return;
+            kept.append(piece,boundary.start(),boundary.end());
+            start=boundary.end();
+        }
+    }
+
     private static String effectiveWords(String raw) {
         // In "use Y instead of X" the old name is not a new request for X.
         String folded=raw.toLowerCase(Locale.ROOT);
         if(folded.length()!=raw.length())return "";
         StringBuilder kept=new StringBuilder();
         for(String piece:raw.split(",",-1)) {
-            String part=" "+piece.toLowerCase(Locale.ROOT);
-            int end=piece.length();
-            for(String negation:List.of("không dùng ","không mở ","đừng dùng ","đừng mở ","do not use ",
-                    "do not open ","don't use ","don't open ","ignore ","bỏ qua ")) {
-                int at=part.indexOf(" "+negation);
-                if(at>=0)end=Math.min(end,at);
-            }
-            kept.append(piece,0,end).append(',');
+            keepDestinations(kept,piece);
+            kept.append(',');
         }
         raw=kept.substring(0,kept.length()-1);
         folded=raw.toLowerCase(Locale.ROOT);

@@ -94,6 +94,11 @@ SELECT jsonb_build_object('run',to_jsonb(runs),'steps',(
  'observationUnchanged',c.result->>'observationUnchanged','validationPath',c.result->>'path','nextObservation',c.result->>'nextObservation',
  'error',t.error_code,'request',t.id,'dispatchedAt',e.dispatched_at,'acceptedAt',e.accepted_at,'finishedAt',e.finished_at) || jsonb_build_object(
  'createdAt',t.created_at,
+ 'exactOwnerUrlToken',CASE WHEN c.arguments->>'action' IN ('type','type_and_submit')
+    AND c.arguments->>'text' ~* '^https?://[^[:space:]]+$' THEN EXISTS (
+    SELECT 1 FROM messages m, LATERAL regexp_split_to_table(m.content, '[[:space:]]+') AS part(token)
+    WHERE m.request_id=c.request_id AND m.kind='USER'
+    AND part.token COLLATE "C" = (c.arguments->>'text') COLLATE "C") END,
  'selectorProbe',CASE WHEN c.tool_code='uia_snapshot' THEN (
    SELECT jsonb_build_object(
      'length',length(sel),

@@ -55,6 +55,11 @@ final class ExistingWindowIntent {
                 .replaceAll("\\p{M}+", "").replace('đ','d').replace('’','\'').replaceAll("[\\t\\p{Z}]+"," ").strip();
     }
 
+    /** A complete restriction on creating windows. This is not a negated website destination. */
+    static boolean standaloneLimit(String clause) {
+        return clause != null && LIMIT.matcher(normalize(clause)).matches();
+    }
+
     static boolean requested(String command) {
         if (command == null || command.isBlank()) return false;
         return LIMIT.matcher(normalize(QUOTED.matcher(command).replaceAll(" "))).find();
