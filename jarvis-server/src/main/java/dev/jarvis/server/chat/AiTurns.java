@@ -46,7 +46,7 @@ class AiTurns {
     }
     @Transactional public ChatStore.Turn send(UUID owner,UUID conversation,UUID key,String input,String providerId,
             String model,UUID device,boolean consent) {
-        return submit(owner,conversation,key,input,providerId,model,device,consent,null);
+        return submit(owner,conversation,key,input,providerId,model,device,consent,null,null);
     }
 
     private ChatStore.Row boundControl(UUID owner, UUID id, UUID device) {
@@ -67,21 +67,31 @@ class AiTurns {
     }
 
     @Transactional public ChatStore.Turn resume(UUID owner, UUID id, UUID device, UUID key, boolean consent) {
+        return continueWith(owner,id,device,key,consent,null);
+    }
+
+    @Transactional public ChatStore.Turn chooseWindow(UUID owner,UUID id,UUID device,UUID key,boolean consent,
+                                                    ExistingWindowIntent.Choice choice) {
+        if (choice==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Window choice required");
+        return continueWith(owner,id,device,key,consent,choice);
+    }
+
+    private ChatStore.Turn continueWith(UUID owner,UUID id,UUID device,UUID key,boolean consent,ExistingWindowIntent.Choice choice) {
         var row = boundControl(owner,id,device);
         var replay = store.replay(row.conversation(),key);
         if (replay.isPresent()) {
-            if (!loop.isContinuation(replay.get().id(),id))
+            if (!loop.matchesContinuation(replay.get().id(),id,choice))
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"Different operation for idempotency key");
             return store.view(replay.get());
         }
-        if (!loop.canContinue(row) || !consents.valid(id) || store.busy(row.conversation()))
+        if (!loop.canContinue(row,choice) || !consents.valid(id) || store.busy(row.conversation()))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Task cannot resume");
         // No replacement command. Re-authorize the provider and preserve the exact original instruction.
-        return submit(owner,row.conversation(),key,row.input(),row.provider(),row.model(),device,consent,id);
+        return submit(owner,row.conversation(),key,row.input(),row.provider(),row.model(),device,consent,id,choice);
     }
 
     private ChatStore.Turn submit(UUID owner,UUID conversation,UUID key,String input,String providerId,
-            String model,UUID device,boolean consent,UUID continuation) {
+            String model,UUID device,boolean consent,UUID continuation,ExistingWindowIntent.Choice choice) {
         store.lockOwner(owner); store.requireConversation(owner,conversation);
         input=input.strip();
         if(ChatText.containsCredential(input)||deepseek.containsConfiguredKey(input))
@@ -121,7 +131,7 @@ class AiTurns {
         if(controlTarget==null) {
             if(loop==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Native execution unavailable.");
             var current = store.find(id).orElseThrow();
-            if (continuation != null) loop.continuePaused(current,continuation);
+            if (continuation != null) loop.continuePaused(current,continuation,choice);
             else if (superseded == null) loop.create(current);
             else loop.create(current, superseded);
         }

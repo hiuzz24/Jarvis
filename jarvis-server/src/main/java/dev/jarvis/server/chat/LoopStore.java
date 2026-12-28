@@ -21,7 +21,13 @@ import java.util.*;
         this.json=json;
     }
     record Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls, OffsetDateTime deadline,Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion,String handoffReason,int clarificationCount,UUID resumedFromId,int historyEpoch,
-               UUID supersededId,String windowAnchor) {
+               UUID supersededId,String windowAnchor, ExistingWindowIntent.Choice windowDecision) {
+        Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls,OffsetDateTime deadline,
+            Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion,String handoffReason,
+            int clarificationCount,UUID resumedFromId,int historyEpoch,UUID supersededId,String windowAnchor) {
+            this(id,owner,device,state,revision,epoch,requests,calls,deadline,tools,repairs,stop,promptVersion,schemaVersion,
+                    handoffReason,clarificationCount,resumedFromId,historyEpoch,supersededId,windowAnchor,null);
+        }
         Run(UUID id,UUID owner,UUID device,String state,long revision,long epoch,int requests,int calls,OffsetDateTime deadline,
             Set<String> tools,Set<String> repairs,boolean stop,String promptVersion,String schemaVersion,String handoffReason,
             int clarificationCount,UUID resumedFromId,int historyEpoch) {
@@ -40,15 +46,32 @@ import java.util.*;
     }
     record Call(String id,int ordinal,String code,JsonNode arguments,String fingerprint,String target,String state,UUID request,JsonNode result) {
     }
+    private static ExistingWindowIntent.Choice windowDecision(String choice) {
+        return choice==null ? null : ExistingWindowIntent.Choice.valueOf(choice);
+    }
+
+    /** Called in the same transaction as linkContinuation, never from a model call. */
+    void recordWindowDecision(UUID id,UUID prior,ExistingWindowIntent.Choice choice) {
+        if (choice==null) return;
+        int count=jdbc.sql("""
+                UPDATE loop_runs n SET window_decision=? FROM loop_runs p
+                WHERE n.request_id=? AND n.resumed_from_id=p.request_id AND p.request_id=?
+                  AND n.owner_id=p.owner_id AND n.device_id=p.device_id AND n.continuation_root IS NOT NULL
+                  AND n.window_decision IS NULL AND n.state='QUEUED' AND p.state='CANCELLED'
+                  AND (p.handoff_reason='WINDOW_SCOPE_CHOICE' OR p.window_decision=?)
+                """).params(choice.name(),id,prior,choice.name()).update();
+        if(count!=1)throw new IllegalStateException("Window choice does not match its continuation");
+    }
+
     Optional<Run> find(UUID id) {
-        return jdbc.sql("SELECT * FROM loop_runs WHERE request_id=?").param(id).query((r,n)->new Run(id, r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"),r.getObject("superseded_id",UUID.class),r.getString("window_anchor"))).optional();
+        return jdbc.sql("SELECT * FROM loop_runs WHERE request_id=?").param(id).query((r,n)->new Run(id, r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"),r.getObject("superseded_id",UUID.class),r.getString("window_anchor"),windowDecision(r.getString("window_decision")))).optional();
     }
     Optional<Run> findWaitingUserInConversation(UUID owner, UUID conversation) {
         return jdbc.sql("""
                 SELECT l.* FROM loop_runs l JOIN ai_requests r ON r.id = l.request_id
                 WHERE l.owner_id=? AND r.conversation_id=? AND l.state='WAITING_USER'
                 ORDER BY l.updated_at DESC LIMIT 1
-                """).params(owner, conversation).query((r,n)->new Run(r.getObject("request_id",UUID.class), r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"),r.getObject("superseded_id",UUID.class),r.getString("window_anchor"))).optional();
+                """).params(owner, conversation).query((r,n)->new Run(r.getObject("request_id",UUID.class), r.getObject("owner_id",UUID.class),r.getObject("device_id",UUID.class),r.getString("state"),r.getLong("revision"),r.getLong("epoch"),r.getInt("model_requests"),r.getInt("tool_calls"),r.getObject("deadline",OffsetDateTime.class),strings(r.getString("tools")),strings(r.getString("repair_fingerprints")),r.getBoolean("stop_execution"),r.getString("prompt_version"),r.getString("schema_version"),r.getString("handoff_reason"),r.getInt("clarification_count"),r.getObject("resumed_from_id",UUID.class),r.getInt("history_epoch"),r.getObject("superseded_id",UUID.class),r.getString("window_anchor"),windowDecision(r.getString("window_decision")))).optional();
     }
     NativeConversationContext.EpochState loadEpoch(UUID owner, UUID conversation) {
         return jdbc.sql("SELECT epoch, anchor_created_at, summary_text FROM loop_conversation_epochs WHERE conversation_id=? AND owner_id=?")

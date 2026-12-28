@@ -9,6 +9,23 @@ import java.util.regex.Pattern;
 
 /** Only the Owner can impose or explicitly lift a window restriction. Retain it across corrections. */
 final class ExistingWindowIntent {
+    static final String QUESTION = "WINDOW_SCOPE_CHOICE";
+    static final String ASK = "ASK_WINDOW_CHANGE";
+    enum Choice { ALLOW, KEEP }
+
+    /** Reserved read selector only requests the native card. It never reaches an Agent. */
+    static boolean asks(NativeToolCall call) {
+        if (!"uia_snapshot".equals(call.name()) || call.arguments()==null
+                || !ASK.equals(call.arguments().path("app").textValue())) return false;
+        for (var field:call.arguments().properties())
+            if (!"app".equals(field.getKey()) && !field.getValue().isNull()) return false;
+        return true;
+    }
+
+    static boolean limited(LoopStore.Run run,String command) {
+        return run.windowAnchor()!=null || run.windowDecision()!=Choice.ALLOW && requested(command);
+    }
+
     private static final Pattern QUOTED = Pattern.compile(
             "\"[^\"]*\"|“[^”]*”|‘[^’]*’|`[^`]*`|(?<!\\w)'[^']*'(?!\\w)");
     private static final String WINDOW = "(?:cua so|trinh duyet|ung dung)";

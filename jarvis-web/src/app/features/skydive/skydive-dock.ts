@@ -30,6 +30,8 @@ import {
   completionShownAsDone,
   orbModeFromProjection,
   pauseAction,
+  windowChoiceTurn,
+  type WindowChoice,
   shouldDisplayTurnNote,
   captionFades,
   whisperCaptionFromState,
@@ -72,7 +74,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
       <div
         class="skydive-stage"
         [class.is-orb-mode]="!textMode()"
-        [class.controls-open]="hoverControlsOpen() || working() || !!pauseAction()"
+        [class.controls-open]="hoverControlsOpen() || working() || !!pauseAction() || !!windowChoiceTurn()"
         (mouseenter)="onStageEnter()"
         (mouseleave)="onStageLeave()">
         <div
@@ -115,7 +117,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
               autocomplete="off"
               spellcheck="false" />
 
-            @if (working() || pauseAction()) {
+            @if (working() || pauseAction() || windowChoiceTurn()) {
               <ng-container [ngTemplateOutlet]="pauseButton" />
               <ng-container [ngTemplateOutlet]="stopButton" />
             }
@@ -153,7 +155,7 @@ import { UniversalOverlayComponent } from './universal-overlay';
         }
       </div>
 
-      @if (!activeApproval() && !resumeConsent() && !showOneTimeConsent() && shownCaption(); as caption) {
+      @if (!activeApproval() && !resumeConsent() && !showOneTimeConsent() && !windowChoiceTurn() && shownCaption(); as caption) {
         <div class="whisper-caption" role="status" aria-live="polite">{{ caption }}</div>
       }
 
@@ -179,6 +181,17 @@ import { UniversalOverlayComponent } from './universal-overlay';
           denyLabel="Để sau (Esc)"
           (approve)="acceptFirstTimeConsent()"
           (deny)="dismissFirstTimeConsent()" />
+      } @else if (windowChoiceTurn(); as id) {
+        @for (question of [id]; track question) {
+          <nexa-skydive-approval-card
+            summary="Việc này cần cửa sổ khác. Bạn muốn tiếp tục thế nào?"
+            policyText="Lựa chọn chỉ áp dụng cho việc này. Các quyền khác giữ nguyên."
+            approveLabel="Cho mở cửa sổ khác"
+            denyLabel="Giữ cửa sổ này"
+            [busy]="controlBusy() || sending()"
+            (approve)="chooseWindow(question, 'ALLOW')"
+            (deny)="chooseWindow(question, 'KEEP')" />
+        }
       }
     </div>
 
@@ -469,7 +482,13 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
   readonly deciding = signal(false);
   readonly stopStatusMessage = signal('');
   readonly controlBusy = signal(false);
-  readonly resumeConsent = signal<{ turnId: string; deviceId: string; epoch: number } | null>(null);
+  readonly resumeConsent = signal<{ turnId: string; deviceId: string; epoch: number; choice?: WindowChoice } | null>(null);
+  readonly windowChoiceTurn = computed(() => {
+    const id = this.state.latestTurn()?.id ?? null;
+    if (!id || !this.state.selectedDeviceId()) return null;
+    return windowChoiceTurn(this.state.coordinatorProjection(), id, this.state.activeConversationId(),
+      this.feed.connected(), !!this.stopStatusMessage() || this.stopModel.wasTurnCancelled(id));
+  });
   private resumePress: string | null = null;
   readonly pauseAction = computed(() => {
     const current = this.state.coordinatorProjection();
@@ -511,7 +530,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
   readonly isCompletedVerified = computed(() => completionShownAsDone(this.state.coordinatorProjection()));
 
   readonly orbMode = computed<OrbVisualMode>(() => {
-    if (this.activeApproval() || this.showOneTimeConsent()) return 'approval';
+    if (this.activeApproval() || this.showOneTimeConsent() || this.windowChoiceTurn()) return 'approval';
     if (this.sending()) return 'executing';
     const proj = this.state.coordinatorProjection();
     if (proj && proj.schemaVersion === 'projection-v1') {
@@ -555,7 +574,8 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
 
     effect(() => {
       const pending = this.resumeConsent();
-      if (pending && (this.pauseAction() !== 'resume' || this.state.selectedDeviceId() !== pending.deviceId ||
+      if (pending && ((pending.choice ? this.windowChoiceTurn() !== pending.turnId : this.pauseAction() !== 'resume') ||
+          this.state.selectedDeviceId() !== pending.deviceId ||
           this.state.coordinatorProjection()?.runId !== pending.turnId)) this.resumeConsent.set(null);
     });
 
@@ -593,7 +613,7 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       if (!this.state.isDesktopShell() || !this.state.owner()) return;
       this.dragSettledRevision();
       const text = this.textMode();
-      const hasCard = !!this.activeApproval() || !!this.resumeConsent() || this.showOneTimeConsent();
+      const hasCard = !!this.activeApproval() || !!this.resumeConsent() || this.showOneTimeConsent() || !!this.windowChoiceTurn();
       const caption = this.shownCaption();
       const w = hasCard || text ? 420 : caption ? 264 : this.pauseAction() ? 204 :
         this.state.dockPosition() === 'center' ? 128 : 144;
@@ -814,6 +834,17 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       });
       return;
     }
+    this.requestContinuation(id, deviceId);
+  }
+
+  chooseWindow(id: string, choice: WindowChoice): void {
+    const device = this.state.selectedDeviceId();
+    if (!device || this.windowChoiceTurn() !== id || this.resumeConsent() || this.activeApproval() ||
+        this.showOneTimeConsent() || this.controlBusy() || this.sending()) return;
+    this.requestContinuation(id, device, choice);
+  }
+
+  private requestContinuation(id: string, deviceId: string, choice?: WindowChoice): void {
     const provider = providerForModel(this.state.selectedModel());
     const mode = this.cloudConsents.values().find(item => item.provider === provider)?.mode;
     if (mode === 'NEVER' || !mode) {
@@ -822,26 +853,30 @@ export class SkydiveDockComponent implements OnInit, OnDestroy {
       return;
     }
     if (!this.cloudConsents.always(provider)) {
-      this.resumeConsent.set({ turnId: id, deviceId, epoch: this.stopModel.currentEpoch() });
+      this.resumeConsent.set({ turnId: id, deviceId, epoch: this.stopModel.currentEpoch(), choice });
       return;
     }
-    this.continueTask(id, deviceId, false);
+    this.continueTask(id, deviceId, false, choice);
   }
 
   confirmResume(): void {
     const consent = this.resumeConsent();
     this.resumeConsent.set(null);
     if (!consent || consent.epoch !== this.stopModel.currentEpoch()) return;
-    this.continueTask(consent.turnId, consent.deviceId, true);
+    this.continueTask(consent.turnId, consent.deviceId, true, consent.choice);
   }
 
-  private continueTask(id: string, deviceId: string, consent: boolean): void {
-    if (this.pauseAction() !== 'resume' || this.state.coordinatorProjection()?.runId !== id ||
+  private continueTask(id: string, deviceId: string, consent: boolean, choice?: WindowChoice): void {
+    if ((choice ? this.windowChoiceTurn() !== id : this.pauseAction() !== 'resume') ||
+        this.state.coordinatorProjection()?.runId !== id ||
         this.state.selectedDeviceId() !== deviceId || this.controlBusy() || this.activeApproval() ||
         this.sending() || this.stopModel.wasTurnCancelled(id)) return;
     const epoch = this.stopModel.beginSend();
     this.controlBusy.set(true);
-    this.chat.resume(id, deviceId, crypto.randomUUID(), consent).pipe(
+    const request = choice
+      ? this.chat.chooseWindow(id, deviceId, crypto.randomUUID(), choice, consent)
+      : this.chat.resume(id, deviceId, crypto.randomUUID(), consent);
+    request.pipe(
       takeUntilDestroyed(this.destroy),
       finalize(() => { this.controlBusy.set(false); this.state.refreshProjection(); }),
     ).subscribe({

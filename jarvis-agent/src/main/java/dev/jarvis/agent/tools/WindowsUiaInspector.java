@@ -197,6 +197,8 @@ final class WindowsUiaInspector {
         long foregroundHwnd();
         default boolean destroyed(long handle) { return false; }
         default boolean ownedModal(long owner,long foreground,int pid) { return false; }
+        /** One native owner or parent edge. An unknown relation is never inferred from titles. */
+        default long ownerOrParent(long handle) { return 0; }
         default ShellRole desktopShellRole(WindowCandidate candidate) { return ShellRole.NONE; }
         default ShellRole desktopShellIdentity(WindowCandidate candidate){return desktopShellRole(candidate);}
         default long windowAtPoint(int x,int y){return 0;}
@@ -986,6 +988,16 @@ final class WindowsUiaInspector {
         @Override public Optional<WindowCandidate> findWindow(long hwnd){return natives.windowInfo(hwnd).map(this::candidate);}
         @Override public boolean destroyed(long handle) {
             return handle!=0 && !User32.INSTANCE.IsWindow(new HWND(Pointer.createConstant(handle)));
+        }
+        @Override public long ownerOrParent(long handle) {
+            if (handle==0) return 0;
+            var api=User32.INSTANCE;
+            var child=new HWND(Pointer.createConstant(handle));
+            if (!api.IsWindow(child)) return 0;
+            HWND parent=api.GetWindow(child,new WinDef.DWORD(com.sun.jna.platform.win32.WinUser.GW_OWNER));
+            if (parent==null) parent=api.GetAncestor(child,com.sun.jna.platform.win32.WinUser.GA_PARENT);
+            if (parent==null || !api.IsWindow(parent) || parent.equals(api.GetDesktopWindow())) return 0;
+            return Pointer.nativeValue(parent.getPointer());
         }
         @Override public boolean ownedModal(long owner,long foreground,int pid) {
             if (owner==0 || foreground==0 || owner==foreground || pid<=0) return false;

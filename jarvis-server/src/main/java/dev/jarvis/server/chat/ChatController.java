@@ -123,6 +123,16 @@ class ChatController {
         return turns.resume(owner(authentication), id, request.deviceId(), key, request.cloudConsent());
     }
 
+    record WindowChoice(@jakarta.validation.constraints.NotNull UUID deviceId,
+                        @jakarta.validation.constraints.NotNull ExistingWindowIntent.Choice choice, boolean cloudConsent) {}
+
+    @PostMapping("/ai/turns/{id}/window-choice")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    ChatStore.Turn chooseWindow(Authentication authentication, @PathVariable UUID id,
+            @RequestHeader("Idempotency-Key") UUID key, @Valid @RequestBody WindowChoice request) {
+        return turns.chooseWindow(owner(authentication), id, request.deviceId(), key, request.cloudConsent(), request.choice());
+    }
+
     @PostMapping("/ai/turns/{id}/cancel")
     ChatStore.Turn cancel(Authentication authentication, @PathVariable UUID id) {
         var ownerId = owner(authentication);

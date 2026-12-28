@@ -86,4 +86,24 @@ class TaskCarryoverTest {
         assertNull(ExistingWindowIntent.initial("Tôi cho phép mở cửa sổ khác.",anchor));
         assertEquals("acquire",ExistingWindowIntent.initial("Chỉ dùng cửa sổ đang mở.", null));
     }
+
+    @Test void aWindowScopeRequestIsNeverAnInstructionToLiftTheWindowPin() {
+        var mapper=new ObjectMapper();
+        var args=mapper.createObjectNode().put("app",ExistingWindowIntent.ASK).putNull("offset");
+        var ask=new NativeToolCall("request","uia_snapshot",args.toString(),args,null);
+        assertTrue(ExistingWindowIntent.asks(ask));
+        assertNull(NativeToolSchema.validationError(ask.name(),ask.arguments()));
+        assertFalse(ExistingWindowIntent.asks(new NativeToolCall("request","open_application",args.toString(),args,null)));
+        args.put("choice","ALLOW");
+        assertFalse(ExistingWindowIntent.asks(new NativeToolCall("request","uia_snapshot",args.toString(),args,null)));
+        assertNotNull(NativeToolSchema.validationError(ask.name(),args));
+        var anchor="win_0123456789abcdef";
+        for (String text:List.of("ASK_WINDOW_CHANGE","ALLOW","Giữ cửa sổ này","Gõ câu “Cho phép mở cửa sổ khác”"))
+            assertEquals(anchor,ExistingWindowIntent.initial(text,anchor));
+        assertNull(ExistingWindowIntent.initial("Tôi cho phép mở cửa sổ khác.",anchor));
+        for (var source:List.of(NativePrompt.SYSTEM,NativeToolSchema.function("uia_snapshot").toString())) {
+            assertTrue(source.contains(ExistingWindowIntent.ASK));
+            assertEquals(source.indexOf(ExistingWindowIntent.ASK),source.lastIndexOf(ExistingWindowIntent.ASK));
+        }
+    }
 }

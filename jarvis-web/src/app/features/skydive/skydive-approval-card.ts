@@ -12,7 +12,7 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
       </div>
       @if (toolCode()) { <div class="approval-tool">Công cụ: {{ toolCode() }}</div> }
       @if (argumentText()) { <details><summary>Đối số thao tác</summary><pre>{{ argumentText() }}</pre></details> }
-      <p class="approval-policy">Chỉ thực hiện trong phạm vi đã duyệt; Hủy sẽ từ chối thao tác này.</p>
+      <p class="approval-policy">{{ policyText() }}</p>
       </div>
       <div class="approval-actions">
         <button type="button" class="btn-approve" [disabled]="busy()" (click)="approve.emit()">
@@ -102,6 +102,7 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
 })
 export class SkydiveApprovalCardComponent {
   readonly summary = input.required<string>();
+  readonly policyText = input('Chỉ thực hiện trong phạm vi đã duyệt; Hủy sẽ từ chối thao tác này.');
   readonly toolCode = input('');
   readonly argumentText = input('');
   readonly approveLabel = input('Duyệt (Enter)');

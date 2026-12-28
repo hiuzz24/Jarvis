@@ -1748,4 +1748,68 @@ class CuaReceiptContractTest {
             assertEquals(bits==13,WindowsTools.chainFocus(candidate));
         }
     }
+
+    @Test void aVerifiedDialogOrDescendantKeepsTheOriginalPinWithoutAdmittingItsSibling() throws Exception {
+        class Family extends ManyWindows {
+            final java.util.Map<Long,Long> parents=new java.util.HashMap<>();
+            final java.util.Set<Long> shellWindows=new java.util.HashSet<>();
+            boolean change;
+            boolean failOwner;
+            int hits;
+            @Override public long ownerOrParent(long child) {
+                if (failOwner) throw new RuntimeException("uia busy");
+                if (change && ++hits>1) return 0;
+                return parents.getOrDefault(child,0L);
+            }
+            @Override public WindowsUiaInspector.ShellRole desktopShellIdentity(WindowCandidate c) {
+                return shellWindows.contains(c.hwnd())
+                        ? WindowsUiaInspector.ShellRole.TASKBAR
+                        : WindowsUiaInspector.ShellRole.NONE;
+            }
+        }
+        var w=new Family();
+        var parent=reader(241,75,91,"Initial");
+        var child=reader(242,75,91,"Dialog");
+        var grandchild=reader(243,75,91,"Options");
+        var sibling=reader(244,75,91,"Dialog");
+        var hidden=new WindowCandidate(245,75,91,"C:\\Apps\\Reader.exe","Hidden",false,false,false,false,false);
+        var iconic=new WindowCandidate(246,75,91,"C:\\Apps\\Reader.exe","Iconic",true,true,false,false,false);
+        var elevated=new WindowCandidate(247,75,91,"C:\\Apps\\Reader.exe","Elevated",true,false,false,false,true);
+        w.extra.addAll(List.of(parent,child,grandchild,sibling,hidden,iconic,elevated));
+        w.parents.put(242L,241L);w.parents.put(243L,242L);
+        w.parents.put(245L,241L);w.parents.put(246L,241L);w.parents.put(247L,241L);
+        var task=UUID.randomUUID();
+        try (var backend=backend(new ScriptedSdk(),w)) {
+            var root=pin(backend,task);
+            var next=UUID.randomUUID();
+            var scope=ExistingWindowScope.start(scoped(next,FIRST,"uia_snapshot","reader").task(),root,w);
+            assertTrue(scope.matches(parent));
+            assertTrue(scope.matches(child));
+            assertTrue(scope.matches(grandchild));
+            assertFalse(scope.matches(sibling));
+            assertFalse(scope.matches(hidden));
+            assertFalse(scope.matches(iconic));
+            assertFalse(scope.matches(elevated));
+            w.shellWindows.add(242L);
+            assertFalse(scope.matches(child));
+            w.shellWindows.remove(242L);
+            assertTrue(scope.matches(child));
+            w.failOwner=true;
+            assertFalse(scope.matches(child));
+            w.failOwner=false;
+            assertTrue(scope.matches(child));
+            assertFalse(scope.matches(reader(242,74,91,"Dialog")));
+            assertFalse(scope.matches(reader(242,75,92,"Dialog")));
+            w.change=true;
+            assertFalse(scope.matches(child));
+            w.change=false;
+            w.parents.put(242L,243L);
+            assertFalse(scope.matches(child));
+            w.parents.put(242L,241L);
+            w.extra.remove(parent);
+            assertFalse(scope.matches(child));
+            w.extra.add(reader(241,75,92,"Initial"));
+            assertFalse(scope.matches(grandchild));
+        }
+    }
 }

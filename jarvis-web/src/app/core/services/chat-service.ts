@@ -150,6 +150,11 @@ export class ChatService {
       { deviceId, cloudConsent }, { 'Idempotency-Key': key });
   }
 
+  chooseWindow(id: string, deviceId: string, key: string, choice: 'ALLOW' | 'KEEP', cloudConsent: boolean) {
+    return this.auth.mutate<Turn>('POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/window-choice',
+      { deviceId, choice, cloudConsent }, { 'Idempotency-Key': key });
+  }
+
   cancel(id: string) {
     return this.auth.mutate<Turn>('POST', '/api/v1/ai/turns/' + encodeURIComponent(id) + '/cancel');
   }

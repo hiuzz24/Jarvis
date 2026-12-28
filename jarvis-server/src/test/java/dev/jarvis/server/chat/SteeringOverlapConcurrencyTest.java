@@ -736,4 +736,142 @@ class SteeringOverlapConcurrencyTest {
         assertNull(fresh.typed("https://docs.example.org/About?part=One"));
         loop.cancel(replace);
     }
+
+    private UUID askWindowChoice(String command, boolean acquireFirst) throws Exception {
+        UUID id=submitOwnerCommand(command);
+        if (acquireFirst) {
+            replyUia("scope-start","reader");
+            loop.process(id);
+            var first=currentReq(id);
+            markDispatched(first,connectionA);
+            assertTrue(results.receive(deviceA,connectionA,new ToolProtocol.Accepted(first)));
+            assertTrue(results.receive(deviceA,connectionA,new ToolProtocol.Result(first,new ToolProtocol.Output(uiaOutput("reader")),null)));
+            loop.reconcile();
+        }
+        replyUia("ask-only",ExistingWindowIntent.ASK);
+        loop.process(id);
+        var waiting=loop.projection(OWNER,conversation);
+        assertEquals("WAIT_USER",waiting.state());
+        assertEquals(ExistingWindowIntent.QUESTION,waiting.reasonCode());
+        assertTrue(waiting.canResume());
+        assertTrue(waiting.canStop());
+        assertTrue(store.find(id).orElseThrow().stop());
+        assertEquals(acquireFirst?1:0,store.calls(id).size(),"the question is local, never sent to the Agent");
+        return id;
+    }
+
+    @Test void onlyAnOwnerDecisionMayLiftThePinForOneContinuationWithFreshObservation() throws Exception {
+        jdbc.sql("INSERT INTO tool_permissions(id,device_id,tool_id,allowed) SELECT gen_random_uuid(),?,id,false FROM tools WHERE code='open_application'")
+                .param(deviceA).update();
+        String command="Chỉ dùng cửa sổ Reader đang mở. Đọc https://example.org/info.";
+        var old=askWindowChoice(command,true);
+        var key=UUID.randomUUID();
+        var denied=org.springframework.web.server.ResponseStatusException.class;
+        var allow=ExistingWindowIntent.Choice.ALLOW;
+        assertThrows(denied,()->turns.resume(OWNER,old,deviceA,key,true));
+        assertThrows(denied,()->turns.chooseWindow(OWNER,old,deviceB,key,true,allow));
+        assertThrows(denied,()->turns.chooseWindow(UUID.randomUUID(),old,deviceA,key,true,allow));
+        assertThrows(denied,()->turns.chooseWindow(OWNER,old,deviceA,key,false,allow));
+        assertEquals("win_0123456789abcdef",store.find(old).orElseThrow().windowAnchor());
+        UUID next=turns.chooseWindow(OWNER,old,deviceA,key,true,allow).id();
+        assertEquals(next,turns.chooseWindow(OWNER,old,deviceA,key,true,allow).id());
+        assertThrows(denied,()->turns.chooseWindow(OWNER,old,deviceA,key,true,ExistingWindowIntent.Choice.KEEP));
+        assertThrows(denied,()->turns.chooseWindow(OWNER,old,deviceA,UUID.randomUUID(),true,allow));
+        var run=store.find(next).orElseThrow();
+        assertEquals(old,run.resumedFromId());
+        assertEquals(command,chats.find(next).orElseThrow().input());
+        assertNull(run.windowAnchor());
+        assertFalse(ExistingWindowIntent.limited(run,command));
+        assertTrue(run.tools().contains("list_open_windows"));
+        assertFalse(run.tools().contains("open_application"),"scope alone cannot grant an absent permission");
+        assertNotNull(OwnerDestinations.resolve(run,chats.find(next).orElseThrow(),store,chats,consents)
+                .typed("https://example.org/info"));
+        clearInvocations(provider);
+        replyUia("new-observation","reader");
+        loop.process(next);
+        verify(provider).requestNative(anyList(),eq(Set.of("uia_snapshot","window_vision_read")));
+        assertNull(loop.executionTask(currentReq(next)).orElseThrow().windowAnchor());
+        assertEquals(1,store.calls(next).size());
+        turns.cancel(OWNER,old);
+        assertEquals("CANCELLED",store.find(next).orElseThrow().state());
+    }
+
+    @Test void keepingTheWindowRetainsItsOpaquePinAndRejectsARepeatedModelRequest() throws Exception {
+        var old=askWindowChoice("Chỉ dùng cửa sổ Reader đang mở. Đọc chương một.",true);
+        var next=turns.chooseWindow(OWNER,old,deviceA,UUID.randomUUID(),true,ExistingWindowIntent.Choice.KEEP).id();
+        var scope=store.find(next).orElseThrow();
+        assertEquals(ExistingWindowIntent.Choice.KEEP,scope.windowDecision());
+        assertEquals("win_0123456789abcdef",scope.windowAnchor());
+        assertTrue(DesktopInteractionPolicy.WINDOW_TOOLS.containsAll(scope.tools()));
+        replyUia("repeated",ExistingWindowIntent.ASK);
+        loop.process(next);
+        assertEquals("FAILED",store.find(next).orElseThrow().state());
+        assertTrue(store.calls(next).isEmpty());
+        assertEquals("win_0123456789abcdef",store.find(next).orElseThrow().windowAnchor());
+    }
+
+    @Test void stopOverrulesWindowChoiceAndAnOrdinaryPauseCannotGrantIt() throws Exception {
+        var old=askWindowChoice("Chỉ dùng cửa sổ đang mở. Kiểm tra.",false);
+        var denied=org.springframework.web.server.ResponseStatusException.class;
+        turns.cancel(OWNER,old);
+        assertThrows(denied,()->turns.chooseWindow(OWNER,old,deviceA,UUID.randomUUID(),true,ExistingWindowIntent.Choice.ALLOW));
+        assertEquals("CANCELLED",store.find(old).orElseThrow().state());
+        var other=submitOwnerCommand("Chỉ dùng cửa sổ đang mở. Đọc tiếp.");
+        turns.pause(OWNER,other,deviceA);
+        assertThrows(denied,()->turns.chooseWindow(OWNER,other,deviceA,UUID.randomUUID(),true,ExistingWindowIntent.Choice.ALLOW));
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,store.find(other).orElseThrow().windowAnchor());
+    }
+
+    @Test void steeringInterruptingWindowChoicePauseResumeAndCheckConstraint() throws Exception {
+        var denied=org.springframework.web.server.ResponseStatusException.class;
+        var allow=ExistingWindowIntent.Choice.ALLOW;
+        var keep=ExistingWindowIntent.Choice.KEEP;
+        String pin="win_0123456789abcdef";
+
+        // (a) Steering interrupting WINDOW_SCOPE_CHOICE without release inherits the pin and rejects stale choice.
+        var askKeep=askWindowChoice("Chỉ dùng cửa sổ Reader đang mở. Đọc phần một.",true);
+        var steeredKeep=submitOwnerCommand("Đọc tiếp phần hai");
+        assertEquals("CANCELLED",store.find(askKeep).orElseThrow().state());
+        assertEquals(askKeep,store.find(steeredKeep).orElseThrow().resumedFromId());
+        assertEquals(pin,store.find(steeredKeep).orElseThrow().windowAnchor());
+        assertEquals(409,assertThrows(denied,()->turns.chooseWindow(OWNER,askKeep,deviceA,UUID.randomUUID(),true,allow)).getStatusCode().value());
+        turns.cancel(OWNER,steeredKeep);
+
+        // (b) Steering interrupting WINDOW_SCOPE_CHOICE with explicit release lifts the pin and rejects stale choice.
+        var askRelease=askWindowChoice("Chỉ dùng cửa sổ Reader đang mở. Đọc phần một.",true);
+        var steeredRelease=submitOwnerCommand("Tôi cho phép mở cửa sổ khác.");
+        assertEquals("CANCELLED",store.find(askRelease).orElseThrow().state());
+        assertNull(store.find(steeredRelease).orElseThrow().windowAnchor());
+        assertEquals(409,assertThrows(denied,()->turns.chooseWindow(OWNER,askRelease,deviceA,UUID.randomUUID(),true,keep)).getStatusCode().value());
+        turns.cancel(OWNER,steeredRelease);
+
+        // (c) OWNER_PAUSED + resume after ALLOW keeps windowDecision=ALLOW and windowAnchor=null.
+        var askAllowPause=askWindowChoice("Chỉ dùng cửa sổ Reader đang mở. Đọc phần ba.",true);
+        var allowed=turns.chooseWindow(OWNER,askAllowPause,deviceA,UUID.randomUUID(),true,allow).id();
+        assertEquals(allow,store.find(allowed).orElseThrow().windowDecision());
+        assertNull(store.find(allowed).orElseThrow().windowAnchor());
+        turns.pause(OWNER,allowed,deviceA);
+        var resumedAllow=turns.resume(OWNER,allowed,deviceA,UUID.randomUUID(),true).id();
+        assertEquals(allow,store.find(resumedAllow).orElseThrow().windowDecision());
+        assertNull(store.find(resumedAllow).orElseThrow().windowAnchor());
+        turns.cancel(OWNER,resumedAllow);
+
+        // (d) OWNER_PAUSED + resume after KEEP before acquisition preserves ACQUIRE_WINDOW.
+        var askKeepPause=askWindowChoice("Chỉ dùng cửa sổ đang mở. Kiểm tra.",false);
+        var kept=turns.chooseWindow(OWNER,askKeepPause,deviceA,UUID.randomUUID(),true,keep).id();
+        assertEquals(keep,store.find(kept).orElseThrow().windowDecision());
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,store.find(kept).orElseThrow().windowAnchor());
+        turns.pause(OWNER,kept,deviceA);
+        var resumedKeep=turns.resume(OWNER,kept,deviceA,UUID.randomUUID(),true).id();
+        assertEquals(keep,store.find(resumedKeep).orElseThrow().windowDecision());
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,store.find(resumedKeep).orElseThrow().windowAnchor());
+
+        // (e) V60 DB CHECK constraint loop_valid_window_decision rejects inconsistent pairs.
+        var checkFail=org.springframework.dao.DataIntegrityViolationException.class;
+        assertThrows(checkFail,()->jdbc.sql("UPDATE loop_runs SET window_decision='ALLOW', window_anchor=? WHERE request_id=?")
+                .params(pin,resumedKeep).update());
+        assertThrows(checkFail,()->jdbc.sql("UPDATE loop_runs SET window_decision='KEEP', window_anchor=NULL WHERE request_id=?")
+                .param(resumedKeep).update());
+        turns.cancel(OWNER,resumedKeep);
+    }
 }

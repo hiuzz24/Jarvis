@@ -77,6 +77,22 @@ export function applyProjection(
   return { projection: incoming, accepted: true, needsSnapshotResync: gap };
 }
 
+export type WindowChoice = 'ALLOW' | 'KEEP';
+
+export function windowChoiceTurn(
+  projection: CoordinatorProjection | null,
+  turnId: string | null,
+  conversationId: string | null,
+  connected: boolean,
+  cancelled: boolean,
+): string | null {
+  if (!connected || cancelled || !turnId || !conversationId || projection?.schemaVersion !== 'projection-v1' ||
+      projection.runId !== turnId || projection.conversationId !== conversationId ||
+      projection.state !== 'WAIT_USER' || projection.reasonCode !== 'WINDOW_SCOPE_CHOICE' ||
+      !projection.canStop || !projection.canResume || projection.approvalPending) return null;
+  return turnId;
+}
+
 export type PauseAction = 'pause' | 'resume';
 
 export function pauseAction(
@@ -132,7 +148,7 @@ export function whisperCaptionFromState(
     case 'WAIT_APPROVAL':
       return 'Đang chờ bạn duyệt.';
     case 'WAIT_USER':
-      return 'Cần bạn hướng dẫn thêm.';
+      return projection.reasonCode === 'WINDOW_SCOPE_CHOICE' ? 'Bạn muốn dùng cửa sổ nào?' : 'Cần bạn hướng dẫn thêm.';
     case 'PAUSED_OWNER':
       return projection.reasonCode === 'OWNER_PAUSED' ? 'Đã tạm dừng.' : 'Bạn đang điều khiển.';
     case 'STOPPING':

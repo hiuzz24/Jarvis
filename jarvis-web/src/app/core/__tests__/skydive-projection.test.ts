@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   applyProjection,
   pauseAction,
+  windowChoiceTurn,
   type CoordinatorProjection,
   captionFades,
   orbModeFromProjection,
@@ -93,4 +94,20 @@ test('pause and resume stay bound to the latest live run and never replace Stop'
   assert.equal(pauseAction({ ...paused, approvalPending: true },'run-1',true,false), null);
   for (const state of ['WAIT_USER','STOPPING','STOPPED','BLOCKED','FAILED','IDLE','COMPLETED'] as const)
     assert.equal(pauseAction({ ...paused, state },'run-1',true,false), null);
+});
+
+test('a window question binds to the current conversation, turn and trusted live projection only', () => {
+  const asking = proj({ state: 'WAIT_USER', reasonCode: 'WINDOW_SCOPE_CHOICE', canResume: true });
+  const active = (p: CoordinatorProjection) => windowChoiceTurn(p, 'run-1', 'conv-1', true, false);
+  assert.equal(active(asking), 'run-1');
+  assert.equal(pauseAction(asking, 'run-1', true, false), null);
+  assert.equal(windowChoiceTurn(asking, 'run-1', 'conv-1', false, false), null);
+  assert.equal(windowChoiceTurn(asking, 'run-1', 'conv-1', true, true), null);
+  for (const p of [
+    proj({ ...asking, state: 'STOPPED' }), proj({ ...asking, runId: 'other' }),
+    proj({ ...asking, conversationId: 'other' }), proj({ ...asking, canResume: false }),
+    proj({ ...asking, approvalPending: true }), proj({ ...asking, canStop: false }),
+    proj({ ...asking, reasonCode: 'PRIVATE' }), proj({ ...asking, state: 'PAUSED_OWNER' }),
+    proj({ ...asking, reasonCode: 'STEERING_HANDOFF_UNCERTAIN' }),
+  ]) assert.equal(active(p), null);
 });

@@ -13,11 +13,13 @@ final class ExistingWindowScope {
     private record Pin(String anchor, long hwnd, int pid, long started) {}
     private volatile Pin pin;
     private final boolean lostPin;
+    private final WindowsUiaInspector.WindowSource windows;
     private volatile boolean observedInTask;
 
-    ExistingWindowScope(UUID taskId) { this(taskId, null, false); }
+    ExistingWindowScope(UUID taskId) { this(taskId, null, false, null); }
 
-    private ExistingWindowScope(UUID taskId, Pin pin, boolean lostPin) {
+    private ExistingWindowScope(UUID taskId, Pin pin, boolean lostPin, WindowsUiaInspector.WindowSource windows) {
+        this.windows=windows;
         this.taskId = taskId;
         this.pin = pin;
         this.lostPin = lostPin;
@@ -26,11 +28,16 @@ final class ExistingWindowScope {
     /** Only a server echo of the exact preceding opaque pin can retain a target across steering.
      * A missing local identity after restart, a different task or a stale pin cannot be reacquired by name. */
     static ExistingWindowScope start(ToolProtocol.ExecutionTask task, ExistingWindowScope previous) {
+        return start(task,previous,previous==null ? null : previous.windows);
+    }
+
+    static ExistingWindowScope start(ToolProtocol.ExecutionTask task, ExistingWindowScope previous,
+                                     WindowsUiaInspector.WindowSource windows) {
         if (task == null || task.windowAnchor() == null) return null;
-        if (ToolProtocol.ACQUIRE_WINDOW.equals(task.windowAnchor())) return new ExistingWindowScope(task.id());
+        if (ToolProtocol.ACQUIRE_WINDOW.equals(task.windowAnchor())) return new ExistingWindowScope(task.id(),null,false,windows);
         Pin prior = previous == null || previous.lostPin ? null : previous.pin;
-        if (prior == null || !task.windowAnchor().equals(prior.anchor())) return new ExistingWindowScope(task.id(), null, true);
-        return new ExistingWindowScope(task.id(), prior, false);
+        if (prior == null || !task.windowAnchor().equals(prior.anchor())) return new ExistingWindowScope(task.id(), null, true, windows);
+        return new ExistingWindowScope(task.id(), prior, false, windows);
     }
 
     boolean accepts(ToolProtocol.Execute request) {
@@ -45,8 +52,32 @@ final class ExistingWindowScope {
     boolean matches(WindowCandidate window) {
         if (lostPin || window == null || window.hwnd() == 0 || window.pid() <= 0 || window.processStartEpochMs() <= 0) return false;
         Pin current = pin;
-        return current == null || current.hwnd() == window.hwnd() && current.pid() == window.pid()
-                && current.started() == window.processStartEpochMs();
+        if (current==null) return true;
+        if (window.pid()!=current.pid() || window.processStartEpochMs()!=current.started()) return false;
+        if (window.hwnd()==current.hwnd()) return true;
+        if (windows==null || !window.visible() || window.elevated() || window.iconic()) return false;
+        // Re-read both ends and the owner chain. No sibling, equal title, PID alone,
+        // destroyed root or unproven out-of-process dialog can extend the pin.
+        try {
+            var first=ancestry(current,window.hwnd());
+            return first!=null && first.equals(ancestry(current,window.hwnd()));
+        } catch (RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    private java.util.List<Long> ancestry(Pin root,long child) {
+        var path=new java.util.ArrayList<Long>();
+        while (child!=0 && path.size()<32 && !path.contains(child)) {
+            var live=windows.findWindow(child).orElse(null);
+            if (live==null || live.hwnd()!=child || live.pid()!=root.pid() || live.processStartEpochMs()!=root.started()
+                    || live.elevated() || !live.visible() || live.iconic()
+                    || windows.desktopShellIdentity(live)!=WindowsUiaInspector.ShellRole.NONE) return null;
+            path.add(child);
+            if (child==root.hwnd()) return path;
+            child=windows.ownerOrParent(child);
+        }
+        return null;
     }
 
     void observe(JsonNode result, DesktopControlBackend backend) {
