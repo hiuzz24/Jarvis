@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Evidence-based desktop window selection and structured Windows UI Automation (Phase 9).
@@ -837,11 +838,23 @@ final class WindowsUiaInspector {
         return matched;
     }
 
+    // Privacy filtering replaces format characters (e.g. U+200B before a space) with spaces.
+    // Compare only the filtered, bounded label. New spacing matches must cover complete words.
+    private static final Pattern TITLE_SPACES = Pattern.compile("\\p{Zs}+");
+    private static final String WORD_PART = "[\\p{L}\\p{M}\\p{N}_]";
+
     static List<WindowCandidate> matchByTitle(List<WindowCandidate> windows, String needle) {
+        if (needle == null || needle.isBlank()) return List.of();
+        String name = TITLE_SPACES.matcher(needle).replaceAll(" ").strip();
+        if (name.isEmpty()) return List.of();
+        Pattern phrase = name.contains(" ")
+                ? Pattern.compile("(?<!" + WORD_PART + ")" + Pattern.quote(name) + "(?!" + WORD_PART + ")")
+                : null;
         var matched = new ArrayList<WindowCandidate>();
         for (WindowCandidate w : windows) {
             String title = safeTitle(w.title()).toLowerCase(Locale.ROOT);
-            if (!title.isEmpty() && title.contains(needle)) {
+            if (title.contains(needle) || (phrase != null
+                    && phrase.matcher(TITLE_SPACES.matcher(title).replaceAll(" ")).find())) {
                 matched.add(w);
             }
         }

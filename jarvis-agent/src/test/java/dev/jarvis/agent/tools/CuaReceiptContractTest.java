@@ -1964,4 +1964,20 @@ class CuaReceiptContractTest {
             }
         }
     }
+
+    @Test void visibleProductNameWithAFormatGapStillRequiresThePinnedWindow() throws Exception {
+        var sdk = new ScriptedSdk();
+        var windows = new ManyWindows();
+        windows.extra.add(reader(241, 75, 91, "Draft - Blue\u200B Viewer"));
+        windows.extra.add(reader(242, 75, 91, "Draft - Blue Viewer"));
+        try (var backend = backend(sdk, windows)) {
+            pin(backend, UUID.randomUUID());
+            var found = backend.findMatchingWindows("Blue Viewer");
+            assertEquals(List.of(241L), found.stream().map(w -> w.path("window_id").asLong()).toList());
+            assertTrue(backend.findMatchingWindows("Blue Viewer #242").isEmpty());
+            windows.extra.set(0, reader(241, 75, 92, "Draft - Blue\u200B Viewer"));
+            assertTrue(backend.findMatchingWindows("Blue Viewer").isEmpty());
+            assertTrue(sdk.calls.isEmpty(), "neither a sibling nor a recycled HWND can trigger an SDK fallback");
+        }
+    }
 }

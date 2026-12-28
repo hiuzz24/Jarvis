@@ -287,12 +287,12 @@ final class WindowsVisionCapture {
         } else {
             matches = matchByExecutable(eligible, needle);
             if (matches.isEmpty()) {
-                matches = matchByTitle(eligible, needle);
+                matches = WindowsUiaInspector.matchByTitle(eligible, needle);
             }
             if (matches.isEmpty() && allowForegroundRecovery) {
                 var minimized = eligibleMinimizedWindows();
                 var minMatches = matchByExecutable(minimized, needle);
-                if (minMatches.isEmpty()) minMatches = matchByTitle(minimized, needle);
+                if (minMatches.isEmpty()) minMatches = WindowsUiaInspector.matchByTitle(minimized, needle);
                 if (minMatches.size() == 1) {
                     var minTarget = minMatches.getFirst();
                     String minApp = WindowsUiaInspector.safeApp(minTarget.exePath());
@@ -761,15 +761,6 @@ final class WindowsVisionCapture {
             }
         }
         return exact;
-    }
-
-    private List<WindowCandidate> matchByTitle(List<WindowCandidate> windows, String needle) {
-        var matched = new ArrayList<WindowCandidate>();
-        for (WindowCandidate w : windows) {
-            String title = WindowsUiaInspector.safeTitle(w.title()).toLowerCase(Locale.ROOT);
-            if (!title.isEmpty() && title.contains(needle)) matched.add(w);
-        }
-        return matched;
     }
 
     private boolean isPairedBrowser(String exePath) {

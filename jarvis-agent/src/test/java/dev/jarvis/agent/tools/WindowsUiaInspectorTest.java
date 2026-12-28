@@ -536,4 +536,40 @@ class WindowsUiaInspectorTest {
         var out=inspector.snapshot("Canvas",PERMIT);assertEquals("UNAVAILABLE",out.path("status").asText());assertEquals("UIA_UNAVAILABLE_USE_VISION",out.path("reason").asText());assertTrue(ToolCatalog.validOutput("uia_snapshot",out));
         assertThrows(ToolFailure.class,()->inspector.snapshot("Canvas",()->false));
     }
+
+    @Test void titleLookupToleratesDisplaySpacingOnlyInsideAContiguousName() {
+        for (String gap : List.of("\u200B ", " \u200B", "  ", "\u00A0", "\u202F")) {
+            var target = win(501, 4001, 1000, "C:/Apps/bv.exe", "Draft - Blue" + gap + "Viewer");
+            assertEquals(List.of(target), WindowsUiaInspector.matchByTitle(List.of(target), "blue viewer"));
+        }
+        var regular = win(502, 4001, 1000, "C:/Apps/bv.exe", "Blue Viewer");
+        assertEquals(List.of(regular), WindowsUiaInspector.matchByTitle(List.of(regular), "blue  viewer"));
+        assertEquals(List.of(regular), WindowsUiaInspector.matchByTitle(List.of(regular), "view"),
+                "preserve existing literal substring lookup");
+    }
+
+    @Test void spacingDoesNotAllowFuzzyTitlesOrRecoveryOfRedactedLabels() {
+        for (String title : List.of("BlueViewer", "Blue-Viewer", "Blue New Viewer", "Viewer Blue",
+                "DeepBlue  Viewer", "Blue  ViewerPro", "Blue  Viewer_2", "Blue  Viewer\u0301", "Blüe  Viewer",
+                "https://blue.example/Viewer", "other ".repeat(11) + "Blue  Viewer")) {
+            var windows = List.of(win(501, 4001, 1000, "C:/Apps/bv.exe", title));
+            for (String query : List.of("blue viewer", "", "   ", "\u00A0"))
+                assertTrue(WindowsUiaInspector.matchByTitle(windows, query).isEmpty(), title + " / " + query);
+        }
+        var redacted = win(502, 4001, 1000, "C:/Apps/bv.exe", "Blue  https://private.invalid/word");
+        assertTrue(WindowsUiaInspector.matchByTitle(List.of(redacted), "blue https://private.invalid/word").isEmpty());
+    }
+
+    @Test void nativeSnapshotPreservesAmbiguityAndExactExecutablePrecedenceWithSpacing() throws Exception {
+        var source = new FakeWindowSource();
+        var inspector = new WindowsUiaInspector(source, okBackend(List.of(), null), () -> true, List::of,
+                Clock.systemUTC(), 9999L);
+        source.windows.add(win(501, 4001, 1000, "C:/Apps/bv.exe", "Draft - Blue\u200B Viewer"));
+        source.windows.add(win(502, 4001, 1000, "C:/Apps/bv.exe", "Blue Viewer"));
+        assertEquals("AMBIGUOUS", inspector.snapshot("Blue Viewer", PERMIT).path("status").asText());
+        source.windows.add(win(503, 4002, 2000, "C:/Apps/Blue Viewer.exe", "Exact"));
+        var exact = inspector.snapshot("Blue Viewer", PERMIT);
+        assertEquals("OK", exact.path("status").asText());
+        assertEquals("Exact", exact.path("title").asText());
+    }
 }

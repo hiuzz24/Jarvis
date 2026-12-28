@@ -530,4 +530,19 @@ class WindowsVisionCaptureTest {
         source.list.set(0, new WindowCandidate(55L, 999, 2000L, "C:\\Apps\\Other.exe", "Other", true, false, false, false, false));
         assertTrue(uia.visualTarget(bid, sid, 100, 100).isEmpty());
     }
+
+    @Test void captureUsesTheSameTitleSpacingWithoutSkippingScopeOrPrivacy() throws Exception {
+        var source = new FakeSource();
+        source.list.add(win(51, 300, "C:/Apps/bv.exe", "Draft - Blue\u200B Viewer", false));
+        source.list.add(win(52, 300, "C:/Apps/bv.exe", "Draft - Blue Viewer", false));
+        var vision = new WindowsVisionCapture(source,
+                (window, permit) -> { throw new AssertionError("must not capture"); },
+                (ref, jpeg, permit) -> { throw new AssertionError("must not upload"); },
+                (window, permit) -> true, () -> true, List::of, 9999L);
+        assertEquals("AMBIGUOUS", vision.capture("Blue Viewer", VALID_REF, PERMIT).path("status").asText());
+        vision.restrictWindows(w -> w.hwnd() == 51);
+        assertEquals("PRIVATE", vision.capture("Blue Viewer", VALID_REF, PERMIT).path("status").asText());
+        vision.restrictWindows(w -> false);
+        assertEquals("NOT_FOUND", vision.capture("Blue Viewer", VALID_REF, PERMIT).path("status").asText());
+    }
 }
