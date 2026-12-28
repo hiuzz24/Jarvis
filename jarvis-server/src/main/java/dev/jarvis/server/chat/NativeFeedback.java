@@ -184,13 +184,16 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (c.ordinal()>=picture.ordinal() || !finished(c)) continue;
             if (!verifiedRead(c)) return null;
             if ("uia_snapshot".equals(c.code())) {
-                if (!c.arguments().path("app").equals(picture.arguments().path("app"))
-                        || !data(c).path("app").equals(data(picture).path("app"))
-                        || !data(c).path("title").equals(data(picture).path("title"))) return null;
-                return data(c);
+                return samePictureContext(c,picture) ? data(c) : null;
             }
         }
         return null;
+    }
+
+    private static boolean samePictureContext(LoopStore.Call tree,LoopStore.Call picture) {
+        return tree.arguments().path("app").equals(picture.arguments().path("app"))
+                && data(tree).path("app").equals(data(picture).path("app"))
+                && data(tree).path("title").equals(data(picture).path("title"));
     }
 
     private static boolean observedReaction(LoopStore.Call step, JsonNode before, JsonNode after, boolean imageBound) {
@@ -451,13 +454,39 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     }
 
     private static LoopStore.Call boundView(List<LoopStore.Call> calls,int at,LoopStore.Call action) {
+        var args=action.arguments();
         for (int i=at-1;i>=0;i--) {
             var c=calls.get(i);
             if (!finished(c)) continue;
-            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) return null;
+            if (c.ordinal()>=action.ordinal() || ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
+                    || Set.of("open_application","browser_open_in","focus_window","uia_invoke").contains(c.code())) return null;
             if (!READS.contains(c.code())) continue;
-            return verifiedRead(c) && data(c).path("bindingId").equals(action.arguments().path("binding_id"))
-                    && data(c).path("snapshotId").equals(action.arguments().path("snapshot_id")) ? c : null;
+            if (!verifiedRead(c)) return null;
+            if (data(c).path("bindingId").equals(args.path("binding_id"))
+                    && data(c).path("snapshotId").equals(args.path("snapshot_id"))) return c;
+            if (!"window_vision_read".equals(c.code()) || args.hasNonNull("x") || args.hasNonNull("y")) return null;
+            return treeBehindPictures(calls.subList(0,at),action);
+        }
+        return null;
+    }
+
+    /** A still can precede a UIA-bound action without consuming the tree. Recover
+     * only the tree admitted at dispatch and never use image labels as identity. */
+    private static LoopStore.Call treeBehindPictures(List<LoopStore.Call> history,LoopStore.Call action) {
+        var args=action.arguments();
+        var tree=LoopCoordinator.observedUiaData(history,args);
+        if (tree==null || tree.path("app").asText("").isBlank() || tree.path("title").asText("").isBlank()
+                || ref(tree,args.path("ref").asText(""))==null) return null;
+        var pictures=new java.util.ArrayList<LoopStore.Call>();
+        for (var c:history.reversed()) {
+            if (!finished(c)) continue;
+            if (c.ordinal()>=action.ordinal() || !verifiedRead(c) || !freshId(history,c)) return null;
+            if ("uia_snapshot".equals(c.code())) {
+                if (!tree.equals(data(c)) || c.arguments().path("app").asText("").isBlank()) return null;
+                return pictures.stream().allMatch(p -> samePictureContext(c,p)) ? c : null;
+            }
+            if (c.arguments().path("observe_ms").asInt()!=0) return null;
+            pictures.add(c);
         }
         return null;
     }

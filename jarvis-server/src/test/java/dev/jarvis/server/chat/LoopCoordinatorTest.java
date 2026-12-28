@@ -805,6 +805,93 @@ class LoopCoordinatorTest {
                 "t","FINAL",UUID.randomUUID(),result);
     }
 
+    // A UIA-bound edit can legitimately follow a read-only screenshot. The dispatch
+    // gate keeps the two observations separately. Feedback must use the same pair.
+    private List<LoopStore.Call> submittedAfterPicture() {
+        var original=submittedSearch();
+        var path=new ArrayList<LoopStore.Call>();
+        path.add(original.getFirst());
+        path.add(pictureOf(path));
+        var edit=original.get(1);
+        path.add(new LoopStore.Call(edit.id(),2,edit.code(),edit.arguments(),edit.fingerprint(),
+                edit.target(),edit.state(),edit.request(),edit.result()));
+        path.add(anotherReading(original.getLast(),3));
+        facts(path,3).put("title","New document").put("pageHostHash","b".repeat(64));
+        return path;
+    }
+
+    @Test void verifiedPictureBetweenTreeAndSubmitDoesNotLoseTheConsumedTree() {
+        var path=submittedAfterPicture();
+        var before=path.subList(0,2);
+        var edit=path.get(2);
+        assertSame(facts(path,0),LoopCoordinator.observedUiaData(before,edit.arguments()));
+        assertFalse(LoopCoordinator.observedFocusMissing(before,edit.arguments()));
+        assertTrue(NativeFeedback.matchesReceipt(edit));
+        var pending=checkReaction(path.subList(0,3),"UNKNOWN",true);
+        assertSame(path.getFirst(),pending.before());
+        var observed=checkReaction(path,"PAGE_CHANGED",false);
+        assertSame(path.getFirst(),observed.before());
+        assertSame(path.getLast(),observed.after());
+        assertNull(LoopCoordinator.latestVerifiedUiaSnapshot(path.subList(0,3)));
+        assertNull(LoopCoordinator.observedUiaData(path,edit.arguments()));
+        assertFalse(NativeGoal.reached("text:Not on the page",path,2,3));
+    }
+
+    @Test void unresolvedSubmitAfterPictureStillBlocksOnlyRepeatedObservations() {
+        var path=submittedAfterPicture();
+        facts(path,3).put("title","Search list").put("pageHostHash","a".repeat(64));
+        checkReaction(path,"UNKNOWN",true);
+        path.add(anotherReading(path.getLast(),4));
+        path.add(pictureOf(path));
+        path.add(anotherReading(path.get(4),6));
+        var cycle=stalled(path);
+        assertNotNull(cycle);
+        assertTrue(cycle.wouldRepeat(path,"uia_snapshot",path.getLast().arguments()));
+        assertTrue(cycle.wouldRepeat(path,"window_vision_read",path.get(5).arguments()));
+        assertFalse(cycle.wouldRepeat(path,"uia_snapshot",json.createObjectNode().put("app","Reader").put("offset",40)));
+        assertFalse(cycle.wouldRepeat(path,"window_vision_read",json.createObjectNode().put("app","Reader").put("observe_ms",800)));
+        checkReaction(path,"UNKNOWN",true);
+        facts(path,6).withArray("texts").add("New paragraph");
+        assertNull(stalled(path));
+    }
+
+    @Test void anInterveningPictureCannotReviveInvalidOrUnrelatedEvidence() {
+        for (String change : List.of("newTree","otherApp","otherTitle","otherSelector","badFrame",
+                "badImageId","duplicate","foreignBinding","staleReceipt","wrongRelation","wrongProof",
+                "invalidTree","otherInput","focus","launch","future","unboundRef")) {
+            var path=submittedAfterPicture();
+            var picture=path.get(1);
+            switch(change) {
+                case "newTree" -> path.set(1,anotherReading(path.getFirst(),1));
+                case "otherApp" -> facts(path,1).put("app","Other");
+                case "otherTitle" -> facts(path,1).put("title","Other window");
+                case "otherSelector" -> ((ObjectNode)picture.arguments()).put("app","Different");
+                case "badFrame" -> facts(path,1).put("coordinateSpace","UNKNOWN");
+                case "badImageId" -> facts(path,1).put("snapshotId","invalid");
+                case "duplicate" -> facts(path,1).put("snapshotId",facts(path,0).path("snapshotId").asText());
+                case "foreignBinding" -> facts(path,0).put("bindingId","win_0123456789abcdef");
+                case "staleReceipt" -> facts(path,2).put("snapshotId","uia_abcd01234567abcd");
+                case "wrongRelation" -> ((ObjectNode)facts(path,3).path("reactionTo")).put("relation","DIFFERENT");
+                case "wrongProof" -> ((ObjectNode)facts(path,3).path("reactionTo")).put("snapshotId","uia_abcd01234567abcd");
+                case "invalidTree" -> facts(path,0).put("status","NOT_FOUND");
+                case "otherInput","focus","launch" -> {
+                    var code=switch(change) {case "focus" -> "focus_window"; case "launch" -> "open_application";
+                        default -> "window_input_action";};
+                    path.set(1,new LoopStore.Call("change",1,code,picture.arguments(),"fp","t",
+                            "FINAL",picture.request(),picture.result()));
+                }
+                case "future" -> path.set(1,new LoopStore.Call("future",6,picture.code(),picture.arguments(),"fp","t",
+                        "FINAL",picture.request(),picture.result()));
+                case "unboundRef" -> {
+                    ((ObjectNode)path.get(2).arguments()).put("ref","u42");
+                    facts(path,2).put("ref","u42");
+                }
+            }
+            assertTrue(NativeFeedback.latest(path).needsRead(),change);
+            assertFalse(NativeFeedback.latest(path).permits("window_input_action"),change);
+        }
+    }
+
     private static NativeReadCycle stalled(List<LoopStore.Call> path) {
         return NativeReadCycle.find(path,NativeFeedback.latest(path));
     }
