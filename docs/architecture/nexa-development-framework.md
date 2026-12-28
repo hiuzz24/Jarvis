@@ -930,3 +930,9 @@ Bản `247a2b1` tách quyết định bỏ khung cũ khỏi việc ẩn con tr�
 Brave I03 trên `247a2b1` đã nhìn thấy một ô mới có focus trong tài liệu. Server vẫn yêu cầu đọc sau cú bấm menu. Bản `81cd2b0` kiểm riêng trường hợp một nút thường có tên rõ ràng mở đúng một ô nhập cùng tên trong chính tài liệu. Giữ nguyên kiểm tra đích và quyền ở bước kế. Không dùng thay đổi focus để kết luận đã hoàn thành. CHỈ CÓ MÃ. Không có nhãn gốc của I03 để khẳng định đây là cùng trường hợp.
 
 Bộ theo dõi `c411ff3` chỉ thêm mã chẩn đoán cố định nếu mất mẫu. Giữ nguyên trạng thái `UNAVAILABLE` và cách chấm. CHỈ CÓ MÃ. Xem [FIXES mục 94–96](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 29/12/2026 · Tên hiển thị và giới hạn cửa sổ khi nhận việc
+
+Trong DESKTOP_GUI, tên sản phẩm ở tiêu đề có thể có ký tự vô hình ngay trước dấu cách. Đã đo trên một cửa sổ InPrivate trống, 2/2 mẫu có đúng hiện tượng. Sau khi che thông tin riêng, hai dấu cách làm bộ so cũ bỏ sót tên. B1 `a0a6e1c` dùng chung cách so khoảng trắng trên nhãn đã che. Giữ ràng buộc danh tính và báo mơ hồ khi trùng tên. CHỈ CÓ MÃ. Chưa chứng minh nguyên nhân của mọi lượt tìm cửa sổ thất bại.
+
+Đến 3.833/8.000 request, G4 tắt, mục tiêu Brave 0/6 và Edge 0/5. Không chấm I03 Edge do bị ngắt trước khi gửi. Cờ mục tiêu từ đối số Agent cũ không xác nhận model có khai điều kiện ở đề xuất gốc hay không. Bộ đo `6c5e174` chỉ lấy cờ từ đúng đề xuất, không lưu giá trị. Phân biệt mục tiêu khai báo, kết quả thực tế, trạng thái Server và câu trả lời hiển thị trên Orb. Xem [FIXES mục 97–98](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
