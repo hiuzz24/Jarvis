@@ -120,7 +120,9 @@ final class WebReadback {
     // Only a unique, observed editable control can gain focus as part of text entry.
     // A read-only web document itself is never a substitute for an editor.
     static boolean clickEditor(JsonNode data, JsonNode args) {
-        if (data==null || args==null || args.has("x") || args.has("retry_of")
+        // The strict tool schema also represents absent image coordinates with JSON null.
+        if (data==null || args==null || args.has("retry_of")
+                || args.hasNonNull("x") || args.hasNonNull("y") || args.hasNonNull("x2") || args.hasNonNull("y2")
                 || !Set.of("type","type_and_submit").contains(args.path("action").asText())) return false;
         JsonNode editor=null;
         for (var row : data.path("refs")) {

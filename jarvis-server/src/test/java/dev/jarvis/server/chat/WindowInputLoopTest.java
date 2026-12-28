@@ -442,6 +442,63 @@ class WindowInputLoopTest {
         }
     }
 
+    @Test void explicitNullCoordinatesOnAnObservedEditorTakeTheSameFocusPermitAsOmittedCoordinates() throws Exception {
+        for (String action : List.of("type","type_and_submit")) {
+            var h=new Harness();
+            h.runVerifiedUiaSnapshot();
+            var refs=(com.fasterxml.jackson.databind.node.ArrayNode)h.calls.getFirst().result().at("/data/refs");
+            var ref=(ObjectNode)refs.get(0);
+            ref.put("k","type".equals(action) ? "edit" : "combo").remove("f");
+            var args=json.createObjectNode().put("binding_id",BINDING).put("snapshot_id",SNAP)
+                    .put("ref","u1").put("action",action).put("effect_class","LOCAL_UI").put("text","find a public document")
+                    .putNull("x").putNull("y").putNull("x2").putNull("y2").putNull("steps").putNull("consequence")
+                    .putNull("action_label").putNull("adjust_to").putNull("link_kind");
+            assertNull(NativeToolSchema.validationError(ToolCatalog.WINDOW_INPUT_ACTION,args));
+            var noPoint=args.deepCopy();
+            noPoint.remove(List.of("x","y","x2","y2"));
+            assertFalse(LoopCoordinator.observedFocusMissing(h.calls,noPoint));
+            assertFalse(LoopCoordinator.observedFocusMissing(h.calls,args));
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,
+                    List.of(h.tc("edit",ToolCatalog.WINDOW_INPUT_ACTION,args)),null,"tool_calls"));
+            h.coordinator.process(h.runId);
+            var accepted=h.calls.getLast();
+            assertNotNull(accepted.request());
+            var bound=(ObjectNode)h.toolViews.get(accepted.request()).arguments();
+            assertEquals("FOCUS",bound.path("editor_guard").asText());
+            assertTrue(LoopCoordinator.sameCallArguments(h.calls,accepted,bound,"find a public document"));
+            assertFalse(LoopCoordinator.sameCallArguments(h.calls,accepted,bound.deepCopy().without("editor_guard"),"find a public document"));
+            assertEquals("WAITING_APPROVAL",h.runRef.get().state());
+            assertEquals(2,h.calls.size());
+        }
+    }
+
+    @Test void nullCoordinatesDoNotExemptAnEditorFromIdentityBoundsOrRetryChecks() throws Exception {
+        var h=new Harness();
+        h.runVerifiedUiaSnapshot();
+        var data=h.calls.getFirst().result().path("data");
+        var editor=(ObjectNode)data.at("/refs/0");
+        editor.put("k","edit").remove("f");
+        var args=json.createObjectNode().put("binding_id",BINDING).put("snapshot_id",SNAP)
+                .put("ref","u1").put("action","type_and_submit").put("effect_class","LOCAL_UI").put("text","search")
+                .putNull("x").putNull("y");
+        for (String field:List.of("x","y","x2","y2"))
+            assertFalse(WebReadback.clickEditor(data,args.deepCopy().put(field,0)));
+        assertFalse(WebReadback.clickEditor(data,args.deepCopy().put("x",0).put("y",0)));
+        assertFalse(WebReadback.clickEditor(data,args.deepCopy().put("retry_of","past")));
+        assertTrue(LoopCoordinator.observedFocusMissing(h.calls,args.deepCopy().put("ref","u7")));
+        assertTrue(LoopCoordinator.observedFocusMissing(h.calls,args.deepCopy().put("snapshot_id","uia_0000000000000000")));
+        assertTrue(LoopCoordinator.observedFocusMissing(h.calls,args.deepCopy().put("binding_id","win_0000000000000000")));
+        editor.put("noBounds",true);
+        assertTrue(LoopCoordinator.observedFocusMissing(h.calls,args));
+        editor.remove("noBounds");
+        editor.put("k","button");
+        assertTrue(LoopCoordinator.observedFocusMissing(h.calls,args));
+        editor.put("k","edit");
+        ((com.fasterxml.jackson.databind.node.ArrayNode)data.get("refs")).add(editor.deepCopy());
+        assertTrue(LoopCoordinator.observedFocusMissing(h.calls,args));
+        assertNotNull(NativeToolSchema.validationError(ToolCatalog.WINDOW_INPUT_ACTION,args.deepCopy().put("editor_guard","FOCUS")));
+    }
+
     @Test void anUnboundOrUntargetableFieldStillRequiresRepairBeforeAPermit() throws Exception {
         var h=new Harness();h.runVerifiedUiaSnapshot();
         var ref=(ObjectNode)h.calls.getFirst().result().at("/data/refs/0");
