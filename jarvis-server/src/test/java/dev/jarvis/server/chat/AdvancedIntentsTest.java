@@ -68,6 +68,15 @@ class AdvancedIntentsTest {
     }
 
     @Test
+    void partialOutputCanKeepSourceFactsButNotClaimsOfAnUnconfirmedAction() {
+        assertTrue(ChatText.unverifiedPartialAction("Có một lựa chọn. **Đã bấm** vào nút."));
+        assertTrue(ChatText.unverifiedPartialAction("Mình đã tua tới vị trí yêu cầu."));
+        assertTrue(ChatText.unverifiedPartialAction("I have clicked the button."));
+        assertFalse(ChatText.unverifiedPartialAction("Đọc được tiêu đề. Chưa xác minh vị trí."));
+        assertFalse(ChatText.unverifiedPartialAction("Cần bấm vào nút để đọc thêm."));
+    }
+
+    @Test
     void identifiesUnverifiedDeviceClaimsInCloudText() {
         assertTrue(ChatText.claimsDeviceAction("Đã thực hiện. Âm lượng của bạn đã được điều chỉnh thành 40%."));
         assertTrue(ChatText.claimsDeviceAction("**Đã điều chỉnh thành 40%.**"));

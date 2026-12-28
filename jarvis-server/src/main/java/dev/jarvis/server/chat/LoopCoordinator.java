@@ -794,9 +794,14 @@ import java.util.*;
                 terminal(r,"FAILED","NATIVE_CITATION_INVALID");
                 return;
             }
+            // A voluntary final reply does not certify a pending effect. Do not
+            // narrow the available methods or force a report before the usual cap.
+            var pending=!runCalls.isEmpty() && NativeNavigationCycle.blocked(runCalls.getLast())
+                    ? NativeFeedback.latest(runCalls) : null;
             if (NativeNavigationCycle.readOnly(runCalls)
-                    || NativeNavigationCycle.lastTurn(runCalls,r.requests()-1,r.calls())) {
-                String part = ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text)
+                    || NativeNavigationCycle.lastTurn(runCalls,r.requests()-1,r.calls())
+                    || (!r.stop() && pending!=null && pending.needsRead())) {
+                String part = ChatText.unverifiedPartialAction(text)
                         ? null : WebSearchCitations.formatWithSources(text, citationCheck.citedSources());
                 if (part != null) part=LocalPageCitations.display(part,r.owner(),r.device(),runCalls,history);
                 terminal(r,"FAILED",NativeNavigationCycle.PARTIAL,part!=null&&!sensitive(part)?part:null);

@@ -70,6 +70,19 @@ final class ChatText {
                 || DEVICE_TARGET.matcher(plain).find() && ACTION_CLAIM.matcher(plain).find();
     }
 
+    // An incomplete run can include useful facts, never an assertion that
+    // an unconfirmed input succeeded. Keep this check local to partial replies.
+    private static final Pattern INPUT_CLAIM = Pattern.compile(
+            "\\b(?:da (?:duoc )?(?:bam|nhan|nhap|go|click|keo|tha|cuon|tua|tam dung|phat|hoan tat|xong)"
+                    + "|(?:i|we|nexa) (?:have )?(?:clicked|typed|pressed|dragged|scrolled|paused|played|seeked)"
+                    + "|(?:has been |was )(?:clicked|typed|pressed|paused|played))\\b");
+
+    static boolean unverifiedPartialAction(String text) {
+        String plain=Normalizer.normalize(text.toLowerCase(Locale.ROOT),Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}+","").replace('đ','d').replaceAll("[^\\p{L}\\p{N}]+"," ").strip();
+        return claimsDeviceAction(text) || promisesDeviceAction(text) || INPUT_CLAIM.matcher(plain).find();
+    }
+
     static boolean verified(ToolHistory.View tool) {
         var execution = tool.execution();
         return tool.status() == ToolState.SUCCEEDED && execution != null

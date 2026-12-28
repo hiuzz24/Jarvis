@@ -1208,6 +1208,56 @@ class LoopCoordinatorTest {
         assertFalse(NativeNavigationCycle.readOnly(h.calls));
     }
 
+    @Test void voluntaryReplyAfterTwoBlockedReadsCannotCertifyAnUnresolvedInput() throws Exception {
+        for (boolean claim : List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            h.calls.addAll(submittedSearch());
+            h.calls.add(anotherReading(h.calls.getLast(),3));
+            h.calls.add(pictureOf(h.calls));
+            h.calls.add(anotherReading(h.calls.get(3),5));
+            for (int i=6;i<10;i++) h.calls.add(blockedMethod(i,
+                    i%2==0?"window_vision_read":"uia_snapshot",json.createObjectNode().put("app","Reader")));
+            assertEquals(2,NativeNavigationCycle.blocks(h.calls));
+            assertFalse(NativeNavigationCycle.readOnly(h.calls));
+            checkReaction(h.calls,"UNKNOWN",true);
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv -> {
+                List<NativeMessage> packet=inv.getArgument(0);
+                assertFalse(packet.getLast().reportOnly(),"do not force an early final answer");
+                assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+                return new NativeReply(claim ? "Đã bấm nút Phát." : "Có một nguồn. Chưa đối chiếu nguồn thứ hai.",
+                        List.of(),new AiProvider.Usage(9,5),"stop");
+            });
+            h.coordinator.process(h.runId);
+            assertTrue(h.toolViews.isEmpty());
+            assertEquals(10,h.calls.size());
+            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+            assertTrue(h.replies.getLast().contains("Chưa hoàn tất"));
+            if (!claim) assertTrue(h.replies.getLast().contains("nguồn thứ hai"));
+            else assertFalse(h.replies.getLast().contains("Đã bấm nút Phát."));
+            assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
+        }
+    }
+
+    @Test void resolvedInputOrPureReadingDoesNotInheritAnEarlierUnverifiedOutcome() throws Exception {
+        for (boolean pureRead : List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            if (pureRead) h.calls.add(submittedSearch().getFirst());
+            else {
+                h.calls.addAll(submittedSearch());
+                h.calls.add(blockedMethod(3,"uia_snapshot",json.createObjectNode().put("app","Reader")));
+                h.calls.add(anotherReading(h.calls.get(2),4));
+                facts(h.calls,4).put("title","New document");
+                checkReaction(h.calls,"PAGE_CHANGED",false);
+            }
+            h.calls.add(blockedMethod(h.calls.size(),"uia_snapshot",json.createObjectNode().put("app","Reader")));
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(
+                    new NativeReply("Tiêu đề hiện tại là kết quả tìm kiếm.",List.of(),new AiProvider.Usage(9,5),"stop"));
+            h.coordinator.process(h.runId);
+            assertTrue(h.toolViews.isEmpty());
+            assertEquals("COMPLETED",h.runRef.get().state());
+        }
+    }
+
     @Test void threeDistinctStalledMethodsRequireAnIncompleteReplyAndRejectFurtherInput() throws Exception {
         for(boolean ignore:List.of(false,true)) {
             var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action","open_application"));
