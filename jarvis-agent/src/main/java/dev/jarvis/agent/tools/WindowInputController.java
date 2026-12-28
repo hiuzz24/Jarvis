@@ -521,6 +521,7 @@ final class WindowInputController {
             if (refusal != null) return withSubmitReceipt(
                     result("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", refusal),
                     "NOT_SENT", "NOT_SENT");
+            showBesideEditor(pre);
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
                     window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument);
@@ -534,10 +535,13 @@ final class WindowInputController {
                 case "double_click" -> {sender.clickAt(targetPoint.x,targetPoint.y);WindowsTools.check(permit);if(arbiter.isStopped()||arbiter.physicalInputEpoch()!=dispatchOwnerEpoch)throw new IllegalStateException("INTERRUPTED");sender.clickAt(targetPoint.x,targetPoint.y);}
                 case "hover" -> sender.movePointer(targetPoint.x,targetPoint.y);
                 case "scroll" -> {for(int notch=0;notch<Integer.parseInt(args.getOrDefault("steps","1"));notch++){WindowsTools.check(permit);if(arbiter.isStopped()||arbiter.physicalInputEpoch()!=dispatchOwnerEpoch)throw new IllegalStateException("INTERRUPTED");sender.scrollAt(targetPoint.x,targetPoint.y,text);}}
-                case "type" -> sender.typeUnicodeInterruptibly(text, () ->
-                        permit.getAsBoolean() && !arbiter.isStopped()
-                        && arbiter.physicalInputEpoch() == dispatchOwnerEpoch
-                        && probe.foregroundHwnd() == window.hwnd() && probe.desktopUnlocked());
+                case "type" -> {
+                    showBesideEditor(pre);
+                    sender.typeUnicodeInterruptibly(text, () ->
+                            permit.getAsBoolean() && !arbiter.isStopped()
+                            && arbiter.physicalInputEpoch() == dispatchOwnerEpoch
+                            && probe.foregroundHwnd() == window.hwnd() && probe.desktopUnlocked());
+                }
                 case "hotkey" -> sender.sendHotkey(text.strip().toLowerCase(Locale.ROOT));
                 default -> {
                     return result("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "UNSUPPORTED_ACTION");
@@ -657,6 +661,17 @@ final class WindowInputController {
                 && expected.window().pid() == current.window().pid()
                 && expected.window().processStartEpochMs() == current.window().processStartEpochMs()
                 && expected.runtimeId().equals(current.runtimeId()) && expected.kind().equals(current.kind());
+    }
+
+    private void showBesideEditor(ControlProbe editorProbe) {
+        if (!(sender instanceof Win32InputSender nativeSender)) return;
+        int[] pt = CuaDesktopBackend.besideEditorPoint(editorProbe);
+        if (pt == null) return;
+        try {
+            nativeSender.observer.accept(new NativePointerOverlay.Event(pt[0], pt[1], false));
+        } catch (RuntimeException ignored) {
+            // Virtual cursor feedback must never block input execution.
+        }
     }
 
     private JsonNode executeTypeAndSubmit(

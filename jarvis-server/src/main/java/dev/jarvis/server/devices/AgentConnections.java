@@ -440,6 +440,18 @@ public class AgentConnections extends TextWebSocketHandler {
         }
     }
 
+    /** Hides the virtual cursor on the authenticated Owner's device when a run pauses, stops or ends. */
+    public boolean clearPointer(UUID owner, UUID device) {
+        if (owner == null || device == null) return false;
+        var connection = connections.get(device);
+        if (!ready(connection) || !connection.identity.ownerId().equals(owner)) return false;
+        try {
+            return sendTool(device, connection.id, new ToolProtocol.Cancel(ToolCatalog.POINTER_CLEAR_REQUEST_ID));
+        } catch (IOException | RuntimeException failed) {
+            return false;
+        }
+    }
+
     private static final class Connection {
         ActiveDrive drive; // guarded by socket
         final DeviceStore.Identity identity;

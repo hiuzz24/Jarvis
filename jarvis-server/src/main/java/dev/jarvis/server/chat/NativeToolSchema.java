@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.64";
+    static final String VERSION = "native-tools-v1.65";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -192,6 +192,11 @@ final class NativeToolSchema {
             goal.putArray("type").add("string").add("null");
             goal.put("description", "First tool only. Single exact end condition: text:<whole visible line>, title:<exact title>, range:<control name>=<number>, or open for one installed app. Null on later calls, multiple goals or uncertainty. No secrets.");
         }
+        if (ActionLabel.accepts(name)) {
+            var label = props.putObject(ActionLabel.FIELD);
+            label.putArray("type").add("string").add("null");
+            label.put("description", "Optional 2-4 word status in Owner language (<=32 chars); no typed text, URLs or codes; else null.");
+        }
         var required = params.putArray("required");
         props.fieldNames().forEachRemaining(required::add);
         assertStrict(params);
@@ -290,6 +295,7 @@ final class NativeToolSchema {
                     for (var option : field.getValue().path("enum")) if (option.equals(value)) found = true;
                     if (!found) return "$." + field.getKey() + ":enum";
                 } else if (value.asText().isBlank()
+                        && !(ActionLabel.accepts(name) && ActionLabel.FIELD.equals(field.getKey()))
                         && !(ToolCatalog.WINDOW_INPUT_ACTION.equals(name)
                              && "text".equals(field.getKey())
                              )
@@ -307,7 +313,7 @@ final class NativeToolSchema {
             return "$.goal_check:invalid";
         if (args.hasNonNull(NativeAdjustment.FIELD) && !NativeAdjustment.valid(args.path(NativeAdjustment.FIELD).textValue()))
             return "$.adjust_to:invalid";
-        args=NativeAdjustment.deviceArgs(name,NativeGoal.toolArgs(name,args));
+        args=ActionLabel.deviceArgs(name,NativeAdjustment.deviceArgs(name,NativeGoal.toolArgs(name,args)));
         if ("open_application".equals(name))
             return !validDisplayName(args.path("appKey").asText()) ? "$.appKey:display_name_required"
                     : dev.jarvis.shared.protocol.DesktopInteractionPolicy.runsCommands(args.path("appKey").asText()) ? "$.appKey:not_allowed" : null;

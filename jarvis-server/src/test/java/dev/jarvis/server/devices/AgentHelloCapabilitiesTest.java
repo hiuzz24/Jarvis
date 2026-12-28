@@ -92,6 +92,10 @@ class AgentHelloCapabilitiesTest {
             assertFalse(routes.interruptDrive(owner,device,task));
         }
         assertEquals(1,sent.stream().filter(ToolProtocol.Cancel.class::isInstance).count());
+        assertFalse(routes.clearPointer(UUID.randomUUID(),device));
+        assertFalse(routes.clearPointer(owner,UUID.randomUUID()));
+        assertTrue(routes.clearPointer(owner,device));
+        assertEquals(new ToolProtocol.Cancel(ToolCatalog.POINTER_CLEAR_REQUEST_ID),sent.getLast());
     }
 
     @Test

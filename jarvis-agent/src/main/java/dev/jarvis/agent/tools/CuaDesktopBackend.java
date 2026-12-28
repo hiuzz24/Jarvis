@@ -534,27 +534,28 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             // Start, Search and Task View toggle through UI Automation; app buttons offer no pattern and need the click below.
             if (control != null && uiaAction.send(live, control, "toggle", null, null, permitted)) {
                 System.out.println("NEXA pointer=VIRTUAL route=UIA_TOGGLE action=click hwnd=" + rec.hwnd());
-                showPointer(p, false);
                 return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED",
                         "NATIVE_SHELL_CLICK_NEEDS_OBSERVATION");
             }
+            if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
+                return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
+            }
+            System.out.println("NEXA pointer=REAL reason=NO_UIA_PATTERN action=click hwnd=" + rec.hwnd());
+            System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK sdkReason=" + refused.reason()
+                    + " hwnd=" + rec.hwnd() + " pid=" + rec.pid() + " class=" + cls + " point=" + p[0] + "," + p[1]);
+            try {
+                shellClicker.clickAt(p[0], p[1]);
+            } catch (RuntimeException failed) {
+                System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK receipt=UNKNOWN error=" + failed.getClass().getSimpleName());
+                return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "NATIVE_SHELL_CLICK_FAILED");
+            }
+            return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED",
+                    "NATIVE_SHELL_CLICK_NEEDS_OBSERVATION");
         } catch (Exception unknown) {
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "NATIVE_SHELL_CLICK_FAILED");
+        } finally {
+            showPointer(p, false);
         }
-        if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
-            return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
-        }
-        System.out.println("NEXA pointer=REAL reason=NO_UIA_PATTERN action=click hwnd=" + rec.hwnd());
-        System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK sdkReason=" + refused.reason()
-                + " hwnd=" + rec.hwnd() + " pid=" + rec.pid() + " class=" + cls + " point=" + p[0] + "," + p[1]);
-        try {
-            shellClicker.clickAt(p[0], p[1]);
-        } catch (RuntimeException failed) {
-            System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK receipt=UNKNOWN error=" + failed.getClass().getSimpleName());
-            return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "NATIVE_SHELL_CLICK_FAILED");
-        }
-        return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED",
-                "NATIVE_SHELL_CLICK_NEEDS_OBSERVATION");
     }
 
     /**
@@ -857,34 +858,64 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         editorReader = reader;
     }
 
+    private record EntryCheck(String refusal, WindowInputController.ControlProbe control) {}
+
     // The control probe checks the live UIA runtime id in this window, not a second focused edit or the page title.
     // Selection and value stay local. A missing value is different from an empty field.
     private String entryGap(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter,
                             String verifiedKind, boolean document) {
-        if (id == null || liveWindows == null) return "ENTRY_UIA_REQUIRED";
-        if (!active.getAsBoolean()) return "ENTRY_CANCELLED";
-        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
+        return entryCheck(rec, id, active, text, beforeEnter, verifiedKind, document).refusal();
+    }
+
+    private EntryCheck entryCheck(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter,
+                                  String verifiedKind, boolean document) {
+        if (id == null || liveWindows == null) return new EntryCheck("ENTRY_UIA_REQUIRED", null);
+        if (!active.getAsBoolean()) return new EntryCheck("ENTRY_CANCELLED", null);
+        if (!unlockedProbe.getAsBoolean()) return new EntryCheck("DESKTOP_LOCKED_OR_UAC", null);
         var window = liveTarget(rec);
-        if (window == null || liveWindows.foregroundHwnd() != rec.hwnd()) return "ENTRY_TARGET_CHANGED";
+        if (window == null || liveWindows.foregroundHwnd() != rec.hwnd()) return new EntryCheck("ENTRY_TARGET_CHANGED", null);
         WindowInputController.ControlProbe state;
         try {
             state = (verifiedKind==null ? entryReader : editorReader).read(window,id,active).orElse(null);
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            return "ENTRY_READ_FAILED";
+            return new EntryCheck("ENTRY_READ_FAILED", null);
         }
-        if (state == null) return "ENTRY_READ_FAILED";
-        if (state.passwordSurface()) return "PASSWORD_FIELD_VISIBLE";
-        if (!state.enabled() || !state.focused()) return "EDITABLE_FOCUS_NOT_VERIFIED";
-        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
-        if (liveTarget(rec) == null || liveWindows.foregroundHwnd() != rec.hwnd()) return "ENTRY_TARGET_CHANGED";
-        if (!active.getAsBoolean()) return "ENTRY_CANCELLED";
+        if (state == null) return new EntryCheck("ENTRY_READ_FAILED", null);
+        if (state.passwordSurface()) return new EntryCheck("PASSWORD_FIELD_VISIBLE", state);
+        if (!state.enabled() || !state.focused()) return new EntryCheck("EDITABLE_FOCUS_NOT_VERIFIED", state);
+        if (!unlockedProbe.getAsBoolean()) return new EntryCheck("DESKTOP_LOCKED_OR_UAC", state);
+        if (liveTarget(rec) == null || liveWindows.foregroundHwnd() != rec.hwnd()) return new EntryCheck("ENTRY_TARGET_CHANGED", state);
+        if (!active.getAsBoolean()) return new EntryCheck("ENTRY_CANCELLED", state);
         if (verifiedKind!=null) {
             String refusal=state.editorRefusal(verifiedKind,true,document);
-            if (refusal!=null) return refusal;
+            if (refusal!=null) return new EntryCheck(refusal, state);
         }
-        if (text == null) return null; // separately permitted Ctrl+A on the observed focused edit
-        return beforeEnter ? state.submitRefusal(text) : state.entryRefusal(text);
+        if (text == null) return new EntryCheck(null, state); // separately permitted Ctrl+A on the observed focused edit
+        return new EntryCheck(beforeEnter ? state.submitRefusal(text) : state.entryRefusal(text), state);
+    }
+
+    /** Places the virtual cursor strictly inside clientBox beside an observed editor; never guesses missing bounds. */
+    static int[] besideEditorPoint(WindowInputController.ControlProbe probe) {
+        if (probe == null || probe.physicalBox() == null || probe.clientBox() == null) return null;
+        Bounds field = probe.physicalBox();
+        Bounds client = probe.clientBox();
+        if (field.width() <= 0 || field.height() <= 0 || client.width() <= 0 || client.height() <= 0) return null;
+        int visLeft = Math.max(field.left(), client.left());
+        int visTop = Math.max(field.top(), client.top());
+        int visRight = Math.min(field.left() + field.width(), client.left() + client.width());
+        int visBottom = Math.min(field.top() + field.height(), client.top() + client.height());
+        if (visRight <= visLeft || visBottom <= visTop) return null;
+        int clientLeft = client.left();
+        int clientRight = client.left() + client.width() - 1;
+        int gap = 8;
+        int cx;
+        if (visRight + gap <= clientRight) cx = visRight + gap;
+        else if (visLeft - gap >= clientLeft) cx = visLeft - gap;
+        else cx = Math.max(visLeft, visRight - gap);
+        int cy = Math.min(visBottom - 1, visTop + Math.min(Math.max(0, (visBottom - visTop) / 2), 36));
+        if (cx < clientLeft || cx > clientRight || cy < client.top() || cy >= client.top() + client.height()) return null;
+        return new int[]{cx, cy};
     }
 
     private String editorWindowGap(WindowRecord rec) {
@@ -1172,6 +1203,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         BooleanSupplier entryActive = () -> permitted.getAsBoolean() && (sessionActive == null || sessionActive.getAsBoolean());
         boolean needsEditor=args.containsKey("editor_guard");
         boolean inDocument=args.getOrDefault("editor_guard","").endsWith("DOCUMENT");
+        WindowInputController.ControlProbe editorProbe = null;
         if (needsEditor) {
             if (edit==null || liveWindows==null || edit.id()==null || edit.id().isBlank()
                     || edit.focused()==args.get("editor_guard").startsWith("FOCUS"))
@@ -1186,8 +1218,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 controlTargets.remove(rec);
                 return focus.receipt(args);
             }
+            editorProbe = focus.control();
         } else if (entry || selectInEditor) {
-            String reason = entryGap(rec, runtimeId, entryActive, entry ? text : null, false, null, false);
+            var check = entryCheck(rec, runtimeId, entryActive, entry ? text : null, false, null, false);
+            String reason = check.refusal();
             if (reason != null) {
                 String status = switch (reason) {
                     case "ENTRY_CANCELLED" -> "CANCELLED";
@@ -1201,9 +1235,22 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (entry) refusal.put("typedStatus", "NOT_SENT").put("submitStatus", "NOT_SENT");
                 return refusal;
             }
-        } else if (liveWindows != null && typing && !focusedEditMatches(rec, runtimeId, permitted)) {
-            return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
-                    "false", "NONE", "EDITABLE_FOCUS_NOT_VERIFIED");
+            editorProbe = check.control();
+        } else if (liveWindows != null && typing) {
+            if (!focusedEditMatches(rec, runtimeId, permitted)) {
+                return wireResult("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass,
+                        "false", "NONE", "EDITABLE_FOCUS_NOT_VERIFIED");
+            }
+            if (runtimeId != null && entryActive.getAsBoolean()) {
+                try {
+                    var target = liveTarget(rec);
+                    if (target != null) editorProbe = entryReader.read(target, runtimeId, entryActive).orElse(null);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception | LinkageError ignored) {
+                    // Fail-soft: keep last observed virtual cursor position rather than blocking typing.
+                }
+            }
         }
 
         // Map action + coordinates strictly from IMAGE_PIXELS -> window/desktop coordinates.
@@ -1314,6 +1361,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 cuaArgs.put("amount", Math.min(5, Integer.parseInt(args.getOrDefault("steps", "1"))));
             }
             case "type", "type_and_submit" -> {
+                shownPoint = besideEditorPoint(editorProbe);
                 cuaTool = "type_text";
                 cuaArgs.put("text", text);
                 // At full speed the SDK writes a paragraph at once, so a Stop could only arrive after the last key
@@ -1325,6 +1373,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (text.codePointCount(0, text.length()) > 1 && text.length() <= 700) cuaArgs.put("delay_ms", 5);
             }
             case "hotkey" -> {
+                if (selectInEditor && editorProbe != null) shownPoint = besideEditorPoint(editorProbe);
                 String[] parts = text.split("\\+");
                 if (parts.length == 1) {
                     cuaTool = "press_key";
@@ -1354,6 +1403,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         boolean firstCharacterSent = false;
         CuaSdkTransport.InvokeResult res;
         if (cuaArgs.containsKey("delay_ms")) {
+            showPointer(shownPoint, false);
             // Clicking Stop would bring the Orb to the front, and the SDK then ends the typing itself before the
             // Stop can reach it (1135 5968430).
             Runnable releaseOrb = orbHold.get();

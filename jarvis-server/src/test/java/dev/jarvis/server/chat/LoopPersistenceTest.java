@@ -1303,4 +1303,31 @@ import static org.mockito.Mockito.*;
         loop.cancel(id);
         assertFalse(loop.allows(c.request(),OWNER,device,c.code(),bound));
     }
+
+    @Test void actionLabelPersistsForProjectionStripsFromAgentAndClearsPointerOnStop() throws Exception {
+        var modes = app.getBean(ExecutionModeRegistry.class);
+        savedLinkMode = modes.get(OWNER);
+        modes.set(OWNER, "DRIVE");
+        UUID id = run("Mở Notepad rồi bấm tìm");
+        observeInputFixture(id, "draft-editor");
+
+        var labeled = inputArgs("click", "").put("action_label", "Bấm nút tìm");
+        reply(toolCall("act", "window_input_action", labeled));
+        loop.process(id);
+        var reqId = current(id);
+        var dispatched = history.get(OWNER, reqId).arguments();
+        assertFalse(dispatched.has("action_label"), "action_label must never reach permits or the Agent");
+        assertEquals("Bấm nút tìm", store.actionLabel(id, "act"));
+        var executing = loop.projection(OWNER, conversation);
+        assertEquals("EXECUTING", executing.state());
+        assertEquals("Bấm nút tìm", executing.actionLabel());
+        // Language mismatch filters out cleanly to null without breaking projection.
+        jdbc.sql("UPDATE messages SET content=? WHERE request_id=? AND kind='USER'").params("Open Notepad and click", id).update();
+        assertNull(loop.projection(OWNER, conversation).actionLabel());
+
+        org.mockito.Mockito.clearInvocations(agents);
+        loop.cancelByOwner(chats.find(id).orElseThrow());
+        org.mockito.Mockito.verify(agents, org.mockito.Mockito.atLeastOnce()).clearPointer(OWNER, device);
+        assertNull(loop.projection(OWNER, conversation).actionLabel());
+    }
 }

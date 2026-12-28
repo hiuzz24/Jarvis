@@ -86,6 +86,7 @@ public final class ToolCatalog {
     public static final String WINDOW_INPUT_ACTION = "window_input_action";
     public static final String SCREEN_ANNOTATE = "screen_annotate";
     public static final java.util.UUID OVERLAY_REVOKE_REQUEST_ID = java.util.UUID.fromString("00000000-0000-0000-0000-000000000710");
+    public static final java.util.UUID POINTER_CLEAR_REQUEST_ID = java.util.UUID.fromString("00000000-0000-0000-0000-000000000711");
     public static final Set<String> BROWSER_PRIMITIVES = Set.of("browser_snapshot", "browser_click", "browser_type", "browser_scroll", "browser_media");
     public static final Set<String> UIA_TOOLS = Set.of("uia_snapshot", "uia_invoke");
     public static final Set<String> NATIVE_LOOP_ONLY = Set.of("surface_snapshot", "surface_pointer", "file_preview", "browser_snapshot", "browser_click", "browser_type", "browser_scroll", "browser_media", "web_search", "uia_snapshot", "uia_invoke", "window_vision_read", "window_input_action", "screen_annotate");

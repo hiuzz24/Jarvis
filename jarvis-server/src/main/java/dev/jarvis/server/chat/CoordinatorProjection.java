@@ -1,5 +1,6 @@
 package dev.jarvis.server.chat;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Set;
@@ -27,7 +28,8 @@ public record CoordinatorProjection(
         String reasonCode,
         String summary,
         boolean goalVerified,
-        String outcome) {
+        String outcome,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String actionLabel) {
 
     public static final String SCHEMA_VERSION = "projection-v1";
     private static final Set<String> OBSERVE_TOOLS = Set.of(
@@ -41,7 +43,7 @@ public record CoordinatorProjection(
         return new CoordinatorProjection(
                 SCHEMA_VERSION, null, conversationId, 0L, 0L,
                 "IDLE", safeMode(mode), null, null, null, null,
-                false, false, false, null, "", false, null);
+                false, false, false, null, "", false, null, null);
     }
 
     static CoordinatorProjection fromRun(
@@ -58,12 +60,18 @@ public record CoordinatorProjection(
             List<LoopStore.Call> calls,
             String mode,
             boolean fencePending) {
-        return fromRun(run, chatRow, calls, mode, fencePending, null);
+        return fromRun(run, chatRow, calls, mode, fencePending, null, null);
     }
 
     static CoordinatorProjection fromRun(
             LoopStore.Run run, ChatStore.Row chatRow, List<LoopStore.Call> calls,
             String mode, boolean fencePending, String goal) {
+        return fromRun(run, chatRow, calls, mode, fencePending, goal, null);
+    }
+
+    static CoordinatorProjection fromRun(
+            LoopStore.Run run, ChatStore.Row chatRow, List<LoopStore.Call> calls,
+            String mode, boolean fencePending, String goal, String actionLabel) {
         if (run == null) {
             return idle(chatRow == null ? null : chatRow.conversation(), mode);
         }
@@ -101,6 +109,8 @@ public record CoordinatorProjection(
                 && !stopFailed;
         String summary = chatRow != null && chatRow.reply() != null ? chatRow.reply() : "";
         String outcome = outcome(run, calls, goal);
+        String shownLabel = "EXECUTING".equals(projected) && actionLabel != null && !actionLabel.isBlank()
+                ? actionLabel : null;
         return new CoordinatorProjection(
                 SCHEMA_VERSION,
                 run.id(),
@@ -119,7 +129,8 @@ public record CoordinatorProjection(
                 reason,
                 summary,
                 OUTCOME_VERIFIED.equals(outcome),
-                outcome);
+                outcome,
+                shownLabel);
     }
 
     static final String OUTCOME_ANSWERED = "ANSWERED";

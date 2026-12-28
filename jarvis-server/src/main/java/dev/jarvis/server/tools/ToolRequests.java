@@ -170,6 +170,23 @@ public class ToolRequests {
         if (agents != null) agents.interruptDrive(owner,device,turn);
     }
 
+    public void clearPointer(UUID owner, UUID device) {
+        if (agents == null || owner == null || device == null) return;
+        Runnable send = () -> agents.clearPointer(owner, device);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { send.run(); }
+                    });
+        } else {
+            send.run();
+        }
+    }
+
+    public void clearPointerNow(UUID owner, UUID device) {
+        if (agents != null && owner != null && device != null) agents.clearPointer(owner, device);
+    }
+
     /** Native runs fence subsequent calls and cooperatively cancel an already dispatched operation. */
     @Transactional
     public boolean cancelRunStep(UUID owner, UUID id) {

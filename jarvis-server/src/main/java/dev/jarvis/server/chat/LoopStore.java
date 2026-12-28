@@ -200,6 +200,16 @@ import java.util.*;
                 ORDER BY ordinal DESC LIMIT 1
                 """).params(id,call).query(String.class).optional().orElse(null);
     }
+    /** Read optional action_label from the persisted assistant proposal for this call (supports G4 batches). */
+    String actionLabel(UUID id, String call) {
+        return jdbc.sql("""
+                SELECT elem->'arguments'->>'action_label'
+                FROM loop_messages, LATERAL jsonb_array_elements(tool_calls) AS elem
+                WHERE request_id=? AND role='assistant' AND tool_calls IS NOT NULL
+                    AND elem->>'id'=? AND jsonb_typeof(elem->'arguments'->'action_label')='string'
+                ORDER BY ordinal DESC LIMIT 1
+                """).params(id, call).query(String.class).optional().orElse(null);
+    }
     List<NativeMessage> messages(UUID id) {
         return jdbc.sql("SELECT * FROM loop_messages WHERE request_id=? ORDER BY ordinal").param(id).query((r,n)->new NativeMessage(r.getString("role"),r.getString("content"),parseCalls(r.getString("tool_calls")),r.getString("tool_call_id"))).list();
     }

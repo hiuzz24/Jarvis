@@ -18,14 +18,22 @@ import java.util.function.Consumer;
 
 /** No activation, input, screenshot or capability. Only the most recent permitted point can be shown. */
 final class NativePointerOverlay implements AutoCloseable {
+    static final long RUN_IDLE_CEILING_NS = 5L * 60_000_000_000L;
     record Event(int x, int y, boolean held) {}
     private record Frame(Event event, long at, long pressedAt) {}
     private static final class Session {
-        final BooleanSupplier permit;
+        final UUID taskId;
+        final boolean persistent;
+        volatile BooleanSupplier permit;
         volatile Frame frame;
-        Session(BooleanSupplier permit) { this.permit = permit; }
+        Session(BooleanSupplier permit) { this(null, permit, false); }
+        Session(UUID taskId, BooleanSupplier permit, boolean persistent) {
+            this.taskId = taskId;
+            this.permit = permit;
+            this.persistent = persistent;
+        }
         boolean active() {
-            try { return permit.getAsBoolean(); }
+            try { return permit != null && permit.getAsBoolean(); }
             catch (RuntimeException unavailable) { return false; }
         }
     }
@@ -38,43 +46,120 @@ final class NativePointerOverlay implements AutoCloseable {
         DpiApi INSTANCE = Native.load("shcore", DpiApi.class, W32APIOptions.DEFAULT_OPTIONS);
         int GetDpiForMonitor(WinUser.HMONITOR monitor, int type, IntByReference x, IntByReference y);
     }
+    private final Object wake = new Object();
     private final AtomicLong painted = new AtomicLong(), published = new AtomicLong(), failures = new AtomicLong(),
             stage = new AtomicLong(), nativeError = new AtomicLong(), showAttempts = new AtomicLong();
     private volatile Session session;
     private volatile HWND window;
-    private volatile boolean closed, presenting;
+    private volatile boolean closed, presenting, captureHidden;
+    private final boolean headless;
     private volatile Thread thread;
     private volatile Object trajectory = new Object();
+    private volatile String lastLoggedFailure = "";
+
+    NativePointerOverlay() { this(false); }
+    NativePointerOverlay(boolean headless) { this.headless = headless; }
+
+    private void wake() {
+        synchronized (wake) {
+            wake.notifyAll();
+        }
+    }
+
+    private void logRenderFailure(String op, long currentStage, int err, Throwable cause) {
+        String key = op + ":" + currentStage + ":" + err + ":" + (cause == null ? "" : cause.getClass().getSimpleName());
+        if (key.equals(lastLoggedFailure)) return;
+        lastLoggedFailure = key;
+        System.err.println("NEXA pointer render failed op=" + op + " stage=" + currentStage + " win32Error=" + err
+                + (cause == null ? "" : " error=" + cause.getClass().getSimpleName()));
+    }
 
     synchronized Consumer<Event> begin(BooleanSupplier allowed) {
         if (closed) return e -> {};
         var fresh = new Session(allowed);
         session = fresh;
-        if (thread == null) thread = Thread.ofPlatform().daemon().name("nexa-pointer-feedback").start(this::run);
+        captureHidden = false;
+        if (!headless && thread == null) thread = Thread.ofPlatform().daemon().name("nexa-pointer-feedback").start(this::run);
         return e -> {
             if (e == null || closed || session != fresh || !fresh.active()) return;
             long now = System.nanoTime();
             Frame previous = fresh.frame;
             fresh.frame = new Frame(e, now, e.held ? now : previous == null ? 0 : previous.pressedAt);
             published.incrementAndGet();
+            wake();
+        };
+    }
+
+    synchronized Consumer<Event> beginRun(UUID taskId, BooleanSupplier runActive) {
+        if (closed || taskId == null || runActive == null) return e -> {};
+        Session current = session;
+        final Session activeSession;
+        if (current != null && current.persistent && taskId.equals(current.taskId)) {
+            current.permit = runActive;
+            activeSession = current;
+        } else {
+            activeSession = new Session(taskId, runActive, true);
+            session = activeSession;
+            captureHidden = false;
+        }
+        if (!headless && thread == null) thread = Thread.ofPlatform().daemon().name("nexa-pointer-feedback").start(this::run);
+        return e -> {
+            if (e == null || closed || session != activeSession || !activeSession.active()) return;
+            long now = System.nanoTime();
+            Frame previous = activeSession.frame;
+            activeSession.frame = new Frame(e, now, e.held ? now : previous == null ? 0 : previous.pressedAt);
+            published.incrementAndGet();
+            wake();
         };
     }
 
     void clear() {
         session = null;
+        captureHidden = false;
         trajectory = new Object();
+        wake();
     }
 
     boolean hideAndAwait() {
         clear();
+        return awaitHidden();
+    }
+
+    boolean hideForCaptureAndAwait() {
+        captureHidden = true;
+        wake();
+        return awaitHidden();
+    }
+
+    void resumeAfterCapture() {
+        captureHidden = false;
+        wake();
+    }
+
+    private boolean awaitHidden() {
         long end = System.nanoTime() + 300_000_000L;
         while (System.nanoTime() < end) {
             HWND h = window;
             if (!presenting && (h == null || !User32.INSTANCE.IsWindowVisible(h))) return true;
-            try { Thread.sleep(5); }
+            try { Thread.sleep(2); }
             catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return false; }
         }
         return false;
+    }
+
+    boolean isCaptureHidden() { return captureHidden; }
+    boolean hasActiveSession() { return session != null; }
+    Event lastPublishedEvent() {
+        Session s = session;
+        Frame f = s == null ? null : s.frame;
+        return f == null ? null : f.event;
+    }
+    static boolean sessionValidForTest(boolean persistent, boolean captureHidden, boolean active, long ageNs) {
+        if (captureHidden || !active) return false;
+        return persistent ? ageNs >= 0 && ageNs < RUN_IDLE_CEILING_NS : PointerSprite.opacity(ageNs) > 0;
+    }
+    static int alphaForTest(boolean persistent, long ageNs) {
+        return persistent ? (ageNs >= 0 && ageNs < RUN_IDLE_CEILING_NS ? 255 : 0) : PointerSprite.opacity(ageNs);
     }
 
     long hwnd() {
@@ -163,8 +248,10 @@ final class NativePointerOverlay implements AutoCloseable {
     }
 
     private boolean valid(Session s, Frame frame, long now) {
-        return !closed && s != null && frame != null && s == session && frame == s.frame
-                && PointerSprite.opacity(now - frame.at) > 0 && s.active();
+        if (closed || captureHidden || s == null || frame == null || s != session || frame != s.frame) return false;
+        long age = now - frame.at;
+        boolean alive = s.persistent ? age >= 0 && age < RUN_IDLE_CEILING_NS : PointerSprite.opacity(age) > 0;
+        return alive && s.active();
     }
 
     private void present(Layer layer) throws InterruptedException {
@@ -189,7 +276,7 @@ final class NativePointerOverlay implements AutoCloseable {
             if (!valid(s, frame, now)) {
                 if (api.IsWindowVisible(window)) api.ShowWindow(window, 0);
                 lastArt = null;
-                if (path != trajectory || now - lastDraw > PointerSprite.LIFETIME_NS) {
+                if (!captureHidden && (path != trajectory || (s == null || !s.persistent) && now - lastDraw > PointerSprite.LIFETIME_NS)) {
                     to = from = null;
                     observed = null;
                 }
@@ -221,15 +308,17 @@ final class NativePointerOverlay implements AutoCloseable {
                         long delay = from.x == to.x && from.y == to.y ? 0 : PointerSprite.MOVE_NS;
                         long clickAge = frame.pressedAt == 0 ? -1 : now - Math.max(started + delay, frame.pressedAt);
                         var art = PointerSprite.artwork(layout, frame.event.held, clickAge);
-                        int alpha = PointerSprite.opacity(now - frame.at);
+                        int alpha = s.persistent ? 255 : PointerSprite.opacity(now - frame.at);
                         // A stationary cursor needs no per-frame repaint. Still check the permit every tick.
                         if (!art.equals(lastArt) || !layout.equals(lastPosition) || alpha != 255
                                 || now - lastDraw >= 200_000_000L || !api.IsWindowVisible(window)) {
                             showAttempts.incrementAndGet();
                             boolean rendered = layer.update(window, layout, art, alpha);
                             if (!rendered) {
-                                nativeError.set(Kernel32.INSTANCE.GetLastError());
+                                int err = Kernel32.INSTANCE.GetLastError();
+                                nativeError.set(err);
                                 failures.incrementAndGet();
+                                logRenderFailure("updateLayeredWindow", stage.get(), err, null);
                             } else if (valid(s,frame,System.nanoTime())) {
                                 if (api.SetWindowPos(window, topmost, 0,0,0,0, 0x0010 | 0x0040 | 0x0003)) {
                                     lastDraw = now;
@@ -237,8 +326,10 @@ final class NativePointerOverlay implements AutoCloseable {
                                     lastPosition = layout;
                                     painted.incrementAndGet();
                                 } else {
-                                    nativeError.set(Kernel32.INSTANCE.GetLastError());
+                                    int err = Kernel32.INSTANCE.GetLastError();
+                                    nativeError.set(err);
                                     failures.incrementAndGet();
+                                    logRenderFailure("setWindowPos", stage.get(), err, null);
                                 }
                             }
                         }
@@ -249,7 +340,9 @@ final class NativePointerOverlay implements AutoCloseable {
                     presenting = false;
                 }
             }
-            Thread.sleep(16);
+            synchronized (wake) {
+                if (!closed) wake.wait(16);
+            }
         }
     }
 
@@ -282,7 +375,9 @@ final class NativePointerOverlay implements AutoCloseable {
             }
         } catch (Exception | LinkageError unavailable) {
             failures.incrementAndGet();
-            nativeError.set(Kernel32.INSTANCE.GetLastError());
+            int err = Kernel32.INSTANCE.GetLastError();
+            nativeError.set(err);
+            logRenderFailure("run", stage.get(), err, unavailable);
         } finally {
             HWND h = window;
             if (h != null) {
@@ -299,6 +394,7 @@ final class NativePointerOverlay implements AutoCloseable {
     @Override public void close() {
         closed = true;
         clear();
+        wake();
         Thread t = thread;
         if (t != null) {
             try { t.join(1500); }

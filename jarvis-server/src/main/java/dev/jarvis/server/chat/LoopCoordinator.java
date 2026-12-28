@@ -86,7 +86,17 @@ import java.util.*;
         String goal = run != null && "COMPLETED".equals(run.state()) && !calls.isEmpty()
                 && NativeGoal.accepts(calls.getFirst().code()) && calls.getFirst().request() != null
                 ? loops.firstGoal(run.id(), calls.getFirst().id()) : null;
-        return CoordinatorProjection.fromRun(run, chatRow, calls, mode, fencePending, goal);
+        String actionLabel = null;
+        if (run != null && "EXECUTING".equals(run.state()) && !calls.isEmpty()) {
+            var activeCall = calls.stream().filter(c -> "EXECUTING".equals(c.state())).findFirst()
+                    .orElse(calls.getLast());
+            if (ActionLabel.accepts(activeCall.code()) && !"FINAL".equals(activeCall.state())) {
+                String rawLabel = loops.actionLabel(run.id(), activeCall.id());
+                actionLabel = ActionLabel.filter(rawLabel, chatRow == null ? null : chatRow.input(),
+                        activeCall.code(), activeCall.arguments());
+            }
+        }
+        return CoordinatorProjection.fromRun(run, chatRow, calls, mode, fencePending, goal, actionLabel);
     }
     void steerActiveRun(UUID activeRunId, UUID owner) {
         tx.executeWithoutResult(s -> steerActiveRunInTx(activeRunId, owner));
@@ -999,6 +1009,11 @@ import java.util.*;
                     schemaErr=batch.size()==1 ? NativeAdjustment.rejection(old,stripped,declaration)
                             : "$.adjust_to:one_action_only";
             }
+            if (ActionLabel.accepts(c.name()) && c.arguments().has(ActionLabel.FIELD)) {
+                var stripped = ActionLabel.deviceArgs(c.name(), c.arguments());
+                c = new NativeToolCall(c.id(), c.name(), stripped.toString(), stripped, c.validationError());
+                batch.set(index, c);
+            }
             if (schemaErr == null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(),
                             c.arguments(), activeUiaData(old))) {
@@ -1771,6 +1786,7 @@ import java.util.*;
         loops.releaseTargets(r.id());
         if(payloads!=null)payloads.revokeForRun(r.id());
         if(permits!=null)permits.revokeForRun(r.id());
+        if(requests!=null && r.device()!=null)requests.clearPointer(r.owner(),r.device());
         var stageStats = latencyMetrics.finishAndRemove(r.id());
         LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
                 "WAITING_USER", stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
@@ -1855,6 +1871,7 @@ import java.util.*;
         loops.releaseTargets(run.id());
         if (payloads!=null) payloads.revokeForRun(run.id());
         if (permits!=null) permits.revokeForRun(run.id());
+        if (requests!=null && run.device()!=null) requests.clearPointer(run.owner(), run.device());
         loops.transition(run,"WAITING_USER",ExistingWindowIntent.QUESTION,run.clarificationCount());
         latencyMetrics.finishAndRemove(run.id());
         chats.decision(run.id(),"HANDOFF");
@@ -1887,6 +1904,7 @@ import java.util.*;
         if (r.stop() || "WAITING_USER".equals(r.state())) return;
         if (row.status() == ChatStore.State.RUNNING || row.status() == ChatStore.State.WAITING_TOOL)
             requests.interruptDrive(row.owner(),row.device(),row.id());
+        if (requests != null && row.device() != null) requests.clearPointerNow(row.owner(), row.device());
         haltSteps(r,"OWNER_PAUSED",false);
         clearInFlight(r);
         loops.stop(r.id());
@@ -1906,6 +1924,7 @@ import java.util.*;
         // AiTurns verified the Owner under lock. Stop wins even if durable cleanup is slow.
         if (row.device() != null && (row.status() == ChatStore.State.RUNNING || row.status() == ChatStore.State.WAITING_TOOL))
             requests.interruptDrive(row.owner(),row.device(),row.id());
+        if (requests != null && row.device() != null) requests.clearPointerNow(row.owner(), row.device());
         cancel(row.id());
     }
 
@@ -1981,6 +2000,7 @@ import java.util.*;
         loops.releaseTargets(r.id());
         if(payloads!=null)payloads.revokeForRun(r.id());
         if(permits!=null)permits.revokeForRun(r.id());
+        if(requests!=null && r.device()!=null)requests.clearPointer(r.owner(),r.device());
         var stageStats = latencyMetrics.finishAndRemove(r.id());
         LOG.info("Native loop stage latency runState={} observationMs={} modelMs={} validationApprovalMs={} dispatchMs={} verificationMs={}",
                 state, stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),

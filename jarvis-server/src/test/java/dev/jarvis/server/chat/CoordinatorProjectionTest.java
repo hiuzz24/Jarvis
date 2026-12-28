@@ -92,4 +92,26 @@ class CoordinatorProjectionTest {
         assertEquals("STOPPED",stopped.state());
         assertFalse(stopped.canResume());
     }
+
+    @Test void actionLabelAppearsOnlyWhileExecuting() throws Exception {
+        var executing = CoordinatorProjection.fromRun(
+                run("EXECUTING", 4, 1, null), null,
+                List.of(call("window_input_action", "EXECUTING", null)), "DRIVE", false, null, "Bấm nút tìm");
+        assertEquals("EXECUTING", executing.state());
+        assertEquals("Bấm nút tìm", executing.actionLabel());
+        assertFalse(JSON.writeValueAsString(CoordinatorProjection.idle(UUID.randomUUID(), "DRIVE")).contains("actionLabel"));
+
+        assertNull(CoordinatorProjection.fromRun(
+                run("EXECUTING", 5, 1, null), null,
+                List.of(call("uia_snapshot", "EXECUTING", null)), "DRIVE", false, null, "Đang đọc").actionLabel());
+        assertNull(CoordinatorProjection.fromRun(
+                run("EXECUTING", 6, 1, null), null,
+                List.of(call("window_input_action", "FINAL", null)), "DRIVE", false, null, "Bấm nút tìm").actionLabel());
+        assertNull(CoordinatorProjection.fromRun(
+                run("CANCELLED", 7, 2, "CANCELLED"), null, List.of(), "DRIVE", false, null, "Bấm nút tìm").actionLabel());
+        assertNull(CoordinatorProjection.fromRun(
+                run("COMPLETED", 8, 2, null), null, List.of(), "DRIVE", false, null, "Bấm nút tìm").actionLabel());
+        assertNull(CoordinatorProjection.fromRun(
+                run("WAITING_USER", 9, 2, "OWNER_PAUSED"), null, List.of(), "DRIVE", false, null, "Bấm nút tìm").actionLabel());
+    }
 }

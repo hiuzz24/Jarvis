@@ -111,3 +111,15 @@ test('a window question binds to the current conversation, turn and trusted live
     proj({ ...asking, reasonCode: 'STEERING_HANDOFF_UNCERTAIN' }),
   ]) assert.equal(active(p), null);
 });
+
+test('shows filtered actionLabel only during EXECUTING and falls back safely', () => {
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: 'Bấm nút tìm' }), true, ''), 'Bấm nút tìm');
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: '   ' }), true, ''), 'Đang thao tác…');
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: null }), true, ''), 'Đang thao tác…');
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING' }), true, ''), 'Đang thao tác…');
+  for (const state of ['OBSERVING', 'DECIDING', 'VERIFYING', 'STOPPING', 'STOPPED', 'COMPLETED'] as const) {
+    assert.notEqual(whisperCaptionFromState(proj({ state, actionLabel: 'Bấm nút tìm' }), true, ''), 'Bấm nút tìm');
+  }
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: 'Bấm nút tìm' }), false, ''), 'Mất kết nối máy chủ.');
+  assert.equal(whisperCaptionFromState(proj({ state: 'EXECUTING', actionLabel: 'Bấm nút tìm' }), true, 'Đang dừng cục bộ.'), 'Đang dừng cục bộ.');
+});

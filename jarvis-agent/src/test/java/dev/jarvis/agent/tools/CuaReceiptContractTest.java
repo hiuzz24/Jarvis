@@ -1812,4 +1812,50 @@ class CuaReceiptContractTest {
             assertFalse(scope.matches(grandchild));
         }
     }
+
+    @Test void typingEmitsBesideEditorPointerBeforePacedInputAndHotkeyWithoutBoundsGuessesNothing() throws Exception {
+        var order = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var events = new java.util.concurrent.CopyOnWriteArrayList<NativePointerOverlay.Event>();
+        var sdk = new ScriptedSdk();
+        sdk.replies.put("type_text", a -> {
+            order.add("type");
+            return new ScriptedSdk.Reply(0, "{}", "");
+        });
+        sdk.replies.put("hotkey", a -> {
+            order.add("hotkey");
+            return new ScriptedSdk.Reply(0, "{}", "");
+        });
+        var fake = new FakeWindows();
+        try (var backend = backend(sdk, fake)) {
+            backend.pointerObserver(e -> {
+                events.add(e);
+                order.add("pointer:" + e.x() + "," + e.y());
+            });
+            var rec = taskbarRecord();
+            backend.rememberObservationForTest(rec);
+            backend.useEntryReaderForTest(rec, "u1", "edit", true, (window, id, allowed) -> {
+                var field = new Bounds(120, 150, 180, 30);
+                var client = new Bounds(100, 100, 500, 300);
+                return Optional.of(new WindowInputController.ControlProbe(field, client, true, false, "", "", true));
+            });
+            var typeArgs = Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                    "ref", "u1", "action", "type_and_submit", "effect_class", "LOCAL_UI", "text", "hello",
+                    "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""));
+            sdk.replies.put("press_key", a -> new ScriptedSdk.Reply(0, "{}", ""));
+            var res = backend.windowInputAction(typeArgs, () -> true, () -> true);
+            assertEquals("pointer:308,165", order.getFirst(), () -> "order=" + order + " res=" + res);
+            assertTrue(order.indexOf("pointer:308,165") < order.indexOf("type"));
+            assertEquals(List.of(new NativePointerOverlay.Event(308, 165, false)), events);
+
+            // Hotkey without editor bounds emits no guessed point (holds previous position).
+            events.clear();
+            backend.rememberObservationForTest(rec);
+            var keyArgs = Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
+                    "ref", "u1", "action", "hotkey", "effect_class", "LOCAL_UI", "text", "ctrl+l",
+                    "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", ""));
+            var keyRes = backend.windowInputAction(keyArgs, () -> true, () -> true);
+            assertEquals("SENT_UNVERIFIED", keyRes.path("status").asText(), keyRes.toString());
+            assertTrue(events.isEmpty(), "hotkey without editor bounds must not guess a point: " + events);
+        }
+    }
 }

@@ -141,9 +141,15 @@ final class WindowsTools implements AutoCloseable {
             "list_open_windows",(a,permit)->backend.listOpenWindows(permit,this::nativeWindowAllowed),
             "uia_snapshot",(a,permit)->backend.uiaSnapshot(a.get("app"),Integer.parseInt(a.getOrDefault("offset","0")),Integer.parseInt(a.getOrDefault("limit","256")),permit,a.containsKey("citation_for")),
             "window_vision_read",(a,permit)->{
-                check(permit);annotator.clear("VISION_CAPTURE");if(!pointerOverlay.hideAndAwait())throw new ToolFailure(Error.NATIVE_ERROR);
-                boolean allowForegroundRecovery = "DRIVE".equalsIgnoreCase(a.getOrDefault("execution_mode", ""));
-                return backend.windowVisionRead(a.get("app"),a.get("payload_ref"),Integer.parseInt(a.getOrDefault("observe_ms","0")),allowForegroundRecovery,permit);
+                check(permit);
+                annotator.clear("VISION_CAPTURE");
+                if(!pointerOverlay.hideForCaptureAndAwait())throw new ToolFailure(Error.NATIVE_ERROR);
+                try {
+                    boolean allowForegroundRecovery = "DRIVE".equalsIgnoreCase(a.getOrDefault("execution_mode", ""));
+                    return backend.windowVisionRead(a.get("app"),a.get("payload_ref"),Integer.parseInt(a.getOrDefault("observe_ms","0")),allowForegroundRecovery,permit);
+                } finally {
+                    pointerOverlay.resumeAfterCapture();
+                }
             });
 
     Result run(Execute request, BooleanSupplier permitted) {
@@ -342,7 +348,16 @@ final class WindowsTools implements AutoCloseable {
 
     private JsonNode sendDesktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
                                        BooleanSupplier sessionActive) throws Exception {
-        if ("DRIVE".equals(mode)) backend.pointerObserver(pointerOverlay.begin(() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()));
+        if ("DRIVE".equals(mode)) {
+            java.util.UUID taskId = currentExecutionTask;
+            if (taskId != null) {
+                backend.pointerObserver(pointerOverlay.beginRun(taskId,
+                        () -> sessionActive.getAsBoolean() && !emergencyStop.isStopped()
+                                && java.util.Objects.equals(currentExecutionTask, taskId)));
+            } else {
+                backend.pointerObserver(pointerOverlay.begin(() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()));
+            }
+        }
         if (!args.containsKey("link_policy") || !"DRIVE".equals(mode))
             return backend.windowInputAction(args,permitted,sessionActive);
         String bid = args.get("binding_id"), sid = args.get("snapshot_id");
@@ -358,6 +373,7 @@ final class WindowsTools implements AutoCloseable {
 
     private static int number(Map<String, String> args, String key) { return Integer.parseInt(args.get(key)); }
 
+    void clearPointer() { pointerOverlay.clear(); }
     void clearOverlay(String reason) { annotator.clear(reason); }
     void cancelOverlayForRequest(java.util.UUID requestId) { annotator.cancelRequest(requestId); }
     DesktopControlBackend.StopOutcome cancelActiveInput(java.util.UUID requestId) {

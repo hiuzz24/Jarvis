@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.79",NativePrompt.VERSION);
+        assertEquals("native-v1.80",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("up to six times while error decreases"));
@@ -407,10 +407,34 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.64",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.65",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
+        for (String tool : ActionLabel.TOOLS) {
+            assertTrue(NativeToolSchema.function(tool)
+                    .at("/function/parameters/properties/action_label/type").isArray(), tool);
+        }
+        assertTrue(NativeToolSchema.function("uia_snapshot")
+                .at("/function/parameters/properties/action_label").isMissingNode());
+        assertTrue(NativeToolSchema.function("window_vision_read")
+                .at("/function/parameters/properties/action_label").isMissingNode());
+        assertTrue(NativePrompt.SYSTEM.contains("optional action_label"));
+        var sampleLaunch = json.createObjectNode().put("appKey", "Notepad").put("goal_check", (String) null)
+                .put("action_label", "Mở ứng dụng");
+        assertNull(NativeToolSchema.validationError("open_application", sampleLaunch));
+        assertNull(NativeToolSchema.validationError("open_application", sampleLaunch.deepCopy().put("action_label", "")));
+        assertNull(NativeToolSchema.validationError("open_application", sampleLaunch.deepCopy().putNull("action_label")));
+        assertEquals("$.action_label:type",
+                NativeToolSchema.validationError("open_application", sampleLaunch.deepCopy().put("action_label", 123)));
+        // Verify C4 step 8: action_label prompt + schema overhead stays <= 3% of typical tool-enabled prefix.
+        String allToolsJson = NativeToolSchema.tools(NativeToolSchema.PILOT).toString();
+        int prefixChars = NativePrompt.SYSTEM.length() + allToolsJson.length();
+        int labelLineChars = "On input or launch tools, optional action_label is a 2-4 word status (<=32 chars) in the Owner's language without typed text, URLs, codes or secrets, else null.".length();
+        int labelSchemaPerTool = "{\"type\":[\"string\",\"null\"],\"description\":\"Optional 2-4 word status in Owner language (<=32 chars); no typed text, URLs or codes; else null.\"}".length() + 18;
+        int labelTotalChars = labelLineChars + labelSchemaPerTool * ActionLabel.TOOLS.size();
+        assertTrue(labelTotalChars * 100.0 / (prefixChars - labelTotalChars) <= 3.0,
+                "action_label overhead exceeded 3%: " + labelTotalChars + "/" + (prefixChars - labelTotalChars));
         assertTrue(NativeToolSchema.function("window_input_action").toString().contains("Up to 6 attempts"));
         assertFalse(NativeToolSchema.function("window_input_action").toString().contains("SUBMIT_OR_WRITE required"));
         assertEquals(List.of("uptime","configuration","slow_check"),

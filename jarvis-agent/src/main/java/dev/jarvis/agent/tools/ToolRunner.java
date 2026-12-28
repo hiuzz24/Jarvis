@@ -119,6 +119,10 @@ public final class ToolRunner implements AutoCloseable {
             if (tools != null) tools.revokeOverlay();
             return;
         }
+        if (ToolCatalog.POINTER_CLEAR_REQUEST_ID.equals(id)) {
+            if (tools != null) tools.clearPointer();
+            return;
+        }
         var job = seen.get(id);
         long receivedAtMs=System.currentTimeMillis();
         if (job != null && job.route == route && job.cancelReceived && job.cleanStop()) {

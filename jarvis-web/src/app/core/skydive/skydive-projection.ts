@@ -37,6 +37,7 @@ export interface CoordinatorProjection {
   /** Server evidence that every effect was observed before the reply. Absent on older servers. */
   readonly goalVerified?: boolean;
   readonly outcome?: 'ANSWERED' | 'VERIFIED' | 'UNVERIFIED' | null;
+  readonly actionLabel?: string | null;
 }
 
 /** The Orb shows "done" only for an effect observed afterwards: an answer such as "Chưa làm được" did nothing (1135 3722271). */
@@ -141,8 +142,10 @@ export function whisperCaptionFromState(
       return 'Đang quan sát…';
     case 'DECIDING':
       return 'Đang suy nghĩ…';
-    case 'EXECUTING':
-      return 'Đang thao tác…';
+    case 'EXECUTING': {
+      const label = projection.actionLabel?.trim();
+      return label ? label : 'Đang thao tác…';
+    }
     case 'VERIFYING':
       return 'Đang kiểm tra kết quả…';
     case 'WAIT_APPROVAL':
