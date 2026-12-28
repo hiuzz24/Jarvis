@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.58";
+    static final String VERSION = "native-tools-v1.59";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -73,7 +73,7 @@ final class NativeToolSchema {
             props.putObject("query").put("type", "string").put("description", "Concise public web search query without personal data or secrets.");
             props.putObject("limit").put("type", "integer").put("minimum", 1).put("maximum", 5).put("description", "Maximum public results to return (1 to 5).");
         } else if ("uia_snapshot".equals(name)) {
-            props.putObject("app").put("type", "string").put("description", "Desktop application name, executable stem, or observed window title to inspect including browsers and dialogs. DESKTOP_SHELL requests the guarded Windows Start/taskbar surface; it is not a terminal or launch API. AMBIGUOUS lists candidates, frontmost first: pass one candidate's exact app value, such as \"Notepad #1234\", to observe that window, and use what it shows to tell whether it is the intended one; when that stays unclear, ask a concise user question. Do not repeat the same query. NOT_FOUND is not evidence that an app was opened.");
+            props.putObject("app").put("type", "string").put("description", "Desktop application name, executable stem, or observed window title to inspect including browsers and dialogs. DESKTOP_SHELL requests the guarded Windows Start/taskbar surface; it is not a terminal or launch API. AMBIGUOUS lists candidates, frontmost first: pass one candidate's exact app value, such as \"Notepad #1234\", to observe that window, and use what it shows to tell whether it is the intended one; when that stays unclear, ask a concise user question. LOOP_BLOCKED applies to the repeated method only. Use different evidence. NOT_FOUND is not evidence that an app was opened.");
             for(String key:List.of("offset","limit"))props.set(key,original.at("/properties/"+key).deepCopy());
             props.putObject("citation_for").putArray("type").add("string").add("null");
             ((ObjectNode)props.get("citation_for")).put("description", "Only for a requested public source link. An automatic read never supplies the link. Explicitly request it once while the intended page is visible. Quote 3 to 96 characters exactly from the current Owner instruction requesting links, else null. Use returned sourceRef verbatim in details. If unavailable, report the missing link.");

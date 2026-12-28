@@ -124,7 +124,8 @@ class NativeProviderTest {
                 assertTrue(system.contains("truncated or uncertain"));
                 assertTrue(system.contains("never retype"));
                 assertFalse(body.toString().contains("Secret "));
-                assertTrue(body.at("/messages/2/content").asText().contains("CHANGE_APPROACH_OR_REPORT_VERIFIED_PART"));
+                assertTrue(body.at("/messages/2/content").asText().contains("CHANGE_APPROACH_OR_VERIFY_ROUTINE_RETRY"));
+                assertFalse(body.toString().contains("CHANGE_APPROACH_OR_REPORT_VERIFIED_PART"));
                 assertEquals(scope.size(),body.path("tools").size());
                 var actual=new TreeSet<String>();
                 for (var tool:body.path("tools")) {
@@ -352,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.73",NativePrompt.VERSION);
+        assertEquals("native-v1.74",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("at most three adjustments"));
@@ -397,7 +398,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.58",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.59",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -503,5 +504,38 @@ class NativeProviderTest {
         assertTrue(description.contains("routineRetriesLeft"));
         assertFalse(description.contains("retry_of"));
         assertEquals(2,RoutineRecovery.MAX_RETRIES);
+    }
+
+    @Test void onlyTheRepeatedApproachIsBlockedUntilThreeMethodsFailOrTheBudgetEnds() {
+        assertEquals(3, NativeNavigationCycle.MAX_BLOCKS);
+        String prompt=NativePrompt.SYSTEM;
+        assertEquals(1, prompt.split("LOOP_BLOCKED",-1).length-1);
+        assertTrue(prompt.contains("three stalled methods or run cap"));
+        assertTrue(prompt.contains("Rephrasing a question is the same method"));
+        String schema=NativeToolSchema.function("uia_snapshot").toString();
+        assertEquals(1, schema.split("LOOP_BLOCKED",-1).length-1);
+        assertTrue(schema.contains("repeated method only"));
+        assertFalse(prompt.contains("After two blocks"));
+    }
+
+    @Test void reportingTurnKeepsVerifiedDataUnderTheToolRoleWithoutPermittingCalls() {
+        var args=json.createObjectNode().put("app","Reader");
+        var read=new NativeToolCall("received","uia_snapshot",args.toString(),args,null);
+        String data=json.createObjectNode().put("status","verified").put("text","Three columns").toString();
+        var history=List.of(NativeMessage.user("Summarize"),new NativeMessage("assistant",null,List.of(read),null),
+                NativeMessage.tool(read.id(),data));
+        var readers=Set.of("uia_snapshot");
+        for(boolean cap:List.of(false,true)) {
+            var packet=NativeRuntimeContext.project(history,"DRIVE",true,null,false,cap?1:3,null,List.of(),cap);
+            for(var body:List.of(provider.buildNativeRequest(packet,readers),provider.buildNativeStreamRequest(packet,readers))) {
+                assertEquals("none",body.path("tool_choice").textValue());
+                assertEquals("tool",body.at("/messages/3/role").textValue());
+                assertEquals(data,body.at("/messages/3/content").textValue());
+                assertFalse(body.toString().contains("reportOnly"));
+            }
+            var plain=NativeMessage.user(packet.getLast().content());
+            assertEquals("auto",provider.buildNativeRequest(List.of(plain),readers).path("tool_choice").textValue());
+        }
+        verifyNoInteractions(http);
     }
 }

@@ -20,21 +20,26 @@ final class NativeRuntimeContext {
     static List<NativeMessage> project(List<NativeMessage> history,String mode,boolean observed,
                                        NativeNavigationCycle cycle,boolean windowOnly,int blocks,NativeFeedback feedback,
                                        List<LoopStore.Call> calls) {
+        return project(history,mode,observed,cycle,windowOnly,blocks,feedback,calls,false);
+    }
+    static List<NativeMessage> project(List<NativeMessage> history,String mode,boolean observed,
+                                       NativeNavigationCycle cycle,boolean windowOnly,int blocks,NativeFeedback feedback,
+                                       List<LoopStore.Call> calls,boolean finalReport) {
         if(!Set.of("GUIDE","BACKGROUND","DRIVE").contains(mode))throw new IllegalArgumentException("Unknown execution mode");
         var out=new ArrayList<>(history);
-        out.add(NativeMessage.user("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
+        out.add(NativeMessage.facts("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
                 +"{\"platform\":\"Windows\",\"executionMode\":\""+mode+"\",\"screenObservationInHistory\":"+observed
                 +",\"replyPresentation\":\"reply-v1\",\"permissions\":\"enforced independently by Policy and Agent\""
-                +("DRIVE".equals(mode)&&(feedback==null || !feedback.needsRead())&&blocks<NativeNavigationCycle.MAX_BLOCKS&&MultiStepPlan.enabled()?",\"routineInputChain\":\"preferred over one action per turn when the next 2 or 3 clicks are already decided and all their controls are in the latest uia_snapshot: one batch may hold 2-3 window_input_action click, double_click or scroll steps on uniquely named refs of the same fresh uia_snapshot, LOCAL_UI, no coordinates or consequence; the Coordinator observes again before each later step and returns control on any change\"":"")
+                +("DRIVE".equals(mode)&&(feedback==null || !feedback.needsRead())&&!finalReport&&blocks<NativeNavigationCycle.MAX_BLOCKS&&MultiStepPlan.enabled()?",\"routineInputChain\":\"preferred over one action per turn when the next 2 or 3 clicks are already decided and all their controls are in the latest uia_snapshot: one batch may hold 2-3 window_input_action click, double_click or scroll steps on uniquely named refs of the same fresh uia_snapshot, LOCAL_UI, no coordinates or consequence; the Coordinator observes again before each later step and returns control on any change\"":"")
                 +(windowOnly ? ",\"windowScope\":\"EXISTING_WINDOW_ONLY\"" : "")
                 +(observed && currentHostPinned(calls) ? ",\"browserHostPinned\":true" : "")
                 +(blocks>0?",\"blockedNavigationAttempts\":"+blocks:"")
-                +(blocks>=NativeNavigationCycle.MAX_BLOCKS?",\"observationOnly\":true,\"replyRequired\":\"REPORT_VERIFIED_PART_AND_WHAT_REMAINS\"":"")
+                +(finalReport||blocks>=NativeNavigationCycle.MAX_BLOCKS?",\"observationOnly\":true,\"replyRequired\":\"REPORT_VERIFIED_PART_AND_WHAT_REMAINS\"":"")
                 +(feedback==null ? "" : ",\"transition\":\""+feedback.transition().name()
                         +"\",\"requiresObservation\":"+feedback.needsRead())
                 +(RoutineRecovery.ready(feedback) ? ",\"routineRetriesLeft\":"
                         +Math.max(0,1+RoutineRecovery.MAX_RETRIES-RoutineRecovery.attempts(calls,feedback)) : "")
-                +navigationHint(cycle)+"}"));
+                +navigationHint(cycle)+"}",finalReport || blocks>=NativeNavigationCycle.MAX_BLOCKS));
         return List.copyOf(out);
     }
     // Inform the model about an existing constraint. No raw host, URL or new authority.
@@ -57,7 +62,7 @@ final class NativeRuntimeContext {
         var actions = hint.putArray("recentInputs");
         cycle.recentInputs().forEach(actions::add);
         hint.put("nextDecision", cycle.kind()==NativeNavigationCycle.Kind.IMAGES_WITHOUT_READBACK
-                ? "READ_UIA_OR_REPORT_VERIFIED_PART" : "CHANGE_APPROACH_OR_REPORT_VERIFIED_PART");
+                ? "READ_UIA_OR_USE_ANOTHER_APPROACH" : "CHANGE_APPROACH_OR_VERIFY_ROUTINE_RETRY");
         return ",\"possibleNavigationCycle\":" + hint;
     }
     private NativeRuntimeContext(){}

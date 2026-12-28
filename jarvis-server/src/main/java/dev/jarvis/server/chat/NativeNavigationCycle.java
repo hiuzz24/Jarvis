@@ -28,7 +28,7 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
 
     static final String BLOCKED = "LOOP_BLOCKED";
     static final String PARTIAL = "NATIVE_LOOP_BLOCKED";
-    static final int MAX_BLOCKS = 2;
+    static final int MAX_BLOCKS = 3;
 
     static boolean blocked(LoopStore.Call call) {
         return call.request()==null && "FINAL".equals(call.state())
@@ -38,8 +38,78 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
                 && call.result().path("effectOccurred").isBoolean() && !call.result().path("effectOccurred").booleanValue();
     }
 
-    static int blocks(List<LoopStore.Call> calls) {
-        return (int) calls.stream().filter(NativeNavigationCycle::blocked).count();
+    /** Count approaches, never rejected proposal ids. This key is transient and is never
+     * logged, serialized or sent to the provider. Wording and renewed observation ids
+     * are not new approaches. A control, shortcut or route change can be. */
+    private record Method(String kind,String operation,String subject,String direction) {
+        @Override public String toString() { return "Method[redacted]"; }
+    }
+
+    private static Method method(List<LoopStore.Call> calls,LoopStore.Call step) {
+        var args=step.arguments();
+        if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(step.code())) {
+            return new Method(step.code(),"read",args.path("app").asText().strip().toLowerCase(Locale.ROOT),
+                    "window_vision_read".equals(step.code()) ? (args.path("observe_ms").asInt()>0?"motion":"still")
+                            : String.valueOf(args.path("offset").asInt(0)));
+        }
+        String action=args.path("action").asText("");
+        String detail="";
+        if ("hotkey".equals(action)) {
+            try {
+                int[] chord=KeyboardChord.parse(args.path("text").asText(""));
+                if(chord!=null) detail=Arrays.toString(chord);
+            } catch(IllegalArgumentException malformed) { detail="invalid"; }
+        } else if("scroll".equals(action)) {
+            String direction=args.path("direction").asText(args.path("text").asText("")).toLowerCase(Locale.ROOT);
+            detail=Set.of("up","down","left","right").contains(direction) ? direction
+                    : Integer.toString(Integer.signum(args.path("steps").asInt()));
+        }
+        if (args.hasNonNull("x"))return new Method("image",action,"point",detail);
+        String subject="";
+        for(var read:calls.reversed()) {
+            if (read.ordinal()>=step.ordinal() || !"uia_snapshot".equals(read.code()) || read.result()==null)continue;
+            var data=read.result().path("data");
+            if(!data.path("snapshotId").equals(args.path("snapshot_id")) ||
+                    !data.path("bindingId").equals(args.path("binding_id")))continue;
+            for(var ref:data.path("refs")) if(ref.path("r").equals(args.path("ref"))) {
+                subject=ref.path("k").asText()+"|"+ref.path("n").asText().strip();
+                break;
+            }
+            break;
+        }
+        return new Method("input",action,subject,detail);
+    }
+
+    private static Set<Method> stalled(List<LoopStore.Call> calls) {
+        var methods=new HashSet<Method>();
+        for(int i=0;i<calls.size();i++) {
+            var c=calls.get(i);
+            if(blocked(c)) { methods.add(method(calls,c));continue; }
+            if (methods.isEmpty() || !"uia_snapshot".equals(c.code()) || !NativeFeedback.verifiedRead(c))continue;
+            var history=calls.subList(0,i+1);
+            var feedback=NativeFeedback.latest(history);
+            // A new ID, a click receipt, a changed URL on a loop, or the model claiming
+            // progress cannot reset the count. Require an actual checked reaction.
+            if(feedback!=null && feedback.after()==c && !feedback.needsRead()
+                    && feedback.transition()==dev.jarvis.shared.protocol.WindowTransition.EXPECTED
+                    && NativeFeedback.provesWindow(feedback.action(),c.result().path("data"))
+                    && feedback.before()!=null && !sameVisibleState(feedback.before().result().path("data"),c.result().path("data"))
+                    && detect(history)==null) methods.clear();
+        }
+        return methods;
+    }
+
+    static int blocks(List<LoopStore.Call> calls) { return stalled(calls).size(); }
+
+    static int including(List<LoopStore.Call> calls,LoopStore.Call rejected) {
+        var methods=stalled(calls);
+        methods.add(method(calls,rejected));
+        return methods.size();
+    }
+
+    static boolean lastTurn(List<LoopStore.Call> calls,int alreadySent,int toolCalls) {
+        return (alreadySent>=LoopStore.MAX_MODEL_REQUESTS-1 || toolCalls>=LoopStore.MAX_TOOL_CALLS)
+                && blocks(calls)>0;
     }
 
     static boolean readOnly(List<LoopStore.Call> calls) {

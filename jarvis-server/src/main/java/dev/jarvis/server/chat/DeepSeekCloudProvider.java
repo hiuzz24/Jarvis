@@ -106,7 +106,8 @@ class DeepSeekCloudProvider {
   body.putObject("response_format").put("type","json_object");
   var tools=NativeToolSchema.tools(authorizedTools);
   if(!tools.isEmpty())body.set("tools",tools);
-  body.put("tool_choice",tools.isEmpty()?"none":"auto");
+  boolean reportOnly=history.getLast()!=null && history.getLast().reportOnly();
+  body.put("tool_choice",tools.isEmpty()||reportOnly?"none":"auto");
   var messages=body.putArray("messages");messages.addObject().put("role","system").put("content",NativePrompt.SYSTEM);
   var pending=new LinkedHashSet<String>();var seen=new HashSet<String>();int bytes=0;
   for(var entry:history){

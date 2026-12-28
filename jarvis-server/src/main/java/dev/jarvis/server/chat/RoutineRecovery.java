@@ -228,7 +228,12 @@ final class RoutineRecovery {
                 && latestWindowImage(history,f,next);
         if (!unchanged || !NativeFeedback.freshId(history,f.after()) || !image && !routine(now,next))
             return related ? BLOCK : NORMAL;
-        if (attempts(history,f)>MAX_RETRIES) return BLOCK;
+        if (attempts(history,f)>MAX_RETRIES) {
+            // Exhausting the retries does not make the entire window read-only. A
+            // different navigation step gets normal validation, never a retry permit.
+            if(related || image || repeatsAttempt(history,f,next))return BLOCK;
+            return NORMAL;
+        }
         if (typed) {
             var proof=now.path("reactionTo");
             int n=proof.path("appended").asInt(-1);
@@ -240,6 +245,24 @@ final class RoutineRecovery {
             return new Decision(Verdict.RETRY,prev.path("snapshot_id").asText());
         }
         return new Decision(Verdict.RETRY,null);
+    }
+
+    private static boolean repeatsAttempt(List<LoopStore.Call> history,NativeFeedback latest,JsonNode next) {
+        var proposed=target(data(latest.after()),next);
+        if(proposed==null)return true;
+        var previous=latest;
+        for(int i=0;i<=MAX_RETRIES;i++) {
+            if(previous==null || previous.before()==null)return true;
+            var args=previous.action().arguments();
+            var prior=target(data(previous.before()),args);
+            if(prior==null || args.path("action").equals(next.path("action"))
+                    || prior.path("n").equals(proposed.path("n")) && prior.path("k").equals(proposed.path("k")))
+                return true;
+            int end=history.indexOf(previous.action());
+            if(end<=0)return true;
+            previous=NativeFeedback.latest(history.subList(0,end));
+        }
+        return false;
     }
 
     private static boolean latestWindowImage(List<LoopStore.Call> history,NativeFeedback f,JsonNode next) {

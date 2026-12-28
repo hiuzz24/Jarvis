@@ -10,7 +10,8 @@ import java.util.List;
 record NativeReadCycle(int first, int last, int picture, int maxLimit, boolean citation,
                        NativeNavigationCycle.Kind kind) {
     static NativeReadCycle find(List<LoopStore.Call> calls,NativeFeedback feedback) {
-        if (feedback==null || feedback.transition()!=WindowTransition.UNKNOWN || !feedback.needsRead()
+        if(feedback==null || !feedback.needsRead())return consecutive(calls);
+        if (feedback.transition()!=WindowTransition.UNKNOWN || !feedback.needsRead()
                 || feedback.before()==null || feedback.after()==null || !"uia_snapshot".equals(feedback.after().code())
                 || (!"TRACKED".equals(feedback.action().result().at("/data/targetState").asText())
                     && !NativeFeedback.refusedPoint(feedback.action()))) return null;
@@ -40,6 +41,7 @@ record NativeReadCycle(int first, int last, int picture, int maxLimit, boolean c
             var data=c.result().path("data");
             if ("window_vision_read".equals(c.code())) {
                 if (!data.path("app").equals(view.path("app")) || !data.path("title").equals(view.path("title"))) break;
+                if(c.arguments().path("observe_ms").asInt()>0)break;
                 picture=Math.max(picture,c.ordinal());
                 continue;
             }
@@ -54,6 +56,58 @@ record NativeReadCycle(int first, int last, int picture, int maxLimit, boolean c
         if (picture<=last || !"TRACKED".equals(feedback.action().result().at("/data/targetState").asText())
                 || view.path("title").asText("").isBlank() || view.path("app").asText("").isBlank()) return null;
         return repeatedPhotos(calls,latest);
+    }
+
+    // An observation can loop without any preceding input. Ignore only zero-dispatch
+    // refusals. A changed tree, offset, window or continuous observation is different.
+    private static NativeReadCycle consecutive(List<LoopStore.Call> calls) {
+        LoopStore.Call latest=null;
+        int picture=-1;
+        for(var c:calls.reversed()) {
+            if(NativeNavigationCycle.blocked(c))continue;
+            if(c.request()==null && c.result()!=null && ("NOT_EXECUTED".equals(c.result().path("code").asText())
+                    || LoopCoordinator.UNCHANGED_OBSERVATION_PATH.equals(c.result().path("path").asText())))continue;
+            if(!NativeFeedback.verifiedRead(c) || !NativeFeedback.freshId(calls,c)
+                    || c.arguments().path("app").asText("").isBlank())return null;
+            if(latest==null) {latest=c;continue;}
+            if(!latest.arguments().path("app").equals(c.arguments().path("app")))return null;
+            var before=c.result().path("data");
+            var after=latest.result().path("data");
+            if(!latest.code().equals(c.code())) {
+                // A still inserted between two identical trees does not make the
+                // next identical query new. A fresh tree after a picture is useful.
+                if ("uia_snapshot".equals(latest.code()) && "window_vision_read".equals(c.code())
+                        && c.arguments().path("observe_ms").asInt()==0
+                        && !after.path("title").asText("").isBlank() && before.path("title").equals(after.path("title"))
+                        && before.path("app").equals(after.path("app"))) {
+                    picture=Math.max(picture,c.ordinal());
+                    continue;
+                }
+                return null;
+            }
+            if("uia_snapshot".equals(c.code()) && WindowTransition.sameVisibleState(before,after)
+                    && before.path("reactionTo").equals(after.path("reactionTo")))
+                return new NativeReadCycle(c.ordinal(),latest.ordinal(),picture,
+                        Math.max(Math.max(c.arguments().path("limit").asInt(),latest.arguments().path("limit").asInt()),
+                                after.path("refs").size()),
+                        c.arguments().hasNonNull("citation_for")||latest.arguments().hasNonNull("citation_for"),
+                        NativeNavigationCycle.Kind.UNCHANGED_READBACK);
+            if("window_vision_read".equals(c.code()) && c.arguments().path("observe_ms").asInt()==0
+                    && latest.arguments().path("observe_ms").asInt()==0
+                    && before.path("app").equals(after.path("app")) && before.path("title").equals(after.path("title"))
+                    && !after.path("title").asText("").isBlank() && before.path("width").asInt()>0
+                    && before.path("height").asInt()>0 && before.path("width").equals(after.path("width"))
+                    && before.path("height").equals(after.path("height")))
+                return new NativeReadCycle(c.ordinal(),latest.ordinal(),latest.ordinal(),0,false,
+                        NativeNavigationCycle.Kind.IMAGES_WITHOUT_READBACK);
+            return null;
+        }
+        return null;
+    }
+
+    boolean wouldRepeat(List<LoopStore.Call> calls,String code,JsonNode proposal) {
+        for(var c:calls.reversed()) if(c.ordinal()==last) return repeats(code,proposal,c);
+        return false;
     }
 
     /** A new tree ends this sequence even when its only change is document text.
@@ -92,7 +146,7 @@ record NativeReadCycle(int first, int last, int picture, int maxLimit, boolean c
             return "window_vision_read".equals(code) && proposal.path("observe_ms").asInt()==0;
         // One independent image check and a fresh tree after it are useful. Rewording
         // the question alone is not evidence of progress on the outstanding operation.
-        if ("window_vision_read".equals(code)) return picture>=first;
+        if ("window_vision_read".equals(code)) return picture>=first && proposal.path("observe_ms").asInt()==0;
         if (!"uia_snapshot".equals(code) || picture>last) return false;
         var view=latest.result().path("data");
         if (proposal.path("offset").asInt()!=view.path("offset").asInt()) return false;

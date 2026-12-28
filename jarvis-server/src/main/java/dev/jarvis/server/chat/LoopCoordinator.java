@@ -304,7 +304,7 @@ import java.util.*;
     private static final String REWRITE_NOTE="Rewrite the preceding unverified draft";
     private static final String NOTHING_DONE_NOTE="No tool has been called for this request yet";
     static final String INTERNAL_NOTES="^("+DRAFT_NOTE.replace("[","\\[")+"|"+REWRITE_NOTE+"|"+NOTHING_DONE_NOTE+")";
-    static final String REPEATED_TEXT_PATH = "$.text:already_typed_four_times_report_what_the_window_shows";
+    static final String REPEATED_TEXT_PATH = "$.text:already_typed_four_times_use_a_different_method";
     /** How often this exact text was already sent to the desktop in this run. */
     static long timesTyped(List<LoopStore.Call> calls,JsonNode args) {
         String text=args.path("text").asText("");
@@ -318,7 +318,7 @@ import java.util.*;
         int n=0;
         for(int i=calls.size()-1;i>=0;i--) {
             var c=calls.get(i);
-            if(c.result()==null||EMPTY_WINDOW_PATH.equals(c.result().path("path").asText()))continue;
+            if(c.result()==null || NativeNavigationCycle.blocked(c) || EMPTY_WINDOW_PATH.equals(c.result().path("path").asText()))continue;
             if(!Set.of("uia_snapshot","window_vision_read").contains(c.code()))break;
             var data=c.result().path("data");
             if(!data.path("refs").isEmpty()||!data.path("texts").isEmpty()||!data.path("candidates").isEmpty()
@@ -327,6 +327,24 @@ import java.util.*;
         }
         return n;
     }
+    static boolean sameBlankMethod(List<LoopStore.Call> calls,String code,JsonNode proposed) {
+        int blanks=blankReads(calls);
+        if(blanks<MAX_BLANK_READS)return false;
+        for(var call:calls.reversed()) {
+            if(call.result()==null || NativeNavigationCycle.blocked(call)
+                    || EMPTY_WINDOW_PATH.equals(call.result().path("path").asText()))continue;
+            if(blanks--<=0)break;
+            if(!code.equals(call.code()))continue;
+            var args=call.arguments();
+            String app=proposed.path("app").asText("").strip();
+            if((app.equalsIgnoreCase(args.path("app").asText("").strip())
+                    || app.equalsIgnoreCase(call.result().at("/data/app").asText("").strip()))
+                    && proposed.path("offset").asInt()==args.path("offset").asInt()
+                    && (proposed.path("observe_ms").asInt()>0)==(args.path("observe_ms").asInt()>0))return true;
+        }
+        return false;
+    }
+
     static final String NOT_OPEN_PATH = "$.app:not_open_reading_will_not_open_it_call_open_application_or_browser_open_in";
     /** How often this app was already reported as not open since the last thing that could have opened it. */
     static long readsWhileClosed(List<LoopStore.Call> calls,String app) {
@@ -635,7 +653,10 @@ import java.util.*;
             permittedReads.removeIf(tool -> !RoutineRecovery.permits(feedback,tool,windowOnly));
             offered=Set.copyOf(permittedReads);
         }
-        if (requiresReadback(r,runCalls) || NativeNavigationCycle.readOnly(runCalls)) {
+        boolean finalReport=NativeNavigationCycle.readOnly(runCalls) || NativeNavigationCycle.lastTurn(runCalls,r.requests(),r.calls());
+        // Keep read results in their original tool role, even on the final, no-tools
+        // response. Removing their schema here would strip the very facts to report.
+        if (finalReport || requiresReadback(r,runCalls)) {
             var reads = new TreeSet<>(offered);
             reads.retainAll(RESUME_OBSERVATIONS);
             offered = Set.copyOf(reads);
@@ -655,7 +676,7 @@ import java.util.*;
         }
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
-                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls);
+                        && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls,finalReport);
         return reserveWork(r, row, messages, offered, currentCommandAtTail, null);
     }
 
@@ -664,7 +685,7 @@ import java.util.*;
         if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;}
         int bytes=ChatText.bytes(loops.write(messages));
         if(r.requests()>=MAX_MODEL_REQUESTS) {
-            terminal(r,"FAILED","NATIVE_REQUEST_LIMIT");
+            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? NativeNavigationCycle.PARTIAL : "NATIVE_REQUEST_LIMIT");
             return null;
         }
         if(bytes>limits.maxContextBytes()) {
@@ -736,7 +757,8 @@ import java.util.*;
                 terminal(r,"FAILED","NATIVE_CITATION_INVALID");
                 return;
             }
-            if (NativeNavigationCycle.readOnly(runCalls)) {
+            if (NativeNavigationCycle.readOnly(runCalls)
+                    || NativeNavigationCycle.lastTurn(runCalls,r.requests()-1,r.calls())) {
                 String part = ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text)
                         ? null : WebSearchCitations.formatWithSources(text, citationCheck.citedSources());
                 if (part != null) part=LocalPageCitations.display(part,r.owner(),r.device(),runCalls,history);
@@ -848,13 +870,14 @@ import java.util.*;
             return;
         }
         if(!LoopStore.fitsToolBudget(r.calls(),batch.size())) {
-            terminal(r,"FAILED","NATIVE_CALL_LIMIT");
+            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? NativeNavigationCycle.PARTIAL : "NATIVE_CALL_LIMIT");
             return;
         }
         chains.remove(r.id());
         lookAfter.remove(r.id());
         var old=loops.calls(r.id());
-        if (NativeNavigationCycle.readOnly(old) && batch.stream().anyMatch(c->!RESUME_OBSERVATIONS.contains(c.name()))) {
+        if (NativeNavigationCycle.lastTurn(old,r.requests()-1,r.calls())
+                || NativeNavigationCycle.readOnly(old)) {
             terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
             return;
         }
@@ -993,8 +1016,9 @@ import java.util.*;
                 return;
             }
             // 1135 a96fae8 "mở notepad": two selectors of one blank Search window were read in turn for 40 requests.
-            if(Set.of("uia_snapshot","window_vision_read").contains(c.name())&&blankReads(old)>=MAX_BLANK_READS) {
-                if(EMPTY_WINDOW_PATH.equals(old.getLast().result().path("path").asText())) {
+            if(Set.of("uia_snapshot","window_vision_read").contains(c.name())&&sameBlankMethod(old,c.name(),c.arguments())) {
+                if(EMPTY_WINDOW_PATH.equals(old.getLast().result().path("path").asText()) || alreadyWarned(old,fp)) {
+                    if(schemaErr==null) {blockedId=c.id();continue;}
                     terminal(r,"FAILED","NATIVE_NO_PROGRESS");
                     return;
                 }
@@ -1005,6 +1029,7 @@ import java.util.*;
             if("uia_snapshot".equals(c.name())&&readsWhileClosed(old,c.arguments().path("app").asText())>=3) {
                 String notOpen = windowOnly ? "$.app:existing_window_only_report_missing_target" : NOT_OPEN_PATH;
                 if(old.stream().anyMatch(p->p.result()!=null&&notOpen.equals(p.result().path("path").asText()))) {
+                    if(schemaErr==null) {blockedId=c.id();continue;}
                     terminal(r,"FAILED","NATIVE_NO_PROGRESS");
                     return;
                 }
@@ -1014,6 +1039,7 @@ import java.util.*;
             // 1135 a96fae8: one line was selected and typed again 24 times because the window kept showing it wrong.
             if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())&&timesTyped(old,c.arguments())>=4) {
                 if(old.stream().anyMatch(p->p.result()!=null&&REPEATED_TEXT_PATH.equals(p.result().path("path").asText()))) {
+                    if(schemaErr==null) {blockedId=c.id();continue;}
                     terminal(r,"FAILED","NATIVE_NO_PROGRESS");
                     return;
                 }
@@ -1024,14 +1050,18 @@ import java.util.*;
                     && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
                     && (NativeNavigationCycle.wouldRepeat(old,c.arguments())
                     || RoutineRecovery.decision(old,feedback,c.arguments()).verdict()==RoutineRecovery.Verdict.BLOCK)) blockedId=c.id();
-            boolean repeatedRead=schemaErr==null && readCycle!=null && readCycle.repeats(c.name(),c.arguments(),feedback.after());
+            boolean repeatedRead=schemaErr==null && readCycle!=null && readCycle.wouldRepeat(old,c.name(),c.arguments());
             if (repeatedRead && blockedId==null) blockedId=c.id();
             if(blockedId==null && !repeatedRead && isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
-                // Answer once that nothing changed and point it at that observation; a second repeat is no progress.
+                // Warn once. Further identical reads block this method, not all input.
                 if(Set.of("uia_snapshot","window_vision_read").contains(c.name())
-                        &&(old.isEmpty()||old.getLast().result()==null||!UNCHANGED_OBSERVATION_PATH.equals(old.getLast().result().path("path").asText()))) {
+                        && !alreadyWarned(old,fp)) {
                     if(invalid==null){invalid=c.id();invalidPath=UNCHANGED_OBSERVATION_PATH;repair=true;}
+                    continue;
+                }
+                if (schemaErr==null && Set.of("uia_snapshot","window_vision_read","window_input_action").contains(c.name())) {
+                    blockedId=c.id();
                     continue;
                 }
                 terminal(r,"FAILED","NATIVE_NO_PROGRESS");
@@ -1079,26 +1109,23 @@ import java.util.*;
             repair=true;
             loops.repair(r.id(),CHAIN_REFUSED);
         }
-        if (blockedId!=null && invalid==null && NativeNavigationCycle.readOnly(old)) {
-            terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
-            return;
-        }
         // Assistant and complete batch are durable before the first request can become dispatchable.
         loops.append(r.id(),"assistant",reply.content(),json.valueToTree(reply.toolCalls()),null);
         // Gaps are allowed; a chain leaves one free ordinal before each later step for its self-check observation.
         int ordinal=old.stream().mapToInt(LoopStore.Call::ordinal).max().orElse(-1)+1;
         for(var c:batch){loops.add(r.id(),c,ordinal,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));ordinal+=chain?2:1;}
         if (blockedId!=null && invalid==null) {
-            int blocked=NativeNavigationCycle.blocks(old)+1;
+            int blocked=NativeNavigationCycle.blocks(old);
             for (var item:loops.calls(r.id())) if ("PENDING".equals(item.state())) {
                 if (!item.id().equals(blockedId)) {
                     loops.finish(r.id(),item,envelope("cancelled","NOT_EXECUTED",false,false));
                     continue;
                 }
+                blocked=NativeNavigationCycle.including(old,item);
                 var result=envelope("failed",NativeNavigationCycle.BLOCKED,false,false);
                 result.put("blockedAttempts",blocked).put("nextStep",blocked>=NativeNavigationCycle.MAX_BLOCKS
-                        ? "Read only. Report the verified part and what is missing. The goal is incomplete."
-                        : "No input was sent. Change approach or report the verified part and what remains.");
+                        ? "Report the verified part and what is missing. The goal is incomplete. No more tools."
+                        : "Nothing was dispatched. Only this repeated path is blocked. Try another permitted method or a verified routine retry.");
                 loops.finish(r.id(),item,result);
             }
             LOG.info("NEXA navigation run={} code=LOOP_BLOCKED count={} effectOccurred=false",r.id(),blocked);
@@ -1708,7 +1735,7 @@ import java.util.*;
     }
     private void queue(LoopStore.Run r) {
         if(r.requests()>=MAX_MODEL_REQUESTS) {
-            terminal(r,"FAILED","NATIVE_REQUEST_LIMIT");
+            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? NativeNavigationCycle.PARTIAL : "NATIVE_REQUEST_LIMIT");
             return;
         }
         loops.transition(r,"QUEUED");
@@ -1982,7 +2009,7 @@ import java.util.*;
         if (EditHistoryIntent.BLOCKED.equals(code))
             return "Chưa xác minh được thay đổi. NEXA đã dừng để tránh hoàn tác hoặc làm lại nhầm.";
         if (NativeNavigationCycle.PARTIAL.equals(code))
-            return "Chưa hoàn tất. NEXA đã ngừng thao tác vì cùng một đường đi lặp lại mà không có thông tin mới.";
+            return "Chưa hoàn tất. NEXA đã dừng vì chưa xác minh thêm được kết quả.";
         if ("NATIVE_NO_PROGRESS".equals(code)) {
             boolean ambiguous=calls.stream().anyMatch(c -> c.result()!=null &&
                     "AMBIGUOUS".equals(c.result().path("data").path("status").asText()));
@@ -2763,6 +2790,15 @@ import java.util.*;
         data.remove(List.of("bindingId","snapshotId"));
         return data;
     }
+    private static boolean alreadyWarned(List<LoopStore.Call> calls,String fingerprint) {
+        for(var c:calls.reversed()) {
+            if(c.result()==null || c.request()!=null)break;
+            if(fingerprint.equals(c.fingerprint()) && (NativeNavigationCycle.blocked(c)
+                    || UNCHANGED_OBSERVATION_PATH.equals(c.result().path("path").asText())))return true;
+        }
+        return false;
+    }
+
     static boolean isNoProgressDuplicate(List<LoopStore.Call> old, String code, String fp) {
         int lastIdx = -1;
         for (int i = 0; i < old.size(); i++) {
@@ -2783,7 +2819,8 @@ import java.util.*;
         }
         if(!Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(code)&&Set.of("unknown","SENT_UNVERIFIED","UNKNOWN").contains(old.get(lastIdx).result().path("status").asText()))return true;
         for(int i=lastIdx+1;i<old.size();i++){
-            var after=old.get(i);if(after.result()==null)continue;
+            var after=old.get(i);
+            if(after.result()==null || NativeNavigationCycle.blocked(after))continue;
             // New observations may reveal progress even when the read query is identical.
             if(Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(code))return false;
             if(Set.of("uia_snapshot","window_vision_read","surface_snapshot").contains(after.code())&&"verified".equals(after.result().path("status").asText()))return false;

@@ -273,7 +273,7 @@ class LoopCoordinatorTest {
         assertEquals(NativeNavigationCycle.Kind.OBSERVED_VIEWS,cycle.kind());
         String facts=NativeRuntimeContext.project(List.of(),"DRIVE",true,cycle).getLast().content();
         var hint=json.readTree(facts.substring(facts.indexOf('\n')+1)).path("possibleNavigationCycle");
-        assertEquals("CHANGE_APPROACH_OR_REPORT_VERIFIED_PART",hint.path("nextDecision").asText());
+        assertEquals("CHANGE_APPROACH_OR_VERIFY_ROUTINE_RETRY",hint.path("nextDecision").asText());
         var trail=hint.path("recentInputs");
         assertTrue(trail.isArray() && trail.size()<=8);
         assertTrue(trail.toString().contains("copy_shortcut"));
@@ -1015,26 +1015,24 @@ class LoopCoordinatorTest {
             List<NativeMessage> messages=inv.getArgument(0);
             var runtime=messages.getLast().content();
             assertTrue(runtime.contains("IMAGES_WITHOUT_READBACK"));
-            assertTrue(runtime.contains("READ_UIA_OR_REPORT_VERIFIED_PART"));
+            assertTrue(runtime.contains("READ_UIA_OR_USE_ANOTHER_APPROACH"));
             assertFalse(runtime.contains("Event 1"));
             assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
-            if(i==3) {
-                assertTrue(runtime.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
-                return new NativeReply("Chưa xác minh được bảng nhập.",List.of(),new AiProvider.Usage(9,5),"stop");
-            }
+            assertFalse(runtime.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
             var args=json.createObjectNode().put("app","Reader").put("question","Read it again "+i).put("observe_ms",0);
             return new NativeReply(null,List.of(h.tc("peek"+i,"window_vision_read",args)),new AiProvider.Usage(9,5),"tool_calls");
         });
-        for(int i=1;i<=2;i++) {
+        for(int i=1;i<=3;i++) {
             h.coordinator.process(h.runId);
-            assertEquals(i,NativeNavigationCycle.blocks(h.calls));
+            assertEquals(1,NativeNavigationCycle.blocks(h.calls));
             assertNull(h.calls.getLast().request());
             assertFalse(h.calls.getLast().result().path("effectOccurred").asBoolean(true));
+            assertEquals("QUEUED",h.runRef.get().state());
+            assertFalse(NativeNavigationCycle.readOnly(h.calls));
         }
-        h.coordinator.process(h.runId);
         assertEquals(3,turn.get());
         assertTrue(h.toolViews.isEmpty());
-        verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+        verify(h.chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
     }
 
     @Test void clickCanBeConfirmedByTheSameControlExpandingOrCollapsingOnTheBoundWindow() {
@@ -1084,82 +1082,85 @@ class LoopCoordinatorTest {
         }
     }
 
-    @Test void alternatingPicturesAndUnchangedTreesStopAfterTwoRefusalsWithoutAnotherDispatch() throws Exception {
-        for(boolean ignore:List.of(false,true)) {
-            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
-            h.calls.addAll(submittedSearch());
-            h.calls.add(anotherReading(h.calls.getLast(),3));
-            h.calls.add(pictureOf(h.calls));
-            h.calls.add(anotherReading(h.calls.get(3),5));
-            var turn=new java.util.concurrent.atomic.AtomicInteger();
-            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
-                int i=turn.incrementAndGet();
-                List<NativeMessage> packet=inv.getArgument(0);
-                var facts=packet.getLast().content();
-                assertTrue(facts.contains("UNCHANGED_READBACK"));
-                assertFalse(facts.contains("Mưa sao"));
-                assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
-                if(i==3) {
-                    assertTrue(facts.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
-                    if (!ignore) return new NativeReply("Còn thiếu nguồn thứ hai.",List.of(),new AiProvider.Usage(9,5),"stop");
-                }
-                var args=json.createObjectNode().put("app","Reader");
-                var code=i==2 ? "window_vision_read" : "uia_snapshot";
-                if (i==2) args.put("question","Please look again.").put("observe_ms",0);
-                return new NativeReply(null,List.of(h.tc("again"+i,code,args)),new AiProvider.Usage(9,5),"tool_calls");
-            });
-            for(int i=1;i<=2;i++) {
-                h.coordinator.process(h.runId);
-                assertEquals(i,NativeNavigationCycle.blocks(h.calls));
-                var refusal=h.calls.getLast();
-                assertNull(refusal.request());
-                assertFalse(refusal.result().path("effectOccurred").asBoolean(true));
-                assertEquals("QUEUED",h.runRef.get().state());
-            }
-            h.coordinator.process(h.runId);
-            assertEquals(3,turn.get());
-            assertEquals(2,NativeNavigationCycle.blocks(h.calls));
-            assertTrue(h.toolViews.isEmpty());
-            if(!ignore) assertTrue(h.replies.getLast().contains("thiếu nguồn thứ hai"));
-            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
-        }
+    private LoopStore.Call blockedMethod(int ordinal,String code,ObjectNode args) {
+        var result=json.createObjectNode().put("status","failed").put("code","LOOP_BLOCKED").put("effectOccurred",false);
+        return new LoopStore.Call("blocked"+ordinal,ordinal,code,args,"blocked"+ordinal,"t","FINAL",null,result);
     }
 
-    @Test void blockedStepsPersistAcrossDecisionsThenAllowOnlyReadAndPartialReply() throws Exception {
-        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action","open_application"));
-        var path=repeatedRoute();
-        var args=(ObjectNode)path.getLast().arguments();
-        h.calls.addAll(path.subList(0,7));
-        var modelTurn=new java.util.concurrent.atomic.AtomicInteger();
+    @Test void alternatingPicturesAndUnchangedTreesCountAsTwoMethodsNotThree() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+        h.calls.addAll(submittedSearch());
+        h.calls.add(anotherReading(h.calls.getLast(),3));
+        h.calls.add(pictureOf(h.calls));
+        h.calls.add(anotherReading(h.calls.get(3),5));
+        var turn=new java.util.concurrent.atomic.AtomicInteger();
         when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
-            int i=modelTurn.incrementAndGet();
+            int i=turn.incrementAndGet();
             List<NativeMessage> packet=inv.getArgument(0);
-            if (i<=2) {
-                assertTrue(packet.getLast().content().contains("possibleNavigationCycle"));
-                assertTrue(inv.getArgument(1,Set.class).contains("window_input_action"));
-                return new NativeReply(null,List.of(h.tc("rep"+i,"window_input_action",args.deepCopy())),new AiProvider.Usage(10,5),"tool_calls");
-            }
+            var facts=packet.getLast().content();
+            assertTrue(facts.contains("UNCHANGED_READBACK"));
+            assertFalse(facts.contains("Mưa sao"));
+            assertFalse(facts.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
+            // The unresolved receipt independently restricts tools.
             assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
-            assertTrue(packet.getLast().content().contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
-            return new NativeReply("Có một nguồn. Chưa đối chiếu nguồn thứ hai.",List.of(),new AiProvider.Usage(9,5),"stop");
+            var args=json.createObjectNode().put("app","Reader");
+            var code=i%2==0 ? "window_vision_read" : "uia_snapshot";
+            if (i%2==0) args.put("question","Please look again "+i).put("observe_ms",0);
+            return new NativeReply(null,List.of(h.tc("again"+i,code,args)),new AiProvider.Usage(9,5),"tool_calls");
         });
-        for(int i=1;i<=2;i++) {
+        for(int i=1;i<=4;i++) {
             h.coordinator.process(h.runId);
+            assertEquals(Math.min(2,i),NativeNavigationCycle.blocks(h.calls));
+            var refusal=h.calls.getLast();
+            assertNull(refusal.request());
+            assertFalse(refusal.result().path("effectOccurred").asBoolean(true));
             assertEquals("QUEUED",h.runRef.get().state());
-            assertEquals(i,NativeNavigationCycle.blocks(h.calls));
-            assertFalse(h.calls.getLast().result().path("effectOccurred").asBoolean(true));
-            assertEquals(i==2,NativeNavigationCycle.readOnly(h.calls));
         }
-        h.coordinator.process(h.runId);
+        assertEquals(4,turn.get());
         assertTrue(h.toolViews.isEmpty());
-        assertEquals(3,modelTurn.get());
-        assertTrue(h.replies.getLast().contains("Chưa hoàn tất"));
-        assertTrue(h.replies.getLast().contains("nguồn thứ hai"));
-        verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
-        assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
+        assertFalse(NativeNavigationCycle.readOnly(h.calls));
     }
 
-    @Test void thirdLoopAttemptIsNotStoredOrDispatchedEvenIfProviderIgnoresReadOnlyScope() throws Exception {
+    @Test void threeDistinctStalledMethodsRequireAnIncompleteReplyAndRejectFurtherInput() throws Exception {
+        for(boolean ignore:List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action","open_application"));
+            var path=repeatedRoute();
+            var args=(ObjectNode)path.getLast().arguments();
+            h.calls.addAll(path.subList(0,7));
+            h.calls.add(blockedMethod(7,"uia_snapshot",json.createObjectNode().put("app","Reader")));
+            h.calls.add(blockedMethod(8,"window_vision_read",json.createObjectNode().put("app","Reader").put("question","Read")));
+            var modelTurn=new java.util.concurrent.atomic.AtomicInteger();
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                int i=modelTurn.incrementAndGet();
+                List<NativeMessage> packet=inv.getArgument(0);
+                if(i==1) {
+                    assertTrue(packet.getLast().content().contains("possibleNavigationCycle"));
+                    assertTrue(inv.getArgument(1,Set.class).contains("window_input_action"));
+                } else {
+                    assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+                    assertTrue(packet.getLast().reportOnly());
+                    assertTrue(packet.getLast().content().contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
+                    if(!ignore)return new NativeReply("Có một nguồn. Chưa đối chiếu nguồn thứ hai.",List.of(),new AiProvider.Usage(9,5),"stop");
+                }
+                return new NativeReply(null,List.of(h.tc("rep"+i,"window_input_action",args.deepCopy())),new AiProvider.Usage(10,5),"tool_calls");
+            });
+            h.coordinator.process(h.runId);
+            assertEquals(3,NativeNavigationCycle.blocks(h.calls));
+            assertTrue(NativeNavigationCycle.readOnly(h.calls));
+            assertFalse(h.calls.getLast().result().path("effectOccurred").asBoolean(true));
+            assertNull(h.calls.getLast().request());
+            h.coordinator.process(h.runId);
+            assertTrue(h.toolViews.isEmpty());
+            assertEquals(2,modelTurn.get());
+            assertEquals(10,h.calls.size());
+            assertTrue(h.replies.getLast().contains("Chưa hoàn tất"));
+            if(!ignore)assertTrue(h.replies.getLast().contains("nguồn thứ hai"));
+            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+            assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
+        }
+    }
+
+    @Test void repeatingTheSameNasaRouteOnlyBlocksThatPathEvenAfterThreeRefusals() throws Exception {
         var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
         var path=repeatedRoute();
         var args=(ObjectNode)path.getLast().arguments();
@@ -1167,15 +1168,36 @@ class LoopCoordinatorTest {
         var turn=new java.util.concurrent.atomic.AtomicInteger();
         when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
             int n=turn.incrementAndGet();
-            if(n==3) assertEquals(Set.of("uia_snapshot"),inv.getArgument(1,Set.class));
+            assertTrue(inv.getArgument(1,Set.class).contains("window_input_action"));
             return new NativeReply(null,List.of(h.tc("action"+n,"window_input_action",args)),new AiProvider.Usage(10,5),"tool_calls");
         });
-        for(int i=0;i<3;i++) h.coordinator.process(h.runId);
-        assertEquals(2,NativeNavigationCycle.blocks(h.calls));
-        assertEquals(9,h.calls.size());
-        assertTrue(h.runRef.get().terminal());
+        for(int i=0;i<3;i++) {
+            h.coordinator.process(h.runId);
+            assertNull(h.calls.getLast().request());
+            assertEquals(1,h.calls.getLast().result().path("blockedAttempts").asInt());
+        }
+        assertEquals(1,NativeNavigationCycle.blocks(h.calls));
+        assertEquals(10,h.calls.size());
+        assertFalse(h.runRef.get().terminal());
         assertTrue(h.toolViews.isEmpty());
-        assertTrue(h.replies.getLast().startsWith("Chưa hoàn tất."));
+        assertFalse(NativeNavigationCycle.wouldRepeat(h.calls,args.deepCopy().put("ref","u8")));
+        assertTrue(NativeNavigationCycle.lastTurn(h.calls,LoopStore.MAX_MODEL_REQUESTS-1,4));
+        assertFalse(NativeNavigationCycle.lastTurn(h.calls,LoopStore.MAX_MODEL_REQUESTS-2,4));
+        assertTrue(NativeNavigationCycle.lastTurn(h.calls,4,LoopStore.MAX_TOOL_CALLS));
+    }
+
+    @Test void twoUnchangedReadsCanLoopWithoutAnyPrecedingAction() {
+        var path=new ArrayList<LoopStore.Call>();
+        path.add(tracked("TRACKED","FOREGROUND").getFirst());
+        path.add(anotherReading(path.getFirst(),2));
+        var loop=NativeReadCycle.find(path,null);
+        assertNotNull(loop);
+        var args=(ObjectNode)path.getFirst().arguments();
+        assertTrue(loop.wouldRepeat(path,"uia_snapshot",args));
+        assertFalse(loop.wouldRepeat(path,"window_vision_read",args));
+        assertFalse(loop.wouldRepeat(path,"uia_snapshot",args.deepCopy().put("offset",32)));
+        facts(path,1).putArray("texts").add("A newly loaded paragraph");
+        assertNull(NativeReadCycle.find(path,null));
     }
 
     @Test void repeatedControlsDoNotBlockPaginationScrollingOrChangedEvidence() throws Exception {
@@ -2243,5 +2265,76 @@ class LoopCoordinatorTest {
         checkReaction(calls,"EXPECTED",false);
         var third=retry.deepCopy().put("binding_id","win_a001123456789abc").put("snapshot_id","uia_a001123456789abc");
         assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(calls,third).verdict());
+    }
+
+    @Test void stillBetweenTwoUnchangedTreesIsNotAThirdMethodAndVideoRemainsAvailable() {
+        var path=new ArrayList<LoopStore.Call>();
+        path.add(tracked("TRACKED","FOREGROUND").getFirst());
+        path.add(pictureOf(path));
+        path.add(anotherReading(path.getFirst(),2));
+        var loop=NativeReadCycle.find(path,null);
+        assertNotNull(loop);
+        var question=((ObjectNode)path.get(1).arguments()).deepCopy().put("question","Other words");
+        assertTrue(loop.wouldRepeat(path,"window_vision_read",question));
+        assertFalse(loop.wouldRepeat(path,"window_vision_read",question.deepCopy().put("observe_ms",800)));
+        path.add(blockedMethod(3,"window_vision_read",question));
+        path.add(blockedMethod(4,"window_vision_read",question.deepCopy().put("question","Really?")));
+        assertEquals(1,NativeNavigationCycle.blocks(path));
+        facts(path,2).putArray("texts").add("New content");
+        assertNull(NativeReadCycle.find(path,null));
+    }
+
+    @Test void aVerifiedReactionClearsStalledMethodsButNotAnotherRefusal() {
+        var calls=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        for(int i:List.of(0,2))((ObjectNode)facts(calls,i).at("/refs/0"))
+                .put("k","button").put("n","Outline").put("toggled",false).putArray("p").add("toggle");
+        var blocked=blockedMethod(-1,"uia_snapshot",json.createObjectNode().put("app","Reader"));
+        calls.addFirst(blocked);
+        assertEquals(1,NativeNavigationCycle.blocks(calls));
+        ((ObjectNode)facts(calls,3).at("/refs/0")).put("toggled",true);
+        checkReaction(calls,"EXPECTED",false);
+        assertEquals(0,NativeNavigationCycle.blocks(calls));
+    }
+
+    @Test void noFourthClickButAnotherTargetCanStillBeExplored() {
+        var calls=new ArrayList<>(tracked("TRACKED","FOREGROUND"));
+        var command=calls.get(1);
+        ((ObjectNode)command.result()).put("routineRecovery",true);
+        for(int i=0;i<2;i++) {
+            var view=facts(calls,calls.size()-1);
+            var next=((ObjectNode)command.arguments()).deepCopy().put("ref","u3")
+                    .put("binding_id",view.path("bindingId").asText()).put("snapshot_id",view.path("snapshotId").asText());
+            assertEquals(RoutineRecovery.Verdict.RETRY,RoutineRecovery.decision(calls,next).verdict());
+            ObjectNode receipt=command.result().deepCopy();
+            ((ObjectNode)receipt.path("data")).put("ref","u3").put("bindingId",next.path("binding_id").asText())
+                    .put("snapshotId",next.path("snapshot_id").asText());
+            var observation=anotherReading(calls.getLast(),calls.size()+1);
+            ((ObjectNode)observation.result().at("/data/reactionTo")).put("snapshotId",next.path("snapshot_id").asText());
+            calls.add(new LoopStore.Call("try"+i,calls.size(),command.code(),next,"try"+i,command.target(),"FINAL",UUID.randomUUID(),receipt));
+            calls.add(observation);
+        }
+        var view=facts(calls,6);
+        assertEquals(3,RoutineRecovery.attempts(calls,NativeFeedback.latest(calls)));
+        var next=((ObjectNode)command.arguments()).deepCopy().put("ref","u3")
+                .put("binding_id",view.path("bindingId").asText()).put("snapshot_id",view.path("snapshotId").asText());
+        assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(calls,next).verdict());
+        var other=next.deepCopy().put("action","scroll").put("ref","u4").put("text","down").put("steps",1);
+        assertTrue(RoutineRecovery.routine(view,other));
+        assertEquals(RoutineRecovery.Verdict.NORMAL,RoutineRecovery.decision(calls,other).verdict());
+    }
+
+    @Test void blankWindowDoesNotLockAllOtherWindowsOrReadMethods() {
+        var calls=new ArrayList<LoopStore.Call>();
+        var first=tracked("TRACKED","FOREGROUND").getFirst();
+        for(int i=0;i<LoopCoordinator.MAX_BLANK_READS;i++){
+            calls.add(anotherReading(first,i));
+            facts(calls,i).putArray("refs");
+            facts(calls,i).putArray("texts");
+        }
+        var request=(ObjectNode)first.arguments();
+        assertTrue(LoopCoordinator.sameBlankMethod(calls,"uia_snapshot",request));
+        assertFalse(LoopCoordinator.sameBlankMethod(calls,"uia_snapshot",request.deepCopy().put("app","Other")));
+        assertFalse(LoopCoordinator.sameBlankMethod(calls,"window_vision_read",request));
+        assertFalse(LoopCoordinator.sameBlankMethod(calls,"uia_snapshot",request.deepCopy().put("offset",40)));
     }
 }
