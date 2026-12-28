@@ -902,3 +902,7 @@ Xem FIXES mục 86. Hai ca V01 trên `c62e784` chưa đạt. Cửa sổ Edge đ�
 ### N4, N6, N9 và N10 trên trình duyệt · 28/12/2026
 
 Orb 1135 `cace8c8` qua GUI, G4 tắt. I01 và V02 đều chưa đạt trên hai trình duyệt. Edge V02 cho thấy Server đã đối chiếu được cây giao diện qua lần xem ảnh trước khi gõ địa chỉ. Brave V02 đã tua và tạm dừng, nhưng còn lệch 3 giây, không có link. Trạng thái SUCCEEDED sai với mục tiêu. Đọc lại thành công không đủ để xác minh một tác động còn UNKNOWN. Cần kiểm cả trường hợp model tự kết thúc sau các lần đọc thành công mà chưa đủ bằng chứng, cũng như trường hợp đọc bị chặn. Giữ nguyên điều kiện xác minh và quyền. Chưa đủ dữ liệu kết luận lỗi do thay đổi N nào. Xem FIXES mục 87.
+
+### Xác minh thao tác qua Orb 1135 · 28/12/2026
+
+Gói `e0bed61` có N6 `29aa242` và N4 `6c7ae0f`. Tọa độ không có giá trị trong schema vẫn theo đường ref UIA, có đủ điều kiện kiểm focus. Lúc model tự trả lời, đọc được cửa sổ sau thao tác không tự xác minh tác động. Có thể công nhận receipt trực tiếp hợp lệ hoặc đối chiếu chính xác điều kiện đích của việc. Chi tiết kiểm thử và phạm vi ở FIXES mục 88. Chưa suy ra tỷ lệ đạt Orb từ hồi quy ngoại tuyến.
