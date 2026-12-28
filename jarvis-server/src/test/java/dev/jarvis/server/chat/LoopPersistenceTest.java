@@ -222,7 +222,10 @@ import static org.mockito.Mockito.*;
         // The first identical re-read of a good observation is answered without an Agent request (1135 c950e2c Edge).
         assertEquals("QUEUED",store.find(id).orElseThrow().state());assertNull(store.calls(id).get(1).request());
         reply(call("replayAgain","uptime"));loop.process(id);
-        assertEquals("FAILED",store.find(id).orElseThrow().state());assertEquals(2,store.calls(id).size());assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        assertOnePathBlocked(id);
+        var stored=new LoopStore(jdbc,json);
+        assertEquals(1,NativeNavigationCycle.blocks(stored.calls(id)));
+        assertNull(stored.calls(id).getLast().request());
         assertTrue(store.find(id).orElseThrow().historyEpoch()>1);
     }
     @Test void durableHistoryRetainsActualExchangeAndExcludesAnotherDevice() throws Exception {
@@ -772,14 +775,30 @@ import static org.mockito.Mockito.*;
         loop.reconcile();
         reply(call("duplicate","uptime"));
         loop.process(id);
-        // Answered once as unchanged, with no new Agent request; the next identical read ends the run.
+        // Warn once, then refuse just that method before Agent dispatch.
         assertEquals("QUEUED",store.find(id).orElseThrow().state());
         assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
         reply(call("duplicateAgain","uptime"));
         loop.process(id);
-        assertEquals("FAILED",store.find(id).orElseThrow().state());
-        assertEquals("NATIVE_NO_PROGRESS",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
-        assertEquals(2,store.calls(id).size());
+        assertOnePathBlocked(id);
+        reply(call("newTarget","other reader"));
+        loop.process(id);
+        assertEquals(4,store.calls(id).size());
+        assertNotNull(store.calls(id).getLast().request());
+        assertEquals("other reader",store.calls(id).getLast().arguments().path("app").asText());
+        assertEquals(2,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        loop.cancel(id);
+    }
+    private void assertOnePathBlocked(UUID id) {
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        var calls=store.calls(id);
+        assertEquals(3,calls.size());
+        assertEquals(LoopCoordinator.UNCHANGED_OBSERVATION_PATH,calls.get(1).result().path("path").asText());
+        assertTrue(NativeNavigationCycle.blocked(calls.getLast()));
+        assertNull(calls.getLast().request());
+        assertEquals(1,calls.getLast().result().path("blockedAttempts").asInt());
+        assertFalse(calls.getLast().result().path("effectOccurred").asBoolean(true));
+        assertFalse(NativeNavigationCycle.readOnly(calls));
         assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
     }
     @Test void ninthRequestCanFinishAValidatedMultiActionTurn()throws Exception {

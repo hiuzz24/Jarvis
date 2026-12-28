@@ -522,7 +522,7 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
 
     /** 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received. */
     @Test
-    void anIdenticalRereadOfAGoodObservationIsAnsweredOnceThenStopsAsNoProgress() throws Exception {
+    void anIdenticalRereadWarnsOnceThenBlocksOnlyThatMethod() throws Exception {
         String bid = "win_00000000000000d9", sid = "uia_00000000000000d9";
         UUID id = observedRun(uiaSnap(bid, sid, "edit", "Address and search bar", "u1"));
         var again = json.createObjectNode().put("app", "any-app");
@@ -544,8 +544,16 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
                 new NativeReply("Again", List.of(new NativeToolCall("obs3", "uia_snapshot", again.toString(), again, null)),
                         new AiProvider.Usage(5, 5), "tool_calls"));
         loop.process(id);
-        assertTrue(store.find(id).orElseThrow().terminal(), "a second identical re-read is no progress");
-        record("OBSERVATION_UNCHANGED once then NATIVE_NO_PROGRESS");
+        var blocked=store.calls(id).getLast();
+        assertEquals("obs3",blocked.id());
+        assertNull(blocked.request());
+        assertTrue(NativeNavigationCycle.blocked(blocked));
+        assertEquals(1,blocked.result().path("blockedAttempts").asInt());
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        assertTrue(LoopCoordinator.latestVerifiedUiaSnapshot(store.calls(id)).matches(bid,sid));
+        assertEquals(1,store.calls(id).stream().filter(c->c.request()!=null).count());
+        loop.cancel(id);
+        record("OBSERVATION_UNCHANGED once then LOOP_BLOCKED dispatch=false methods=1");
     }
 
     // ---- 1135 790d6f8 Calculator: 56 was on screen, yet the run ended NATIVE_RESULT_UNVERIFIED ----
