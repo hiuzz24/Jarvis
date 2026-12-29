@@ -20,6 +20,54 @@ class VisibilityTest(unittest.TestCase):
         self.assertEqual(1, out["visibleEpisodes"][0]["visibleSamples"])
         self.assertNotIn("input", json.dumps(out))
 
+    def test_topmost_samples_do_not_promote_a_mixed_episode(self):
+        a = Episodes()
+        for i, bit in enumerate((True, False, True, False)):
+            a.add(i * .020, str(i), Sample("visible", True, bit, False))
+        a.add(.100, "4", Sample("hidden"))
+        a.add(.120, "5", Sample("visible", True, True, False))
+        out = a.report("OBSERVED")
+        self.assertEqual([2, 1], out["topmostSampleCounts"])
+        self.assertEqual([False, True], [v["topmost"] for v in out["visibleEpisodes"]])
+        self.assertEqual([4, 1], [v["visibleSamples"] for v in out["visibleEpisodes"]])
+        self.assertTrue(all(v["passive"] and not v["interceptsPoint"] for v in out["visibleEpisodes"]))
+
+    def test_missing_thread_and_foreign_window_both_end_observation(self):
+        import ctypes
+        from ctypes import wintypes
+        from pointer_visibility import OwnWindow
+
+        class Ends:
+            sample = OwnWindow.sample
+            window = 37
+            def __init__(self, pid, birth):
+                self.proc = self.pid = pid
+            def alive(self, proc, delay):
+                return 258
+            def owner(self, window, slot):
+                ctypes.cast(slot, ctypes.POINTER(wintypes.DWORD))[0] = actual
+                return thread
+            def close(self):
+                pass
+
+        for index, (thread, actual, cause) in enumerate((
+                (0, 0, "WINDOW_OWNER_UNAVAILABLE"),
+                (0, 23, "WINDOW_OWNER_UNAVAILABLE"),
+                (9, 0, "WINDOW_OWNER_UNAVAILABLE"),
+                (9, 31, "WINDOW_OWNER_CHANGED"))):
+            path = self.path.with_name(f"owner-{index}.json")
+            if index == 3:
+                (self.temp / "stop.request").touch()
+            monitor(self.temp, self.done, path, Ends)
+            result = json.loads(path.read_text())
+            self.assertEqual(cause, result["reason"])
+            self.assertEqual(index == 3, result["stopFileAtReport"])
+            self.assertEqual("UNAVAILABLE", result["status"])
+            self.assertEqual(0, result["samples"])
+            self.assertEqual([], result["topmostSampleCounts"])
+            self.assertNotIn("pid", path.read_text().lower())
+            self.assertEqual(index == 3, (self.temp / "stop.request").exists())
+
     def test_two_appearances_do_not_count_the_gap(self):
         a = Episodes()
         for i, state in enumerate(("hidden", "visible", "visible", "hidden", "visible", "hidden")):
@@ -123,6 +171,21 @@ class VisibilityTest(unittest.TestCase):
         self.assertEqual(1, data["samples"])
         self.assertEqual(1, data["visibleEpisodes"][0]["visibleSamples"])
         self.assertFalse((self.temp / "stop.request").exists())
+
+    def test_missing_stop_file_access_does_not_erase_the_original_gap(self):
+        from unittest.mock import patch
+        from pointer_visibility import ObservationGap
+
+        def gone(pid, birth):
+            raise ValueError(ObservationGap.WINDOW_OWNER_UNAVAILABLE)
+
+        with patch.object(Path, "is_file", side_effect=PermissionError("private info")):
+            monitor(self.temp, self.done, self.path, gone)
+        report = json.loads(self.path.read_text())
+        self.assertEqual("UNAVAILABLE", report["status"])
+        self.assertEqual("WINDOW_OWNER_UNAVAILABLE", report["reason"])
+        self.assertIsNone(report["stopFileAtReport"])
+        self.assertNotIn("private info", self.path.read_text())
 
     def test_read_only_observer_does_not_write_coordinates_or_stop(self):
         stopped = self.done

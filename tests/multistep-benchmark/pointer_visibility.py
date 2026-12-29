@@ -25,6 +25,7 @@ class ObservationGap(Enum):
     START_TIME_UNAVAILABLE = auto()
     PROCESS_CHANGED = auto()
     DPI_CONTEXT_UNAVAILABLE = auto()
+    WINDOW_OWNER_UNAVAILABLE = auto()
     WINDOW_OWNER_CHANGED = auto()
     WINDOW_CLASS_CHANGED = auto()
     RECTANGLE_UNAVAILABLE = auto()
@@ -42,6 +43,7 @@ class Sample:
 class Episodes:
     def __init__(self):
         self.events = []
+        self.topmost_counts = []
         self.last = None
         self.gap = 0
         self.count = 0
@@ -64,17 +66,20 @@ class Episodes:
             self.current = dict(firstUtc=utc, visibleSamples=0, spanMs=0,
                                 passive=True, topmost=True, interceptsPoint=False)
             self.events.append(self.current)
+            self.topmost_counts.append(0)
             self.began = now
         event = self.current
         event["visibleSamples"] += 1
         event["spanMs"] = round((now - self.began) * 1000, 3)
         event["passive"] &= sample.passive
         event["topmost"] &= sample.topmost
+        self.topmost_counts[-1] += int(sample.topmost)
         event["interceptsPoint"] |= sample.covers_point
 
     def report(self, outcome):
         return dict(status=outcome, samples=self.count, maxGapMs=round(1000 * self.gap, 3),
-                    identified=self.discovered, visibleEpisodes=self.events)
+                    identified=self.discovered, visibleEpisodes=self.events,
+                    topmostSampleCounts=self.topmost_counts)
 
 
 def agent_identity(runtime):
@@ -143,7 +148,11 @@ class OwnWindow:
         if not h:
             return Sample("absent")
         actual = w.DWORD()
-        if not self.owner(h, c.byref(actual)) or actual.value != self.pid:
+        # A dead handle cannot establish that another process owns the window.
+        # In either case stop observing it, never switch to a replacement.
+        if not self.owner(h, c.byref(actual)) or not actual.value:
+            raise ValueError(ObservationGap.WINDOW_OWNER_UNAVAILABLE)
+        if actual.value != self.pid:
             raise ValueError(ObservationGap.WINDOW_OWNER_CHANGED)
         label = c.create_unicode_buffer(64)
         if not self.kind(h, label, len(label)) or not re.fullmatch("NexaPointer_[a-f0-9]{32}", label.value):
@@ -186,6 +195,11 @@ def monitor(runtime, done, file, reader=OwnWindow):
     result = obs.report(status)
     if reason is not None:
         result["reason"] = reason
+        # Context for teardown races only. A stop file does not identify who stopped the run.
+        try:
+            result["stopFileAtReport"] = (Path(runtime) / "stop.request").is_file()
+        except OSError:
+            result["stopFileAtReport"] = None
     with file.open("x", encoding="utf-8") as out:
         json.dump(result, out, allow_nan=False)
 
