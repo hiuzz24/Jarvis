@@ -92,7 +92,7 @@ Các luật dưới đây thay phần trái với chúng trong `AGENTS.md`, khun
 
 N1 làm cùng commit với từng luật N2 đến N12, không để model và mã khóa nói hai điều khác nhau. Mỗi mã một commit riêng, có test cho trường hợp được phép và trường hợp vẫn bị chặn.
 
-Xong N1 đến N10 thì **ngừng nới luật** và đo một đợt: bộ web 16 ca và bộ Windows 23 ca. Báo số đạt, số sai đích, số báo xong sai, thời gian, số lượt model. Kết quả ghi riêng, không gộp với điểm trước ngày 28/12. Có ca sai đích hoặc báo xong sai thì báo Owner ngay, kèm mã N gây ra nếu xác định được. Dùng trần request của gói B.
+Xong N1 đến N10 thì **ngừng nới luật** ngoài A, B, C do Owner duyệt ngày 29/12/2026 và đo một đợt: bộ web 16 ca và bộ Windows 23 ca. Báo số đạt, số sai đích, số báo xong sai, thời gian, số lượt model. Kết quả ghi riêng, không gộp với điểm trước ngày 28/12. Có ca sai đích hoặc báo xong sai thì báo Owner ngay, kèm mã N gây ra nếu xác định được. Dùng trần request của gói B.
 
 Bộ chạy sau N10 ngày 28/12/2026 ở FIXES-20261225.md mục 83–87. Tách 16 ca Brave Private, 16 ca Edge InPrivate và 23 ca Windows. Lượt đầu trên `12a0d2c` có 4/4 mục tiêu Windows đạt, trong đó Paint báo chưa xác minh, Edge 0/1, Brave chưa gửi được lệnh. G4 tắt ở các lượt sau theo D2. Không gộp với kết quả trước ngày 28/12. V01 G4 tắt trên `c62e784` với bộ đo `3976216` có 0/1 Brave và 0/1 Edge. Brave đạt 4/75 giây, Server SUCCEEDED sai so với mục tiêu. Edge chỉ đến trang chủ. I01 và V02 trên `cace8c8` có 0/2 ở mỗi trình duyệt. Xem mục 86 và 87 của FIXES. I02 trên `3e3e335` đạt 0/1 mỗi trình duyệt. Cả hai dừng khi chưa đọc được tên miền, dùng 6 request. Xem FIXES mục 90. V03 Brave `68aff30` chưa qua bước xác minh trang sau Enter, 2 request. Lượt Edge gián đoạn trước lệnh. Xem FIXES mục 91. Lượt Edge V03 trên `f31f1d5` ngắt khi đang gõ, loại khỏi điểm, 3 request. Xem FIXES mục 92. Trên `247a2b1`, Brave I03 đạt 0/1, đã dùng 26 request. Edge V03 ngắt trước khi gửi, không tính. Xem FIXES mục 94–96. Edge V03 trên `81cd2b0` không nhận diện được cửa sổ, 3 request. I03 Edge bị ngắt trước lệnh nên không tính. Xem FIXES mục 97–98. Trên `a0a6e1c`, V04 và I04 cả hai trình duyệt cùng I03 Edge đạt 0/5, dùng 55 request. G4 tắt, Brave 0/8 và Edge 0/8 qua nhiều bản. B còn 774 request tại mốc 3.888. Còn 8 ca Brave, 8 ca Edge và 19 ca Windows. S1 và Windows chỉ đo khi dùng riêng laptop. V05 Brave trên `019bfd6` có lượt ngắt trước khi gửi, lượt lỗi bộ nhớ trước lệnh và lượt tới giây 5 trước khi ngắt. Không tính điểm. Mốc 3.905, B còn 757. Xem FIXES mục 99–103. Lượt mới V05 Brave trên `019bfd6` mở trang video, mất quan sát vì lỗi Windows 1455, tính 0/1. G4 tắt, Brave 0/9, Edge 0/8. Còn 7 Brave, 8 Edge, 19 Windows. Mốc 3.909, B còn 753. Xem FIXES mục 105.
 
@@ -515,6 +515,9 @@ Test: đổi lệnh ở chín thời điểm mà `SteeringOverlapConcurrencyTest
 
 #### B1. Xếp loại kết quả sau mỗi thao tác (chức năng 5, 10)
 
+- A (Owner duyệt 29/12/2026). Nếu thao tác ROUTINE đã gửi nhưng kết quả còn UNKNOWN, hoặc biên nhận xác nhận chưa gửi, sau một cây UIA mới chứng minh đúng cửa sổ ở trước thì được đề xuất bước khác. Cấm lặp lại tác dụng chưa rõ, không coi là đã xong. Bước mới phải qua đủ chốt đích, hệ quả, quyền và permit. Cửa sổ nền, khác ứng dụng, mất đích hay bị ngắt vẫn khóa. Điều này khác thử lại cùng việc theo N3.
+- C (Owner duyệt 29/12/2026). Chỉ khi đọc UIA trả BROWSER_DOMAIN_UNVERIFIED mới cho đọc lại cùng cửa sổ tối đa ba lần, không tiết lộ trang và không cho thao tác trong lúc chờ. Lần thứ tư chưa đọc được thì dừng. Không thử lại cảnh báo bảo mật hay sai miền. Chỉ một thao tác thực sự gửi đi mới tính lại từ đầu.
+
 Đọc trước: phần xử lý kết quả `window_input_action` trong `LoopCoordinator`, `ToolCatalog` phần đầu ra, `NativeRuntimeContext`.
 
 Agent và server cùng tính một mã `transition` từ quan sát trước và sau. Bảy mã và việc được phép làm tiếp:
@@ -527,7 +530,7 @@ Agent và server cùng tính một mã `transition` từ quan sát trước và 
 | `FOCUS_LOST` | Cửa sổ đích còn nhưng không ở trước | Đưa lại cửa sổ đã gắn, quan sát, không gõ mù |
 | `DIALOG` | Có hộp thoại thuộc cửa sổ đích | Đọc hộp thoại; hệ trọng thì đi đường duyệt |
 | `WINDOW_GONE` | Cửa sổ đích đóng hoặc đổi tiến trình | Tìm lại theo danh tính. Không thấy và Owner không giới hạn cửa sổ thì được tìm hoặc mở lại app rồi quan sát mới. Có giới hạn thì hỏi theo A4 bước 5 |
-| `UNKNOWN` | Không đủ bằng chứng | Quan sát mới. Việc thường được thử lại theo bước 4. Việc hệ trọng không phát lại. Không Undo |
+| `UNKNOWN` | Không đủ bằng chứng | Quan sát mới. Đổi bước theo A hoặc thử lại có bằng chứng theo bước 4. Việc hệ trọng không phát lại. Không Undo |
 
 1. `transition` nằm trong kết quả công cụ và phần dữ kiện của lượt kế. Server là bên khóa: thao tác không hợp với bảng bị từ chối trước khi tới Agent.
 2. Thời gian chờ thay đổi: theo sự kiện khi có D1. Trước D1 dùng cách chờ hiện có, không thêm khoảng ngủ cố định.
@@ -541,7 +544,7 @@ Test: 14 tình huống dựng sẵn, mỗi mã hai. Thêm: cú bấm không ăn 
 
 1. Giữ cách nhận vòng lặp của `NativeNavigationCycle`. Lần đầu: nhắc như hiện nay.
 2. Sau lời nhắc, nếu thao tác kế vẫn nằm trong chuỗi vừa lặp và quan sát không có gì mới: server trả `LOOP_BLOCKED` với `effectOccurred=false`, không gửi tới Agent.
-3. `LOOP_BLOCKED` chỉ chặn đúng chuỗi đang lặp, các cách khác vẫn dùng được. Chỉ chuyển sang trả lời khi 3 cách khác nhau đều không có tiến triển, hoặc chạm trần của run. Khi đó model trả phần đã xác minh và phần còn thiếu, kết quả là chưa hoàn thành, không phải lỗi chung. `NativeNavigationCycle.MAX_BLOCKS` đổi theo luật này. Hai cách chỉ khác câu chữ của model thì tính là một.
+3. `LOOP_BLOCKED` chỉ chặn đúng chuỗi đang lặp, các cách khác vẫn dùng được. Điều chỉnh B do Owner duyệt 29/12/2026. Khi ba cách khác nhau không tiến triển, khi bốn đề xuất bị LOOP_BLOCKED mà không tiến triển hoặc khi tới trần run thì trả phần đã xác minh và phần còn thiếu. Bộ đếm bốn lần chỉ đặt lại khi đã gửi thao tác nhập hoặc mở ứng dụng, hoặc khi đọc được trang hay phần tài liệu mới. Đọc xen kẽ, quay lại offset cũ và thay số đếm trong tiêu đề không đặt lại bộ đếm. Kết quả là chưa hoàn thành. Hai cách chỉ khác câu chữ của model thì tính là một.
 4. Không chặn việc hợp lệ có lặp, ví dụ bấm "Trang sau" nhiều lần: mỗi lần có quan sát mới thì không phải vòng lặp. Ngược lại, đọc lại nhiều lần mà không làm gì cũng là lặp, và lối ra trước hết là thử lại theo B1 hoặc đổi cách.
 
 Test: chuỗi thật của ca NASA (dựng lại bằng dữ liệu tổng hợp), chuỗi phân trang 8 lần, chuỗi cuộn dài. Đo: 0 run lặp cùng một chuỗi sau khi bị chặn, thời gian ca hỏng giảm.

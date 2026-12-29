@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.83",NativePrompt.VERSION);
+        assertEquals("native-v1.84",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("up to six times while error decreases"));
@@ -407,7 +407,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.66",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.67",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -540,11 +540,17 @@ class NativeProviderTest {
         assertEquals(2,RoutineRecovery.MAX_RETRIES);
     }
 
-    @Test void onlyTheRepeatedApproachIsBlockedUntilThreeMethodsFailOrTheBudgetEnds() {
+    @Test void threeStalledMethodsOrFourRejectedProposalsRequireAPartialReport() {
         assertEquals(3, NativeNavigationCycle.MAX_BLOCKS);
         String prompt=NativePrompt.SYSTEM;
         assertEquals(1, prompt.split("LOOP_BLOCKED",-1).length-1);
-        assertTrue(prompt.contains("three stalled methods or run cap"));
+        assertEquals(4,NativeNavigationCycle.MAX_IGNORED);
+        assertTrue(prompt.contains("three stalled methods, four blocks without progress or run cap"));
+        assertFalse(prompt.contains("Observe twice with the same window selector"));
+        assertEquals(1,prompt.split("mayMoveOn=true",-1).length-1);
+        assertEquals(1,prompt.split("BROWSER_DOMAIN_UNVERIFIED",-1).length-1);
+        assertTrue(NativeToolSchema.function("window_input_action").toString().contains("mayMoveOn=true"));
+        assertTrue(NativeToolSchema.function("uia_snapshot").toString().contains("BROWSER_DOMAIN_UNVERIFIED"));
         assertTrue(prompt.contains("Rephrasing a question is the same method"));
         String schema=NativeToolSchema.function("uia_snapshot").toString();
         assertEquals(1, schema.split("LOOP_BLOCKED",-1).length-1);

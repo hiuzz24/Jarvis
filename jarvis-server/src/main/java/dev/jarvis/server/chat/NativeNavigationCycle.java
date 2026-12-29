@@ -113,7 +113,31 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
     }
 
     static boolean readOnly(List<LoopStore.Call> calls) {
-        return blocks(calls)>=MAX_BLOCKS;
+        return blocks(calls)>=MAX_BLOCKS || ignoredWarnings(calls)>=MAX_IGNORED;
+    }
+
+    // Independent of MAX_BLOCKS: four rejected proposals can all be the same method.
+    static final int MAX_IGNORED = 4;
+    private record Section(String app,String title,String host,int offset) {}
+    private static final java.util.regex.Pattern COUNTER =
+            java.util.regex.Pattern.compile("\\(\\s*\\d+\\s*\\)|\\[\\s*\\d+\\s*]|\\d+");
+
+    static int ignoredWarnings(List<LoopStore.Call> calls) {
+        int n=0;
+        var seen=new HashSet<Section>();
+        for (var c:calls) {
+            if (blocked(c)) { n++; continue; }
+            if (OwnerWebLaunch.deliveredStep(c)) { n=0; continue; }
+            if (!"uia_snapshot".equals(c.code()) || !NativeFeedback.verifiedRead(c)
+                    || !NativeFeedback.freshId(calls,c)) continue;
+            var view=c.result().path("data");
+            // Remember every visited section across the run, even after a delivered step.
+            String title=COUNTER.matcher(view.path("title").asText("")).replaceAll("").strip();
+            var section=new Section(view.path("app").asText(),title,
+                    view.path("pageHostHash").asText(),view.path("offset").asInt());
+            if (seen.add(section)) n=0;
+        }
+        return n;
     }
 
     /** Check only a step of a cycle already included in the model's runtime facts.

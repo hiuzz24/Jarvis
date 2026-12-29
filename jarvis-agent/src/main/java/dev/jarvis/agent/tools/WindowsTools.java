@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import dev.jarvis.agent.system.Platform;
 import dev.jarvis.shared.protocol.ToolProtocol;
+import dev.jarvis.shared.protocol.WindowTransition;
 import dev.jarvis.shared.protocol.ToolProtocol.Error;
 import dev.jarvis.shared.protocol.ToolProtocol.Execute;
 import dev.jarvis.shared.protocol.ToolProtocol.Output;
@@ -214,7 +215,8 @@ final class WindowsTools implements AutoCloseable {
                 try {
                     var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
                     var bound=witness.readback(view,target,uia.reactionSource());
-                    if (refusal==null || currentRefusal(refusal,permitted,sessionActive)) output=bound;
+                    if (refusal==null || refusal.stillLive(target,uia.reactionSource())
+                            && currentRefusal(refusal,permitted,sessionActive)) output=bound;
                     var editor=refusal!=null ? refusal.editor() : lastEditor;
                     if (editor!=null && (refusal!=null || lastInput==witness)) {
                         output=editor.observe(output,target,backend::observedEditorId,
@@ -363,10 +365,11 @@ final class WindowsTools implements AutoCloseable {
             check(active);
             if (retry && (before==null || previousDraft==null || !previousDraft.accepts(bound,rid,args,epoch,state)
                     || uia.reactionSource().foregroundHwnd()!=bound.hwnd())) {
-                return JSON.objectNode().put("status","TARGET_MISMATCH").put("bindingId",args.get("binding_id"))
+                var refusal=JSON.objectNode().put("status","TARGET_MISMATCH").put("bindingId",args.get("binding_id"))
                         .put("snapshotId",args.get("snapshot_id")).put("ref",args.get("ref"))
                         .put("action",args.get("action")).put("effectClass",args.get("effect_class"))
                         .put("effectOccurred","false").put("verification","NONE").put("reason","DRAFT_READBACK_CHANGED");
+                return observeRefusal(before, args, refusal, inputEpoch, null, permitted, sessionActive);
             }
             draft=DraftAppend.begin(bound,rid,args,epoch,state);
             if (rid==null || rid.equals(field)) editor=EditorReadback.begin(before,field,inputEpoch,args,state);
@@ -387,24 +390,15 @@ final class WindowsTools implements AutoCloseable {
         var result=sendDesktopAction(args,mode,allowed,sessionActive,scroll);
         if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
-        boolean selection=attemptedEntry!=null && dev.jarvis.shared.protocol.WindowTransition.unselectedEntry(result)
-                && result.path("bindingId").asText().equals(args.get("binding_id"))
-                && result.path("ref").asText().equals(args.get("ref"));
-        boolean refused=selection || dev.jarvis.shared.protocol.WindowTransition.missedLink(result);
-        if (result!=null && (refused || java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
-                || dev.jarvis.shared.protocol.WindowTransition.settledUnknown(result)
-                || dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result))
+        if (WindowTransition.refusedBeforeInput(result))
+            return observeRefusal(before,args,result,inputEpoch,attemptedEntry,allowed,sessionActive);
+        if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
+                || WindowTransition.settledUnknown(result))
                 && before!=null && before.snapshot().equals(result.path("snapshotId").asText())
                 && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
             try {
                 state=before.state(uia.reactionSource());
-                // A pre-dispatch refusal can leave focus in the editor. Keep observation
-                // evidence only, with no continuation, text, submit or retry permission.
-                if (refused) {
-                    if ("TRACKED".equals(state) && !emergencyStop.isStopped() && inputEpoch==emergencyStop.physicalInputEpoch())
-                        lastRefusal=new RefusalRead(before,inputEpoch,selection ? attemptedEntry : null);
-                } else if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
-                    lastInput=before;
+                lastInput=before;
                 if ("TRACKED".equals(state)) {
                     lastDraft=draft;
                     if (scroll!=null && scroll.measured() && "SENT_UNVERIFIED".equals(result.path("status").textValue())
@@ -424,6 +418,17 @@ final class WindowsTools implements AutoCloseable {
             }
         }
         return WindowReaction.receipt(result,state);
+    }
+
+    // A zero-delivery receipt has no chain, draft or submit continuation. The following
+    // UIA read must independently observe this window, and the epoch must still be live.
+    private JsonNode observeRefusal(WindowReaction before, Map<String,String> args, JsonNode result,
+                                    long epoch, EditorReadback editor, BooleanSupplier permitted,
+                                    BooleanSupplier sessionActive) {
+        lastRefusal=RefusalRead.capture(before,args,result,epoch,editor,uia.reactionSource(),
+                () -> permitted.getAsBoolean() && sessionActive.getAsBoolean()
+                        && !emergencyStop.isStopped() && epoch==emergencyStop.physicalInputEpoch());
+        return WindowReaction.receipt(result,null);
     }
 
     private boolean currentRefusal(RefusalRead read,BooleanSupplier permitted,BooleanSupplier sessionActive) {
@@ -530,7 +535,32 @@ final class WindowsTools implements AutoCloseable {
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
-    private record RefusalRead(WindowReaction window,long epoch,EditorReadback editor) {}
+    record RefusalRead(WindowReaction window,long epoch,EditorReadback editor) {
+        boolean stillLive(WindowsUiaInspector.WindowCandidate target, WindowsUiaInspector.WindowSource windows) {
+            return target!=null && target.hwnd()==window.handle() && target.pid()==window.pid()
+                    && target.processStartEpochMs()==window.start() && target.visible() && !target.iconic()
+                    && !target.elevated() && "TRACKED".equals(window.state(windows));
+        }
+
+        static RefusalRead capture(WindowReaction before, Map<String,String> args, JsonNode result, long epoch,
+                                   EditorReadback editor, WindowsUiaInspector.WindowSource windows,
+                                   BooleanSupplier active) {
+            if (before==null || !WindowTransition.refusedBeforeInput(result)
+                    || !before.snapshot().equals(args.get("snapshot_id"))
+                    || !before.snapshot().equals(result.path("snapshotId").textValue())
+                    || !result.path("bindingId").asText("").equals(args.get("binding_id"))
+                    || !result.path("action").asText("").equals(args.get("action"))
+                    || !result.path("ref").asText("").equals(args.get("ref"))
+                    || !dev.jarvis.shared.protocol.ToolCatalog.validOutput("window_input_action",result)) return null;
+            try {
+                if (!active.getAsBoolean() || !"TRACKED".equals(before.state(windows)) || !active.getAsBoolean())
+                    return null;
+                return new RefusalRead(before,epoch,WindowTransition.unselectedEntry(result) ? editor : null);
+            } catch (RuntimeException | LinkageError unavailable) {
+                return null;
+            }
+        }
+    }
     private volatile RefusalRead lastRefusal;
     private final java.util.concurrent.atomic.AtomicReference<DocumentReadback> pendingDocument =
             new java.util.concurrent.atomic.AtomicReference<>();

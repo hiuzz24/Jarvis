@@ -203,6 +203,12 @@ final class RoutineRecovery {
                     && !next.hasNonNull("retry_of") && NativeFeedback.freshId(history,f.after())
                     && routine(current,next) ? NORMAL : BLOCK;
         }
+        if (f.mayMoveOn()) {
+            if (!NativeFeedback.freshId(history,f.after()) || f.mayRepeatLast(next)) return BLOCK;
+            // This is neither a retry nor a capability. Normal checks still apply to
+            // links, query submission and steps which require an Approval.
+            return NORMAL;
+        }
         var prev=f.action().arguments();
         String previous=prev.path("action").asText(), action=next.path("action").asText();
         boolean typed="type".equals(previous) && Set.of("type","type_and_submit").contains(action);

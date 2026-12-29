@@ -128,6 +128,22 @@ final class OwnerWebLaunch {
         return null;
     }
 
+    /** Only real deliveries can start a new address wait or clear repeated refusals.
+     * In particular a verified observation and a cancelled batch tail cannot. */
+    static boolean deliveredStep(LoopStore.Call c) {
+        var r=c.result();
+        if (c.request()==null || !"FINAL".equals(c.state()) || r==null || r.path("stop").asBoolean()
+                || r.path("effectOccurred").isBoolean() && !r.path("effectOccurred").booleanValue()
+                || !Set.of("unknown","verified").contains(r.path("status").asText())) return false;
+        return switch(c.code()) {
+            case "open_application" -> delivered(c) || "verified".equals(r.path("status").textValue())
+                    && r.path("effectOccurred").asBoolean() && r.at("/data/windowVerified").asBoolean();
+            case ToolCatalog.WINDOW_INPUT_ACTION, "browser_open_in", "focus_window", "uia_invoke", "surface_pointer" ->
+                    delivered(c);
+            default -> false;
+        };
+    }
+
     static boolean delivered(LoopStore.Call c) {
         if (c.result() == null || c.result().path("stop").asBoolean()) return false;
         return "SENT_UNVERIFIED".equals(c.result().path("code").asText())
@@ -291,33 +307,49 @@ final class OwnerWebLaunch {
         return null;
     }
 
+    /** A failed address check and its cancelled siblings did not navigate. Preserve the
+     * original action through retries, but never step past another observation or action. */
+    static LoopStore.Call precedingAction(List<LoopStore.Call> calls,LoopStore.Call read) {
+        for(var c:calls.reversed()) {
+            if(c.ordinal()>=read.ordinal()) continue;
+            if(c.result()==null || !"FINAL".equals(c.state())) return null;
+            if ("NOT_EXECUTED".equals(c.result().path("code").textValue())
+                    || "cancelled".equals(c.result().path("status").textValue())
+                    || "uia_snapshot".equals(c.code()) && UNREADABLE.equals(c.result().path("code").textValue()))
+                continue;
+            return deliveredStep(c) ? c : null;
+        }
+        return null;
+    }
+
     static String checkReadback(List<LoopStore.Call> calls, LoopStore.Call read, JsonNode result) {
         // A pixel click is not an inspected link. It inherits the previous host pin and cannot
         // change it, even if the selector used for the picture differs from the first observation.
-        for (var click : calls.reversed()) {
-            if (click.ordinal() >= read.ordinal()) continue;
-            if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(click.code()) || !delivered(click)
-                    || !"click".equals(click.arguments().path("action").asText())) break;
-            var image=LoopCoordinator.boundImage(click,calls);
-            if (image==null) break;
-            var before=image.result().path("data");
-            String pinned=expectedHost(calls.stream().filter(c->c.ordinal()<click.ordinal()).toList(),before);
-            if (pinned==null) break;
-            var now=result.path("data");
-            if (!"verified".equals(result.path("status").asText()) || !"OK".equals(now.path("status").asText())
-                    || !before.path("app").asText().equalsIgnoreCase(now.path("app").asText())
-                    || !LargePayloadProtocol.validSha256(now.path("pageHostHash").textValue())) return UNREADABLE;
-            if (!pinned.equals(now.path("pageHostHash").textValue())) return REDIRECT;
-            org.slf4j.LoggerFactory.getLogger(OwnerWebLaunch.class)
-                    .info("NEXA browser readback tool={} source=IMAGE_PIXELS matched=true",click.request());
-            return null;
+        var action=precedingAction(calls,read);
+        if (action!=null && ToolCatalog.WINDOW_INPUT_ACTION.equals(action.code())
+                && "click".equals(action.arguments().path("action").asText())) {
+            var image=LoopCoordinator.boundImage(action,calls);
+            if (image!=null) {
+                var before=image.result().path("data");
+                String pinned=expectedHost(calls.stream().filter(c->c.ordinal()<action.ordinal()).toList(),before);
+                if (pinned!=null) {
+                    var now=result.path("data");
+                    if (!"verified".equals(result.path("status").asText()) || !"OK".equals(now.path("status").asText())
+                            || !before.path("app").asText().equalsIgnoreCase(now.path("app").asText())
+                            || !LargePayloadProtocol.validSha256(now.path("pageHostHash").textValue())) return UNREADABLE;
+                    if (!pinned.equals(now.path("pageHostHash").textValue())) return REDIRECT;
+                    org.slf4j.LoggerFactory.getLogger(OwnerWebLaunch.class)
+                            .info("NEXA browser readback tool={} source=IMAGE_PIXELS matched=true",action.request());
+                    return null;
+                }
+            }
         }
         for (int i = calls.size()-1; i>=0; i--) {
             var launch = calls.get(i);
             if (launch.ordinal() >= read.ordinal()) continue;
             Navigation requested = navigation(launch, calls);
             if (requested == null) continue;
-            boolean first = !"uia_snapshot".equals(launch.code()) && read.ordinal()==launch.ordinal()+1;
+            boolean first = action==launch;
             JsonNode data = result.path("data");
             boolean sameApp = !requested.app().isBlank() && requested.app().equalsIgnoreCase(data.path("app").asText());
             if (!first && !sameApp && !read.arguments().path("app").asText().equalsIgnoreCase(requested.selector())) continue;

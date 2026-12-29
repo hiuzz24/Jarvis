@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.server.tools.ToolHistory;
+import dev.jarvis.server.tools.InputPermitRegistry;
 import dev.jarvis.server.tools.ToolRequests;
 import dev.jarvis.server.tools.ToolState;
 import dev.jarvis.shared.protocol.AgentProtocol;
@@ -385,7 +386,7 @@ class LoopCoordinatorTest {
         assertNotNull(result);
         assertEquals(kind,result.transition().name());
         assertEquals(needsRead,result.needsRead());
-        assertEquals(!needsRead,result.permits("window_input_action"));
+        assertEquals(!needsRead || result.mayMoveOn(),result.permits("window_input_action"));
         assertTrue(result.permits("uia_snapshot"));
         if (needsRead) {
             assertFalse(result.permits("open_application"));
@@ -468,6 +469,104 @@ class LoopCoordinatorTest {
             }
             checkReaction(path,"UNKNOWN",true);
         }
+    }
+
+    private List<LoopStore.Call> relabelledButton() {
+        var path=tracked("TRACKED","FOREGROUND");
+        for (int i:new int[]{0,2}) {
+            var v=facts(path,i).put("truncated",false).put("focus","MATCHED");
+            ((ObjectNode)v.at("/refs/0")).put("k","button").put("f",true);
+        }
+        ((ObjectNode)facts(path,2).at("/refs/0")).put("n","Pause");
+        ((ObjectNode)facts(path,2).at("/refs/1")).put("n","0:05");
+        return path;
+    }
+    private ObjectNode probeNext(List<LoopStore.Call> path,String ref,String action) {
+        var v=facts(path,path.size()-1);
+        return json.createObjectNode().put("action",action).put("ref",ref).put("effect_class","LOCAL_UI").put("text","")
+            .put("binding_id",v.path("bindingId").asText()).put("snapshot_id",v.path("snapshotId").asText());
+    }
+
+    @Test void aRelabelledButtonAndAnotherChangeAllowsADifferentStepOnly() {
+        var p=relabelledButton();
+        var f=checkReaction(p,"UNKNOWN",true);
+        assertTrue(f.permits("window_input_action"));
+        verdict("pressed button",true,p,probeNext(p,"u3","click"));
+        verdict("another control",false,p,probeNext(p,"u4","click"));
+    }
+    @Test void inputStaysLockedWithoutTheSameLiveWindowOrAfterANonRoutineStep() {
+        for (var why:List.of("background","otherApp","otherFocus","gone","unbound","interrupted","review")) {
+            var p=relabelledButton();
+            var after=facts(p,2);
+            switch(why) {
+                case "background" -> ((ObjectNode)after.path("reactionTo")).put("relation","BACKGROUND");
+                case "otherApp" -> after.put("app","Other");
+                case "otherFocus" -> after.put("focus","OTHER_PROCESS");
+                case "gone" -> facts(p,1).put("targetState","GONE");
+                case "unbound" -> after.remove("reactionTo");
+                case "interrupted" -> facts(p,1).put("status","UNKNOWN").put("reason","OWNER_POINTER_MOVED");
+                case "review" -> ((ObjectNode)facts(p,0).at("/refs/0")).put("consequence","EXTERNAL_DISCLOSURE");
+            }
+            assertFalse(NativeFeedback.latest(p).permits("window_input_action"),why);
+        }
+    }
+    @Test void pagingBackAndForthOrATitleCounterDoesNotResetBlockedAttempts() {
+        var p=new ArrayList<>(relabelledButton());
+        for (int i=0;i<6;i++) {
+            var q=anotherReading(p.get(2),p.size());
+            ((ObjectNode)q.result().path("data")).put("title","Page ("+i+")").put("offset",i%2*40);
+            p.add(q);
+            p.add(blockedMethod(p.size(),"uia_snapshot",json.createObjectNode().put("app","Reader").put("offset",i%2*40)));
+        }
+        assertTrue(NativeNavigationCycle.readOnly(p));
+        for (var code:List.of("wait","list_open_windows","surface_snapshot")) {
+            var r=json.createObjectNode().put("status","verified").put("code","AGENT_READBACK");
+            r.putObject("data").put("status","VERIFIED");
+            assertFalse(OwnerWebLaunch.deliveredStep(new LoopStore.Call(code,99,code,json.createObjectNode(),code,"t","FINAL",UUID.randomUUID(),r)),code);
+        }
+    }
+    private void verdict(String note,boolean blocked,List<LoopStore.Call> p,ObjectNode next) {
+        assertEquals(blocked?RoutineRecovery.Verdict.BLOCK:RoutineRecovery.Verdict.NORMAL,RoutineRecovery.decision(p,next).verdict(),note);
+    }
+    @Test void unconfirmedTextBlocksCommitAndRetypingButNotNavigation() {
+        for (var act:List.of("type","type_and_submit")) {
+            var p=submittedSearch();
+            if ("type".equals(act)) { ((ObjectNode)p.get(1).arguments()).put("action",act); facts(p,1).put("action",act).remove("submitStatus"); facts(p,2).putArray("texts").add("Library"); ((ObjectNode)facts(p,2).at("/refs/1")).put("n","Changed"); facts(p,1).put("transition",dev.jarvis.shared.protocol.WindowTransition.receipt(facts(p,1)).name()); }
+            var f=NativeFeedback.latest(p);
+            assertTrue(f.permits("window_input_action"),act);
+            for (var k:List.of("esc","tab","alt+left","ctrl+a")) verdict(act+k,false,p,probeNext(p,"u3","hotkey").put("text",k));
+            for (var k:List.of("enter","ctrl+enter","space","return","alt+shift+return","ctrl+space")) verdict(act+k,true,p,probeNext(p,"u3","hotkey").put("text",k));
+            verdict("again",true,p,probeNext(p,"u3",act).put("text","Mưa sao"));
+            verdict("other",false,p,probeNext(p,"u4","click"));
+        }
+    }
+    @Test void noDispatchAllowsChangingMethodsOnlyOnTheSameForegroundWindow() {
+        for (var where:List.of("FOREGROUND","BACKGROUND","none")) for (boolean point:List.of(false,true)) {
+            var p=relabelledButton();
+            ((ObjectNode)facts(p,2).at("/refs/0")).put("n",facts(p,0).at("/refs/0/n").asText()); // same named control
+            var r=(ObjectNode)p.get(1).result(); r.put("status","failed").put("code","STALE_TARGET").put("effectOccurred",false).put("retryable",true);
+            facts(p,1).put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE");
+            facts(p,1).put("reason","UIA_REF_NO_BOUNDS").remove("targetState");
+            facts(p,1).put("transition",dev.jarvis.shared.protocol.WindowTransition.receipt(facts(p,1)).name());
+            if ("none".equals(where)) facts(p,2).remove("reactionTo"); else ((ObjectNode)facts(p,2).path("reactionTo")).put("relation",where);
+            if (point) ((ObjectNode)p.get(1).arguments()).put("x",10).put("y",10);
+            var f=NativeFeedback.latest(p);
+            if (!"FOREGROUND".equals(where)) { assertFalse(f.permits("window_input_action")); continue; }
+            assertTrue(f.permits("window_input_action"),where+point);
+            verdict("same control",!point,p,probeNext(p,"u3","click"));
+            verdict("image point",point,p,probeNext(p,"u3","click").put("x",11).put("y",10));
+        }
+    }
+    @Test void aNewPageButNotAnotherReadResetsTheConsecutiveBlocks() {
+        var p=new ArrayList<>(relabelledButton());
+        for (int i=0;i<4;i++) {
+            assertFalse(NativeNavigationCycle.readOnly(p),"n"+i);
+            p.add(blockedMethod(p.size(),"uia_snapshot",json.createObjectNode().put("app","Reader")));
+            if (i<3) p.add(anotherReading(p.get(2),p.size()));
+        }
+        assertTrue(NativeNavigationCycle.readOnly(p));
+        var q=anotherReading(p.get(2),p.size()); ((ObjectNode)q.result().path("data")).put("title","New page"); p.add(q);
+        assertFalse(NativeNavigationCycle.readOnly(p));
     }
 
     @Test void replacementOfTheSelectedButtonCanConfirmAReactionButUnrelatedChangesCannot() {
@@ -588,7 +687,11 @@ class LoopCoordinatorTest {
                 continue;
             }
             assertTrue(reaction.needsRead(),fault);
-            assertFalse(reaction.permits("window_input_action"),fault);
+            // The previous effect is still unresolved. Only an independent action can be proposed.
+            boolean locked=Set.of("background","notBound","reused","missingProof","review","point",
+                    "wrongTarget","movedApp","refused","interrupted").contains(fault);
+            assertEquals(!locked,reaction.mayMoveOn(),fault);
+            assertEquals(!locked,reaction.permits("window_input_action"),fault);
         }
     }
 
@@ -604,9 +707,12 @@ class LoopCoordinatorTest {
         assertFalse(reason.toString().contains("private-sample"));
     }
 
-    @Test void subsequentDecisionGetsFreshInputToolsOnlyAfterTheMenuEditorIsProven() throws Exception {
+    @Test void aLiveWindowAllowsOtherInputWithoutClaimingTheExpectedEditor() throws Exception {
         for (boolean match:List.of(false,true)) {
             var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
+            var modes=mock(ExecutionModeRegistry.class);
+            when(modes.get(h.owner)).thenReturn("DRIVE");
+            h.coordinator.executionModeRegistry(modes);
             var path=openedEditor();
             if (!match) ((ObjectNode)facts(path,2).at("/refs/3")).put("n","Unrelated");
             h.calls.addAll(path);
@@ -618,7 +724,8 @@ class LoopCoordinatorTest {
                 assertEquals(!match,state.path("requiresObservation").asBoolean());
                 assertFalse(facts.contains("Tìm trong tài liệu"));
                 Set<String> offered=inv.getArgument(1);
-                assertEquals(match,offered.contains("window_input_action"));
+                assertTrue(offered.contains("window_input_action"));
+                assertEquals(!match,state.path("mayMoveOn").asBoolean());
                 return new NativeReply(null,List.of(h.tc("observe","uia_snapshot",
                         json.createObjectNode().put("app","Reader"))),new AiProvider.Usage(9,5),"tool_calls");
             });
@@ -734,7 +841,11 @@ class LoopCoordinatorTest {
             assertNotNull(reaction,fault);
             assertEquals("UNKNOWN",reaction.transition().name(),fault);
             assertTrue(reaction.needsRead(),fault);
-            assertFalse(reaction.permits("window_input_action"),fault);
+            // The previous effect is still unresolved. Only an independent action can be proposed.
+            boolean locked=Set.of("background","untrusted","wrongProof","reusedSnapshot",
+                    "pointMissing","pointOnTree").contains(fault);
+            assertEquals(!locked,reaction.mayMoveOn(),fault);
+            assertEquals(!locked,reaction.permits("window_input_action"),fault);
         }
     }
 
@@ -1087,9 +1198,9 @@ class LoopCoordinatorTest {
         return path;
     }
 
-    @Test void pointRefusedBeforeDispatchCanChangeApproachAfterTwoBoundFreshStableViews() {
+    @Test void pointRefusalAllowsAnotherMethodBeforeASecondMatchingViewSettlesIt() {
         var path=pointRefusal();
-        checkReaction(path,"UNKNOWN",true);
+        assertTrue(checkReaction(path,"UNKNOWN",true).mayMoveOn());
         path.add(anotherReading(path.getLast(),3));
         var reaction=checkReaction(path,"NO_CHANGE",false);
         assertFalse(NativeGoal.reached("text:Document settled during the refused click",path,1,3));
@@ -1233,7 +1344,7 @@ class LoopCoordinatorTest {
             assertTrue(runtime.contains("IMAGES_WITHOUT_READBACK"));
             assertTrue(runtime.contains("READ_UIA_OR_USE_ANOTHER_APPROACH"));
             assertFalse(runtime.contains("Event 1"));
-            assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+            assertEquals(Set.of("uia_snapshot","window_vision_read","window_input_action"),inv.getArgument(1,Set.class));
             assertFalse(runtime.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
             var args=json.createObjectNode().put("app","Reader").put("question","Read it again "+i).put("observe_ms",0);
             return new NativeReply(null,List.of(h.tc("peek"+i,"window_vision_read",args)),new AiProvider.Usage(9,5),"tool_calls");
@@ -1303,7 +1414,7 @@ class LoopCoordinatorTest {
         return new LoopStore.Call("blocked"+ordinal,ordinal,code,args,"blocked"+ordinal,"t","FINAL",null,result);
     }
 
-    @Test void alternatingPicturesAndUnchangedTreesCountAsTwoMethodsNotThree() throws Exception {
+    @Test void alternatingTwoBlockedMethodsFourTimesRequiresAPartialReply() throws Exception {
         var h=new FakeLoopHarness(Set.of("uia_snapshot","window_vision_read","window_input_action"));
         h.calls.addAll(submittedSearch());
         h.calls.add(anotherReading(h.calls.getLast(),3));
@@ -1314,11 +1425,18 @@ class LoopCoordinatorTest {
             int i=turn.incrementAndGet();
             List<NativeMessage> packet=inv.getArgument(0);
             var facts=packet.getLast().content();
+            if (i==5) {
+                assertTrue(packet.getLast().reportOnly());
+                assertTrue(facts.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
+                assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+                return new NativeReply("Có một nguồn. Chưa đối chiếu nguồn thứ hai.",List.of(),
+                        new AiProvider.Usage(9,5),"stop");
+            }
             assertTrue(facts.contains("UNCHANGED_READBACK"));
             assertFalse(facts.contains("Mưa sao"));
             assertFalse(facts.contains("REPORT_VERIFIED_PART_AND_WHAT_REMAINS"));
-            // The unresolved receipt independently restricts tools.
-            assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+            // The same observation cannot be repeated, but a different action is possible.
+            assertEquals(Set.of("uia_snapshot","window_vision_read","window_input_action"),inv.getArgument(1,Set.class));
             var args=json.createObjectNode().put("app","Reader");
             var code=i%2==0 ? "window_vision_read" : "uia_snapshot";
             if (i%2==0) args.put("question","Please look again "+i).put("observe_ms",0);
@@ -1327,6 +1445,8 @@ class LoopCoordinatorTest {
         for(int i=1;i<=4;i++) {
             h.coordinator.process(h.runId);
             assertEquals(Math.min(2,i),NativeNavigationCycle.blocks(h.calls));
+            assertEquals(i,NativeNavigationCycle.ignoredWarnings(h.calls));
+            assertEquals(i==4,NativeNavigationCycle.readOnly(h.calls));
             var refusal=h.calls.getLast();
             assertNull(refusal.request());
             assertFalse(refusal.result().path("effectOccurred").asBoolean(true));
@@ -1334,7 +1454,13 @@ class LoopCoordinatorTest {
         }
         assertEquals(4,turn.get());
         assertTrue(h.toolViews.isEmpty());
-        assertFalse(NativeNavigationCycle.readOnly(h.calls));
+        h.coordinator.process(h.runId);
+        assertEquals(5,turn.get());
+        assertTrue(h.toolViews.isEmpty());
+        assertEquals(10,h.calls.size());
+        verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+        assertTrue(h.replies.getLast().contains("nguồn thứ hai"));
+        assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified());
     }
 
     @Test void voluntaryReplyAfterTwoBlockedReadsCannotCertifyAnUnresolvedInput() throws Exception {
@@ -1344,7 +1470,7 @@ class LoopCoordinatorTest {
             h.calls.add(anotherReading(h.calls.getLast(),3));
             h.calls.add(pictureOf(h.calls));
             h.calls.add(anotherReading(h.calls.get(3),5));
-            for (int i=6;i<10;i++) h.calls.add(blockedMethod(i,
+            for (int i=6;i<8;i++) h.calls.add(blockedMethod(i,
                     i%2==0?"window_vision_read":"uia_snapshot",json.createObjectNode().put("app","Reader")));
             assertEquals(2,NativeNavigationCycle.blocks(h.calls));
             assertFalse(NativeNavigationCycle.readOnly(h.calls));
@@ -1352,13 +1478,13 @@ class LoopCoordinatorTest {
             when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv -> {
                 List<NativeMessage> packet=inv.getArgument(0);
                 assertFalse(packet.getLast().reportOnly(),"do not force an early final answer");
-                assertEquals(Set.of("uia_snapshot","window_vision_read"),inv.getArgument(1,Set.class));
+                assertEquals(Set.of("uia_snapshot","window_vision_read","window_input_action"),inv.getArgument(1,Set.class));
                 return new NativeReply(claim ? "Đã bấm nút Phát." : "Có một nguồn. Chưa đối chiếu nguồn thứ hai.",
                         List.of(),new AiProvider.Usage(9,5),"stop");
             });
             h.coordinator.process(h.runId);
             assertTrue(h.toolViews.isEmpty());
-            assertEquals(10,h.calls.size());
+            assertEquals(8,h.calls.size());
             verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
             assertTrue(h.replies.getLast().contains("Chưa hoàn tất"));
             if (!claim) assertTrue(h.replies.getLast().contains("nguồn thứ hai"));
@@ -1389,7 +1515,7 @@ class LoopCoordinatorTest {
             when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
                 List<NativeMessage> packet=inv.getArgument(0);
                 assertFalse(packet.getLast().reportOnly());
-                assertFalse(inv.getArgument(1,Set.class).contains("window_input_action"));
+                assertTrue(inv.getArgument(1,Set.class).contains("window_input_action"));
                 return new NativeReply(claim ? "Đã tua đến 0:45." : "Vị trí hiện tại là 0:42.",
                         List.of(),new AiProvider.Usage(9,5),"stop");
             });
@@ -3035,7 +3161,7 @@ class LoopCoordinatorTest {
         assertFalse(NativeGoal.reached("text:Document settled during the refused click",path,1,3));
     }
 
-    @Test void aPointOutsideTheWindowNeverRelaxesAmbiguousOrUnrelatedReads() {
+    @Test void aRefusedPointAllowsOtherProposalsOnlyOnFreshlyProvenWindows() {
         for (String fault:List.of("unknown","legacy","review","private","button","xy","sameSnapshot","sent",
                 "foreground","proof","host","title","noHost","loading","wrongRef","differentApp","offset","notRetryable")) {
             var path=missedPublicLink();
@@ -3066,7 +3192,11 @@ class LoopCoordinatorTest {
             var f=NativeFeedback.latest(path);
             assertNotNull(f,fault);
             assertTrue(f.needsRead(),fault);
-            assertFalse(f.permits("window_input_action"),fault);
+            // The previous effect is still unresolved. Only an independent action can be proposed.
+            boolean locked=Set.of("unknown","sent","sameSnapshot","foreground",
+                    "wrongRef","differentApp","notRetryable").contains(fault);
+            assertEquals(!locked,f.mayMoveOn(),fault);
+            assertEquals(!locked,f.permits("window_input_action"),fault);
         }
     }
 
@@ -3106,7 +3236,7 @@ class LoopCoordinatorTest {
         }
     }
 
-    @Test void aRejectedQueryNeedsBothNoDeliveryAndLiveEvidenceOfTheSameOrdinaryField() {
+    @Test void aRejectedQueryRequiresZeroDeliveryAndLiveWindowForANewProposal() {
         for(String fault:List.of("result","typed","submit","lost","wrong","otherWindow","unknown","sent","otherFocus",
                 "reused","truncated","secret","http","external","offset","changed","changedHost","unrelated","unknownRead",
                 "noEditor","otherEditor","sensitive","review","notMatched","desktop","otherKind","noref","ack")) {
@@ -3150,7 +3280,11 @@ class LoopCoordinatorTest {
             var feedback=NativeFeedback.latest(path);
             assertNotNull(feedback,fault);
             assertTrue(feedback.needsRead(),fault);
-            assertFalse(feedback.permits("window_input_action"),fault);
+            // The previous effect is still unresolved. Only an independent action can be proposed.
+            boolean locked=Set.of("result","typed","submit","lost","wrong","otherWindow","unknown",
+                    "sent","reused","unrelated","noref","ack").contains(fault);
+            assertEquals(!locked,feedback.mayMoveOn(),fault);
+            assertEquals(!locked,feedback.permits("window_input_action"),fault);
         }
     }
 
@@ -3229,6 +3363,134 @@ class LoopCoordinatorTest {
             }
             var observed=checkReaction(path,"UNKNOWN",true);
             assertNotEquals("DISPATCH_AND_READBACK",observed.scrollProof(),flaw);
+        }
+    }
+
+    @Test void unrelatedStepUsesANewPermitWhileTheOldClickCannotBeReplayed() throws Exception {
+        for (String branch:List.of("new","repeat","stale","password","review","unrequested")) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action","window_vision_read"));
+            var permits=new InputPermitRegistry();
+            h.coordinator.permitRegistry(permits);
+            var modes=mock(ExecutionModeRegistry.class);
+            when(modes.get(h.owner)).thenReturn("DRIVE");
+            h.coordinator.executionModeRegistry(modes);
+            var path=relabelledButton();
+            var fresh=facts(path,2);
+            var control=(ObjectNode)fresh.at("/refs/1");
+            var next=probeNext(path,"repeat".equals(branch)?"u3":"u4","click");
+            switch(branch) {
+                case "stale" -> next.put("binding_id",facts(path,0).path("bindingId").asText())
+                        .put("snapshot_id",facts(path,0).path("snapshotId").asText());
+                case "password" -> {
+                    control.put("k","edit").put("password",true).putArray("p").add("value");
+                    next.put("action","type").put("text","draft").put("effect_class","SUBMIT_OR_WRITE");
+                }
+                case "review" -> control.put("consequence","FINANCIAL");
+                case "unrequested" -> control.put("k","link").put("n","Pay now").put("consequence","FINANCIAL");
+            }
+            h.calls.addAll(path);
+            assertTrue(NativeFeedback.latest(h.calls).mayMoveOn(),branch);
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+                List<NativeMessage> packet=inv.getArgument(0);
+                assertTrue(packet.getLast().content().contains("\"mayMoveOn\":true"),branch);
+                assertTrue(packet.getLast().content().contains("\"requiresObservation\":true"),branch);
+                var action=h.tc("other","window_input_action",next);
+                assertNull(action.validationError(),branch);
+                return new NativeReply(null,List.of(action),new AiProvider.Usage(9,5),"tool_calls");
+            });
+            h.coordinator.process(h.runId);
+            if ("new".equals(branch) || "review".equals(branch)) {
+                // A REVIEW proposal may reach the approval queue but never obtains routine authorization.
+                boolean routine="new".equals(branch);
+                assertEquals(1,h.toolViews.size(),()->h.calls.getLast().result()+" "+h.runRef.get().state());
+                var bound=h.toolViews.values().iterator().next().arguments();
+                assertTrue(permits.isActiveFor(bound.path("permit_id").textValue(),h.owner,h.device,
+                        h.runId,"other",h.device+":uia",0L));
+                assertFalse(bound.has("retry_of"));
+                assertEquals(routine?"ROUTINE":"REVIEW",bound.path("input_policy").textValue());
+                assertEquals(routine,permits.routineFor(h.owner,h.device,bound));
+                assertEquals(fresh.path("snapshotId"),bound.path("snapshot_id"));
+                assertEquals("u4",bound.path("ref").textValue());
+            } else {
+                assertTrue(h.toolViews.isEmpty(),branch);
+                if ("repeat".equals(branch)) assertTrue(NativeNavigationCycle.blocked(h.calls.getLast()));
+                if ("unrequested".equals(branch))
+                    assertEquals(ExplicitEffect.NOT_REQUESTED,h.calls.getLast().result().path("code").asText());
+            }
+            assertFalse(CoordinatorProjection.fromRun(h.runRef.get(),null,h.calls,"DRIVE").goalVerified(),branch);
+        }
+    }
+
+    @Test void aChangedLabelOrPositionIsNotPermissionForAnEquivalentClick() {
+        for (String fault:List.of("row","focus","name","newOfSameKind","point","different","link","search")) {
+            var p=relabelledButton();
+            var current=facts(p,2);
+            current.put("truncated",true); // a single partial but proven read is enough to change methods
+            ((ObjectNode)current.at("/refs/0")).put("f",false);
+            var second=(ObjectNode)current.at("/refs/1");
+            var next=probeNext(p,"u4","click");
+            switch(fault) {
+                case "row" -> {
+                    ((ObjectNode)current.at("/refs/0")).put("k","link");
+                    next.put("ref","u3");
+                }
+                case "focus" -> second.put("f",true);
+                case "name" -> second.put("n","  "+facts(p,0).at("/refs/0/n").asText()+"  ");
+                case "newOfSameKind" -> second.put("k","button");
+                case "point" -> next.put("x",40).put("y",22);
+                case "link" -> next.put("link_kind","PUBLIC_READING").put("effect_class","SUBMIT_OR_WRITE");
+                case "search" -> {
+                    second.put("k","edit").put("n","Find").put("f",true);
+                    next.put("action","type_and_submit").put("effect_class","SUBMIT_OR_WRITE").put("text","sky");
+                }
+            }
+            assertTrue(checkReaction(p,"UNKNOWN",true).mayMoveOn(),fault);
+            verdict(fault,!Set.of("different","link","search").contains(fault),p,next);
+            for(var chord:List.of("alt+enter","shift+space","ctrl+return","vk_0x0d"))
+                verdict(chord,true,p,probeNext(p,"u4","hotkey").put("text",chord));
+        }
+    }
+
+    @Test void blockedRunCountsDeliveriesButNotRejectedOrCancelledInput() {
+        var p=new ArrayList<>(relabelledButton());
+        for(int i=0;i<3;i++)p.add(blockedMethod(p.size(),"uia_snapshot",json.createObjectNode().put("app","Reader")));
+        for(String code:List.of("STALE_TARGET","NOT_EXECUTED","INVALID_ARGUMENTS")) {
+            var rejected=json.createObjectNode().put("code",code).put("effectOccurred",false)
+                    .put("status","NOT_EXECUTED".equals(code)?"cancelled":"failed");
+            p.add(new LoopStore.Call("other"+p.size(),p.size(),"window_input_action",json.createObjectNode(),
+                    "fp","t","FINAL",UUID.randomUUID(),rejected));
+            assertEquals(3,NativeNavigationCycle.ignoredWarnings(p),code);
+        }
+        var delivery=p.get(1);
+        p.add(new LoopStore.Call("actual",p.size(),delivery.code(),delivery.arguments(),"fp","t","FINAL",
+                UUID.randomUUID(),delivery.result()));
+        assertEquals(0,NativeNavigationCycle.ignoredWarnings(p));
+        p.add(blockedMethod(p.size(),"uia_snapshot",json.createObjectNode().put("app","Reader")));
+        p.add(anotherReading(p.get(2),p.size()));
+        assertEquals(1,NativeNavigationCycle.ignoredWarnings(p));
+        var unseen=anotherReading(p.get(2),p.size());
+        ((ObjectNode)unseen.result().path("data")).put("offset",40);
+        p.add(unseen);
+        assertEquals(0,NativeNavigationCycle.ignoredWarnings(p));
+    }
+
+    @Test void genericRefusalsDoNotAuthorizeRepeatingAnEquivalentShortcutOrMovingOffWindow() {
+        for (String relation:List.of("FOREGROUND","BACKGROUND","DIFFERENT","absent")) {
+            var p=pointRefusal();
+            var action=(ObjectNode)p.get(1).arguments();
+            action.put("action","hotkey").put("text","ctrl+shift+t");
+            facts(p,1).put("action","hotkey").put("reason","CONTROL_NOT_FOCUSED");
+            var read=facts(p,2);
+            if ("absent".equals(relation)) {
+                read.remove("reactionTo");
+                read.remove("texts");
+            } else ((ObjectNode)read.path("reactionTo")).put("relation",relation);
+            var f=checkReaction(p,"UNKNOWN",true);
+            assertEquals("FOREGROUND".equals(relation),f.mayMoveOn(),relation);
+            if (f.mayMoveOn()) {
+                verdict("modifier order",true,p,probeNext(p,"u4","hotkey").put("text","shift+ctrl+t"));
+                verdict("other chord",false,p,probeNext(p,"u4","hotkey").put("text","esc"));
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import dev.jarvis.server.tools.ToolHistory;
 import dev.jarvis.shared.protocol.BrowserDestination;
 import dev.jarvis.shared.protocol.BrowserLinkPolicy;
 import dev.jarvis.shared.protocol.PublicNavigation;
+import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import java.text.Normalizer;
 import java.util.List;
@@ -169,6 +170,46 @@ final class WebReadback {
         return matches==1 ? null : DOCUMENT_REQUIRED;
     }
 
+    /** Derived from this run's receipts, including after a reconnect. A successful read
+     * closes the quarantine, but does not replenish the allowance for this dispatch. */
+    record AddressWait(int failures, String selector) {
+        static final int RETRIES=3;
+        boolean pending() { return selector!=null; }
+        boolean permits(String tool, JsonNode args) {
+            return !pending() || ("uia_snapshot".equals(tool) && args!=null && !selector.isBlank()
+                    && selector.equals(args.path("app").textValue()));
+        }
+    }
+
+    private static boolean hostEvidence(JsonNode data) {
+        // Older agents may return just the digest. Never accept a conflicting host with it.
+        return LargePayloadProtocol.validSha256(data.path("pageHostHash").textValue())
+                && (!data.has("pageHost") && !data.has("webSafety") || readable(data));
+    }
+
+    static AddressWait addressWait(List<LoopStore.Call> calls) {
+        int failures=0;
+        String selector=null;
+        for (var c:calls) {
+            if (OwnerWebLaunch.deliveredStep(c)) {
+                failures=0;
+                selector=null;
+                continue;
+            }
+            if (!"uia_snapshot".equals(c.code()) || !"FINAL".equals(c.state())
+                    || c.result()==null || "cancelled".equals(c.result().path("status").textValue())) continue;
+            if (OwnerWebLaunch.UNREADABLE.equals(c.result().path("code").textValue())) {
+                ++failures;
+                if (selector==null) selector=c.arguments().path("app").asText("");
+            } else if (selector!=null && NativeFeedback.verifiedRead(c)
+                    && selector.equals(c.arguments().path("app").textValue())
+                    && hostEvidence(c.result().path("data"))) {
+                selector=null;
+            }
+        }
+        return new AddressWait(failures,selector);
+    }
+
     static String observe(String owner, List<LoopStore.Call> calls,LoopStore.Call read,ObjectNode result) {
         JsonNode data=result.path("data");
         switch(data.path("webSafety").asText()) {
@@ -178,18 +219,17 @@ final class WebReadback {
             case "ALTERNATIVE": return ALTERNATIVE;
             case "LEAVE": return LEAVE;
         }
+        var wait=addressWait(calls);
+        if (!wait.permits(read.code(),read.arguments())) return OwnerWebLaunch.LINK_DENIED;
+        if (wait.pending() && (!"verified".equals(result.path("status").textValue())
+                || !"OK".equals(data.path("status").textValue()) || !hostEvidence(data)))
+            return OwnerWebLaunch.UNREADABLE;
         String issue=OwnerWebLaunch.checkReadback(calls,read,result);
         if (!readable(data) || !"verified".equals(result.path("status").asText())) return issue;
         String actual=data.path("pageHost").asText();
         boolean hard=locked(owner);
         if (issue!=null && (!OwnerWebLaunch.REDIRECT.equals(issue) || hard))return issue;
-        LoopStore.Call action=null;
-        for(var c:calls.reversed()) {
-            if(c.ordinal()>=read.ordinal())continue;
-            if(c.result()==null || !OwnerWebLaunch.delivered(c))break;
-            action=c;
-            break;
-        }
+        var action=OwnerWebLaunch.precedingAction(calls,read);
         String previous=null, destination=null;
         boolean verifiedChange=false, queryPage=false;
         if(action!=null && "browser_open_in".equals(action.code())) {

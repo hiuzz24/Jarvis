@@ -180,4 +180,49 @@ class WebReadbackTest {
         assertFalse(WebReadback.locked("Only use this page"));
         assertTrue(WebReadback.locked("Do not leave this page"));
     }
+
+    @Test void slowSearchKeepsItsOriginalWindowWitnessThroughCancelledBatchSiblings() {
+        var original=page("example.org",'1');
+        original.put("checkedWebHost",original.at("/data/pageHostHash").asText());
+        var prior=read(0,original);
+        var action=submit(original,"technical reference");
+        var miss=read(2,object().put("status","failed").put("code",OwnerWebLaunch.UNREADABLE));
+        var tail=new LoopStore.Call("tail",3,"uia_snapshot",object().put("app","browser"),"t","device",
+                "FINAL",null,object().put("status","cancelled").put("code","NOT_EXECUTED"));
+        var calls=List.of(prior,action,miss,tail);
+        var arrival=page("www.bing.com",'2');
+        var current=read(4,arrival);
+        var proof=((ObjectNode)arrival.path("data")).putObject("reactionTo")
+                .put("snapshotId",original.at("/data/snapshotId").asText()).put("relation","DIFFERENT");
+        assertEquals(OwnerWebLaunch.REDIRECT,WebReadback.observe("Tìm thông tin",calls,current,arrival));
+        proof.put("relation","FOREGROUND");
+        assertEquals(OwnerWebLaunch.REDIRECT,WebReadback.observe("Không rời trang example.org",calls,current,arrival));
+        assertNull(WebReadback.observe("Tìm thông tin",calls,current,arrival));
+        assertTrue(arrival.path("queryPage").asBoolean());
+        assertEquals(1,WebReadback.addressWait(calls).failures());
+    }
+
+    @Test void onlyDeliveredInputOrLaunchReplenishesTheMissingAddressBudget() {
+        var failed=object().put("status","failed").put("code",OwnerWebLaunch.UNREADABLE);
+        var prior=page("example.org",'1');
+        var success=read(1,prior);
+        var history=new java.util.ArrayList<>(List.of(read(0,failed),success,read(2,failed)));
+        history.add(read(3,object().put("status","cancelled").put("code",OwnerWebLaunch.UNREADABLE)));
+        history.add(read(4,object().put("status","cancelled").put("code","NOT_EXECUTED")));
+        var sent=submit(prior,"search");
+        history.add(new LoopStore.Call("refused",5,sent.code(),sent.arguments(),"fp","device",
+                "FINAL",UUID.randomUUID(),object().put("status","failed").put("effectOccurred",false)));
+        assertEquals(2,WebReadback.addressWait(history).failures());
+        assertTrue(WebReadback.addressWait(history).pending());
+        var conflict=page("example.org",'c');
+        ((ObjectNode)conflict.path("data")).put("pageHost","example.net");
+        assertEquals(OwnerWebLaunch.UNREADABLE,WebReadback.observe("Tìm",history,read(6,conflict),conflict));
+        for (String code:List.of("window_input_action","browser_open_in","open_application")) {
+            var p=new java.util.ArrayList<>(history);
+            p.add(new LoopStore.Call("delivered",6,code,sent.arguments(),"fp","device","FINAL",
+                    UUID.randomUUID(),sent.result()));
+            assertEquals(0,WebReadback.addressWait(p).failures(),code);
+            assertFalse(WebReadback.addressWait(p).pending(),code);
+        }
+    }
 }

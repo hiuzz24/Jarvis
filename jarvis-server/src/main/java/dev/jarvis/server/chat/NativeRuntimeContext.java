@@ -38,21 +38,27 @@ final class NativeRuntimeContext {
                                        InterruptedRecovery interrupted) {
         if(!Set.of("GUIDE","BACKGROUND","DRIVE").contains(mode))throw new IllegalArgumentException("Unknown execution mode");
         var out=new ArrayList<>(history);
+        var origin=WebReadback.addressWait(calls);
+        boolean reporting=finalReport || blocks>=NativeNavigationCycle.MAX_BLOCKS
+                || NativeNavigationCycle.ignoredWarnings(calls)>=NativeNavigationCycle.MAX_IGNORED;
+        boolean drive="DRIVE".equals(mode) && !reporting && !origin.pending();
         out.add(NativeMessage.facts("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
                 +"{\"platform\":\"Windows\",\"executionMode\":\""+mode+"\",\"screenObservationInHistory\":"+observed
                 +",\"replyPresentation\":\"reply-v1\",\"permissions\":\"enforced independently by Policy and Agent\""
-                +("DRIVE".equals(mode)&&(feedback==null || !feedback.needsRead())&&!finalReport&&blocks<NativeNavigationCycle.MAX_BLOCKS&&MultiStepPlan.enabled()?",\"routineInputChain\":true":"")
+                +(drive&&(feedback==null || !feedback.needsRead())&&MultiStepPlan.enabled()?",\"routineInputChain\":true":"")
                 +(windowOnly ? ",\"windowScope\":\"EXISTING_WINDOW_ONLY\"" : "")
                 +(observed && currentHostPinned(calls) ? ",\"browserHostPinned\":true" : "")
                 +(blocks>0?",\"blockedNavigationAttempts\":"+blocks:"")
-                +(finalReport||blocks>=NativeNavigationCycle.MAX_BLOCKS?",\"observationOnly\":true,\"replyRequired\":\"REPORT_VERIFIED_PART_AND_WHAT_REMAINS\"":"")
+                +(reporting?",\"observationOnly\":true,\"replyRequired\":\"REPORT_VERIFIED_PART_AND_WHAT_REMAINS\"":"")
                 +(feedback==null ? "" : ",\"transition\":\""+feedback.transition().name()
                         +"\",\"requiresObservation\":"+feedback.needsRead())
-                +(RoutineRecovery.ready(feedback) ? ",\"routineRetriesLeft\":"
+                +(drive && feedback!=null && feedback.mayMoveOn() ? ",\"mayMoveOn\":true" : "")
+                +(origin.pending() ? ",\"addressReadOnly\":true" : "")
+                +(drive && RoutineRecovery.ready(feedback) ? ",\"routineRetriesLeft\":"
                         +Math.max(0,1+RoutineRecovery.MAX_RETRIES-RoutineRecovery.attempts(calls,feedback))
-                        : interrupted==null || finalReport || !"DRIVE".equals(mode) ? "" : interrupted.hint(calls))
+                        : interrupted==null || !drive ? "" : interrupted.hint(calls))
                 +destinations.visibleQuotes(history)
-                +navigationHint(cycle)+"}",finalReport || blocks>=NativeNavigationCycle.MAX_BLOCKS));
+                +navigationHint(cycle)+"}",reporting));
         return List.copyOf(out);
     }
     // Inform the model about an existing constraint. No raw host, URL or new authority.

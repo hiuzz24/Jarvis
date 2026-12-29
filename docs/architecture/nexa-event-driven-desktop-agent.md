@@ -154,7 +154,7 @@ Mọi trạng thái → PAUSED_OWNER / STOPPED / UNKNOWN / PARTIAL
 - Sau approval phải kiểm lại độ mới; approval không làm target cũ trở nên hợp lệ.
 - Agent kiểm ngay trước dispatch, phát đúng một thao tác, lưu receipt.
 - Observer lấy bằng chứng sau thao tác. Verifier kiểm postcondition độc lập với lời model nói.
-- Nếu chưa đạt nhưng biết rõ trạng thái mới, model quyết định bước tiếp. Nếu hiệu ứng không rõ, dừng UNKNOWN hoặc hỏi người dùng; không tự lặp hành động có thể gây tác dụng kép.
+- Nếu chưa đạt nhưng biết rõ trạng thái mới, model quyết định bước tiếp. Giữ UNKNOWN khi chưa rõ tác dụng. Chỉ đổi bước sau quan sát mới theo A hoặc thử mới theo N3 của [kế hoạch](nexa-skydive-parity-plan.md). Không tự lặp hành động có thể gây tác dụng kép. Áp dụng B khi đề xuất lặp và C khi chờ địa chỉ trang theo quyết định 29/12/2026.
 
 EXECUTE_ONE vẫn là mặc định. Một thao tác có thể gồm các sự kiện input cấp thấp cần thiết như mouse down/up, tổ hợp phím, gõ một đoạn hoặc một lần kéo. Gõ/kéo phải ngắt được.
 

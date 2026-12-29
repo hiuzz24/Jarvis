@@ -76,17 +76,18 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
 
     // Readback scenarios share this suite's isolated Flyway schema and synthetic Owner.
     // Keep the real minute limit intact so unrelated auto-approval cases cannot exhaust it.
-    // V05. The refusal occurred before the pointer dispatch. The window still needs
-    // to be witnessed twice before a different input can be proposed.
-    @Test void refusedClickNeedsTwoFreshReadbacksBeforeADifferentControlCanBeDispatched() throws Exception {
-        pointRefusalThenDifferentControl(false);
+    // One fresh foreground observation permits a different proposal. A second
+    // identical view can still settle the older no-effect refusal as NO_CHANGE.
+    @Test void aNonDeliveredPointAllowsAnotherControlAfterOneFreshRead() throws Exception {
+        pointRefusalThenDifferentControl(false,2,"UIA_REF_POINT_UNVERIFIED");
     }
-
-    @Test void linkOutsideWindowCanOnlyYieldANewProposalAfterTwoFreshReads() throws Exception {
-        pointRefusalThenDifferentControl(true);
+    @Test void noBoundsCanStillSettleWithTwoViews() throws Exception {
+        pointRefusalThenDifferentControl(false,3,"UIA_REF_NO_BOUNDS");
     }
-
-    private void pointRefusalThenDifferentControl(boolean link) throws Exception {
+    @Test void linkOutsideWindowCanStillSettleWithTwoViews() throws Exception {
+        pointRefusalThenDifferentControl(true,3,"UIA_REF_WINDOW_MISMATCH");
+    }
+    private void pointRefusalThenDifferentControl(boolean link,int last,String reason) throws Exception {
         String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
         String bid="win_0000000000000c01",sid="uia_0000000000000c01";
         String role=link?"link":"button";
@@ -99,10 +100,10 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         runDispatcherTick();
         answer(rejected,clickVerified(history.get(OWNER,rejected).arguments())
                 .put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE")
-                .put("reason",link?"UIA_REF_WINDOW_MISMATCH":"UIA_REF_NO_BOUNDS").put("transition","UNKNOWN"));
+                .put("reason",reason).put("transition","UNKNOWN"));
         assertTrue(NativeFeedback.refusedPoint(store.calls(id).getLast()),()->store.calls(id).toString());
         assertTrue(NativeFeedback.latest(store.calls(id)).needsRead());
-        for(int i=2;i<4;i++) {
+        for(int i=2;i<=last;i++) {
             var args=json.createObjectNode().put("app","any-app");
             var tc=new NativeToolCall("scan"+i,"uia_snapshot",args.toString(),args,null);
             when(provider.requestNative(anyList(),anySet())).thenReturn(
@@ -112,16 +113,19 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
             runDispatcherTick();
             var view=uiaSnap("win_0000000000000c0"+i,"uia_0000000000000c0"+i,
                     role,"Browse","u1","button","Next","u2").put("pageHostHash",host);
-            if (!link) ((ObjectNode)view.at("/refs/0")).put("noBounds",true);
+            if ("UIA_REF_NO_BOUNDS".equals(reason)) ((ObjectNode)view.at("/refs/0")).put("noBounds",true);
             view.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
             answer(read,view);
             var feedback=NativeFeedback.latest(store.calls(id));
-            assertEquals(!link,store.calls(id).getLast().result().at("/data/refs/0/noBounds").asBoolean());
+            assertEquals("UIA_REF_NO_BOUNDS".equals(reason),store.calls(id).getLast().result().at("/data/refs/0/noBounds").asBoolean());
+            assertEquals(i==2,feedback.mayMoveOn());
+            assertTrue(feedback.permits("window_input_action"));
+            assertFalse(loop.projection(OWNER,conversation).goalVerified());
             assertEquals(i==2,feedback.needsRead());
             assertEquals(i==2?"UNKNOWN":"NO_CHANGE",feedback.transition().name());
             assertEquals(1,dispatched(read).size());
         }
-        var next=clickArgs("win_0000000000000c03","uia_0000000000000c03","u2");
+        var next=clickArgs("win_0000000000000c0"+last,"uia_0000000000000c0"+last,"u2");
         var tc=new NativeToolCall("other","window_input_action",next.toString(),next,null);
         when(provider.requestNative(anyList(),anySet())).thenReturn(
                 new NativeReply("Use visible control",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
@@ -130,7 +134,9 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         runDispatcherTick();
         var bound=history.get(OWNER,chosen).arguments();
         assertEquals("u2",bound.path("ref").asText());
-        assertEquals("uia_0000000000000c03",bound.path("snapshot_id").asText());
+        assertEquals("uia_0000000000000c0"+last,bound.path("snapshot_id").asText());
+        assertNotEquals(history.get(OWNER,rejected).arguments().path("permit_id"),bound.path("permit_id"));
+        assertFalse(bound.has("retry_of"));
         assertEquals(host,bound.path("expected_host_hash").asText());
         assertEquals(1,dispatched(rejected).size());
         assertEquals(1,dispatched(chosen).size());

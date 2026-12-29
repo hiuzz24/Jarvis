@@ -45,6 +45,19 @@ public enum WindowTransition {
                 && "unknown".equals(out.path("effectOccurred").asText());
     }
 
+    /** A refused operation can retain an observation witness, never an input permit.
+     * Both the effect and any component statuses must explicitly exclude delivery. */
+    public static boolean refusedBeforeInput(JsonNode out) {
+        return out != null && Set.of("STALE_TARGET", "FOCUS_CHANGED", "TARGET_MISMATCH")
+                .contains(out.path("status").asText(""))
+                && "false".equals(out.path("effectOccurred").textValue())
+                && "NONE".equals(out.path("verification").textValue())
+                && !out.has("targetState") && !out.has("linkTransition") && !InputInterruption.interrupted(out)
+                && (!out.has("typedStatus") || "NOT_SENT".equals(out.path("typedStatus").textValue()))
+                && (!out.has("submitStatus") || "NOT_SENT".equals(out.path("submitStatus").textValue()))
+                && (!"ENTRY_NOT_SELECTED".equals(out.path("reason").asText()) || unselectedEntry(out));
+    }
+
     /** Strictly pre-dispatch. Never infer a missing hit area from a generic stale or unknown receipt. */
     public static boolean noPointRefusal(JsonNode out) {
         return out!=null && "STALE_TARGET".equals(out.path("status").asText())

@@ -1,14 +1,18 @@
 package dev.jarvis.server.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.jarvis.shared.protocol.InputInterruption;
+import dev.jarvis.shared.protocol.KeyboardChord;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.WindowInputSafety;
 import dev.jarvis.shared.protocol.WindowTransition;
 
 import java.text.Normalizer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Reconstruct from this run's completed device calls, including after a reconnect. No permissions live here. */
 record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.Call action,
@@ -34,7 +38,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (!matchesReceipt(step))
                 return waitFor(WindowTransition.UNKNOWN,step,null,null);
             var before=boundView(calls,i,step);
-            if (dev.jarvis.shared.protocol.InputInterruption.interrupted(output))
+            if (InputInterruption.interrupted(output))
                 return waitFor(WindowTransition.UNKNOWN,step,before,null);
             var kind=WindowTransition.receipt(output);
             if (step.result().hasNonNull("matchedLinkHostHash") && kind==WindowTransition.UNKNOWN)
@@ -68,6 +72,12 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         boolean refused="failed".equals(step.result().path("status").asText())
                 && step.result().path("effectOccurred").isBoolean() && !step.result().path("effectOccurred").asBoolean();
         if (kind==WindowTransition.WINDOW_GONE) return waitFor(kind,step,before,after);
+        // A refused request cannot inherit a matching title or a coincidentally
+        // identical tree after its live witness disappeared.
+        if (refused && (!sameApp || !"uia_snapshot".equals(after.code())
+                || !provesWindow(step,current) || !"FOREGROUND".equals(relation)
+                || "OTHER_PROCESS".equals(current.path("focus").textValue())))
+            return waitFor(kind,step,before,after);
         if (output.has("targetState") || !proof.isMissingNode()) {
             if (!proof.path("snapshotId").equals(output.path("snapshotId")) || relation.isEmpty()
                     || "UNKNOWN".equals(relation))
@@ -77,8 +87,9 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if (kind==WindowTransition.DIALOG) return waitFor(kind,step,before,after);
             if ("DIFFERENT".equals(relation) && !previous.has("surfaceRole"))
                 return waitFor(WindowTransition.UNKNOWN,step,before,after);
-            if ("BACKGROUND".equals(relation) && kind==WindowTransition.FOCUS_LOST)
-                return waitFor(WindowTransition.FOCUS_LOST,step,before,after);
+            if ("BACKGROUND".equals(relation))
+                return waitFor(kind==WindowTransition.FOCUS_LOST || "OTHER_PROCESS".equals(current.path("focus").textValue())
+                        ? WindowTransition.FOCUS_LOST : WindowTransition.UNKNOWN,step,before,after);
         }
         // The focus click may have expanded a suggestion list. It is not evidence of a
         // submitted query. Nothing except an exact live field proof can settle this refusal.
@@ -572,8 +583,122 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 && sameControl(now,ref(data(before),args.path("ref").asText("")));
     }
 
+    /** New proposal, never proof of the old effect. The new observation has
+     * its own binding; reactionTo is the Agent's link to the preceding one. */
+    boolean mayMoveOn() {
+        if (!needsRead || transition!=WindowTransition.UNKNOWN || before==null || after==null
+                || !"uia_snapshot".equals(after.code()) || !verifiedRead(after)
+                || before.ordinal()>=action.ordinal() || action.ordinal()>=after.ordinal()
+                || after.result().has("measurement") || after.result().path("measurementUnavailable").asBoolean()
+                || action.result().path("stop").asBoolean() || InputInterruption.interrupted(data(action))) return false;
+        var prior=data(before);
+        var now=data(after);
+        if (prior.path("app").asText("").isBlank()
+                || !prior.path("app").asText().equalsIgnoreCase(now.path("app").asText())
+                || "OTHER_PROCESS".equals(now.path("focus").asText())
+                || !provesWindow(action,now) || !"FOREGROUND".equals(now.at("/reactionTo/relation").textValue())) return false;
+        if (nothingSent()) return true;
+        var args=action.arguments();
+        boolean byImage="window_vision_read".equals(before.code());
+        if (byImage!=args.hasNonNull("x") || byImage!=args.hasNonNull("y")) return false;
+        var receipt=action.result();
+        return "SENT_UNVERIFIED".equals(receipt.path("code").textValue())
+                && "unknown".equals(receipt.path("status").textValue())
+                && "SENT_UNVERIFIED".equals(data(action).path("status").textValue())
+                && WindowInputSafety.classify(prior,action.arguments())==WindowInputSafety.Tier.ROUTINE;
+    }
+
+    private boolean nothingSent() {
+        var receipt=action.result();
+        return "failed".equals(receipt.path("status").textValue())
+                && receipt.path("retryable").isBoolean() && receipt.path("retryable").booleanValue()
+                && receipt.path("effectOccurred").isBoolean() && !receipt.path("effectOccurred").booleanValue()
+                && WindowTransition.refusedBeforeInput(data(action));
+    }
+
+    private static boolean commits(JsonNode next) {
+        if (!"hotkey".equals(next.path("action").textValue())) return false;
+        int[] keys=keys(next);
+        if (keys==null) return true;
+        int key=keys[keys.length-1];
+        return key==0x0d || key==0x20; // Enter / Space also commit with modifiers.
+    }
+
+    private static int[] keys(JsonNode args) {
+        try {
+            var keys=KeyboardChord.parse(args.path("text").asText(""));
+            // Modifier order and left/right aliases are not different ways of pressing the same shortcut.
+            for(int i=0;i<keys.length;i++) keys[i]=switch(keys[i]) {
+                case 0xa0,0xa1 -> 0x10;
+                case 0xa2,0xa3 -> 0x11;
+                case 0xa4,0xa5 -> 0x12;
+                case 0x5c -> 0x5b;
+                default -> keys[i];
+            };
+            Arrays.sort(keys,0,keys.length-1);
+            return keys;
+        } catch (IllegalArgumentException invalid) { return null; }
+    }
+
+    private static boolean sameRow(JsonNode view,JsonNode target,JsonNode fresh,JsonNode chosen) {
+        int index=view.path("offset").asInt()-fresh.path("offset").asInt();
+        for (var row:view.path("refs")) {
+            if (row.path("r").equals(target.path("r")))
+                return index>=0 && chosen.path("r").equals(fresh.path("refs").path(index).path("r"));
+            index++;
+        }
+        return false;
+    }
+
+    private static boolean sameLabel(JsonNode left,JsonNode right) {
+        String name=normalized(left.path("n").asText(""));
+        return !name.isEmpty() && name.equals(normalized(right.path("n").asText("")));
+    }
+
+    /** Treat possible repetitions conservatively. A row or caption can veto a repeat,
+     * never authorize an action. New proposals still pass the regular dispatch checks. */
+    boolean mayRepeatLast(JsonNode next) {
+        var args=action.arguments();
+        String was=args.path("action").asText(), now=next.path("action").asText();
+        if ("hotkey".equals(was)) {
+            if (!"hotkey".equals(now)) return false;
+            int[] first=keys(args), second=keys(next);
+            return first==null || second==null || Arrays.equals(first,second);
+        }
+        boolean typed=Set.of("type","type_and_submit").contains(was);
+        boolean typing=Set.of("type","type_and_submit").contains(now);
+        boolean click=Set.of("click","double_click","right_click").contains(was);
+        boolean clicking=Set.of("click","double_click","right_click").contains(now);
+        var old=data(before);
+        var fresh=data(after);
+        var target=ref(old,args.path("ref").asText(""));
+        var chosen=ref(fresh,next.path("ref").asText(""));
+        boolean point=next.hasNonNull("x") || next.hasNonNull("y");
+        if (nothingSent()) {
+            if (!was.equals(now) && !(click && clicking || typed && typing)) return false;
+            if (args.hasNonNull("x")) return point;
+            if (point) return false; // A new image point instead of a refused UIA ref.
+            return target==null || chosen==null || sameControl(chosen,target)
+                    || sameLabel(chosen,target) || sameRow(old,target,fresh,chosen);
+        }
+        if (typed) return typing || commits(next);
+        if ("drag".equals(was) && "drag".equals(now)) {
+            return point || target==null || chosen==null || sameControl(chosen,target)
+                    || sameRow(old,target,fresh,chosen);
+        }
+        if (!click) return false;
+        if (commits(next)) return true;
+        if (!clicking) return false;
+        if (point || chosen==null || chosen.path("f").asBoolean()) return true;
+        if (target==null) return false; // Previous image had no UIA target.
+        if (sameLabel(chosen,target) || sameControl(chosen,target) || sameRow(old,target,fresh,chosen)) return true;
+        if (!chosen.path("k").equals(target.path("k"))) return false;
+        for (var item:old.path("refs")) if (sameControl(item,chosen)) return false;
+        return true; // Same kind, new control: possibly the old target with a different label.
+    }
+
     boolean permits(String code) {
-        if (selectionOnly()) return READS.contains(code) || "window_input_action".equals(code);
+        if (selectionOnly() || mayMoveOn()) return READS.contains(code) || "window_input_action".equals(code);
         return !needsRead || READS.contains(code) || "list_open_windows".equals(code)
                 && (transition==WindowTransition.WINDOW_GONE || transition==WindowTransition.DIALOG);
     }

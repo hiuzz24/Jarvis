@@ -159,6 +159,59 @@ class CuaReceiptContractTest {
         }
     }
 
+    @Test void pointRefusalsKeepOnlyAnObservationOnTheSameLiveBinding() throws Exception {
+        for (var gap:CuaDesktopBackend.RefGap.values()) {
+            var sdk=new ScriptedSdk();
+            var windows=new FakeWindows();
+            var backend=backend(sdk,windows);
+            backend.useRefPointResolverForTest((rec,ref,active)->new CuaDesktopBackend.RefPoint(null,gap));
+            var out=clickTaskbar(backend);
+            assertTrue(sdk.calls.isEmpty());
+            assertEquals(gap==CuaDesktopBackend.RefGap.NO_BOUNDS ? "UIA_REF_NO_BOUNDS" : "UIA_REF_POINT_UNVERIFIED",
+                    out.path("reason").textValue());
+            var args=Map.of("action","click","ref",out.path("ref").asText(),"binding_id",out.path("bindingId").asText(),
+                    "snapshot_id",out.path("snapshotId").asText());
+            var source=WindowReaction.begin(args.get("snapshot_id"),windows.taskbar,windows);
+            var read=WindowsTools.RefusalRead.capture(source,args,out,7,null,windows,()->true);
+            assertNotNull(read);
+            assertNull(read.editor());
+            assertEquals(7,read.epoch());
+            var next=JSON.createObjectNode().put("status","OK").put("app","Reader").put("title","Report")
+                    .put("bindingId","win_0000000000000002").put("snapshotId","uia_0000000000000002").put("truncated",false);
+            next.putArray("refs"); next.putArray("candidates");
+            var proof=read.window().readback(next,windows.taskbar,windows).path("reactionTo");
+            assertEquals(args.get("snapshot_id"),proof.path("snapshotId").textValue());
+            assertEquals("FOREGROUND",proof.path("relation").textValue());
+            var gone=new FakeWindows(){ @Override public boolean destroyed(long handle){return true;} };
+            var other=new FakeWindows(){ @Override public Optional<WindowCandidate> findWindow(long h) {
+                return Optional.of(reader(h,taskbar.pid(),taskbar.processStartEpochMs()+1,taskbar.title()));
+            }};
+            assertTrue(read.stillLive(windows.taskbar,windows));
+            assertFalse(read.stillLive(null,windows));
+            assertFalse(read.stillLive(other.findWindow(windows.taskbar.hwnd()).orElseThrow(),windows));
+            for (var invalid:List.of(gone,other)) {
+                assertNull(WindowsTools.RefusalRead.capture(source,args,out,7,null,invalid,()->true));
+                assertFalse(read.stillLive(windows.taskbar,invalid),"The original window disappeared after refusal");
+            }
+            var lease=new java.util.concurrent.atomic.AtomicBoolean(true);
+            assertNull(WindowsTools.RefusalRead.capture(source,args,out,7,null,windows,()->lease.getAndSet(false)));
+            for (var key:List.of("snapshot_id","binding_id","ref","action")) {
+                var changed=new java.util.HashMap<>(args);
+                changed.put(key,"other");
+                assertNull(WindowsTools.RefusalRead.capture(source,changed,out,7,null,windows,()->true),key);
+            }
+            for (String why:List.of("PRIVATE","UAC_SECURE_DESKTOP","CANCELLED","USER_INTERVENED","UNKNOWN","SENT_UNVERIFIED")) {
+                var bad=((ObjectNode)out.deepCopy()).put("status",why);
+                assertNull(WindowsTools.RefusalRead.capture(source,args,bad,7,null,windows,()->true),why);
+            }
+            for (String status:List.of("STALE_TARGET","TARGET_MISMATCH","FOCUS_CHANGED")) {
+                var blocked=((ObjectNode)out.deepCopy()).put("status",status).put("reason","CONTROL_NOT_FOCUSED");
+                assertNotNull(WindowsTools.RefusalRead.capture(source,args,blocked,7,null,windows,()->true),status);
+                assertNull(WindowsTools.RefusalRead.capture(source,args,blocked.put("effectOccurred","unknown"),7,null,windows,()->true));
+            }
+        }
+    }
+
     @Test void slidersAreSnapshotBoundReadingsNeverInputTargets() {
         var root=JSON.createObjectNode();
         var inputs=root.putArray("sliders");

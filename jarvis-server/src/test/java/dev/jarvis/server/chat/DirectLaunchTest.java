@@ -20,7 +20,7 @@ class DirectLaunchTest {
  }
  private void model(String tool,String... args)throws Exception {
   var a=s.json.createObjectNode();for(int i=0;i<args.length;i+=2)a.put(args[i],args[i+1]);
-  when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(s.tc("launch",tool,a)),null,"tool_calls"));
+  when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(s.tc(s.calls.isEmpty()?"launch":"next"+s.calls.size(),tool,a)),null,"tool_calls"));
   s.coordinator.process(s.runId);
  }
  private static ApplicationProtocol.Entry app(){return new ApplicationProtocol.Entry(ID,"Calculator","","Microsoft.WindowsCalculator_8wekyb3d8bbwe!App","AUMID","PACKAGED_REGISTRATION",PRINT,true,false,"","");}
@@ -154,9 +154,57 @@ class DirectLaunchTest {
   readWindow("msedge","www.youtube.org",OwnerWebLaunch.REDIRECT);
   assertTrue(LoopCoordinator.summary(s.calls,OwnerWebLaunch.REDIRECT).contains("ngoài phạm vi được xác minh"));
  }
- @Test void missingOriginStopsTheRun()throws Exception {
+ private LoopStore.Call finishAddressRead(int read,String host,String safety)throws Exception {
+  long end=System.nanoTime()+5_000_000_000L;
+  while(s.calls.stream().noneMatch(c->c.request()!=null&&!"FINAL".equals(c.state()))&&System.nanoTime()<end) {
+   s.coordinator.reconcile();
+   Thread.sleep(20);
+  }
+  var active=s.calls.stream().filter(c->c.request()!=null&&!"FINAL".equals(c.state())).findFirst().orElseThrow();
+  assertEquals("uia_snapshot",active.code());
+  var out=s.json.createObjectNode().put("status","OK").put("bindingId","win_%016x".formatted(read))
+    .put("snapshotId","uia_%016x".formatted(read)).put("app","msedge").put("title","held_unverified_title")
+    .put("truncated",false);
+  out.putArray("refs");
+  out.putArray("candidates");
+  if(host!=null)out.put("pageHostHash",BrowserDestination.hostDigest(host));
+  if(safety!=null) {
+   out.put("webSafety",safety);
+   if ("HTTPS".equals(safety)||"HTTP".equals(safety))out.put("pageHost",host);
+  }
+  assertTrue(ToolCatalog.validOutput("uia_snapshot",out),"use a real wire shape");
+  s.finishActive(ToolState.SUCCEEDED,out);
+  s.coordinator.reconcile();
+  return s.calls.stream().filter(c->c.id().equals(active.id())).findFirst().orElseThrow();
+ }
+
+ @Test void missingOriginIsReadAgainThreeTimesThenStopsTheRun()throws Exception {
   openNamedSite();
-  readWindow("msedge",null,OwnerWebLaunch.UNREADABLE);
+  var n=new java.util.concurrent.atomic.AtomicInteger();
+  when(s.provider.requestNative(anyList(),anySet())).thenAnswer(i->{
+   int k=n.incrementAndGet();
+   List<NativeMessage> context=i.getArgument(0);
+   assertTrue(context.getLast().content().contains("\"addressReadOnly\":true"));
+   assertFalse(context.toString().contains("held_unverified_title"));
+   assertEquals(Set.of("uia_snapshot"),i.getArgument(1,Set.class));
+   return new NativeReply(null,List.of(s.tc("again"+k,"uia_snapshot",s.json.createObjectNode().put("app","msedge")),
+     s.tc("more"+k,"uia_snapshot",s.json.createObjectNode().put("app","msedge").put("offset",40+k))),null,"tool_calls");
+  });
+  for(int read=1;read<=4;read++) {
+   if(read>1)s.coordinator.process(s.runId);
+   var done=finishAddressRead(read,null,null);
+   assertEquals(0,LoopCoordinator.blankReads(s.calls));
+   assertFalse(LoopCoordinator.sameBlankMethod(s.calls,"uia_snapshot",done.arguments()));
+   assertEquals(read,WebReadback.addressWait(s.calls).failures());
+   if(read<4)assertEquals(4-read,done.result().path("addressRetriesLeft").asInt());
+   assertEquals(OwnerWebLaunch.UNREADABLE,done.result().path("code").asText());
+   assertFalse(done.result().has("data"));
+   assertEquals(read<4,done.result().path("retryable").asBoolean());
+   assertEquals(read<4?"QUEUED":"FAILED",s.runRef.get().state(),"read "+read);
+  }
+  assertEquals(3,n.get());
+  assertEquals(3,s.calls.stream().filter(c->c.id().startsWith("more")).count());
+  assertTrue(s.calls.stream().filter(c->c.id().startsWith("more")).allMatch(c->c.request()==null&&"NOT_EXECUTED".equals(c.result().path("code").asText())));
  }
  @Test void aSuggestedPagePathCannotComeFromTheModel()throws Exception {
   command("Mở YouTube");
@@ -201,5 +249,57 @@ class DirectLaunchTest {
   s.toolViews.put(v.id(),new ToolHistory.View(v.id(),v.deviceId(),v.deviceName(),v.toolCode(),v.arguments(),v.riskLevel(),ToolState.FAILED,"EXECUTABLE_UNAVAILABLE",v.createdAt(),v.createdAt(),null,null,false,null));
   s.coordinator.reconcile();
   assertEquals("QUEUED",s.runRef.get().state());assertFalse(s.calls.getFirst().result().path("effectOccurred").asBoolean());
+ }
+
+ private void pendingAddress()throws Exception {
+  openNamedSite();
+  assertEquals(OwnerWebLaunch.UNREADABLE,finishAddressRead(1,null,null).result().path("code").asText());
+  assertTrue(WebReadback.addressWait(s.calls).pending());
+ }
+
+ @Test void pageReadyOnLastReadReleasesLockWithoutCreditingAnotherDispatch()throws Exception {
+  pendingAddress();
+  for(int n=2;n<=4;n++) {
+   var again=s.tc("retry"+n,"uia_snapshot",s.json.createObjectNode().put("app","msedge"));
+   when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(again),null,"tool_calls"));
+   s.coordinator.process(s.runId);
+   var result=finishAddressRead(n,n==4?"www.youtube.com":null,n==4?"HTTPS":null).result();
+   assertEquals("QUEUED",s.runRef.get().state());
+   assertEquals(n<4,WebReadback.addressWait(s.calls).pending());
+   assertEquals(n==4,result.has("data"));
+  }
+  assertEquals(3,WebReadback.addressWait(s.calls).failures());
+  assertTrue(CoordinatorProjection.lastEffectObserved(s.calls));
+ }
+
+ @Test void delayedAddressCannotBypassARealWarning()throws Exception {
+  pendingAddress();
+  model("uia_snapshot","app","msedge");
+  var result=finishAddressRead(2,null,"WARNING").result();
+  assertEquals(WebReadback.WARNING,result.path("code").textValue());
+  assertFalse(result.has("data"));
+  assertFalse(result.path("retryable").asBoolean());
+  assertEquals("FAILED",s.runRef.get().state());
+ }
+
+ @Test void mismatchingDomainIsNotAMissingDomainRetry()throws Exception {
+  pendingAddress();
+  model("uia_snapshot","app","msedge");
+  var result=finishAddressRead(2,"www.youtube.org",null).result();
+  assertEquals(OwnerWebLaunch.REDIRECT,result.path("code").textValue());
+  assertFalse(result.has("data"));
+  assertFalse(result.path("retryable").asBoolean());
+  assertEquals("FAILED",s.runRef.get().state());
+ }
+
+ @Test void aModelCannotSubstituteAnUnrelatedSelectorWhileOriginIsMissing()throws Exception {
+  pendingAddress();
+  var wait=WebReadback.addressWait(s.calls);
+  var args=s.json.createObjectNode().put("app","msedge");
+  for(var tool:List.of("open_application","browser_open_in","window_input_action","window_vision_read"))
+   assertFalse(wait.permits(tool,args),tool);
+  model("uia_snapshot","app","Other");
+  assertEquals("FAILED",s.runRef.get().state());
+  assertEquals(2,s.toolViews.size());
  }
 }
