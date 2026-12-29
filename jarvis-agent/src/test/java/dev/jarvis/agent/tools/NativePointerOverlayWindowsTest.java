@@ -70,4 +70,62 @@ class NativePointerOverlayWindowsTest {
    System.out.println("NEXA one click observedToHiddenMs=" + observedMs);
   }
  }
+
+ @Test void runMarkerRemainsAboveAnOverlappingTopmostWindowAfterCapture() throws Exception {
+  var api = User32.INSTANCE;
+  // An opaque test surface in our own process. Never promote, inspect or move another app.
+  var dpi = NativePointerOverlay.DisplayApi.INSTANCE.SetThreadDpiAwarenessContext(Pointer.createConstant(-4L));
+  assertNotNull(dpi);
+  HWND backing = null;
+  try (var overlay = new NativePointerOverlay()) {
+   backing = api.CreateWindowEx(0x080800A8, "STATIC", "", 0x88000006,
+           55, 70, 240, 175, null, null, null, null);
+   assertNotNull(backing);
+   assertTrue(api.SetLayeredWindowAttributes(backing, 0, (byte)255, 2));
+   assertTrue(api.SetWindowPos(backing, null, 0, 0, 0, 0, 0x0057));
+   assertEquals(8, api.GetWindowLong(backing, -20) & 8);
+   var permit = new AtomicBoolean(true);
+   var publish = overlay.beginRun(java.util.UUID.randomUUID(), permit::get);
+   publish.accept(new NativePointerOverlay.Event(160, 155, false));
+   waitFor(() -> overlay.hwnd() != 0 && overlay.diagnostics().get("painted") > 0);
+   HWND marker = new HWND(Pointer.createConstant(overlay.hwnd()));
+   assertAbove(marker, backing);
+   assertTrue(overlay.hideForCaptureAndAwait());
+   assertFalse(api.IsWindowVisible(marker));
+   overlay.resumeAfterCapture();
+   waitFor(() -> api.IsWindowVisible(marker));
+   assertAbove(marker, backing);
+   permit.set(false);
+   waitFor(() -> !api.IsWindowVisible(marker));
+   assertEquals(0, overlay.diagnostics().get("failures"));
+  } finally {
+   if (backing != null) api.DestroyWindow(backing);
+   NativePointerOverlay.DisplayApi.INSTANCE.SetThreadDpiAwarenessContext(dpi);
+  }
+ }
+
+ private static void assertAbove(HWND marker, HWND backing) {
+  var api = User32.INSTANCE;
+  int[] positions = {0, 0, 0};
+  api.EnumWindows((h, unused) -> {
+   if (h.equals(marker)) positions[0] = ++positions[2];
+   if (h.equals(backing)) positions[1] = ++positions[2];
+   return positions[2] < 2;
+  }, null);
+  assertTrue(api.IsWindowVisible(marker));
+  assertEquals(0x080800A8, api.GetWindowLong(marker, -20) & 0x080800A8);
+  assertEquals(1, positions[0], "Marker must precede the opaque test surface in Z order");
+  assertEquals(2, positions[1]);
+  var box = new RECT();
+  var cover = new RECT();
+  assertTrue(api.GetWindowRect(marker, box) && api.GetWindowRect(backing, cover));
+  assertTrue(box.left < cover.right && box.right > cover.left
+          && box.top < cover.bottom && box.bottom > cover.top, "Windows must overlap");
+  assertNotEquals(marker, api.GetForegroundWindow());
+  assertFalse(Hit.API.IsWindowEnabled(marker));
+  var point = new POINT.ByValue();
+  point.x = 160;
+  point.y = 155;
+  assertNotEquals(marker, Hit.API.WindowFromPoint(point));
+ }
 }

@@ -220,4 +220,16 @@ class NativePointerLifecycleTest {
             assertEquals(NativePointerOverlay.PaintDecision.HIDE, current.decision());
         }
     }
+
+    @Test void aVisibleLayerWithoutTopmostIsNotProofOfPresentation() {
+        // Style returned by GetWindowLongW on the original overlay after a successful SetWindowPos.
+        int visibleButObscured = 0x080800A0;
+        int passiveTopmost = visibleButObscured | 0x8;
+        assertEquals(passiveTopmost, NativePointerOverlay.POINTER_STYLE);
+        assertFalse(NativePointerOverlay.hasPresentationStyles(visibleButObscured));
+        assertTrue(NativePointerOverlay.hasPresentationStyles(passiveTopmost | 0x100));
+        for (int required : new int[] {0x8, 0x20, 0x80, 0x80000, 0x8000000}) {
+            assertFalse(NativePointerOverlay.hasPresentationStyles(passiveTopmost & ~required));
+        }
+    }
 }

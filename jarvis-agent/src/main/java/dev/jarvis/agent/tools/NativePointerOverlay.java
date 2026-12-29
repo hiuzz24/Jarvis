@@ -19,6 +19,17 @@ import java.util.function.Consumer;
 /** No activation, input, screenshot or capability. Only the most recent permitted point can be shown. */
 final class NativePointerOverlay implements AutoCloseable {
     static final long RUN_IDLE_CEILING_NS = 5L * 60_000_000_000L;
+    // Request the non-activating top layer at creation. On the affected desktop
+    // SetWindowPos(HWND_TOPMOST) returned success without granting WS_EX_TOPMOST.
+    private static final int WS_EX_TOPMOST = 0x00000008;
+    private static final int WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
+    static final int POINTER_STYLE = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            | WinUser.WS_EX_LAYERED | WinUser.WS_EX_TRANSPARENT;
+
+    static boolean hasPresentationStyles(int style) {
+        return (style & POINTER_STYLE) == POINTER_STYLE;
+    }
+
     record Event(int x, int y, boolean held) {}
     private record Frame(Event event, long at, long pressedAt) {}
     private static final class Session {
@@ -348,7 +359,14 @@ final class NativePointerOverlay implements AutoCloseable {
                                 failures.incrementAndGet();
                                 logRenderFailure("updateLayeredWindow", stage.get(), err, null);
                             } else if (tick.decision() == PaintDecision.DRAW) {
-                                if (api.SetWindowPos(window, topmost, 0,0,0,0, 0x0010 | 0x0040 | 0x0003)) {
+                                if (api.SetWindowPos(window, topmost, 0,0,0,0, WinUser.SWP_NOACTIVATE
+                                        | WinUser.SWP_SHOWWINDOW | WinUser.SWP_NOMOVE | WinUser.SWP_NOSIZE)) {
+                                    // Check our own layer once per appearance, including after a capture.
+                                    // Do not take focus or change another window if Windows denies the layer.
+                                    if (lastArt == null && !hasPresentationStyles(api.GetWindowLong(window, -20))) {
+                                        failures.incrementAndGet();
+                                        logRenderFailure("missingPresentationStyle", stage.get(), 0, null);
+                                    }
                                     lastDraw = now;
                                     lastArt = art;
                                     lastPosition = layout;
@@ -392,7 +410,7 @@ final class NativePointerOverlay implements AutoCloseable {
             wc.lpfnWndProc = callback;
             if (api.RegisterClassEx(wc).intValue() == 0) throw new IllegalStateException("POINTER_CLASS_UNAVAILABLE");
             stage.set(2);
-            window = api.CreateWindowEx(0x08000000 | 0x00080000 | 0x00000020 | 0x00000080, name,
+            window = api.CreateWindowEx(POINTER_STYLE, name,
                     "NEXA pointer feedback", 0x80000000, 0, 0, 1, 1, null, null, instance, null);
             if (window == null) throw new IllegalStateException("POINTER_WINDOW_UNAVAILABLE");
             stage.set(3);
