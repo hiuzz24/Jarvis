@@ -949,3 +949,7 @@ Trong DESKTOP_GUI, tên sản phẩm ở tiêu đề có thể có ký tự vô 
 ### 29/12/2026 · Phân biệt nút nhận focus và kết quả mong muốn
 
 V05 Brave trên `019bfd6` đã tới trang video. Sau khi bấm, 41 mẫu liên tiếp vẫn ở giây 5. Lượt bị ngắt, không tính. Bộ đo `594bc29` thêm đối chiếu chỉ đọc giữa nút đích và danh sách mới. Thay nhãn, chuyển focus hay số phần tử thay đổi đều là dữ liệu chẩn đoán riêng, không cho phép coi việc đã xong. Chưa đo trường mới trên Orb. Xem [FIXES mục 103](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### Độ tin cậy của quan sát qua Orb, 29/12/2026
+
+V05 Brave tiếp theo đã mở trang video, rồi bộ đo mất quan sát vì lỗi Windows 1455. Tính 0/1. Phiên đọc riêng `b514e78` và chẩn đoán hồ sơ riêng `c11ca2c` chỉ sửa bộ đo. Mỗi lần lấy kết quả vẫn dùng giao dịch chỉ đọc mới. 30 cặp đo độc lập cho cùng dữ liệu, còn phải kiểm dưới tải trình duyệt. Không lấy thời gian của phép đọc thay thời gian hoàn thành việc. Xem [FIXES mục 105](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
