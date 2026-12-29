@@ -155,6 +155,9 @@ class ScopedBrowser:
                 from orb_launch import eligible
                 if eligible(self.arm, self.browsing, self.env, self.relaunched):
                     self._follow_once()
+            if self.proc.poll() is None and "WEB_TEST_HWND" in self.env and self.browsing == "regular":
+                from orb_blank import discard_blank_dialog
+                discard_blank_dialog(self)
             if self.proc.poll() is None:
                 # Only the verified profile, window and process. No termination or automatic dialog choices.
                 result = ps(PROOF + 'if($h -eq "0"){throw "NO_WINDOW"}; $p.CloseMainWindow()', self.env)
