@@ -979,3 +979,5 @@ Ngày 29/12/2026, A/B/C trên Orb 1135 `041d39c`, DESKTOP_GUI, Brave thường G
 Ngày 29/12/2026, B1 chọn điểm bấm theo phần tử `182f00a`, G5 đạt. Orb thật V06 riêng với A/B/C, Brave thường, G4 tắt, đạt 0/1. Agent chọn phần lộ khi lấy focus và gửi được truy vấn. Đến liên kết, Agent báo bị che và chưa bấm. Server trả `RESULT_UNVERIFIED` và dừng trước bước cuộn. 5 request, 4.252/8.000, B còn 410. Xem FIXES mục 122.
 
 Áp dụng chung ở Agent cho Cua và Win32, kể cả cú bấm lấy focus trước khi gõ. Không đổi tọa độ do model chọn trên ảnh. Phải kiểm nút con, cửa sổ, nhận dạng UIA và quyền tại điểm thực thi. Không đủ bằng chứng thì quan sát lại. Không dùng kết quả chưa gửi làm bằng chứng đã đạt mục tiêu.
+
+Ngày 29/12/2026, B1 `a94d68b`, CHỈ CÓ MÃ. Đã tái hiện `RESULT_UNVERIFIED` khi trường tọa độ tùy chọn mang giá trị JSON `null`. Sau sửa, 7/7 ca tích hợp đạt, G5 đạt. Server nhận đúng kết quả chưa gửi, yêu cầu đọc lại và cấp permit mới cho thao tác kế tiếp. Chưa biết các trường cũ của lượt V06 mục 122 có bằng `null` hay không. Không gộp với điểm A/B/C. Xem FIXES mục 123.
