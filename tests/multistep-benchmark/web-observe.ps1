@@ -78,6 +78,70 @@ function Get-TestBrowser {
     $window
 }
 function Assert-TestBrowser { $null=Get-TestBrowser }
+# Passive oracle only. No text, labels, link targets or clicks leave this test observer.
+# A contents link has the same words as the actual chapter heading.
+function Get-ReadingMarks([object[]]$Rows) {
+    $m=@{work=$false;author=$false;chapter=$false;heading=$false;contents=$false;chapterLink=$false;proseBelow=0;inView=0}
+    $previous=$false
+    $top=$null
+    foreach($row in $Rows){
+        if($row.Visible -ne $true -or $row.Password -ne $false -or $null -eq $row.Link){continue}
+        $n=([string]$row.Text -replace '\s+',' ').Trim()
+        if(!$n -or $n.Length -gt 4500){continue}
+        $m.inView++
+        if($n -match "(?i)\bAlice['’]s Adventures in Wonderland\b"){$m.work=$true}
+        if($n -match '(?i)\bLewis Carroll\b'){$m.author=$true}
+        if($n -match '(?i)^(?:table of )?contents[. :]?$'){$m.contents=$true}
+        $number=$n -match '(?i)^chapter\s+(?:iii|3)(?:$|[.:\s-])'
+        $title=$n -match '(?i)^(?:chapter\s+(?:iii|3)[.:\s-]+)?a caucus[-– ]race and a long tale[. ]?$'
+        if($row.Link){
+            if($number -or $title){$m.chapterLink=$true}
+            $previous=$false
+            continue
+        }
+        if($number){$m.chapter=$true}
+        if($title -and ($previous -or $number)){
+            $m.heading=$true
+            $top=$row.Top
+        }
+        if($null -ne $top -and $row.Top -gt $top -and $n.Length -ge 60 -and $n -match '\p{L}{2,} .+\p{L}{2,}'){
+            $m.proseBelow++
+        }
+        $previous=$number
+    }
+    return $m
+}
+
+function Read-VisibleBook($Document) {
+    $bounds=$Document.Current.BoundingRectangle
+    if($bounds.IsEmpty -or $Document.Current.IsOffscreen -or $Document.Current.IsPassword){throw 'DOCUMENT_NOT_VISIBLE'}
+    $parts=[Windows.Automation.OrCondition]::new((Is $A::ControlTypeProperty $CT::Text),(Is $A::ControlTypeProperty $CT::Hyperlink))
+    $shown=[Windows.Automation.AndCondition]::new($parts,(Is $A::IsOffscreenProperty $false),(Is $A::IsPasswordProperty $false))
+    $walk=[Windows.Automation.TreeWalker]::ControlViewWalker
+    $rows=foreach($element in $Document.FindAll('Descendants',$shown)){
+        $detail=$element.Current
+        if($detail.IsOffscreen -or $detail.IsPassword){continue}
+        $rect=$detail.BoundingRectangle
+        if($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0 -or
+           $rect.Right -le $bounds.Left -or $rect.Left -ge $bounds.Right -or
+           $rect.Bottom -le $bounds.Top -or $rect.Top -ge $bounds.Bottom){continue}
+        $isLink=$detail.ControlType -eq $CT::Hyperlink
+        $inside=$false
+        $node=$element
+        for($i=0;$i -lt 12;$i++){
+            $node=$walk.GetParent($node)
+            if(!$node -or $node.Current.IsPassword){break}
+            if($node.Current.ControlType -eq $CT::Hyperlink){$isLink=$true}
+            if($node.Current.ControlType -eq $CT::Document){
+                $inside=[Windows.Automation.Automation]::Compare($Document,$node)
+                break
+            }
+        }
+        if($inside){@{Text=$detail.Name;Visible=$true;Password=$false;Link=$isLink;Top=$rect.Top}}
+    }
+    return Get-ReadingMarks @($rows)
+}
+
 function Sample {
     $w=Get-TestBrowser
     $box=$w.Current.BoundingRectangle
@@ -240,6 +304,15 @@ function Sample {
           if($o.deviceEvidence.Count -ge 25){break}
         }
       }catch{$o.deviceEvidenceState='UNKNOWN'}
+    }
+    if($trial.case -eq 'I08' -and $doc -and $o.site -in 'www.gutenberg.org','gutenberg.org'){
+      try{
+        $o.book=Read-VisibleBook $doc
+        if($v.Current.Value -cne $uri.OriginalString){
+          $o.Remove('book')
+          $o.bookState='CHANGED'
+        }
+      }catch{$o.Remove('book');$o.bookState='UNKNOWN'}
     }
     if($doc -and $o.site -in 'mozilla.org','www.mozilla.org','support.mozilla.org'){
       $o.evidence=@()
