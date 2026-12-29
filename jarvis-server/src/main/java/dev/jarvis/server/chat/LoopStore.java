@@ -245,6 +245,15 @@ import java.util.*;
     void link(UUID id,Call c,dev.jarvis.server.tools.ToolHistory.View v) {
         jdbc.sql("UPDATE loop_calls SET tool_request_id=?,approval_id=?,state=? WHERE request_id=? AND tool_call_id=? AND state='PENDING'").param(v.id()).param(v.approval()==null?null:v.approval().id()).param(v.status()==dev.jarvis.server.tools.ToolState.PENDING_APPROVAL?"WAITING_APPROVAL":"EXECUTING").params(id,c.id()).update();
     }
+    /** Both timestamps come from PostgreSQL. No page content or model-provided clock. */
+    Optional<Long> addressReadAgeMillis(UUID run, UUID request) {
+        return jdbc.sql("""
+                SELECT floor(extract(epoch FROM (clock_timestamp()-e.finished_at))*1000)::bigint
+                FROM loop_calls c JOIN tool_executions e ON e.request_id=c.tool_request_id
+                WHERE c.request_id=? AND c.tool_request_id=? AND c.tool_code='uia_snapshot'
+                  AND c.state='FINAL' AND c.result->>'code'=? AND e.finished_at IS NOT NULL
+                """).params(run,request,OwnerWebLaunch.UNREADABLE).query(Long.class).optional();
+    }
     void finish(UUID id,Call c,JsonNode result) {
         int changed=jdbc.sql("UPDATE loop_calls SET state='FINAL',result=CAST(? AS jsonb) WHERE request_id=? AND tool_call_id=? AND state<>'FINAL'").params(result.toString(),id,c.id()).update();
         if (changed == 1 && "uia_snapshot".equals(c.code()) && c.request() != null) {

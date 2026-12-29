@@ -1160,6 +1160,65 @@ import static org.mockito.Mockito.*;
         assertTrue(store.find(id).orElseThrow().terminal());
         assertEquals(2,store.calls(id).size());
     }
+    private UUID unreadableAfterPublicClick() throws Exception {
+        UUID id=requestLinkClick("Read the next public document","PUBLIC_READING");
+        receiveOutput(current(id),documentClick());
+        loop.reconcile();
+        waitForLinkReadback(id);
+        UUID first=current(id);
+        receiveOutput(first,(com.fasterxml.jackson.databind.node.ObjectNode)output("reader"));
+        loop.reconcile();
+        assertEquals(OwnerWebLaunch.UNREADABLE,store.calls(id).getLast().result().path("code").asText());
+        assertTrue(store.addressReadAgeMillis(id,first).isPresent());
+        assertTrue(store.addressReadAgeMillis(UUID.randomUUID(),first).isEmpty());
+        assertTrue(store.addressReadAgeMillis(id,store.calls(id).getFirst().request()).isEmpty());
+        return id;
+    }
+    @Test void addressRetryUsesThePreviousReceiptAcrossRestart() throws Exception {
+        UUID id=unreadableAfterPublicClick();
+        var restarted=new LoopCoordinator(new LoopStore(jdbc,json),chats,consents,requests,history,provider,usage,settings,json,tm,true);
+        for (long minimum:List.of(2_000L,4_000L,8_000L)) {
+            UUID prior=store.calls(id).getLast().request();
+            reply(call("recheck"+minimum,"reader"));
+            loop.process(id);
+            assertEquals("EXECUTING",store.find(id).orElseThrow().state());
+            restarted.recover();
+            long until=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(minimum+4_000);
+            while(store.calls(id).getLast().request()==null && System.nanoTime()<until) {
+                restarted.reconcile();
+                Thread.sleep(80);
+            }
+            UUID next=current(id);
+            long interval=jdbc.sql("""
+                    SELECT floor(extract(epoch FROM (t.created_at-e.finished_at))*1000)::bigint
+                    FROM tool_requests t CROSS JOIN tool_executions e WHERE t.id=? AND e.request_id=?
+                    """).params(next,prior).query(Long.class).single();
+            assertTrue(interval>=minimum,"reread created after "+interval+" ms");
+            System.out.printf("NEXA_METRIC address_reread_ms=%d minimum_ms=%d%n",interval,minimum);
+            var data=minimum==8_000 ? webPage("docs.python.org","abcd4567890abcde")
+                    : (com.fasterxml.jackson.databind.node.ObjectNode)output("reader");
+            receiveOutput(next,data);
+            loop.reconcile();
+        }
+        var calls=store.calls(id);
+        assertEquals("verified",calls.getLast().result().path("status").asText());
+        assertFalse(WebReadback.addressWait(calls).pending());
+        assertEquals(3,WebReadback.addressWait(calls).failures());
+        assertEquals(1,calls.stream().filter(c->"window_input_action".equals(c.code())).count());
+        verify(provider,times(5)).requestNative(anyList(),anySet());
+        loop.cancel(id);
+    }
+    @Test void addressRetryYieldsToSteeringBeforeDispatch() throws Exception {
+        UUID id=unreadableAfterPublicClick();
+        reply(call("recheck","reader"));
+        loop.process(id);
+        assertNull(store.calls(id).getLast().request());
+        loop.steerActiveRun(id,OWNER);
+        loop.reconcile();
+        assertEquals("CANCELLED",store.find(id).orElseThrow().state());
+        assertNull(store.calls(id).getLast().request());
+        verify(provider,times(3)).requestNative(anyList(),anySet());
+    }
     @Test void acceptedClickRequiresNewReadAndChangesTheHostForTheNextPermitOnly() throws Exception {
         UUID id=requestLinkClick("Read the next public release note","PUBLIC_READING");
         var request = current(id);

@@ -12,7 +12,9 @@ class DirectLaunchTest {
  private final Phase11RealPathVerificationTest.Scenario s=new Phase11RealPathVerificationTest.Scenario();
  private final ApplicationCatalog catalog=mock(ApplicationCatalog.class);
  private final ExecutionModeRegistry modes=mock(ExecutionModeRegistry.class);
+ private long readAgeMillis=8_000;
  @BeforeEach void launchesOffered() {
+  when(s.store.addressReadAgeMillis(eq(s.runId),any(UUID.class))).thenAnswer(i->Optional.of(readAgeMillis));
   var r=s.runRef.get();
   s.runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),r.requests(),r.calls(),r.deadline(),
     Set.of("uia_snapshot","open_application","browser_open_in"),r.repairs(),r.stop(),r.promptVersion(),r.schemaVersion()));
@@ -300,6 +302,97 @@ class DirectLaunchTest {
    assertFalse(wait.permits(tool,args),tool);
   model("uia_snapshot","app","Other");
   assertEquals("FAILED",s.runRef.get().state());
+  assertEquals(2,s.toolViews.size());
+ }
+
+ @Test void missingAddressNeverDispatchesAnImmediateReread()throws Exception {
+  pendingAddress();
+  readAgeMillis=0;
+  model("uia_snapshot","app","msedge");
+  for(int tick=0;tick<3;tick++)s.coordinator.reconcile();
+  assertEquals(2,s.toolViews.size(),"no second UIA request until two seconds from the first unclear read");
+  assertEquals("PENDING",s.calls.getLast().state());
+  assertNull(s.calls.getLast().request());
+  verify(s.provider,times(2)).requestNative(anyList(),anySet());
+  s.coordinator.cancelByOwner(s.chats.find(s.runId).orElseThrow());
+  readAgeMillis=9_000;
+  s.coordinator.reconcile();
+  assertEquals("CANCELLED",s.runRef.get().state());
+  assertEquals("cancelled",s.calls.getLast().result().path("status").asText());
+  assertEquals(2,s.toolViews.size());
+ }
+
+ @Test void eachRereadUsesItsOwnReceiptAndTicksDoNotRepeatTheModelOrInput()throws Exception {
+  pendingAddress();
+  for(long minimum:List.of(2_000L,4_000L,8_000L)) {
+   int before=s.toolViews.size();
+   UUID prior=s.calls.getLast().request();
+   readAgeMillis=minimum-1;
+   model("uia_snapshot","app","msedge");
+   s.coordinator.reconcile();
+   assertNull(s.calls.getLast().request());
+   assertEquals(before,s.toolViews.size());
+   verify(s.store,atLeastOnce()).addressReadAgeMillis(s.runId,prior);
+   readAgeMillis=minimum;
+   s.coordinator.reconcile();
+   s.coordinator.reconcile();
+   assertEquals(before+1,s.toolViews.size());
+   assertEquals("uia_snapshot",s.calls.getLast().code());
+   assertNotNull(s.calls.getLast().request());
+   finishAddressRead(before,null,null);
+  }
+  assertEquals("FAILED",s.runRef.get().state());
+  assertEquals(4,s.runRef.get().requests());
+  assertEquals(1,s.calls.stream().filter(c->!"uia_snapshot".equals(c.code())).count());
+  assertEquals(4,s.calls.stream().filter(c->"uia_snapshot".equals(c.code())).count());
+  verify(s.provider,times(4)).requestNative(anyList(),anySet());
+ }
+
+ @Test void slowModelTurnAlreadyCoversTheDelayAndSuccessUnblocksNormalReads()throws Exception {
+  pendingAddress();
+  readAgeMillis=2_850;
+  model("uia_snapshot","app","msedge");
+  assertNotNull(s.calls.getLast().request(),"no fresh two-second wait after a slow model turn");
+  finishAddressRead(2,"www.youtube.com","HTTPS");
+  assertFalse(WebReadback.addressWait(s.calls).pending());
+  readAgeMillis=0;
+  var next=s.tc("page2","uia_snapshot",s.json.createObjectNode().put("app","msedge").put("offset",40));
+  when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(next),null,"tool_calls"));
+  s.coordinator.process(s.runId);
+  assertNotNull(s.calls.getLast().request());
+ }
+
+ @Test void missingReceiptClockCannotAuthorizeEarlyReadOrInfiniteWait()throws Exception {
+  pendingAddress();
+  when(s.store.addressReadAgeMillis(s.runId,s.calls.getLast().request())).thenReturn(Optional.empty());
+  model("uia_snapshot","app","msedge");
+  assertEquals("FAILED",s.runRef.get().state());
+  assertEquals("NOT_EXECUTED",s.calls.getLast().result().path("code").asText());
+  assertEquals(2,s.toolViews.size());
+ }
+
+ @Test void consentRevokedDuringWaitPreventsDispatch()throws Exception {
+  pendingAddress();
+  readAgeMillis=100;
+  model("uia_snapshot","app","msedge");
+  when(s.consents.valid(s.runId)).thenReturn(false);
+  readAgeMillis=2_000;
+  s.coordinator.reconcile();
+  assertEquals("FAILED",s.runRef.get().state());
+  assertEquals("CLOUD_CONSENT_REVOKED",s.calls.getLast().result().path("code").asText());
+  assertEquals(2,s.toolViews.size());
+ }
+
+ @Test void waitingDoesNotExtendTheRunDeadline()throws Exception {
+  pendingAddress();
+  readAgeMillis=500;
+  model("uia_snapshot","app","msedge");
+  var r=s.runRef.get();
+  s.runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),r.requests(),r.calls(),
+    java.time.OffsetDateTime.now().minusSeconds(1),r.tools(),r.repairs(),r.stop(),r.promptVersion(),r.schemaVersion()));
+  s.coordinator.reconcile();
+  assertEquals("EXPIRED",s.runRef.get().state());
+  assertEquals("NATIVE_DEADLINE",s.calls.getLast().result().path("code").asText());
   assertEquals(2,s.toolViews.size());
  }
 }

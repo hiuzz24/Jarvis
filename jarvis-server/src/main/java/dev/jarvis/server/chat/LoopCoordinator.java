@@ -1314,9 +1314,25 @@ import java.util.*;
             return;
         }
         var c=active.get();
-        if (c.request()==null && !WebReadback.addressWait(calls).permits(c.code(),c.arguments())) {
-            stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.UNREADABLE);
-            return;
+        if (c.request()==null) {
+            var wait=WebReadback.addressWait(calls);
+            if (!wait.permits(c.code(),c.arguments())) {
+                stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.UNREADABLE);
+                return;
+            }
+            if (wait.pending()) {
+                // Leave this read pending for the next reconcile tick. The model's turn counts
+                // toward the delay, even across a restart. No sleep, lease or new tool request.
+                var age=wait.lastUnreadable()==null ? Optional.<Long>empty()
+                        : loops.addressReadAgeMillis(id,wait.lastUnreadable());
+                if (r.stop() || age.isEmpty()) {
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.UNREADABLE);
+                    return;
+                }
+                if (age.get()<wait.minimumMillis())return;
+                LOG.info("NEXA address reread due run={} attempt={} minimumMs={} elapsedMs={}",
+                        id,wait.failures(),wait.minimumMillis(),age.get());
+            }
         }
         if(c.request()==null && (c.id().startsWith(LOOK_PREFIX) || MultiStepPlan.isCheckId(c.id()))) {
             var from=lookAfter.get(id);

@@ -213,6 +213,8 @@ class WebReadbackTest {
         history.add(new LoopStore.Call("refused",5,sent.code(),sent.arguments(),"fp","device",
                 "FINAL",UUID.randomUUID(),object().put("status","failed").put("effectOccurred",false)));
         assertEquals(2,WebReadback.addressWait(history).failures());
+        assertEquals(history.get(2).request(),WebReadback.addressWait(history).lastUnreadable());
+        assertEquals(4_000L,WebReadback.addressWait(history).minimumMillis());
         assertTrue(WebReadback.addressWait(history).pending());
         var conflict=page("example.org",'c');
         ((ObjectNode)conflict.path("data")).put("pageHost","example.net");

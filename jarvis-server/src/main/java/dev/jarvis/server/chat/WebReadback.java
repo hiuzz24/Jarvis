@@ -172,12 +172,14 @@ final class WebReadback {
 
     /** Derived from this run's receipts, including after a reconnect. A successful read
      * closes the quarantine, but does not replenish the allowance for this dispatch. */
-    record AddressWait(int failures, String selector) {
-        static final int RETRIES=3;
+    record AddressWait(int failures, String selector, UUID lastUnreadable) {
+        private static final List<Long> MINIMUM_MS=List.of(2_000L,4_000L,8_000L);
+        static final int RETRIES=MINIMUM_MS.size();
         boolean pending() { return selector!=null; }
+        long minimumMillis() { return MINIMUM_MS.get(failures-1); }
         boolean permits(String tool, JsonNode args) {
-            return !pending() || ("uia_snapshot".equals(tool) && args!=null && !selector.isBlank()
-                    && selector.equals(args.path("app").textValue()));
+            return !pending() || (failures<=RETRIES && "uia_snapshot".equals(tool) && args!=null
+                    && !selector.isBlank() && selector.equals(args.path("app").textValue()));
         }
     }
 
@@ -190,16 +192,19 @@ final class WebReadback {
     static AddressWait addressWait(List<LoopStore.Call> calls) {
         int failures=0;
         String selector=null;
+        UUID lastUnreadable=null;
         for (var c:calls) {
             if (OwnerWebLaunch.deliveredStep(c)) {
                 failures=0;
                 selector=null;
+                lastUnreadable=null;
                 continue;
             }
             if (!"uia_snapshot".equals(c.code()) || !"FINAL".equals(c.state())
                     || c.result()==null || "cancelled".equals(c.result().path("status").textValue())) continue;
             if (OwnerWebLaunch.UNREADABLE.equals(c.result().path("code").textValue())) {
                 ++failures;
+                lastUnreadable=c.request();
                 if (selector==null) selector=c.arguments().path("app").asText("");
             } else if (selector!=null && NativeFeedback.verifiedRead(c)
                     && selector.equals(c.arguments().path("app").textValue())
@@ -207,7 +212,7 @@ final class WebReadback {
                 selector=null;
             }
         }
-        return new AddressWait(failures,selector);
+        return new AddressWait(failures,selector,selector==null ? null : lastUnreadable);
     }
 
     static String observe(String owner, List<LoopStore.Call> calls,LoopStore.Call read,ObjectNode result) {
