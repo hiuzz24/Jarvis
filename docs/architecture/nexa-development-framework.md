@@ -953,3 +953,9 @@ V05 Brave trên `019bfd6` đã tới trang video. Sau khi bấm, 41 mẫu liên 
 ### Độ tin cậy của quan sát qua Orb, 29/12/2026
 
 V05 Brave tiếp theo đã mở trang video, rồi bộ đo mất quan sát vì lỗi Windows 1455. Tính 0/1. Phiên đọc riêng `b514e78` và chẩn đoán hồ sơ riêng `c11ca2c` chỉ sửa bộ đo. Mỗi lần lấy kết quả vẫn dùng giao dịch chỉ đọc mới. 30 cặp đo độc lập cho cùng dữ liệu, còn phải kiểm dưới tải trình duyệt. Không lấy thời gian của phép đọc thay thời gian hoàn thành việc. Xem [FIXES mục 105](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### Cửa sổ thường và bằng chứng về con trỏ, 29/12/2026
+
+Theo quyết định ngày 29/12/2026, dùng cửa sổ thường của Brave và Edge cho các lượt kế tiếp. Hồ sơ thử mới riêng từng lượt. Chỉ đổi tên cửa sổ trong phần phạm vi, giữ nguyên các đề, giới hạn và cách chấm. Tách kết quả theo trình duyệt, chế độ cửa sổ và G4. Tại mốc 3.992/8.000, B dùng 530/1.200. Riêng các lượt ẩn danh G4 tắt qua nhiều bản có Brave 0/9, Edge 0/10. Edge bật G4 tính riêng 0/1. Còn 7 đề Brave, 6 đề Edge, 19 ca Windows chưa có điểm hợp lệ và 10 lần ngắt S1 chưa đo. Xem FIXES mục 106–108.
+
+N10 cần phân biệt ba việc. Windows có thể báo cửa sổ đang hiện, cửa sổ có thể đứng trên trình duyệt, và Owner có thể thấy mũi tên rõ hay không. `fdae6cc` xử lý cờ khi tạo cửa sổ. `e39a506` đo thêm thứ tự chồng lấp. Chưa dùng hai chỉ số này để suy ra thao tác đã đạt. Không tự gỡ giới hạn thao tác sau lần đọc chưa có kết luận. Xem [nhật ký đợt đo](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
