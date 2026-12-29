@@ -73,6 +73,10 @@ def verify_private_check(result):
                    "PRIVATE_CHROME_NOT_CONFIRMED", "OUTSIDE_LAPTOP", "DISPLAY_CHANGED", "UIA_OBSERVER_ERROR"):
         if result.stdout.strip() == ("PRIVATE_CHECK_ERROR=" + reason).encode("ascii"):
             raise ValueError("PRIVATE_PROBE_FAILED_" + reason)
+    # The PowerShell host can exit before the script returns a recognised
+    # status. Keep only the exit code and byte counts, never the text.
+    print("PRIVATE_PROBE_EXIT", result.returncode, "stdoutBytes", len(result.stdout),
+          "stderrBytes", len(result.stderr or b""), flush=True)
     raise ValueError("PRIVATE_PROBE_FAILED")
 
 

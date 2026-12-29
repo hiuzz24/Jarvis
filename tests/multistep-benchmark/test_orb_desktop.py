@@ -192,6 +192,19 @@ if(Test-PrivateIndicator other Button 'InPrivate'){exit 8}
         with self.assertRaisesRegex(ValueError, "^PRIVATE_PROBE_FAILED_PRIVATE_CHROME_NOT_CONFIRMED$"):
             probe(2, b"PRIVATE_CHECK_ERROR=PRIVATE_CHROME_NOT_CONFIRMED\r\n")
 
+    def test_private_probe_host_exit_keeps_only_counts_and_returncode(self):
+        for code, out, error in ((-1073741523, b"", b"private error"),
+                                 (1, b"private title", b"private stderr"),
+                                 (0, b"ambiguous", None)):
+            with patch("builtins.print") as log:
+                with self.assertRaisesRegex(ValueError, "^PRIVATE_PROBE_FAILED$"):
+                    verify_private_check(subprocess.CompletedProcess([], code, out, error))
+                log.assert_called_once_with("PRIVATE_PROBE_EXIT", code, "stdoutBytes", len(out),
+                                            "stderrBytes", len(error or b""), flush=True)
+        with patch("builtins.print") as log:
+            verify_private_check(subprocess.CompletedProcess([], 0, b"VERIFIED_PRIVATE_WINDOW", b""))
+            log.assert_not_called()
+
     def test_web_diagnostics_include_pre_dispatch_validation_and_only_boolean_url_evidence(self):
         first = runpy.run_path(str(HERE / "web-bench.py"))["first_error"]
         self.assertIsNone(first([dict(status="verified",result="AGENT_READBACK")]))
