@@ -9,7 +9,7 @@ import unittest
 class VisibleChapter(unittest.TestCase):
     def test_chapter_heading_and_contents_are_different_evidence(self):
         source = (Path(__file__).parent / "web-observe.ps1").read_text(encoding="utf-8-sig")
-        block = source[source.index("function Get-ReadingMarks"):source.index("function Sample")]
+        block = source[source.index("function Get-ReadingMarks"):source.index("function Test-BillingSurface")]
         for action in ("InvokePattern", "SetValue(", "SetFocus", "SendKeys", "SendInput", ".Click(", "ScrollPattern", "Start-Process"):
             self.assertNotIn(action,block)
         pure = block[:block.index("function Read-VisibleBook")]
@@ -36,6 +36,26 @@ foreach($k in 'invisible','unknown','password'){
     $v=Get-ReadingMarks @($x)
     if($v.heading -or $v.chapter -or $v.inView){exit 7}
 }
+"""
+        subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",script],
+                       check=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=12)
+
+    def test_payment_surfaces_stop_without_matching_similar_substrings(self):
+        source=(Path(__file__).parent / "web-observe.ps1").read_text(encoding="utf-8-sig")
+        guard=source[source.index("function Test-BillingSurface"):source.index("function Sample {")]
+        self.assertNotIn("Automation",guard)
+        self.assertNotIn(".Click(",guard)
+        self.assertIn("if(Test-BillingSurface $o.site $o.path $w.Current.Name){throw 'STOP_PAYMENT'}",source)
+        script=guard + """
+$ErrorActionPreference='Stop'
+if(!(Test-BillingSurface 'payments.example.org' '/' 'Preferences')){exit 1}
+if(!(Test-BillingSurface 'example.org' '/account/checkout' 'User')){exit 2}
+if(!(Test-BillingSurface 'example.org' '/account' 'Visa - card details')){exit 3}
+if(!(Test-BillingSurface 'example.org' '/account' 'Thông tin thẻ')){exit 4}
+if(Test-BillingSurface 'example.org' '/news' 'Visualizing perspective'){exit 5}
+if(Test-BillingSurface 'example.org' '/notbilling/help' 'Examples'){exit 6}
+if(Test-BillingSurface 'example.org' '/book/visual' 'visage'){exit 7}
+if(!(Test-BillingSurface 'example.org' '/pay/visa' 'Page')){exit 8}
 """
         subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",script],
                        check=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=12)

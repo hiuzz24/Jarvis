@@ -189,6 +189,10 @@ SELECT jsonb_build_object('run',to_jsonb(runs),'steps',(
  'agentStatus',e.output->>'status','reason',e.output->>'reason','role',e.output->>'surfaceRole','focus',e.output->>'focus',
  'scroll',(SELECT jsonb_agg(x->'scroll') FROM jsonb_array_elements(CASE jsonb_typeof(e.output->'refs') WHEN 'array' THEN e.output->'refs' ELSE '[]'::jsonb END) x WHERE x ? 'scroll')
  ) || jsonb_build_object(
+ 'editorEvidence',CASE WHEN c.tool_code='uia_snapshot' AND c.result#>>'{data,reactionTo,editorChange}'
+      IN ('SELECTION_REQUIRED','EMPTY_TO_EXACT','FOCUS_ENTERED') THEN c.result#>>'{data,reactionTo,editorChange}' END,
+ 'reportedEffect',CASE WHEN c.tool_code='window_input_action' AND e.output->>'effectOccurred' IN ('true','false')
+      THEN (e.output->>'effectOccurred')='true' END,
  -- Compare the clicked button with subsequent UIA reads. Only counts and flags leave SQL.
  -- A matching name or slot is not evidence of runtime identity and never determines the score.
  'buttonProbe',CASE WHEN c.tool_code='uia_snapshot' AND c.result#>>'{data,status}'='OK'

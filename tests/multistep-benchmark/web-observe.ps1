@@ -142,6 +142,14 @@ function Read-VisibleBook($Document) {
     return Get-ReadingMarks @($rows)
 }
 
+# Stop the test session if the verified window navigates to a payment surface.
+# Visible Visa or payment instructions are never a request to complete a transaction.
+function Test-BillingSurface([string]$HostName,[string]$AddressPath,[string]$PageName) {
+    return ($HostName -match '(?i)(^|[.])(payments?|checkout|billing|wallet|visa)([.]|$)' -or
+            $AddressPath -match '(?i)(^|/)(?:payments?|checkout|billing|credit[-_]card|add[-_]card|subscribe[-_]now|order[-_]confirmation|wallet|visa)(?:[/.-]|$)' -or
+            $PageName -match '(?i)(?:^|[^\p{L}\p{N}])(?:visa|thanh toán|thông tin thẻ|chi tiết thẻ|credit card|debit card|billing details|checkout|payment(?:s)?)(?:[^\p{L}\p{N}]|$)')
+}
+
 function Sample {
     $w=Get-TestBrowser
     $box=$w.Current.BoundingRectangle
@@ -156,6 +164,7 @@ function Sample {
         if ($uri.Host -in 'www.youtube.com','youtube.com' -and $uri.AbsolutePath -cmatch '^/live/([a-zA-Z0-9_-]{11})/?$') { $o.publicVideoId=$Matches[1] }
       }
     }
+    if(Test-BillingSurface $o.site $o.path $w.Current.Name){throw 'STOP_PAYMENT'}
     # Independent, read-only UIA. No activating, focus, input, navigation or media API.
     if($o.browserMode -cne $identity.browserMode){throw 'MODE_MISMATCH'}
     if($o.publicVideoId){
@@ -240,6 +249,7 @@ function Sample {
       }catch{$o.hours='UNKNOWN'}
     }
     if($o.publicVideoId -and $doc) {
+      $o.bowlineTitle=$w.Current.Name -match '(?i)\bbowline(?:s)?\b|nút (?:thắt )?ghế đơn'
       $o.topicByTitle=$w.Current.Name -match '(?i)((one|1)[- ]?point[- ]perspective|phối cảnh (?:một|1) điểm tụ|perspectiv[ae] (?:à |a )?(?:un|1) (?:point|punto))'
       $o.chapterPanel=$false
       $o.visibleTimes=@()

@@ -10,7 +10,7 @@ BEGIN READ ONLY;    SELECT json_build_object('replyChars',length(content),'linkC
         'changeMarks',(SELECT json_agg(DISTINCT m[1]) FROM regexp_matches(content,
          '(sửa lỗi|khắc phục|cải thiện|bảo mật|lỗ hổng|nâng cấp|bộ nhớ|hiệu suất|hiệu năng|thư viện|trình thông dịch|security|bugfix|fixes|fixed|(?:GH|CVE)-[0-9-]+|PEP [0-9]+|asyncio|ssl|zipfile|free.threaded|exception|memory|annotation|changelog|installer|[0-9]+ (?:thay đổi|lỗi))','ig') m),
         'publicPaths',(SELECT json_agg(m[1]) FROM regexp_matches(content,
-           'https?://((?:[a-z0-9-]+[.])*(?:louvre[.]fr|parisjetaime[.]com|python[.]org|nobelprize[.]org|wikipedia[.]org|iana[.]org|rfc-editor[.]org|britishmuseum[.]org|britannica[.]com|mozilla[.]org|raspberrypi[.]com)/[a-z0-9/_~.-]*)','ig') m),
+           'https?://((?:[a-z0-9-]+[.])*(?:louvre[.]fr|parisjetaime[.]com|python[.]org|nobelprize[.]org|wikipedia[.]org|iana[.]org|rfc-editor[.]org|britishmuseum[.]org|britannica[.]com|mozilla[.]org|raspberrypi[.]com|gutenberg[.]org)/[a-z0-9/_~.-]*)','ig') m),
         'hours',(SELECT json_agg(m[1]) FROM regexp_matches(content,'([0-9]{1,2}(?:[.:h][0-9]{2})?[ ]*(?:h|giờ|[ap][.]?m[.]?))','ig') m),
         'week',(SELECT json_agg(m[1]) FROM regexp_matches(content,'(Thứ (Hai|Ba|2|3)|thứ (hai|ba|2|3)|Monday|Tuesday|đóng cửa|mở cửa|nghỉ|khách cuối|cuối cùng|vào cửa|ngoại lệ|trễ nhất|muộn nhất)','ig') m),
         'topicFacts',(SELECT json_agg(m[1]) FROM regexp_matches(content, '(2020|physics|vật lý|vật lí|Penrose|Genzel|Ghez|hố đen|lỗ đen|black hole|galax[a-z]+|thiên hà|Ngân Hà|relativity|tương đối|compact object|vật thể|siêu đặc|khối lượng|hấp dẫn|một nửa|một phần tư|[12] ?/ ?[24]|50 ?%%|25 ?%%|½|¼)','ig') m),
@@ -26,6 +26,13 @@ BEGIN READ ONLY;    SELECT json_build_object('replyChars',length(content),'linkC
           AND x->>'k'='link' AND length(x->>'n') BETWEEN 5 AND 60 AND lower(x->>'n') NOT IN ('youtube','youtube home','sign in','đăng nhập','trang chủ')
           AND position(lower(x->>'n') IN lower(messages.content))>0),
         'deviceTerms',(SELECT json_agg(m[1]) FROM regexp_matches(content,'(Pi[ ]?[45](?: Model B)?|[0-9] (?:cổng |ports? )?USB|USB(?:[ -]?(?:C|[0-9][.][0-9]))?|[0-9]+(?:[,.][0-9]+)? ?[AVW]|PoE[+]?|nguồn|cổng|power|ports?|[x×] ?[0-9])','ig') m),
+        'bookFacts',json_build_object(
+           'author',content ~* 'Lewis[ ]+Carroll',
+           'heading',content ~* 'a[ ]+caucus[-– ]race[ ]+and[ ]+a[ ]+long[ ]+tale',
+           'number',content ~* '(chapter|chương)[ ]+(iii|3)([^[:alnum:]]|$)',
+           'source',content ~* 'https://(www[.])?gutenberg[.]org/(files|ebooks|cache/epub)/[0-9]+'),
+        'drawingTerms',json_build_object('perspective',content ~* '(phối cảnh|perspective|điểm tụ|vanishing point)',
+           'scene',content ~* '(đường chân trời|mặt đường|đường thẳng|đường chéo|bút chì|tranh|cây|tòa nhà|đang vẽ|hình hộp|căn phòng|tờ giấy|ngôi nhà|mái nhà|khung hình|bức tường|horizon|pencil|street|buildings?)'),
         'chapterNamed',content ~* '(chương|chapter|phần thứ hai)',
         'guideFacts',(SELECT json_agg(DISTINCT m[1]) FROM regexp_matches(content,'(Firefox|Reader View|chế độ đọc|trình đọc|biểu tượng|thanh địa chỉ|trang web|bài viết|có sẵn|không phải|hỗ trợ|không hiện|nếu|chỉ khi|desktop|máy tính|icon|address bar|F9)','ig') m),
         'youtubeVideo',(SELECT json_agg(m[1]) FROM regexp_matches(content,'https?://(?:www[.])?(?:youtube[.]com/(?:watch[?]v=|live/)|youtu[.]be/)([a-zA-Z0-9_-]{11})','g') m),
