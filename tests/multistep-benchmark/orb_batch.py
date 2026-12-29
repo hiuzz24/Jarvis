@@ -72,6 +72,7 @@ def verify_profile_check(result, mode):
     if result.returncode == 0 and result.stdout.strip() == f"VERIFIED_{label}_WINDOW".encode("ascii"):
         return
     for reason in ("UNEXPECTED_BROWSER", "BROWSER_IDENTITY_CHANGED", "BROWSER_HANDLE_CHANGED",
+                   "BROWSER_WINDOW_MISSING", "BROWSER_WINDOW_AMBIGUOUS", "BROWSER_WINDOW_DISABLED",
                    "PRIVATE_CHROME_NOT_CONFIRMED", "REGULAR_CHROME_NOT_CONFIRMED", "MODE_MISMATCH",
                    "OUTSIDE_LAPTOP", "DISPLAY_CHANGED", "UIA_OBSERVER_ERROR"):
         if result.stdout.strip() == (label + "_CHECK_ERROR=" + reason).encode("ascii"):

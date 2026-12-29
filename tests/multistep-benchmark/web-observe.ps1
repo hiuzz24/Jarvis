@@ -43,10 +43,13 @@ function Get-TestBrowser {
     $wins=@($A::RootElement.FindAll('Children',(Is $A::ProcessIdProperty ([int]$pr.Id))) | Where-Object {
         -not $_.Current.IsOffscreen -and $_.Current.NativeWindowHandle -and $_.Current.ControlType -eq $CT::Window
     })
-    if($wins.Count -ne 1 -or [long]$wins[0].Current.NativeWindowHandle -ne [long]$env:WEB_TEST_HWND){
+    if($wins.Count -eq 0){throw 'BROWSER_WINDOW_MISSING'}
+    if($wins.Count -gt 1){throw 'BROWSER_WINDOW_AMBIGUOUS'}
+    if([long]$wins[0].Current.NativeWindowHandle -ne [long]$env:WEB_TEST_HWND){
         throw 'BROWSER_HANDLE_CHANGED'
     }
     $window=$wins[0]
+    if(-not $window.Current.IsEnabled){throw 'BROWSER_WINDOW_DISABLED'}
     Assert-Laptop $window.Current.BoundingRectangle
     # Positive launch proof is required in both modes. Web content is never profile evidence.
     $hasChrome=$false

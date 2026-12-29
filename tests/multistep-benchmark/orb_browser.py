@@ -62,6 +62,7 @@ class ScopedBrowser:
         require(arm in APPS and live.parent.parent == ROOT and live == live.resolve(strict=True), "BROWSER_ARM")
         require(browsing in ("regular", "private"), "UNSUPPORTED_BROWSER_MODE")
         self.browsing = browsing
+        self.relaunched = False
         exe, private_flag, name = APPS[arm]
         mode = private_flag if browsing == "private" else "--profile-directory=Default"
         require(exe.resolve(strict=True) == exe, "UNEXPECTED_APP_PATH")
@@ -73,22 +74,47 @@ class ScopedBrowser:
         env.update(WEB_TEST_EXE=str(exe), WEB_TEST_PROFILE=str(self.profile), WEB_TEST_MODE=mode,
                    NEXA_BENCH_BROWSER=exe.stem, WEB_TEST_BROWSING=browsing)
 
+    def _launch(self):
+        args = browser_args(self.arm, self.profile, self.browsing)
+        self.proc = sp.Popen(args, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+                             cwd=self.live, env=self.env)
+        self.env["WEB_TEST_PID"] = str(self.proc.pid)
+
+    def _follow_once(self):
+        from orb_launch import eligible, follow_startup
+        require(eligible(self.arm, self.browsing, self.env, self.relaunched), "BROWSER_EXITED_BEFORE_BIND")
+        require(self.profile.resolve() == self.profile, "PROFILE_CHANGED")
+        args = browser_args(self.arm, self.profile, self.browsing)
+        self.proc, stamp = follow_startup(self.proc, args, self.env, ps)
+        self.relaunched = True
+        self.env.update(WEB_TEST_PID=str(self.proc.pid), WEB_TEST_TIME=stamp)
+        print("VERIFIED_STARTUP_RELAUNCH", flush=True)
+
+    def _unbound_window(self):
+        if self.proc.poll() is not None:
+            self._follow_once()
+        try:
+            stamp, handle = ps(PROOF + '"$t $h"', self.env).split()
+        except ValueError:
+            if self.proc.poll() is None:
+                raise
+            self._follow_once()
+            stamp, handle = ps(PROOF + '"$t $h"', self.env).split()
+        require(stamp.isdecimal() and handle.isdecimal() and int(stamp) > 0, "BROWSER_WINDOW_UNAVAILABLE")
+        return stamp, handle
+
     def open(self):
         panel = bound_display(self.arm, self.env)
         require(panel.contains(88, 112, 1304, 672), "EMPTY_BROWSER_WOULD_NOT_FIT")
         require(not os.path.lexists(self.profile) and self.profile.resolve() == self.profile
                 and not (self.live / "runtime/stop.request").exists(), "USED_PROFILE")
-        self.proc = sp.Popen(browser_args(self.arm, self.profile, self.browsing),
-                             stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, cwd=self.live, env=self.env)
-        self.env["WEB_TEST_PID"] = str(self.proc.pid)
+        self._launch()
         timeout = time.monotonic() + 28
         while time.monotonic() < timeout:
-            require(self.proc.poll() is None and not (self.live / "runtime/stop.request").exists(),
-                    "BROWSER_EXITED_OR_INTERRUPTED")
-            stamp, handle = ps(PROOF + '"$t $h"', self.env).split()
-            self.env["WEB_TEST_TIME"] = stamp
+            require(not (self.live / "runtime/stop.request").exists(), "INTERRUPTED")
+            stamp, handle = self._unbound_window()
             if int(handle) > 0:
-                self.env.update(WEB_TEST_HWND=handle,
+                self.env.update(WEB_TEST_TIME=stamp, WEB_TEST_HWND=handle,
                                 NEXA_BENCH_BOUNDARY=f"{self.proc.pid}:{int(stamp)//10000 - 11644473600000}:{handle}")
                 break
             time.sleep(.25)
@@ -105,7 +131,7 @@ class ScopedBrowser:
             print("TRIAL_EDGE_SMARTSCREEN", state, flush=True)
             require(state == "ENABLED", "SMARTSCREEN_" + state)
         proof = {"pid": self.proc.pid, "started": stamp, "hwnd": handle, "mode": self.env["WEB_TEST_MODE"],
-                 "browserMode": self.browsing,
+                 "browserMode": self.browsing, "startupRelaunch": self.relaunched,
                  "arm": self.arm, "smartScreen": state if self.arm == "edge" else "NOT_EDGE"}
         self.check()
         filename = self.browsing + "-window.json"
@@ -122,11 +148,22 @@ class ScopedBrowser:
             require(check(self.profile) == "ENABLED", "SMARTSCREEN_CHANGED")
 
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            # A process handle plus profile, mode, executable, PID, start time and HWND must still match.
-            result = ps(PROOF + 'if($h -eq "0"){throw "NO_WINDOW"}; $p.CloseMainWindow()', self.env)
-            require(result == "True", "UNCONFIRMED_BROWSER_CLOSE")
-            self.proc.wait(timeout=12)
+        if self.proc is None:
+            return
+        try:
+            if not self.relaunched and self.proc.poll() is not None and "WEB_TEST_HWND" not in self.env:
+                from orb_launch import eligible
+                if eligible(self.arm, self.browsing, self.env, self.relaunched):
+                    self._follow_once()
+            if self.proc.poll() is None:
+                # Only the verified profile, window and process. No termination or automatic dialog choices.
+                result = ps(PROOF + 'if($h -eq "0"){throw "NO_WINDOW"}; $p.CloseMainWindow()', self.env)
+                require(result == "True", "UNCONFIRMED_BROWSER_CLOSE")
+                self.proc.wait(timeout=12)
+        finally:
+            if self.relaunched:
+                self.proc.release()
+
 
 class PrivateBrowser(ScopedBrowser):
     """Compatibility entry for read-only private-window diagnostics."""
