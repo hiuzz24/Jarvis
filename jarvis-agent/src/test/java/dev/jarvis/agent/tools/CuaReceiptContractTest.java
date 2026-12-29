@@ -430,7 +430,7 @@ class CuaReceiptContractTest {
             String bid = "win_0000000000000002", sid = "uia_0000000000000002";
             backend.rememberObservationForTest(new CuaDesktopBackend.WindowRecord(241,75,91,"reader","Initial",
                     new Bounds(0,0,100,80),1,100,80,100,80,bid,sid,"IMAGE_PIXELS","",Instant.now(),List.of("u1")));
-            backend.useUiaActionForTest((target,ref,pattern,value,direction,allowed)->false);
+            backend.useUiaActionForTest((target,ref,pattern,value,direction,allowed,proof)->false);
             var input = Map.of("binding_id",bid,"snapshot_id",sid,"ref","u1","action","scroll",
                     "effect_class","LOCAL_UI","permit_id","inp_"+"3".repeat(32),"x","10","y","10","text","down","steps","15");
             var result = backend.windowInputAction(input,()->true,()->true);
@@ -668,7 +668,7 @@ class CuaReceiptContractTest {
 
         // On a screenshot the scrollable control is found under the point, here (100, 20) of the Taskbar image.
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        backend.useUiaActionForTest((target, id, pattern, value, direction, permit) -> asked.add(id + "|" + value + "|" + direction));
+        backend.useUiaActionForTest((target, id, pattern, value, direction, permit, proof) -> asked.add(id + "|" + value + "|" + direction));
         scrolls.clear();
         markers.clear();
         act.apply(Map.of("text", "down", "steps", "30", "x", "100", "y", "20"));
@@ -1175,7 +1175,7 @@ class CuaReceiptContractTest {
         backend.useShellClickerForTest((x, y) -> realClicks.incrementAndGet());
         var sentByUia = new java.util.concurrent.CopyOnWriteArrayList<String>();
         var supported = new java.util.concurrent.atomic.AtomicBoolean(true);
-        backend.useUiaActionForTest((target, id, pattern, value, direction, permit) -> {
+        backend.useUiaActionForTest((target, id, pattern, value, direction, permit, proof) -> {
             sentByUia.add(id + "|" + pattern + "|" + value + "|" + direction);
             return supported.get();
         });
@@ -2052,6 +2052,43 @@ class CuaReceiptContractTest {
                     "UIA_REF_WINDOW_MISMATCH".equals(out.path("reason").asText()),gap.name());
             assertEquals("UNKNOWN",WindowReaction.receipt(out,"TRACKED").path("transition").asText());
             assertEquals("PERMIT_REPLAYED",driver.windowInputAction(args,()->true,()->true).path("reason").asText());
+        }
+    }
+
+    @Test void scrollWitnessUsesOneDispatchAndNeverTurnsReceiptIntoSuccess() throws Exception {
+        var sdk=new ScriptedSdk();
+        var windows=new ManyWindows();
+        windows.fg=241;
+        windows.extra.add(reader(241,75,91,"Initial"));
+        try (var backend=backend(sdk,windows)) {
+            var record=new CuaDesktopBackend.WindowRecord(241,75,91,"reader","Initial",
+                    new Bounds(0,0,100,80),1,100,80,100,80,FIRST,SID,"UIA_REF","",Instant.now(),List.of("u1"));
+            backend.rememberObservationForTest(record);
+            backend.rememberControlForTest(record,"u1","control-local");
+            var in=Map.of("binding_id",FIRST,"snapshot_id",SID,"ref","u1","action","scroll",
+                    "execution_mode","DRIVE","input_policy","ROUTINE","effect_class","LOCAL_UI",
+                    "permit_id","inp_"+"a".repeat(32),"text","down","steps","3");
+            var witness=ScrollReadback.begin(new WindowReaction(SID,241,75,91,true),5,in,backend::observedRuntimeId);
+            assertNotNull(witness);
+            var count=new java.util.concurrent.atomic.AtomicInteger();
+            backend.useUiaActionForTest((target,id,pattern,value,direction,ok,proof)->{
+                assertTrue(ok.getAsBoolean());
+                assertSame(witness,proof);
+                assertEquals("control-local",id);
+                assertEquals("scroll",pattern);
+                count.incrementAndGet();
+                proof.measure(id,JSON.createObjectNode().put("status","VERIFIED")
+                        .put("verticalFrom",3.0).put("verticalTo",91.0));
+                return true;
+            });
+            backend.useRefPointResolverForTest((ignored,ref,permit)->CuaDesktopBackend.RefPoint.at(40,32));
+            var out=backend.windowInputAction(in,()->true,()->true,witness);
+            assertEquals(1,count.get());
+            assertTrue(witness.measured());
+            assertEquals("SENT_UNVERIFIED",out.path("status").textValue(),out::toString);
+            assertTrue(ToolCatalog.validOutput("window_input_action",out));
+            assertFalse(out.has("verticalFrom"));
+            assertTrue(sdk.calls.isEmpty());
         }
     }
 }

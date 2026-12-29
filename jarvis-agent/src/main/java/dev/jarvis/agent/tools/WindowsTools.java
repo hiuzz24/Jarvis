@@ -225,6 +225,13 @@ final class WindowsTools implements AutoCloseable {
                                         && uia.reactionSource().foregroundHwnd()==witness.handle(),
                                 (w,idRef,active) -> WindowInputController.readEditor(w,idRef,active).orElse(null));
                     }
+                    var scroll=lastScroll;
+                    if (refusal==null && scroll!=null && scroll.window==witness && lastInput==witness)
+                        output=scroll.observe(output,target,backend::observedRuntimeId,
+                                () -> lastScroll==scroll && lastInput==witness && sessionActive.getAsBoolean()
+                                        && permitted.getAsBoolean() && !emergencyStop.isStopped()
+                                        && emergencyStop.physicalInputEpoch()==scroll.epoch
+                                        && uia.reactionSource().foregroundHwnd()==witness.handle());
                     var draft=lastDraft==null && resumingInput!=null ? resumingInput.draft() : lastDraft;
                     if (draft!=null && !output.path("reactionTo").has("editorChange"))
                         output=draft.observe(output,target,backend,emergencyStop.physicalInputEpoch(),
@@ -299,6 +306,7 @@ final class WindowsTools implements AutoCloseable {
         long inputEpoch=emergencyStop.physicalInputEpoch();
         lastDraft=null;
         lastEditor=null;
+        lastScroll=null;
         lastInput=null;
         lastRefusal=null;
         pendingDocument.set(null);
@@ -374,7 +382,9 @@ final class WindowsTools implements AutoCloseable {
         // Register before dispatch. The old worker can lose its socket or finish before
         // cancellation reaches it. Only the Server can identify a subsequent continuation.
         interruptedInput.beginning(requestId,before,draft,args.get("action"),System.nanoTime());
-        var result=sendDesktopAction(args,mode,allowed,sessionActive);
+        var scroll="DRIVE".equals(mode) && backend instanceof CuaDesktopBackend
+                ? ScrollReadback.begin(before,inputEpoch,args,backend::observedRuntimeId) : null;
+        var result=sendDesktopAction(args,mode,allowed,sessionActive,scroll);
         if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
         boolean selection=attemptedEntry!=null && dev.jarvis.shared.protocol.WindowTransition.unselectedEntry(result)
@@ -397,6 +407,9 @@ final class WindowsTools implements AutoCloseable {
                     lastInput=before;
                 if ("TRACKED".equals(state)) {
                     lastDraft=draft;
+                    if (scroll!=null && scroll.measured() && "SENT_UNVERIFIED".equals(result.path("status").textValue())
+                            && inputEpoch==emergencyStop.physicalInputEpoch() && !emergencyStop.isStopped())
+                        lastScroll=scroll;
                     if (inputEpoch==emergencyStop.physicalInputEpoch() && !emergencyStop.isStopped()
                             && java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText()))
                         lastEditor=editor;
@@ -430,7 +443,7 @@ final class WindowsTools implements AutoCloseable {
     }
 
     private JsonNode sendDesktopAction(Map<String,String> args, String mode, BooleanSupplier permitted,
-                                       BooleanSupplier sessionActive) throws Exception {
+                                       BooleanSupplier sessionActive, ScrollReadback scroll) throws Exception {
         if ("DRIVE".equals(mode)) {
             java.util.UUID taskId = currentExecutionTask;
             if (taskId != null) {
@@ -441,6 +454,8 @@ final class WindowsTools implements AutoCloseable {
                 backend.pointerObserver(pointerOverlay.begin(() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()));
             }
         }
+        if (scroll!=null && !args.containsKey("link_policy") && backend instanceof CuaDesktopBackend cua)
+            return cua.windowInputAction(args,permitted,sessionActive,scroll);
         if (!args.containsKey("link_policy") || !"DRIVE".equals(mode))
             return backend.windowInputAction(args,permitted,sessionActive);
         String bid = args.get("binding_id"), sid = args.get("snapshot_id");
@@ -497,6 +512,7 @@ final class WindowsTools implements AutoCloseable {
         lastChain=null;
         lastDraft=null;
         lastEditor=null;
+        lastScroll=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         if (requestId != null) {
@@ -521,6 +537,7 @@ final class WindowsTools implements AutoCloseable {
     private volatile WindowReaction.ChainWitness lastChain;
     private volatile DraftAppend lastDraft;
     private volatile EditorReadback lastEditor;
+    private volatile ScrollReadback lastScroll;
     private final InterruptedInput interruptedInput=new InterruptedInput();
     private InterruptedInput.Readback resumingInput;
     private boolean missingReadback;
@@ -541,6 +558,7 @@ final class WindowsTools implements AutoCloseable {
             missingReadback=task!=null && task.interruptedRequest()!=null && resumingInput==null;
             pendingDocument.set(null);
             lastEditor=null;
+            lastScroll=null;
             lastRefusal=null;
             lastInput=resumingInput==null ? null : resumingInput.window();
             lastDraft=resumingInput==null ? null : resumingInput.draft();
@@ -560,6 +578,7 @@ final class WindowsTools implements AutoCloseable {
         pendingDocument.set(null);
         lastDraft=null;
         lastEditor=null;
+        lastScroll=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         annotator.clear(reason == null ? "EMERGENCY_STOP" : reason);
@@ -624,6 +643,7 @@ final class WindowsTools implements AutoCloseable {
         pendingDocument.set(null);
         lastDraft=null;
         lastEditor=null;
+        lastScroll=null;
         pointerOverlay.close();
         surfaces.close();
         if (inputGuard != null) inputGuard.close();

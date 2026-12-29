@@ -3153,4 +3153,82 @@ class LoopCoordinatorTest {
             assertFalse(feedback.permits("window_input_action"),fault);
         }
     }
+
+    // Live readback shape: the selected document initially had only a horizontal
+    // percentage. Unrelated children advertised vertical ranges. Its height changed
+    // while loading, so neither those zeros nor an assumed top are a baseline.
+    private List<LoopStore.Call> lateVerticalAxis() {
+        var path=tracked("TRACKED","FOREGROUND");
+        ((ObjectNode)path.get(1).arguments()).put("action","scroll").put("text","down").put("steps",3);
+        facts(path,1).put("action","scroll").put("effectClass","LOCAL_UI")
+                .put("reason","CUA_ACCEPTED_NEEDS_OBSERVATION");
+        for (int i:List.of(0,2)) {
+            var view=facts(path,i).put("focus","MATCHED").put("truncated",false).put("offset",0)
+                    .put("webSafety","HTTPS");
+            var doc=(ObjectNode)view.at("/refs/0");
+            doc.put("k","document").put("n","Article").put("f",true).putArray("p").add("scroll");
+            if (i==0) {
+                doc.putObject("scroll").put("horizontalPercent",0);
+                var bar=(ObjectNode)view.at("/refs/1");
+                bar.put("k","button").putArray("p").add("scroll");
+                bar.putObject("scroll").put("verticalPercent",0);
+                ((com.fasterxml.jackson.databind.node.ArrayNode)view.path("refs")).addObject()
+                        .put("r","u5").put("k","button").put("n","Extra").putArray("p").add("scroll");
+                ((ObjectNode)view.at("/refs/2")).putObject("scroll").put("verticalPercent",0);
+            } else {
+                doc.putObject("scroll").put("verticalPercent",24.469820554649267);
+                ((ObjectNode)view.path("reactionTo")).put("scrollRef","u3").put("verticalFrom",5.0);
+            }
+        }
+        return path;
+    }
+
+    @Test void realDispatchBaselineCanWitnessAnAxisMissingAtObservationButNotGoalCompletion() {
+        var path=lateVerticalAxis();
+        assertEquals("DISPATCH_AND_READBACK",checkReaction(path,"EXPECTED",false).scrollProof());
+        assertEquals("SENT_UNVERIFIED",facts(path,1).path("status").textValue());
+        assertFalse(facts(path,1).path("goalVerified").asBoolean());
+        var args=(ObjectNode)path.get(1).arguments();
+        args.put("text","up");
+        ((ObjectNode)facts(path,2).path("reactionTo")).put("verticalFrom",58.5);
+        checkReaction(path,"EXPECTED",false);
+    }
+
+    @Test void absentStaleOrContradictoryDispatchEvidenceNeverSuppliesTheMissingAxis() {
+        for (String flaw : List.of("unchecked","backwards","unchanged","wrongRef","background","duplicate",
+                "focus","initialFocus","secret","truncated","untracked","mismatch","unrelated","text",
+                "wrongAxis","coordinate","priorSpecified","name","webSafety","sameSnapshot","control")) {
+            var path=lateVerticalAxis();
+            var initial=facts(path,0);
+            var out=facts(path,2);
+            var selected=(ObjectNode)out.at("/refs/0");
+            var proof=(ObjectNode)out.path("reactionTo");
+            switch (flaw) {
+                case "unchecked" -> proof.remove(List.of("verticalFrom","scrollRef"));
+                case "backwards" -> proof.put("verticalFrom",99);
+                case "unchanged" -> proof.set("verticalFrom",selected.at("/scroll/verticalPercent"));
+                case "wrongRef" -> proof.put("scrollRef","u4");
+                case "background" -> proof.put("relation","BACKGROUND");
+                case "duplicate" -> ((ObjectNode)out.at("/refs/1")).put("f",true);
+                case "focus" -> selected.remove("f");
+                case "initialFocus" -> ((ObjectNode)initial.at("/refs/0")).remove("f");
+                case "secret" -> selected.put("n","[đã ẩn]");
+                case "truncated" -> out.put("truncated",true);
+                case "untracked" -> facts(path,1).put("targetState","UNAVAILABLE");
+                case "mismatch" -> proof.put("snapshotId","uia_0000000000000024");
+                case "unrelated" -> ((ObjectNode)path.get(1).arguments()).put("ref","u2");
+                case "text" -> proof.put("verticalFrom","0");
+                case "wrongAxis" -> ((ObjectNode)path.get(1).arguments()).put("text","right");
+                case "coordinate" -> ((ObjectNode)path.get(1).arguments()).put("x",35).put("y",15);
+                case "priorSpecified" -> ((ObjectNode)initial.at("/refs/0/scroll")).put("verticalPercent",65);
+                case "name" -> selected.put("n","Other article");
+                case "webSafety" -> out.put("webSafety","HTTP");
+                case "sameSnapshot" -> out.set("snapshotId",initial.get("snapshotId"));
+                case "control" -> ((ObjectNode)initial.at("/refs/0")).put("k","button");
+                default -> fail(flaw);
+            }
+            var observed=checkReaction(path,"UNKNOWN",true);
+            assertNotEquals("DISPATCH_AND_READBACK",observed.scrollProof(),flaw);
+        }
+    }
 }

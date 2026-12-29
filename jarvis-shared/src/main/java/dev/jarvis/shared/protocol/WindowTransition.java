@@ -99,4 +99,35 @@ public enum WindowTransition {
     private static JsonNode withoutId(JsonNode node) {
         return ((ObjectNode)node.deepCopy()).without("r");
     }
+
+    /** A late vertical axis can be reconciled only on one focused, named public
+     * document. No ordinal, child scrollbar or screen coordinate is an identity. */
+    public static JsonNode focusedDocument(JsonNode view,String ref) {
+        if (ref==null || ref.isBlank() || !"OK".equals(view.path("status").asText())
+                || !"MATCHED".equals(view.path("focus").asText()) || view.has("surfaceRole")
+                || !"HTTPS".equals(view.path("webSafety").asText())
+                || !LargePayloadProtocol.validSha256(view.path("pageHostHash").asText(""))
+                || view.path("truncated").asBoolean(true) || view.path("offset").asInt()!=0) return null;
+        JsonNode doc=null;
+        for (var row:view.path("refs")) {
+            if (!row.path("f").asBoolean()) continue;
+            if (doc!=null || !ref.equals(row.path("r").textValue()) || !"document".equals(row.path("k").textValue())
+                    || row.path("n").asText("").isBlank() || row.path("n").asText("").contains("[đã ẩn]")) return null;
+            doc=row;
+        }
+        if (doc!=null) for (var p:doc.path("p")) if ("scroll".equals(p.textValue())) return doc;
+        return null;
+    }
+
+    public static boolean validVerticalWitness(JsonNode after) {
+        var proof=after.path("reactionTo");
+        if (!"FOREGROUND".equals(proof.path("relation").textValue())) return false;
+        var doc=focusedDocument(after,proof.path("scrollRef").textValue());
+        if (doc==null) return false;
+        var start=proof.path("verticalFrom");
+        var now=doc.at("/scroll/verticalPercent");
+        return start.isNumber() && start.asDouble()>=0 && start.asDouble()<=100
+                && now.isNumber() && now.asDouble()>=0 && now.asDouble()<=100
+                && Math.abs(now.asDouble()-start.asDouble())>0.01;
+    }
 }

@@ -1598,8 +1598,9 @@ import java.util.*;
             var feedback=NativeFeedback.latest(completed);
             if (feedback!=null) {
                 receipt.put("transition",feedback.transition().name()).put("requiresObservation",feedback.needsRead());
-                LOG.info("NEXA reaction run={} input={} read={} transition={} requiresObservation={} editorProof={}",
-                        id,feedback.action().ordinal(),c.ordinal(),feedback.transition(),feedback.needsRead(),feedback.editorProof());
+                LOG.info("NEXA reaction run={} input={} read={} transition={} requiresObservation={} editorProof={} scrollProof={}",
+                        id,feedback.action().ordinal(),c.ordinal(),feedback.transition(),feedback.needsRead(),
+                        feedback.editorProof(),feedback.scrollProof());
             }
         }
         String inputIssue = result.path("data").path("reason").asText("");

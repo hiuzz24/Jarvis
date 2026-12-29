@@ -881,7 +881,26 @@ public static class NexaUia3 {
                     // About 100 px per wheel notch; the percentage is of the part of the content outside the view.
                     if (counted) scp.SetScrollPercent(-1, Math.Max(0, Math.Min(100, before + (dir == "up" ? -1 : 1) * notches * 100.0 * view / (box[3] * (100 - view)) * 100)));
                     else scp.Scroll(2, dir == "up" ? 0 : 3);
-                    for (int w = 0; w < 8; w++) { double after; scp.get_CurrentVerticalScrollPercent(out after); if (Math.Abs(after - before) > 0.01) { status = "VERIFIED"; break; } Thread.Sleep(40); }
+                    for (int w = 0; w < 8; w++) {
+                        double after; scp.get_CurrentVerticalScrollPercent(out after);
+                        if (Math.Abs(after - before) > 0.01) {
+                            status = "VERIFIED";
+                            // The innermost scroller at the point need not be the requested
+                            // control. Never attest a child, a coordinate or a private control.
+                            if (counted && targetRid.Length > 0 && targetRid[0] != '@' && Rid(target) == targetRid
+                                    && before >= 0 && before <= 100 && after >= 0 && after <= 100
+                                    && (dir == "down" ? after > before : dir == "up" && after < before)
+                                    && ValidRoot(root,hwnd,ownerId) && owners.Contains(IntProp(target,30002))
+                                    && IntProp(target,30003) == 50030 && Object.Equals(LiveState(target,30019),false)
+                                    && Object.Equals(LiveState(target,30022),false) && BoolProp(target,30010)) {
+                                Console.WriteLine(json.Serialize(new Dictionary<string,object>{
+                                    {"status",status},{"verticalFrom",before},{"verticalTo",after}}));
+                                return 0;
+                            }
+                            break;
+                        }
+                        Thread.Sleep(40);
+                    }
                 }
             }
             Console.WriteLine("{\"status\":\"" + status + "\"}");

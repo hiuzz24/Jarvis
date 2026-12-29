@@ -895,6 +895,10 @@ public final class ToolCatalog {
                         count++;
                     }
                     if (count!=1) return false;
+                } else if (proof.has("scrollRef") || proof.has("verticalFrom")) {
+                    fields=Set.of("snapshotId","relation","scrollRef","verticalFrom");
+                    if (!UIA_REF_ID.matcher(proof.path("scrollRef").asText()).matches()
+                            || !WindowTransition.validVerticalWitness(output)) return false;
                 } else if (proof.has("appended") || proof.has("appendRef")) {
                     fields=Set.of("snapshotId","relation","appended","appendRef");
                     if (!"FOREGROUND".equals(proof.path("relation").asText())

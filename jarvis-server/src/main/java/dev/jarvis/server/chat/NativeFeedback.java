@@ -475,12 +475,42 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 && before.path("surfaceRole").equals(after.path("surfaceRole"));
     }
 
+    // Diagnostics only. Do not include page titles, controls, positions or runtime IDs.
+    String scrollProof() {
+        if (action==null || !"scroll".equals(action.arguments().path("action").asText())) return "N_A";
+        if (before==null || after==null) return "NO_PAIR";
+        var target=ref(data(before),action.arguments().path("ref").asText());
+        if (target==null || !"uia_snapshot".equals(before.code())) return "OTHER_TARGET";
+        if (target.path("scroll").has("verticalPercent")) return "OBSERVED_AXIS";
+        if (!WindowTransition.validVerticalWitness(data(after))) return "NO_BASELINE";
+        return transition==WindowTransition.EXPECTED && !needsRead
+                && scrolled(action,data(before),data(after),false) ? "DISPATCH_AND_READBACK" : "UNCONFIRMED";
+    }
+
     private static boolean scrolled(LoopStore.Call step,JsonNode before,JsonNode after,boolean imageBound) {
         var args=step.arguments();
         String direction=args.path("text").asText("");
         if (!Set.of("up","down","left","right").contains(direction)) return false;
         String axis=Set.of("up","down").contains(direction) ? "verticalPercent" : "horizontalPercent";
         var target=args.hasNonNull("x") ? null : ref(before,args.path("ref").asText());
+        // A lazy document can acquire its vertical axis between snapshot and
+        // dispatch. Never infer zero from a missing axis or borrow a child's value.
+        if (!imageBound && target!=null && "verticalPercent".equals(axis) && !target.path("scroll").has(axis)
+                && "document".equals(target.path("k").textValue()) && target.path("f").asBoolean()) {
+            var proof=after.path("reactionTo");
+            var receipt=data(step);
+            if (args.hasNonNull("y") || !completeForegroundPair(step,before,after)
+                    || !"SENT_UNVERIFIED".equals(receipt.path("status").textValue())
+                    || !"CUA_ACCEPTED_NEEDS_OBSERVATION".equals(receipt.path("reason").textValue())
+                    || !receipt.path("effectClass").equals(args.path("effect_class"))
+                    || !RoutineRecovery.routine(before,args) || !WindowTransition.validVerticalWitness(after)
+                    || WindowTransition.focusedDocument(before,args.path("ref").textValue())==null) return false;
+            var current=ref(after,proof.path("scrollRef").textValue());
+            if (current==null || !sameControl(target,current) || !uniqueFocusedControl(before,target)
+                    || !uniqueFocusedControl(after,current)) return false;
+            double delta=current.at("/scroll/verticalPercent").asDouble()-proof.path("verticalFrom").asDouble();
+            return "down".equals(direction) ? delta>0 : delta<0;
+        }
         // A child under the pointer may scroll its container.
         var prior=uniqueScroller(before,axis,target!=null && target.path("scroll").has(axis) ? target : null);
         if (prior==null && imageBound && args.path("x").isIntegralNumber() && args.path("y").isIntegralNumber()

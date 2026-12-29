@@ -416,13 +416,22 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     /** Acts on a control through UI Automation, without the Owner's pointer. False means nothing was sent. */
     interface UiaAction {
         boolean send(WindowsUiaInspector.WindowCandidate target, String runtimeId, String pattern, String value,
-                String direction, BooleanSupplier permitted) throws Exception;
+                String direction, BooleanSupplier permitted, ScrollReadback scroll) throws Exception;
     }
 
-    private volatile UiaAction uiaAction = (target, runtimeId, pattern, value, direction, permitted) -> {
+    private volatile UiaAction uiaAction = (target, runtimeId, pattern, value, direction, permitted, scroll) -> {
         var out = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
                 target, "invoke", runtimeId, pattern, value, direction, permitted, 8);
-        return out.exitCode() == 0 && out.stdout().contains("\"status\"");  // a private window answers without acting
+        boolean sent=out.exitCode()==0 && out.stdout().contains("\"status\"");
+        if (sent && scroll!=null) {
+            try {
+                scroll.measure(runtimeId,UIA_JSON.readTree(out.stdout()));
+            } catch (java.io.IOException | RuntimeException unusable) {
+                // Losing optional telemetry must not cause a second wheel dispatch.
+                return true;
+            }
+        }
+        return sent;
     };
 
     void useUiaActionForTest(UiaAction action) { this.uiaAction = action; }
@@ -519,7 +528,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         showPointer(p, true);
         try {
             // Start, Search and Task View toggle through UI Automation; app buttons offer no pattern and need the click below.
-            if (control != null && uiaAction.send(live, control, "toggle", null, null, permitted)) {
+            if (control != null && uiaAction.send(live, control, "toggle", null, null, permitted, null)) {
                 System.out.println("NEXA pointer=VIRTUAL route=UIA_TOGGLE action=click hwnd=" + rec.hwnd());
                 return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED",
                         "NATIVE_SHELL_CLICK_NEEDS_OBSERVATION");
@@ -1093,10 +1102,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     @Override
     public JsonNode windowInputAction(Map<String, String> args, BooleanSupplier permitted, BooleanSupplier sessionActive) throws Exception {
+        return windowInputAction(args,permitted,sessionActive,null);
+    }
+
+    JsonNode windowInputAction(Map<String,String> args,BooleanSupplier permitted,BooleanSupplier sessionActive,
+                               ScrollReadback scroll) throws Exception {
         var emission=new SdkEmission(emissionSignals);
         JsonNode result;
         try {
-            result=dispatch(args,permitted,sessionActive,emission);
+            result=dispatch(args,permitted,sessionActive,emission,scroll);
         } catch (Exception failure) {
             if (!emission.started()) throw failure;
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -1110,7 +1124,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     private JsonNode dispatch(Map<String,String> args,BooleanSupplier permitted,
-                              BooleanSupplier sessionActive,SdkEmission emission) throws Exception {
+                              BooleanSupplier sessionActive,SdkEmission emission,ScrollReadback scroll) throws Exception {
         String bindingId = args.getOrDefault("binding_id", "");
         String snapshotId = args.getOrDefault("snapshot_id", "");
         String ref = args.getOrDefault("ref", "");
@@ -1334,8 +1348,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     try {
                         // Emit the route before calling the transport. On interruption there may be no return.
                         System.out.println("NEXA scroll phase=BEGIN route=UIA_SCROLL utc=" + Instant.now());
-                        sent = uiaAction.send(scrollTarget, scrolled, "scroll", args.getOrDefault("steps", "1"), text, permitted);
-                        System.out.println("NEXA scroll phase=RETURN route=UIA_SCROLL handled=" + sent + " utc=" + Instant.now());
+                        sent = uiaAction.send(scrollTarget, scrolled, "scroll", args.getOrDefault("steps", "1"), text, permitted, scroll);
+                        System.out.println("NEXA scroll phase=RETURN route=UIA_SCROLL handled=" + sent
+                                + " utc=" + Instant.now() + " dispatchBaseline=" + (scroll!=null && scroll.measured()));
                     } catch (ToolFailure slow) {
                         if (slow.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw slow;
                         return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "DEADLINE_EXCEEDED");
