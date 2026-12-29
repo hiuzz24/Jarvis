@@ -164,7 +164,7 @@ class TrialContracts(unittest.TestCase):
     def test_private_indicator_belongs_to_test_browser_chrome(self):
         # Run the pure predicate from the same observer, never UIA or desktop bootstrap.
         source = read(HERE / "web-observe.ps1")
-        test = source[source.index("function Test-PrivateIndicator"):source.index("function Get-PrivateBrowser")]
+        test = source[source.index("function Test-PrivateIndicator"):source.index("function Test-ObservedMode")]
         self.assertNotIn("FromHandle", test)
         self.assertIn("if($node.Current.ControlType -eq $CT::Document){break}", source)
         self.assertIn("$b.Current.IsOffscreen", source)

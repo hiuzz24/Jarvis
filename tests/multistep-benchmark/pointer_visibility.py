@@ -173,26 +173,130 @@ class OwnWindow:
         return Sample("visible", passive, bool(styles & 8), hit == h)
 
 
+def regular_identity(runtime):
+    """The launcher supplies the exact process epoch and HWND, never a title match."""
+    root = Path(runtime)
+    ticket = root / "evidence" / "regular-window.json"
+    if not ticket.exists():
+        return None
+    meta = json.loads((root.parent / "trial.json").read_text(encoding="utf-8-sig"))
+    proof = json.loads(ticket.read_text(encoding="utf-8-sig"))
+    if not (meta.get("browserMode") == proof.get("browserMode") == "regular" and
+            proof.get("arm") in ("brave", "edge") and proof["arm"] == meta["arm"] and
+            proof.get("mode") == "--profile-directory=Default"):
+        raise ValueError(ObservationGap.INVALID_IDENTITY)
+    fields = [proof[k] for k in ("pid", "started", "hwnd")]
+    if any(not re.fullmatch("[1-9][0-9]{0,18}", str(field)) for field in fields):
+        raise ValueError(ObservationGap.INVALID_IDENTITY)
+    return tuple(map(int, fields))
+
+
+def relative_order(marker, browser, ordered):
+    """Only compare these two HWNDs. Missing either is not evidence of order."""
+    if not marker or not browser or marker == browser:
+        return "unknown"
+    first = None
+    for h in ordered:
+        if h in (marker, browser):
+            if first is None:
+                first = h
+            elif first != h:
+                return "above" if first == marker else "below"
+    return "unknown"
+
+
+class BrowserOverlap:
+    """Count relative Z order while marker and test browser overlap. No image or position log."""
+    def __init__(self, identity, observer):
+        self.pid, self.created, self.browser = identity
+        self.observer = observer
+        self.counts = dict(above=0, below=0, outside=0, unknown=0)
+        self.next = 0
+        self.callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        self.windows = bind(c.WinDLL("user32"), "EnumWindows", w.BOOL, self.callback, w.LPARAM)
+        kernel = c.WinDLL("kernel32")
+        self.times = bind(kernel, "GetProcessTimes", w.BOOL, w.HANDLE, *([c.POINTER(w.FILETIME)] * 4))
+        self.handle = bind(kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)(
+            0x1000 | 0x100000, False, self.pid)
+
+    def close(self):
+        if self.handle:
+            self.observer.release(self.handle)
+            self.handle = None
+
+    def valid_browser(self):
+        if not self.handle or self.observer.alive(self.handle, 0) != 258:
+            return False
+        stamps = [w.FILETIME() for _ in range(4)]
+        pid = w.DWORD()
+        return (self.times(self.handle, *[c.byref(t) for t in stamps])
+                and (stamps[0].dwLowDateTime + (stamps[0].dwHighDateTime << 32)) == self.created
+                and self.observer.owner(self.browser, c.byref(pid)) and pid.value == self.pid
+                and self.observer.visible(self.browser))
+
+    def compare(self, marker):
+        if not self.valid_browser():
+            return "unknown"
+        a, b = w.RECT(), w.RECT()
+        if not self.observer.rect(marker, c.byref(a)) or not self.observer.rect(self.browser, c.byref(b)):
+            return "unknown"
+        if a.left >= a.right or a.top >= a.bottom or b.left >= b.right or b.top >= b.bottom:
+            return "unknown"
+        if a.right <= b.left or b.right <= a.left or a.bottom <= b.top or b.bottom <= a.top:
+            return "outside"
+        pair = []
+
+        @self.callback
+        def visit(h, _):
+            if h == self.browser or h == marker:
+                pair.append(h)
+            return len(pair) < 2
+
+        self.windows(visit, 0)
+        actual = w.DWORD()
+        if not self.valid_browser() or not self.observer.visible(marker) or not (
+                self.observer.owner(marker, c.byref(actual)) and actual.value == self.observer.pid):
+            return "unknown"
+        return relative_order(marker, self.browser, pair)
+
+    def note(self, now):
+        if now < self.next:
+            return
+        self.next = now + .125
+        self.counts[self.compare(self.observer.window)] += 1
+
+
 def monitor(runtime, done, file, reader=OwnWindow):
     """Side-channel observation only. Does not write to the driver's stop or receipt files."""
     obs = Episodes()
     status = "UNAVAILABLE"
     reason = None
+    overlap = None
     try:
         source = reader(*agent_identity(runtime))
         try:
+            identity = regular_identity(runtime)
+            if identity:
+                overlap = BrowserOverlap(identity, source)
             while not done.is_set():
                 sample = source.sample()
-                obs.add(time.perf_counter(), datetime.now(timezone.utc).isoformat(), sample)
+                now = time.perf_counter()
+                obs.add(now, datetime.now(timezone.utc).isoformat(), sample)
+                if overlap is not None and sample.state == "visible":
+                    overlap.note(now)
                 if done.wait(.015):
                     break
             status = "OBSERVED" if obs.count else "NO_SAMPLES"
         finally:
+            if overlap is not None:
+                overlap.close()
             source.close()
     except (ValueError, OSError, KeyError, TypeError) as exc:
         status = "UNAVAILABLE"
         reason = exc.args[0].name if len(exc.args) == 1 and isinstance(exc.args[0], ObservationGap) else "UNCLASSIFIED"
     result = obs.report(status)
+    if overlap is not None:
+        result["regularBrowserOrder"] = overlap.counts
     if reason is not None:
         result["reason"] = reason
         # Context for teardown races only. A stop file does not identify who stopped the run.

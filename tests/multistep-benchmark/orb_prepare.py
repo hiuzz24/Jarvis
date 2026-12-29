@@ -61,12 +61,32 @@ def package_for(tag):
     return package, data
 
 
-def web_case(browser, submitted):
-    require(browser in ("brave", "edge") and 0 <= submitted < 16, "BAD_ROTATION")
+def browser_mode(meta):
+    if meta["arm"] not in ("brave", "edge"):
+        require("browserMode" not in meta, "NON_BROWSER_MODE")
+        return None
+    # Trials sealed before the regular-window experiment were exclusively private.
+    mode = meta.get("browserMode", "private")
+    require(mode in ("regular", "private"), "UNSUPPORTED_BROWSER_MODE")
+    return mode
+
+
+def web_case(browser, submitted, mode="private"):
+    require(browser in ("brave", "edge") and type(submitted) is int and 0 <= submitted < 16, "BAD_ROTATION")
+    browser_mode(dict(arm=browser, browserMode=mode))
     base = runpy.run_path(str(HERE / "web-rotation.py"))
     rows = (runpy.run_path(str(HERE / "brave-rotation.py"))["brave_cases"]()
             if browser == "brave" else base["load_cases"]())
-    return base["select"](rows, submitted, 1)[0]
+    selected = base["select"](rows, submitted, 1)[0]
+    if mode == "private":
+        return selected
+    spec = json.loads(read(HERE / "web-rotation.json"))
+    scope = spec["scope"]
+    old = scope if browser == "edge" else once(scope, "Microsoft Edge InPrivate", "Brave Private")
+    label = "Microsoft Edge" if browser == "edge" else "Brave"
+    regular = once(scope, "Microsoft Edge InPrivate", label)
+    require(selected["task"].startswith(old), "UNKNOWN_SCOPE_PREFIX")
+    return dict(selected, task=regular + selected["task"][len(old):])
 
 
 def windows_case(name):
@@ -133,19 +153,22 @@ def supplementary(meta):
 
 
 def trial_identity(folder, meta):
+    browser_mode(meta)
     prefix = "-s1trial" if supplementary(meta) else "-trial"
     match = re.fullmatch("([a-f0-9]{7})" + prefix + "([a-f0-9]{12})", folder)
     require(match, "BAD_SESSION_ID")
     require(meta["tag"] == match[1] and meta["db"] == PREFIX + match[1] + "_" + match[2], "DB_IDENTITY")
 
 
-def materialize(tag, arm, g4, case=None, submitted=None, *, s1=None):
+def materialize(tag, arm, g4, case=None, submitted=None, *, s1=None, regular=False):
+    require(type(regular) is bool and (not regular or arm in ("edge", "brave")), "BAD_REGULAR_ARM")
     if s1 is not None:
         require(arm == "stop" and g4 == "off" and s1 in ("type", "drag")
                 and case is None and submitted is None, "S1_ONLY")
     require(arm in ("stop", "windows", "edge", "brave") and g4 in ("on", "off"), "INVALID_ARM")
     if arm in ("brave", "edge"):
-        case = web_case(arm, submitted)["id"]
+        mode = "regular" if regular else "private"
+        case = web_case(arm, submitted, mode)["id"]
     elif arm == "windows":
         windows_case(case)
     else:
@@ -163,6 +186,8 @@ def materialize(tag, arm, g4, case=None, submitted=None, *, s1=None):
     db = PREFIX + tag + "_" + suffix
     meta = dict(tag=tag, source=release["source"], arm=arm, db=db, case=case, g4=g4, submitted=submitted,
                 inventory=len(release["inventory"]), protocol="S1_SUPPLEMENT" if s1 else "DESKTOP_GUI_N10")
+    if arm in ("brave", "edge"):
+        meta["browserMode"] = mode
     write(live / "trial.json", json.dumps(meta))
     config = runtime / "start-1135.ps1"
     write(config, starter(package, live, db, g4))
@@ -247,6 +272,7 @@ if __name__ == "__main__":
     parser.add_argument("--g4", choices=["on", "off"], required=True)
     parser.add_argument("--arm", choices=["windows", "edge", "brave", "stop"], required=True)
     parser.add_argument("--case")
+    parser.add_argument("--regular", action="store_true", help="Fresh ordinary browser window in a new profile")
     parser.add_argument("--s1", choices=["type", "drag"], help="S1 only: --arm stop --g4 off, local loopback")
     parser.add_argument("--submitted", type=int)
     path = materialize(**vars(parser.parse_args()))

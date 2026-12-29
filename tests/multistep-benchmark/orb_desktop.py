@@ -148,13 +148,19 @@ def require_g4(text, expected):
 
 
 def verify_window_boundary(meta, expected, stub, env):
-    if meta.get("protocol") != "S1_SUPPLEMENT":
-        require(bool(env.get("NEXA_BENCH_BOUNDARY")) == (meta["arm"] in ("edge", "brave")), "WRONG_WINDOW_LIMIT")
+    if meta.get("protocol") == "S1_SUPPLEMENT":
+        require(stub and expected == meta["g4"] == "off" and meta["arm"] == "stop"
+                and env.get("S1_MODE") in ("type", "drag")
+                and meta["case"] == "s1-" + env["S1_MODE"], "WRONG_START_MODE")
+        fields = ["NEXA_STOP_PROBE_PID", "S1_TIME", "S1_HWND"]
+    elif meta["arm"] in ("edge", "brave"):
+        mode = meta.get("browserMode", "private")
+        require(not stub and mode in ("regular", "private") and mode == env.get("WEB_TEST_BROWSING"),
+                "WRONG_BROWSER_MODE")
+        fields = ["WEB_TEST_PID", "WEB_TEST_TIME", "WEB_TEST_HWND"]
+    else:
+        require(not env.get("NEXA_BENCH_BOUNDARY"), "WRONG_WINDOW_LIMIT")
         return
-    require(stub and expected == meta["g4"] == "off" and meta["arm"] == "stop"
-            and env.get("S1_MODE") in ("type", "drag")
-            and meta["case"] == "s1-" + env["S1_MODE"], "WRONG_START_MODE")
-    fields = ["NEXA_STOP_PROBE_PID", "S1_TIME", "S1_HWND"]
     require(all(re.fullmatch(r"[0-9]+", env.get(field, "")) for field in fields), "WRONG_WINDOW_LIMIT")
     pid, stamp, hwnd = (int(env[field]) for field in fields)
     started = stamp // 10000 - 11644473600000

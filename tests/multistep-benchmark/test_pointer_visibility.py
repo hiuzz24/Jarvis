@@ -9,6 +9,32 @@ from pointer_visibility import Episodes, Sample, PointerWatch, monitor
 
 
 class VisibilityTest(unittest.TestCase):
+    def test_browser_order_needs_both_exact_windows(self):
+        from pointer_visibility import relative_order
+        self.assertEqual("above", relative_order(65, 19, [75, 65, 11, 19, 31]))
+        self.assertEqual("below", relative_order(65, 19, [19, 37, 65]))
+        for windows in ([], [19], [65], [19, 19], [55, 69]):
+            self.assertEqual("unknown", relative_order(65, 19, windows))
+        self.assertEqual("unknown", relative_order(65, 65, [65, 65]))
+
+    def test_regular_browser_never_substitutes_for_owner_or_private_windows(self):
+        from pointer_visibility import regular_identity
+        rt = self.temp / "runtime"
+        folder = rt / "evidence"
+        folder.mkdir(parents=True)
+        self.assertIsNone(regular_identity(rt))
+        meta = dict(browserMode="regular", arm="brave")
+        (self.temp/"trial.json").write_text(json.dumps(meta))
+        current = dict(meta, pid=15, started="116444736200000000", hwnd="27", mode="--profile-directory=Default")
+        proof = folder / "regular-window.json"
+        proof.write_text(json.dumps(current))
+        self.assertEqual((15,116444736200000000,27), regular_identity(rt))
+        for k, value in (("arm","edge"), ("browserMode","private"), ("mode","--incognito"),
+                         ("pid",False),("hwnd",0),("started",-1)):
+            proof.write_text(json.dumps({**current,k:value}))
+            with self.assertRaises(ValueError):
+                regular_identity(rt)
+
     def test_single_event_is_not_a_duration_or_input_receipt(self):
         a = Episodes()
         a.add(0., "t0", Sample("absent"))

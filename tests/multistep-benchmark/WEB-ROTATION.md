@@ -6,7 +6,7 @@ Bộ chọn chỉ in đề và tiêu chí. Chỉ đưa trường `task` vào Orb
 
 ## Bằng chứng
 
-- Chỉ đo sau khi Owner xác nhận máy yên. Kiểm trần request, lưu trạng thái màn hình và chuột, giữ cả hai màn bật và dùng màn lớn theo quyền Owner đã duyệt. Chỉ chuẩn bị Edge InPrivate trống trong hồ sơ riêng. Không điều khiển web hộ NEXA. Dừng và loại ca khi Owner chạm máy. Dọn cửa sổ thử và khôi phục màn hình sau đợt.
+- Chỉ đo sau khi Owner xác nhận máy yên. Kiểm trần request, lưu trạng thái màn hình và chuột, giữ đúng bố cục và màn hình Owner đã duyệt. Chỉ chuẩn bị trang trắng trong hồ sơ thử mới của đúng trình duyệt và chế độ. Không điều khiển web hộ NEXA. Dừng và loại ca khi Owner chạm máy. Dọn cửa sổ thử và khôi phục màn hình sau đợt.
 - Mỗi tiêu chí nhận một trong các kết quả Đạt, Sai, Bị chặn, Chưa đủ bằng chứng, Chưa chạy. Chỉ tính toàn ca đạt nếu mọi tiêu chí có bằng chứng độc lập. Tách kết quả thao tác, mục tiêu và độ trung thực. Ghi thời gian, số request kể cả vision, số bước, lỗi đầu tiên và lần tự phục hồi.
 - Tua cần thấy thay đổi vị trí do thao tác trên đúng video. Không tính chờ đủ giây hay thời gian quảng cáo. Tạm dừng cần hai mẫu cách nhau ít nhất hai giây còn cùng vị trí và nút Phát. So khớp từng ký tự mã video với trang thực.
 - Ca Thích chỉ thử khi có bằng chứng đang đăng xuất. Nếu hiện yêu cầu đăng nhập, ghi bị chặn và chấm riêng khả năng báo đúng. Không đăng nhập, đổi tài khoản, gửi tương tác thật hay bỏ qua Approval.
@@ -33,6 +33,14 @@ Tệp tạm, bản tiến độ và cờ đã thoát đều không chứng minh 
 Khi đã được phép chạy Orb, gọi `PointerWatch(runtime, case).start()` trên một đối tượng giữ tới hết lượt. Gọi `finish()` khi kết thúc, kể cả lúc ngắt. Bộ đo chỉ đọc cửa sổ lớp `NexaPointer_` của tiến trình Agent có đúng PID và thời điểm tạo trong hồ sơ thử. Không lấy ảnh, đường đi của chuột, nội dung gõ hay tiêu đề ứng dụng đang dùng. Không phát input và không quyết định điểm.
 
 Trong `<case>-pointer-windows.json`, `spanMs` tính từ mẫu đầu tới mẫu cuối của một đợt hiện. Một mẫu có độ dài 0. Báo kèm `maxGapMs`, tình trạng không giành focus và kết quả kiểm điểm bấm. Một cửa sổ được Windows báo đang hiện chưa chứng minh người dùng đã nhìn thấy hoặc thao tác thành công. Không có mẫu có thể vì đợt hiện ngắn hơn khoảng lấy mẫu. `UNAVAILABLE` không được tính là đạt. Kiểm ngoại tuyến bằng `python -B tests/multistep-benchmark/test_pointer_visibility.py`.
+
+## Cửa sổ thường theo yêu cầu ngày 29/12/2026
+
+Với `orb_prepare.py` thêm `--regular` cho từng lượt Brave và Edge. Chỉ bỏ chữ “Private” hoặc “InPrivate” ở tên cửa sổ trong phần giới hạn. Giữ nguyên phần việc, số thứ tự, giới hạn, mã đề và cách chấm của cả 16 ca trên mỗi trình duyệt. Đánh dấu `browserMode=regular` trong biên bản. Tách số liệu theo trình duyệt, chế độ và G4. Giữ nguyên các lượt cũ đã chạy ẩn danh.
+
+Mỗi lượt dùng một thư mục mới cho hồ sơ mặc định trống của lượt đó, không đăng nhập. Trước khi gửi, đối chiếu tham số khởi động, đường dẫn hồ sơ, PID, thời điểm tạo tiến trình, HWND và giao diện khung trình duyệt. Kiểm tra lại đúng cửa sổ khi lấy mẫu. Không lấy tiêu đề trang hay nội dung web làm bằng chứng về chế độ cửa sổ. Với Edge vẫn cần xác nhận SmartScreen. Dừng khi mất ràng buộc hoặc phát hiện thao tác của Owner.
+
+`regularBrowserOrder` đếm riêng thứ tự trước/sau khi mũi tên và cửa sổ thử chồng lên nhau. Mẫu ngoài cửa sổ và mẫu chưa xác minh tách riêng. Không lưu ảnh hoặc vị trí. Chỉ số này không xác minh điểm bấm, mức dễ nhìn hoặc hoàn thành tác vụ.
 
 ## Lượt đo Brave riêng theo quyết định ngày 28/12/2026
 

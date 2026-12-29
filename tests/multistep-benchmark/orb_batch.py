@@ -10,7 +10,7 @@ import time
 
 from orb_case import save
 from orb_desktop import display, require, EXTERNAL_PRIMARY
-from orb_prepare import HERE, ROOT, verify_trial, package_for, windows_case, read, supplementary
+from orb_prepare import HERE, ROOT, verify_trial, package_for, windows_case, read, supplementary, browser_mode
 
 LEDGER = Path("D:/jarvis/.local/nexa-fence-fix-20261221/deepseek-ledger.ndjson")
 PS = ["powershell.exe", "-NoProfile", "-NonInteractive"]
@@ -65,19 +65,26 @@ def command(live, meta):
     return base + [str(HERE / "web-bench.py"), str(live)]
 
 
-def verify_private_check(result):
+def verify_profile_check(result, mode):
+    require(mode in ("regular", "private"), "UNSUPPORTED_BROWSER_MODE")
+    label = mode.upper()
     # Keep a closed set of diagnostic codes. Never put window text / stderr in the proof.
-    if result.returncode == 0 and result.stdout.strip() == b"VERIFIED_PRIVATE_WINDOW":
+    if result.returncode == 0 and result.stdout.strip() == f"VERIFIED_{label}_WINDOW".encode("ascii"):
         return
     for reason in ("UNEXPECTED_BROWSER", "BROWSER_IDENTITY_CHANGED", "BROWSER_HANDLE_CHANGED",
-                   "PRIVATE_CHROME_NOT_CONFIRMED", "OUTSIDE_LAPTOP", "DISPLAY_CHANGED", "UIA_OBSERVER_ERROR"):
-        if result.stdout.strip() == ("PRIVATE_CHECK_ERROR=" + reason).encode("ascii"):
-            raise ValueError("PRIVATE_PROBE_FAILED_" + reason)
+                   "PRIVATE_CHROME_NOT_CONFIRMED", "REGULAR_CHROME_NOT_CONFIRMED", "MODE_MISMATCH",
+                   "OUTSIDE_LAPTOP", "DISPLAY_CHANGED", "UIA_OBSERVER_ERROR"):
+        if result.stdout.strip() == (label + "_CHECK_ERROR=" + reason).encode("ascii"):
+            raise ValueError(label + "_PROBE_FAILED_" + reason)
     # The PowerShell host can exit before the script returns a recognised
     # status. Keep only the exit code and byte counts, never the text.
-    print("PRIVATE_PROBE_EXIT", result.returncode, "stdoutBytes", len(result.stdout),
+    print(label + "_PROBE_EXIT", result.returncode, "stdoutBytes", len(result.stdout),
           "stderrBytes", len(result.stderr or b""), flush=True)
-    raise ValueError("PRIVATE_PROBE_FAILED")
+    raise ValueError(label + "_PROBE_FAILED")
+
+
+def verify_private_check(result):
+    verify_profile_check(result, "private")
 
 
 def booted(log):
@@ -140,10 +147,9 @@ def run(live, until, acknowledged, web_display="laptop"):
             probe.open()
             active()
         if arm in ("brave", "edge"):
-            from orb_browser import PrivateBrowser
-            browser = PrivateBrowser(live, arm, env)
+            from orb_browser import ScopedBrowser
+            browser = ScopedBrowser(live, arm, env, browser_mode(meta))
             browser.open()
-            browser.check()
         active()
         require(display(arm, web_display) == panel and latest() == start_count, "PRECONDITION_CHANGED")
         with bootlog.open("xb") as log:
@@ -159,9 +165,10 @@ def run(live, until, acknowledged, web_display="laptop"):
             time.sleep(.1)
         if browser:
             browser.check()
-            check = sp.run(PS + ["-File", str(live / "driver/web-observe.ps1"), "CheckPrivate"],
+            probe_mode = "CheckRegular" if browser.browsing == "regular" else "CheckPrivate"
+            check = sp.run(PS + ["-File", str(live / "driver/web-observe.ps1"), probe_mode],
                            capture_output=True, env=env, cwd=live, timeout=20)
-            verify_private_check(check)
+            verify_profile_check(check, browser.browsing)
         require(time.time() < end - 50 and display(arm, web_display) == panel and latest() == start_count, "NOT_READY_FOR_INPUT")
         active()
         if probe:
@@ -173,7 +180,7 @@ def run(live, until, acknowledged, web_display="laptop"):
             worker = sp.Popen(command(live, meta), env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, cwd=live)
         while worker.poll() is None:
             active()
-            require(not browser or browser.proc.poll() is None, "PRIVATE_WINDOW_LOST")
+            require(not browser or browser.proc.poll() is None, "BROWSER_WINDOW_LOST")
             require(not probe or probe.proc.poll() is None, "PROBE_LOST")
             time.sleep(.1)
         active()
@@ -235,6 +242,6 @@ if __name__ == "__main__":
     parser.add_argument("--until", type=float, required=True, help="end of the current Owner-confirmed interval (unix seconds)")
     parser.add_argument("--owner-confirmation", required=True)
     parser.add_argument("--web-display", choices=("laptop", EXTERNAL_PRIMARY), default="laptop",
-                        help="Owner-approved external primary for a private browser trial only")
+                        help="Owner-approved external primary for an isolated browser trial only")
     args = parser.parse_args()
     run(args.live, args.until, args.owner_confirmation, args.web_display)

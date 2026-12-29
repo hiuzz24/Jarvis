@@ -36,7 +36,7 @@ function Write-Observation($data) {
 function Assert-Laptop($r) {
     $screens=[Windows.Forms.Screen]::AllScreens
     if($env:NEXA_BENCH_WEB_LAYOUT) {
-        if($Case -notin 'Web','CheckPrivate' -or $env:NEXA_BENCH_BROWSER -notin 'brave','msedge' -or
+        if($Case -notin 'Web','CheckPrivate','CheckRegular' -or $env:NEXA_BENCH_BROWSER -notin 'brave','msedge' -or
            $screens.Count -ne 2 -or $env:NEXA_BENCH_WEB_LAYOUT -cnotmatch '^[0-9a-f]{64}$'){throw 'DISPLAY_CHANGED'}
         $selected=@($screens | Where-Object {$_.Primary -and $_.DeviceName -eq $env:NEXA_BENCH_PRIMARY})
         $other=@($screens | Where-Object {-not $_.Primary})
@@ -143,7 +143,7 @@ function Submit-OrbGoal {
         Start-Sleep -Milliseconds 100
     }
     if($typed -cne $goal){throw 'ORB_COMPOSER_TEXT_MISMATCH'}
-    if ($Case -eq 'Web') { Assert-PrivateBrowser }
+    if ($Case -eq 'Web') { Assert-TestBrowser }
     if ((Read-Composer) -cne $goal) {throw 'COMPOSER_CHANGED'}
     Send-OrbCommand @('submit')
     Write-Observation @{event='SUBMITTED';length=$goal.Length;hwnd=$script:orbHwnd}

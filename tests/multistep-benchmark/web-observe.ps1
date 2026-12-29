@@ -1,8 +1,26 @@
 ﻿param([string]$Case,[string]$GoalFile,[string]$Out,[string]$Done,[int]$MaxSeconds=600)
 $ErrorActionPreference='Stop'
-if($Case -notin 'Web','CheckPrivate'){throw 'WEB_ONLY'}
+if($Case -notin 'Web','CheckPrivate','CheckRegular'){throw 'WEB_ONLY'}
 . "$PSScriptRoot/orb-input.ps1"
-# Read-only UIA measurements of the exact private test window. No input to the browser.
+# Inspect only the fresh, mode-bound browser window. Never use the user's own tab or profile.
+$trial=Get-Content -LiteralPath "$L/trial.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$mode=$env:WEB_TEST_BROWSING
+if($mode -cnotin 'private','regular' -or
+   ($Case -eq 'CheckPrivate' -and $mode -cne 'private') -or
+   ($Case -eq 'CheckRegular' -and $mode -cne 'regular') -or
+   ($trial.browserMode -and $trial.browserMode -cne $mode) -or
+   (-not $trial.browserMode -and $mode -cne 'private')){throw 'MODE_MISMATCH'}
+$proofFile=Join-Path $L "runtime/evidence/$mode-window.json"
+$identity=Get-Content -LiteralPath $proofFile -Raw -Encoding UTF8 | ConvertFrom-Json
+$profileName=if($trial.arm -ceq 'edge'){'Edge'}elseif($trial.arm -ceq 'brave'){'Brave'}else{throw 'UNEXPECTED_BROWSER'}
+$testFolder=Split-Path -Parent $L
+if((Split-Path -Leaf $testFolder) -cnotmatch '^[0-9a-f]{7}-trial([0-9a-f]{12})$'){throw 'BROWSER_IDENTITY_CHANGED'}
+$expectedProfile=Join-Path $testFolder "trial-$($Matches[1])/$profileName"
+if($identity.browserMode -cne $mode -or $identity.arm -cne $trial.arm -or
+   $identity.mode -cne $env:WEB_TEST_MODE -or [string]$identity.started -cne $env:WEB_TEST_TIME -or
+   [string]$identity.pid -cne $env:WEB_TEST_PID -or [string]$identity.hwnd -cne $env:WEB_TEST_HWND -or
+   [IO.Path]::GetFullPath($expectedProfile) -ine $env:WEB_TEST_PROFILE -or
+   -not (Test-Path -LiteralPath $expectedProfile -PathType Container)){throw 'BROWSER_IDENTITY_CHANGED'}
 function Is($property,$value){ $PC::new($property,$value) }
 # Test-profile verification only. A document, page title, or arbitrary button named "Private"
 # is never proof. The generic HWND/epoch, profile and command line checks are still mandatory.
@@ -12,7 +30,12 @@ function Test-PrivateIndicator([string]$browser,[string]$buttonClass,[string]$la
     if($label -match 'Private (?:Window|browsing)|Incognito|Cửa sổ riêng tư|riêng tư|ẩn danh'){return $true}
     return $buttonClass -ceq 'BraveAvatarToolbarButton' -and $label -match '\bPrivate\b'
 }
-function Get-PrivateBrowser {
+function Test-ObservedMode([string]$expected,[bool]$hasChrome,[bool]$hasPrivateIndicator) {
+    if(-not $hasChrome){return $false}
+    if($expected -ceq 'private'){return $hasPrivateIndicator}
+    return $expected -ceq 'regular' -and -not $hasPrivateIndicator
+}
+function Get-TestBrowser {
     if($env:NEXA_BENCH_BROWSER -notin 'brave','msedge'){throw 'UNEXPECTED_BROWSER'}
     $pr=Get-Process -Id ([int]$env:WEB_TEST_PID) -ErrorAction Stop
     if($pr.ProcessName -ne $env:NEXA_BENCH_BROWSER -or $pr.StartTime.ToFileTimeUtc().ToString() -ne $env:WEB_TEST_TIME -or
@@ -25,29 +48,37 @@ function Get-PrivateBrowser {
     }
     $window=$wins[0]
     Assert-Laptop $window.Current.BoundingRectangle
-    # The title's page-controlled portion cannot prove private browsing. Check browser chrome,
-    # plus the launched executable, new profile directory and actual private command line.
-    $proof=$false
+    # Positive launch proof is required in both modes. Web content is never profile evidence.
+    $hasChrome=$false
+    $privateIndicator=$false
     $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
     foreach ($b in $window.FindAll('Descendants',(Is $A::ControlTypeProperty $CT::Button))) {
-        if($b.Current.IsOffscreen -or
-           -not (Test-PrivateIndicator $pr.ProcessName $b.Current.ClassName $b.Current.Name)){continue}
+        if($b.Current.IsOffscreen){continue}
+        $indicator=Test-PrivateIndicator $pr.ProcessName $b.Current.ClassName $b.Current.Name
+        if($hasChrome -and -not $indicator){continue}
         $node=$b
         for($i=0;$i -lt 20 -and $node;$i++){
             if($node.Current.ControlType -eq $CT::Document){break}
-            if($node.Current.NativeWindowHandle -eq $window.Current.NativeWindowHandle){$proof=$true;break}
+            if($node.Current.NativeWindowHandle -eq $window.Current.NativeWindowHandle){
+                $hasChrome=$true
+                if($indicator){$privateIndicator=$true}
+                break
+            }
             $node=$walker.GetParent($node)
         }
-        if($proof){break}
+        if($privateIndicator){break}
     }
-    if(-not $proof){throw 'PRIVATE_CHROME_NOT_CONFIRMED'}
+    if(-not (Test-ObservedMode $mode $hasChrome $privateIndicator)){
+        if($mode -ceq 'regular'){throw 'REGULAR_CHROME_NOT_CONFIRMED'}
+        throw 'PRIVATE_CHROME_NOT_CONFIRMED'
+    }
     $window
 }
-function Assert-PrivateBrowser { $null=Get-PrivateBrowser }
+function Assert-TestBrowser { $null=Get-TestBrowser }
 function Sample {
-    $w=Get-PrivateBrowser
+    $w=Get-TestBrowser
     $box=$w.Current.BoundingRectangle
-    $o=@{hwnd=$w.Current.NativeWindowHandle;inPrivate=$true;left=$box.Left;top=$box.Top;width=$box.Width;height=$box.Height}
+    $o=@{hwnd=$w.Current.NativeWindowHandle;browserMode=$mode;inPrivate=($mode -ceq 'private');left=$box.Left;top=$box.Top;width=$box.Width;height=$box.Height}
     $doc=$w.FindFirst('Descendants',(Is $A::ControlTypeProperty $CT::Document))
     $v=$null
     if($doc -and $doc.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$v)){
@@ -59,7 +90,7 @@ function Sample {
       }
     }
     # Independent, read-only UIA. No activating, focus, input, navigation or media API.
-    if(-not $o.inPrivate){throw 'profile no longer InPrivate'}
+    if($o.browserMode -cne $identity.browserMode){throw 'MODE_MISMATCH'}
     if($o.publicVideoId){
       $o.paperAirplane=($w.Current.Name -match '(?i)paper.{0,30}(?:aero|air)?plane|máy bay giấy|airplane.{0,18}paper|avion en papier|paper.{0,10}jet')
       $o.likeVisible=$false
@@ -264,19 +295,19 @@ function Sample {
         }
       }catch{$o.readFacts='UNKNOWN'}
     }
-    $null=Get-PrivateBrowser
+    $null=Get-TestBrowser
     $o
 }
 
-if($Case -eq 'CheckPrivate'){
+if($Case -in 'CheckPrivate','CheckRegular'){
     try {
-        Assert-PrivateBrowser
-        'VERIFIED_PRIVATE_WINDOW'
+        Assert-TestBrowser
+        "VERIFIED_$($mode.ToUpperInvariant())_WINDOW"
         exit 0
     }catch{
         $code=$_.Exception.Message
         if($code -notmatch '^[A-Z_]{3,64}$'){$code='UIA_OBSERVER_ERROR'}
-        "PRIVATE_CHECK_ERROR=$code"
+        "$($mode.ToUpperInvariant())_CHECK_ERROR=$code"
         exit 2
     }
 }
@@ -294,7 +325,7 @@ try {
         $sequence++
         $timer=[Diagnostics.Stopwatch]::StartNew()
         $s=@(Sample)
-        if($s.Count -ne 1 -or -not $s[0].inPrivate -or $s[0].hwnd -ne $script:verifiedHwnd){throw 'SCOPE_LOST'}
+        if($s.Count -ne 1 -or $s[0].browserMode -cne $mode -or $s[0].inPrivate -ne ($mode -ceq 'private') -or $s[0].hwnd -ne $script:verifiedHwnd){throw 'SCOPE_LOST'}
         $k=ConvertTo-Json -InputObject $s -Depth 5 -Compress
         if($k -cne $last){
             $last=$k

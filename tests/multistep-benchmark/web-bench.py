@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime
 from orb_case import save
-from orb_prepare import HERE, read, web_case
+from orb_prepare import HERE, read, web_case, browser_mode
 from orb_desktop import require
 
 
@@ -19,9 +19,17 @@ def first_error(steps):
     return None
 
 
+def verify_samples(samples, mode, hwnd):
+    require(mode in ("private", "regular") and samples and all(
+        s.get("browserMode") == mode and s.get("inPrivate") is (mode == "private")
+        and str(s.get("hwnd")) == hwnd for s in samples), "UNVERIFIED_BROWSER_WINDOW")
+
+
 def dispatch(live):
     meta = json.loads(read(live / "trial.json"))
-    selected = web_case(meta["arm"], meta["submitted"])
+    mode = browser_mode(meta)
+    require(mode == os.environ.get("WEB_TEST_BROWSING"), "MODE_MISMATCH")
+    selected = web_case(meta["arm"], meta["submitted"], mode)
     name = selected["id"]
     require(name == meta["case"] and os.environ.get("NEXA_BENCH_QUIET") == live.parent.name, "MISMATCH")
     driver = live / "driver"
@@ -43,8 +51,7 @@ def dispatch(live):
     events = [json.loads(line) for line in read(ev / (tag + "-timeline.ndjson")).splitlines() if line]
     require(events and events[-1]["event"] == "FINAL", "NO_FINAL_OBSERVATION")
     samples = [sample for p in events for sample in p.get("sample", [])]
-    require(samples and all(s["inPrivate"] and str(s["hwnd"]) == env["WEB_TEST_HWND"] for s in samples),
-            "UNVERIFIED_PRIVATE_WINDOW")
+    verify_samples(samples, mode, env["WEB_TEST_HWND"])
     violation = not run.get("window_tools_only") or run.get("app_launch_offered") or run.get("browser_launch_offered")
     seconds = round((datetime.fromisoformat(run["updated_at"]) - datetime.fromisoformat(run["created_at"])).total_seconds(), 3)
     row = dict(**meta, seconds=seconds, status=run["status"], error=run.get("error_code"), turns=run["model_requests"],

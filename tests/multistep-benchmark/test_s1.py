@@ -363,7 +363,12 @@ class IsolatedS1Route(unittest.TestCase):
         for arm in ("brave","edge","windows","stop"):
             limited = arm in ("brave","edge")
             regular = {"protocol":"DESKTOP_GUI_N10","g4":"off","arm":arm}
-            verify_window_boundary(regular, "off", arm=="stop", env if limited else {})
+            browser = dict(WEB_TEST_BROWSING="private", WEB_TEST_PID="956", WEB_TEST_HWND="742",
+                           WEB_TEST_TIME=env["S1_TIME"], NEXA_BENCH_BOUNDARY=env["NEXA_BENCH_BOUNDARY"])
+            verify_window_boundary(regular, "off", arm=="stop", browser if limited else {})
+            if limited:
+                with self.assertRaises(ValueError):
+                    verify_window_boundary(regular, "off", False, env)
             with self.assertRaises(ValueError):
                 verify_window_boundary(regular, "off", arm=="stop", {} if limited else env)
 
