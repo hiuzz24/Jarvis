@@ -834,4 +834,57 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
         answer(step,clickVerified(payload).put("action","type"));
         assertFalse(loop.allows(step,OWNER,device,"window_input_action",payload));
     }
+
+    @Test void refusedQueryRequiresASeparateSelectAllPermitForTheSameEditor() throws Exception {
+        String bid="win_000000000000e101",sid="uia_000000000000e101";
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        var initial=uiaSnap(bid,sid,"combo","Find","u1").put("pageHostHash",host)
+                .put("pageHost","example.org").put("webSafety","HTTPS").put("focus","MATCHED");
+        ((ObjectNode)initial.at("/refs/0")).put("inDocument",true).putArray("p").add("value");
+        UUID run=observedRun(initial);
+        var query=clickArgs(bid,sid,"u1").put("action","type_and_submit").put("text","new query");
+        replyChain(query);
+        loop.process(run);
+        UUID first=currentReq(run);
+        runDispatcherTick();
+        var payload=history.get(OWNER,first).arguments();
+        assertEquals("FOCUS",payload.path("editor_guard").asText());
+        answer(first,clickVerified(payload).put("action","type_and_submit").put("status","TARGET_MISMATCH")
+                .put("effectOccurred","false").put("verification","NONE").put("reason","ENTRY_NOT_SELECTED")
+                .put("typedStatus","NOT_SENT").put("submitStatus","NOT_SENT").put("transition","UNKNOWN"));
+        assertTrue(NativeFeedback.latest(store.calls(run)).needsRead());
+        var args=json.createObjectNode().put("app","any-app");
+        var read=new NativeToolCall("lookAgain","uia_snapshot",args.toString(),args,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Inspect",List.of(read),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(run);
+        var check=currentReq(run);
+        runDispatcherTick();
+        String freshBid="win_000000000000e102", freshSid="uia_000000000000e102";
+        var fresh=initial.deepCopy().put("bindingId",freshBid).put("snapshotId",freshSid);
+        ((ObjectNode)fresh.at("/refs/0")).put("r","u3").put("f",true);
+        fresh.putArray("texts").add("Suggestions");
+        fresh.putObject("reactionTo").put("relation","FOREGROUND").put("snapshotId",sid)
+                .put("editorRef","u3").put("editorChange","SELECTION_REQUIRED");
+        answer(check,fresh);
+        var feedback=NativeFeedback.latest(store.calls(run));
+        assertTrue(feedback.selectionOnly());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        var select=clickArgs(freshBid,freshSid,"u3").put("action","hotkey").put("text","ctrl+a");
+        var call=new NativeToolCall("selectOnly","window_input_action",select.toString(),select,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Select",List.of(call),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(run);
+        UUID next=currentReq(run);
+        var bound=(ObjectNode)history.get(OWNER,next).arguments();
+        assertNotEquals(payload.path("permit_id"),bound.path("permit_id"));
+        assertTrue(loop.allows(next,OWNER,device,"window_input_action",bound));
+        assertFalse(loop.allows(next,OWNER,device,"window_input_action",bound.deepCopy().put("ref","u1")));
+        assertFalse(loop.allows(next,OWNER,device,"window_input_action",bound.deepCopy().put("text","Enter")));
+        runDispatcherTick();
+        assertEquals(1,dispatched(first).size());
+        assertEquals(1,dispatched(next).size());
+        answer(next,clickSentUnverified(bound).put("action","hotkey"));
+        loop.cancel(run);
+    }
 }

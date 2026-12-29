@@ -80,6 +80,23 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
             if ("BACKGROUND".equals(relation) && kind==WindowTransition.FOCUS_LOST)
                 return waitFor(WindowTransition.FOCUS_LOST,step,before,after);
         }
+        // The focus click may have expanded a suggestion list. It is not evidence of a
+        // submitted query. Nothing except an exact live field proof can settle this refusal.
+        if ("ENTRY_NOT_SELECTED".equals(output.path("reason").asText())
+                && "uia_snapshot".equals(before.code()) && WebReadback.clickEditor(previous,step.arguments())
+                && previous.hasNonNull("pageHostHash")) {
+            var envelope=step.result();
+            if (!refused || !sameApp || !WindowTransition.unselectedEntry(output)
+                    || !"TARGET_MISMATCH".equals(envelope.path("code").textValue())
+                    || !envelope.path("retryable").isBoolean() || !envelope.path("retryable").booleanValue()
+                    || !step.arguments().path("effect_class").equals(output.path("effectClass"))
+                    || !"uia_snapshot".equals(after.code()) || !freshId(calls,before)
+                    || !before.arguments().path("app").equals(after.arguments().path("app"))
+                    || before.arguments().path("app").asText("").isBlank()
+                    || !editorReadback(step,previous,current))
+                return waitFor(WindowTransition.UNKNOWN,step,before,after);
+            return new NativeFeedback(WindowTransition.NO_CHANGE,false,step,before,after);
+        }
         // A refused point is a pre-dispatch result. Similar labels or a different
         // surface cannot stand in for the missing live window and control proof.
         if (Set.of("UIA_REF_NO_BOUNDS","UIA_REF_POINT_UNVERIFIED","UIA_REF_WINDOW_MISMATCH").contains(output.path("reason").asText(""))) {
@@ -207,8 +224,11 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     private static boolean editorReadback(LoopStore.Call step,JsonNode before,JsonNode after) {
         var proof=after.path("reactionTo");
         var args=step.arguments();
-        if (!proof.hasNonNull("editorRef") || !completeForegroundPair(step,before,after)
-                || !Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText())
+        boolean selection="SELECTION_REQUIRED".equals(proof.path("editorChange").textValue());
+        if (!proof.hasNonNull("editorRef") || !sameForegroundPair(step,before,after)
+                || (selection ? !WindowTransition.unselectedEntry(data(step))
+                        : !"TRACKED".equals(data(step).path("targetState").asText())
+                            || !Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText()))
                 || args.hasNonNull("x") || args.hasNonNull("y") || args.hasNonNull("link_kind")
                 || !"MATCHED".equals(before.path("focus").asText()) || !"MATCHED".equals(after.path("focus").asText())
                 || !"HTTPS".equals(before.path("webSafety").asText()) || !"HTTPS".equals(after.path("webSafety").asText())
@@ -225,6 +245,8 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         for (var item : after.path("refs")) if (item!=current && item.path("f").asBoolean()) return false;
         return switch (proof.path("editorChange").asText()) {
             case "FOCUS_ENTERED" -> "click".equals(args.path("action").asText()) && !prior.path("f").asBoolean();
+            case "SELECTION_REQUIRED" -> WebReadback.clickEditor(before,args)
+                    && !args.path("text").asText("").isBlank() && !args.hasNonNull("chain_from");
             case "EMPTY_TO_EXACT" -> "type".equals(args.path("action").asText())
                     && !args.path("text").asText("").isBlank() && !data(step).hasNonNull("submitStatus")
                     && "COMPLETE".equals(data(step).path("typedStatus").asText("COMPLETE"));
@@ -273,9 +295,16 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     // A trigger and the editor it reveals have different roles and different IDs.
     // No labels or page contents leave the comparison. This only explains focus.
     enum EditorProof { NOT_APPLICABLE, UNBOUND, UNSAFE, AMBIGUOUS, LABEL_MISMATCH, MATCHED,
-        FOCUS_ENTERED, EMPTY_TO_EXACT }
+        FOCUS_ENTERED, EMPTY_TO_EXACT, SELECTION_REQUIRED }
+
+    boolean selectionOnly() {
+        return !needsRead && transition==WindowTransition.NO_CHANGE && after!=null
+                && WindowTransition.unselectedEntry(data(action))
+                && "SELECTION_REQUIRED".equals(data(after).at("/reactionTo/editorChange").textValue());
+    }
 
     EditorProof editorProof() {
+        if (selectionOnly()) return EditorProof.SELECTION_REQUIRED;
         if (before!=null && after!=null && "uia_snapshot".equals(before.code()) && "uia_snapshot".equals(after.code())
                 && data(after).path("reactionTo").has("editorRef")) {
             if (needsRead || transition!=WindowTransition.EXPECTED || !editorReadback(action,data(before),data(after)))
@@ -433,7 +462,11 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     }
 
     private static boolean completeForegroundPair(LoopStore.Call step,JsonNode before,JsonNode after) {
-        return "TRACKED".equals(data(step).path("targetState").asText()) && provesWindow(step,after)
+        return "TRACKED".equals(data(step).path("targetState").asText()) && sameForegroundPair(step,before,after);
+    }
+
+    private static boolean sameForegroundPair(LoopStore.Call step,JsonNode before,JsonNode after) {
+        return provesWindow(step,after)
                 && "FOREGROUND".equals(after.at("/reactionTo/relation").asText())
                 && !before.path("truncated").asBoolean(true) && !after.path("truncated").asBoolean(true)
                 && before.path("offset").asInt()==0 && after.path("offset").asInt()==0
@@ -510,6 +543,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
     }
 
     boolean permits(String code) {
+        if (selectionOnly()) return READS.contains(code) || "window_input_action".equals(code);
         return !needsRead || READS.contains(code) || "list_open_windows".equals(code)
                 && (transition==WindowTransition.WINDOW_GONE || transition==WindowTransition.DIALOG);
     }

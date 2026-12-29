@@ -125,4 +125,34 @@ class EditorReadbackTest {
             assertFalse(ToolCatalog.validOutput("uia_snapshot",out),mode);
         }
     }
+
+    @Test void aRefusedReplacementOnlyCarriesTheExactUnselectedPageField() {
+        for(String guard:List.of("FOCUS","FOCUS_DOCUMENT")) {
+            var args=args("type_and_submit");
+            args.put("editor_guard",guard);
+            var proof=EditorReadback.begin(witness,runtime,9,args,null);
+            assertNotNull(proof);
+            var v=view();
+            var live=state("private test phrase",true,true,true,false);
+            var result=proof.observe(v,window,backend,()->true,(w,id,on)->live);
+            assertEquals("SELECTION_REQUIRED",result.at("/reactionTo/editorChange").asText());
+            assertEquals("u4",result.at("/reactionTo/editorRef").asText());
+            assertTrue(ToolCatalog.validOutput("uia_snapshot",result));
+            assertFalse(result.toString().contains("private test phrase"));
+            assertFalse(result.toString().contains(runtime));
+            assertSame(v,proof.observe(v,window,backend,()->false,(w,id,on)->live));
+            assertSame(v,proof.observe(v,window,(bid,sid,r)->"different",()->true,(w,id,on)->live));
+            for(var control:List.of(state(null,true,true,true,false),state("",true,true,true,false),
+                    state("x",true,true,false,false),state("x",true,true,true,true),
+                    state("x",false,false,true,false),state("x",true,false,true,false),
+                    new ControlProbe(null,null,true,false,"","x",true,true,"x","combo",true,true))) {
+                assertSame(v,proof.observe(v,window,backend,()->true,(w,id,on)->control));
+            }
+            for(String invalid:List.of("retry_of","link_kind","x","input_policy","execution_mode","editor_guard")) {
+                var bad=new HashMap<>(args);
+                bad.put(invalid,"other");
+                assertNull(EditorReadback.begin(witness,runtime,9,bad,null),invalid);
+            }
+        }
+    }
 }

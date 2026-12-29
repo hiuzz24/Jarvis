@@ -62,6 +62,17 @@ public enum WindowTransition {
                 && !out.has("targetState") && !out.has("linkTransition") && !InputInterruption.interrupted(out);
     }
 
+    /** The editor may have gained focus. Neither typing nor submission ran. */
+    public static boolean unselectedEntry(JsonNode out) {
+        return out!=null && "ENTRY_NOT_SELECTED".equals(out.path("reason").textValue())
+                && "TARGET_MISMATCH".equals(out.path("status").textValue())
+                && "type_and_submit".equals(out.path("action").textValue())
+                && "NOT_SENT".equals(out.path("typedStatus").textValue())
+                && "NOT_SENT".equals(out.path("submitStatus").textValue())
+                && "false".equals(out.path("effectOccurred").textValue()) && "NONE".equals(out.path("verification").textValue())
+                && !out.has("targetState") && !out.has("linkTransition") && !InputInterruption.interrupted(out);
+    }
+
     public static boolean consistent(JsonNode out) {
         if (!InputInterruption.consistent(out)) return false;
         if (out.has("targetState") && (!out.path("targetState").isTextual()

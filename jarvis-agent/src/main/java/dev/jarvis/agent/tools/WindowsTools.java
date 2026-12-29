@@ -215,10 +215,11 @@ final class WindowsTools implements AutoCloseable {
                     var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
                     var bound=witness.readback(view,target,uia.reactionSource());
                     if (refusal==null || currentRefusal(refusal,permitted,sessionActive)) output=bound;
-                    var editor=lastEditor;
-                    if (editor!=null && lastInput==witness) {
+                    var editor=refusal!=null ? refusal.editor() : lastEditor;
+                    if (editor!=null && (refusal!=null || lastInput==witness)) {
                         output=editor.observe(output,target,backend::observedEditorId,
-                                () -> lastEditor==editor && lastInput==witness && sessionActive.getAsBoolean()
+                                () -> (refusal!=null ? currentRefusal(refusal,permitted,sessionActive)
+                                        : lastEditor==editor && lastInput==witness) && sessionActive.getAsBoolean()
                                         && permitted.getAsBoolean() && !emergencyStop.isStopped()
                                         && emergencyStop.physicalInputEpoch()==editor.epoch()
                                         && uia.reactionSource().foregroundHwnd()==witness.handle(),
@@ -340,7 +341,7 @@ final class WindowsTools implements AutoCloseable {
                 || continuation!=null && !continuation.allows(before,args))
             return chainRefusal(args,"INTERRUPTED_TARGET_CHANGED");
         DraftAppend draft=null;
-        EditorReadback editor=null;
+        EditorReadback editor=null, attemptedEntry=null;
         boolean retry=args.containsKey("retry_of");
         if (retry || "DRIVE".equals(mode) && "type".equals(args.get("action"))
                 && "ROUTINE".equals(args.get("input_policy")) && before!=null) {
@@ -361,10 +362,13 @@ final class WindowsTools implements AutoCloseable {
             }
             draft=DraftAppend.begin(bound,rid,args,epoch,state);
             if (rid==null || rid.equals(field)) editor=EditorReadback.begin(before,field,inputEpoch,args,state);
-        } else if (before!=null && "DRIVE".equals(mode) && "click".equals(args.get("action"))
+        } else if (before!=null && "DRIVE".equals(mode)
+                && ("click".equals(args.get("action")) || "type_and_submit".equals(args.get("action")) && args.containsKey("editor_guard"))
                 && args.get("ref")!=null && !args.containsKey("x") && !args.containsKey("y")) {
             String field=backend.observedEditorId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref"));
-            editor=EditorReadback.begin(before,field,inputEpoch,args,null);
+            var read=EditorReadback.begin(before,field,inputEpoch,args,null);
+            if ("click".equals(args.get("action"))) editor=read;
+            else attemptedEntry=read;
         }
         if (source!=null && !allowed.getAsBoolean()) return chainRefusal(args,"CHAIN_INTERRUPTED");
         // Register before dispatch. The old worker can lose its socket or finish before
@@ -373,7 +377,10 @@ final class WindowsTools implements AutoCloseable {
         var result=sendDesktopAction(args,mode,allowed,sessionActive);
         if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
-        boolean refused=dev.jarvis.shared.protocol.WindowTransition.missedLink(result);
+        boolean selection=attemptedEntry!=null && dev.jarvis.shared.protocol.WindowTransition.unselectedEntry(result)
+                && result.path("bindingId").asText().equals(args.get("binding_id"))
+                && result.path("ref").asText().equals(args.get("ref"));
+        boolean refused=selection || dev.jarvis.shared.protocol.WindowTransition.missedLink(result);
         if (result!=null && (refused || java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
                 || dev.jarvis.shared.protocol.WindowTransition.settledUnknown(result)
                 || dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result))
@@ -381,11 +388,11 @@ final class WindowsTools implements AutoCloseable {
                 && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
             try {
                 state=before.state(uia.reactionSource());
-                // A refused click has no effect. Its local witness only identifies the next
-                // readback. Do not carry it across a missing window, modal or focus change.
+                // A pre-dispatch refusal can leave focus in the editor. Keep observation
+                // evidence only, with no continuation, text, submit or retry permission.
                 if (refused) {
                     if ("TRACKED".equals(state) && !emergencyStop.isStopped() && inputEpoch==emergencyStop.physicalInputEpoch())
-                        lastRefusal=new RefusalRead(before,inputEpoch);
+                        lastRefusal=new RefusalRead(before,inputEpoch,selection ? attemptedEntry : null);
                 } else if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
                     lastInput=before;
                 if ("TRACKED".equals(state)) {
@@ -507,7 +514,7 @@ final class WindowsTools implements AutoCloseable {
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
-    private record RefusalRead(WindowReaction window,long epoch) {}
+    private record RefusalRead(WindowReaction window,long epoch,EditorReadback editor) {}
     private volatile RefusalRead lastRefusal;
     private final java.util.concurrent.atomic.AtomicReference<DocumentReadback> pendingDocument =
             new java.util.concurrent.atomic.AtomicReference<>();

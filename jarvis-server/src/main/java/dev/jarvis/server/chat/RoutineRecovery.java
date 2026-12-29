@@ -190,6 +190,19 @@ final class RoutineRecovery {
 
     static Decision decision(List<LoopStore.Call> history,NativeFeedback f,JsonNode next) {
         if (f==null || next==null) return NORMAL;
+        if (f.selectionOnly()) {
+            var current=data(f.after());
+            // No retry permit. Ctrl+A is a separate normal step bound to the new focused field.
+            return "hotkey".equals(next.path("action").asText())
+                    && dev.jarvis.shared.protocol.KeyboardChord.isSelectAll(next.path("text").asText(""))
+                    && next.path("binding_id").equals(current.path("bindingId"))
+                    && next.path("snapshot_id").equals(current.path("snapshotId"))
+                    && next.path("ref").equals(current.at("/reactionTo/editorRef"))
+                    && !next.hasNonNull("y") && !next.hasNonNull("x2") && !next.hasNonNull("y2")
+                    && !next.hasNonNull("link_kind") && !next.hasNonNull("chain_from")
+                    && !next.hasNonNull("retry_of") && NativeFeedback.freshId(history,f.after())
+                    && routine(current,next) ? NORMAL : BLOCK;
+        }
         var prev=f.action().arguments();
         String previous=prev.path("action").asText(), action=next.path("action").asText();
         boolean typed="type".equals(previous) && Set.of("type","type_and_submit").contains(action);

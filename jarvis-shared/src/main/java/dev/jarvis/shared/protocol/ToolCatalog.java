@@ -885,7 +885,7 @@ public final class ToolCatalog {
                     if (!"FOREGROUND".equals(proof.path("relation").asText())
                             || !"MATCHED".equals(output.path("focus").asText())
                             || !"HTTPS".equals(output.path("webSafety").asText())
-                            || !Set.of("FOCUS_ENTERED","EMPTY_TO_EXACT").contains(proof.path("editorChange").asText())
+                            || !Set.of("FOCUS_ENTERED","EMPTY_TO_EXACT","SELECTION_REQUIRED").contains(proof.path("editorChange").asText())
                             || !UIA_REF_ID.matcher(proof.path("editorRef").asText()).matches()) return false;
                     int count=0;
                     for (var row:output.path("refs")) if (row.path("f").asBoolean()) {

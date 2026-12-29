@@ -681,7 +681,7 @@ import java.util.*;
                 id, cycle.kind(), cycle.firstOrdinal(), cycle.repeatOrdinal(), cycle.period(), r.requests()+1);
         boolean windowOnly = ExistingWindowIntent.limited(r,row.input());
         var offered = r.tools();
-        if (feedback!=null && feedback.needsRead()) {
+        if (feedback!=null && (feedback.needsRead() || feedback.selectionOnly())) {
             var permittedReads=new TreeSet<>(offered);
             permittedReads.removeIf(tool -> !RoutineRecovery.permits(feedback,tool,windowOnly));
             offered=Set.copyOf(permittedReads);

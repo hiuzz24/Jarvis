@@ -3069,4 +3069,88 @@ class LoopCoordinatorTest {
             assertFalse(f.permits("window_input_action"),fault);
         }
     }
+
+    private List<LoopStore.Call> unselectedPageQuery() {
+        var path=pageEntryReaction("click");
+        ((ObjectNode)path.get(1).arguments()).put("action","type_and_submit").put("text","new query");
+        ((ObjectNode)path.get(1).result()).put("status","failed").put("code","TARGET_MISMATCH")
+                .put("effectOccurred",false).put("retryable",true).put("nextObservation","uia_snapshot");
+        var out=facts(path,1);
+        out.remove("targetState");
+        out.put("action","type_and_submit").put("status","TARGET_MISMATCH").put("effectClass","LOCAL_UI")
+                .put("effectOccurred","false").put("verification","NONE").put("reason","ENTRY_NOT_SELECTED")
+                .put("typedStatus","NOT_SENT").put("submitStatus","NOT_SENT").put("transition","UNKNOWN");
+        ((ObjectNode)facts(path,2).path("reactionTo")).put("editorRef","u3").put("editorChange","SELECTION_REQUIRED");
+        facts(path,2).withArray("texts").add("Some new suggestions");
+        return path;
+    }
+
+    @Test void aFocusedButUnselectedSearchAllowsOnlySeparateSelectAllOnTheFreshBinding() {
+        var path=unselectedPageQuery();
+        var f=checkReaction(path,"NO_CHANGE",false);
+        var next=facts(path,2);
+        assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput("uia_snapshot",next));
+        assertEquals("SELECTION_REQUIRED",f.editorProof().name());
+        assertFalse(NativeGoal.reached("text:Some new suggestions",path,1,2));
+        assertFalse(f.permits("browser_open_in"));
+        assertTrue(f.permits("window_vision_read"));
+        var key=((ObjectNode)path.get(1).arguments()).deepCopy().put("action","hotkey").put("text","ctrl+a")
+                .put("binding_id",next.path("bindingId").asText()).put("snapshot_id",next.path("snapshotId").asText()).put("ref","u3");
+        assertEquals(RoutineRecovery.NORMAL,RoutineRecovery.decision(path,key));
+        for (var bad:List.of(key.deepCopy().put("ref","u4"),key.deepCopy().put("text","ctrl+x"),
+                key.deepCopy().put("text","Enter"),key.deepCopy().put("action","type_and_submit").put("text","new query"),
+                key.deepCopy().put("action","type").put("text","more"),key.deepCopy().put("snapshot_id","uia_0000000000000001"),
+                key.deepCopy().put("binding_id","win_0000000000000001"), key.deepCopy().put("x",32),
+                key.deepCopy().put("consequence","DESTRUCTIVE"),key.deepCopy().put("action","click").put("text",""))) {
+            assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(path,bad),bad::toString);
+        }
+    }
+
+    @Test void aRejectedQueryNeedsBothNoDeliveryAndLiveEvidenceOfTheSameOrdinaryField() {
+        for(String fault:List.of("result","typed","submit","lost","wrong","otherWindow","unknown","sent","otherFocus",
+                "reused","truncated","secret","http","external","offset","changed","changedHost","unrelated","unknownRead",
+                "noEditor","otherEditor","sensitive","review","notMatched","desktop","otherKind","noref","ack")) {
+            var path=unselectedPageQuery();
+            var result=(ObjectNode)path.get(1).result();
+            var receipt=facts(path,1);
+            var prev=facts(path,0);
+            var now=facts(path,2);
+            var target=(ObjectNode)now.at("/refs/0");
+            var proof=(ObjectNode)now.path("reactionTo");
+            switch (fault) {
+                case "result" -> result.put("effectOccurred",true);
+                case "typed" -> receipt.put("typedStatus","PARTIAL");
+                case "submit" -> receipt.put("submitStatus","SENT");
+                case "lost" -> receipt.remove("typedStatus");
+                case "wrong" -> receipt.put("ref","u2");
+                case "otherWindow" -> proof.put("relation","BACKGROUND");
+                case "unknown" -> receipt.put("effectOccurred","unknown");
+                case "sent" -> receipt.put("verification","UNVERIFIED");
+                case "otherFocus" -> ((ObjectNode)now.at("/refs/1")).put("f",true);
+                case "reused" -> now.set("snapshotId",prev.path("snapshotId"));
+                case "truncated" -> now.put("truncated",true);
+                case "secret" -> target.put("password",true);
+                case "http" -> now.put("webSafety","HTTP");
+                case "external" -> target.remove("inDocument");
+                case "offset" -> now.put("offset",10);
+                case "changed" -> now.put("title","Other page");
+                case "changedHost" -> now.put("pageHostHash","b".repeat(64));
+                case "unrelated" -> proof.put("snapshotId","uia_0000000000000fff");
+                case "unknownRead" -> proof.put("editorChange","FOCUS_ENTERED");
+                case "noEditor" -> proof.remove("editorRef");
+                case "otherEditor" -> proof.put("editorRef","u4");
+                case "sensitive" -> target.put("consequence","FINANCIAL");
+                case "review" -> ((ObjectNode)path.get(1).arguments()).put("consequence","EXTERNAL_DISCLOSURE");
+                case "notMatched" -> now.put("focus","CONTAINED");
+                case "desktop" -> prev.put("webSafety","HTTP");
+                case "otherKind" -> target.put("k","edit");
+                case "noref" -> now.remove("reactionTo");
+                case "ack" -> result.put("retryable",false);
+            }
+            var feedback=NativeFeedback.latest(path);
+            assertNotNull(feedback,fault);
+            assertTrue(feedback.needsRead(),fault);
+            assertFalse(feedback.permits("window_input_action"),fault);
+        }
+    }
 }

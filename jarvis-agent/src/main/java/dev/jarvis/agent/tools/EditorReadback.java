@@ -25,11 +25,14 @@ final class EditorReadback {
     private final long epoch;
     private final String expected;
 
-    private EditorReadback(WindowReaction window, String runtime, long epoch, String expected) {
+    private final boolean selection;
+
+    private EditorReadback(WindowReaction window, String runtime, long epoch, String expected,boolean selection) {
         this.window=window;
         this.runtime=runtime;
         this.epoch=epoch;
         this.expected=expected;
+        this.selection=selection;
     }
 
     static EditorReadback begin(WindowReaction before, String runtime, long epoch,
@@ -38,11 +41,17 @@ final class EditorReadback {
                 || !"ROUTINE".equals(args.get("input_policy")) || !"DRIVE".equals(args.get("execution_mode"))
                 || args.containsKey("retry_of") || args.containsKey("x") || args.containsKey("y")
                 || args.containsKey("link_policy") || args.containsKey("link_kind")) return null;
-        if ("click".equals(args.get("action"))) return new EditorReadback(before,runtime,epoch,null);
+        if ("click".equals(args.get("action"))) return new EditorReadback(before,runtime,epoch,null,false);
+        // Keep just the pre-click field identity. The receipt must separately prove that
+        // no key was sent, and a fresh live read must still find its unselected text.
+        if ("type_and_submit".equals(args.get("action"))
+                && Set.of("FOCUS","FOCUS_DOCUMENT").contains(args.getOrDefault("editor_guard",""))
+                && !args.getOrDefault("text","").isBlank() && !args.containsKey("chain_from"))
+            return new EditorReadback(before,runtime,epoch,null,true);
         String value=args.get("text");
         if (!"type".equals(args.get("action")) || value==null || value.isBlank() || initial==null
                 || !initial.enabled() || initial.passwordSurface() || !"".equals(initial.textValue())) return null;
-        return new EditorReadback(before,runtime,epoch,digest(value));
+        return new EditorReadback(before,runtime,epoch,digest(value),false);
     }
 
     private static String digest(String value) {
@@ -85,6 +94,8 @@ final class EditorReadback {
             if (probe==null) return unconfirmed(view,Check.EDITOR_UNREADABLE);
             if (probe.editorRefusal(focused.path("k").asText(),true,true)!=null)
                 return unconfirmed(view,Check.FOCUS_UNCONFIRMED);
+            if (selection && (probe.textValue()==null || probe.textValue().isEmpty() || probe.allSelected()))
+                return unconfirmed(view,Check.VALUE_MISMATCH);
             if (expected!=null && (probe.textValue()==null || !expected.equals(digest(probe.textValue()))))
                 return unconfirmed(view,Check.VALUE_MISMATCH);
             if (!active.getAsBoolean()) return unconfirmed(view,Check.INTERRUPTED);
@@ -97,7 +108,7 @@ final class EditorReadback {
         }
         ObjectNode out=view.deepCopy();
         ((ObjectNode)out.get("reactionTo")).put("editorRef",ref)
-                .put("editorChange",expected==null ? "FOCUS_ENTERED" : "EMPTY_TO_EXACT");
+                .put("editorChange",selection ? "SELECTION_REQUIRED" : expected==null ? "FOCUS_ENTERED" : "EMPTY_TO_EXACT");
         if (!ToolCatalog.validOutput("uia_snapshot",out)) return unconfirmed(view,Check.INVALID_OUTPUT);
         return active.getAsBoolean() ? out : unconfirmed(view,Check.INTERRUPTED);
     }
