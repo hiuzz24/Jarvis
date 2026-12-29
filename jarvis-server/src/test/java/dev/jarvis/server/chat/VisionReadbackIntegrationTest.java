@@ -203,4 +203,78 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         answer(next,clickSentUnverified(bound).put("action","hotkey"));
         loop.cancel(run);
     }
+
+    @Test void coveredLinkReadsThenScrollsWithANewPermitBeforeAnotherChoice() throws Exception {
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        String bid="win_000000000000ed01",sid="uia_000000000000ed01";
+        UUID id=observedRun(uiaSnap(bid,sid,"link","Report","u1").put("pageHostHash",host));
+        replyChain(clickArgs(bid,sid,"u1").put("link_kind","PUBLIC_READING"));
+        loop.process(id);
+        UUID click=currentReq(id);
+        runDispatcherTick();
+        var initial=history.get(OWNER,click).arguments();
+        assertEquals(host,initial.path("expected_host_hash").textValue());
+        answer(click,clickVerified(initial).put("status","STALE_TARGET")
+                .put("effectOccurred","false").put("verification","NONE")
+                .put("reason","UIA_REF_OCCLUDED").put("transition","UNKNOWN"));
+
+        UUID read=awaitAutoRead(id);
+        var first=store.calls(id).stream().filter(c -> click.equals(c.request())).findFirst().orElseThrow();
+        assertTrue(NativeFeedback.occluded(first),()->first.result().toString());
+        assertFalse(OwnerWebLaunch.deliveredStep(first));
+        assertFalse(first.result().path("goalVerified").asBoolean(true));
+        assertTrue(first.result().path("nextStep").asText().contains("scroll"));
+        assertFalse(loop.allows(click,OWNER,device,"window_input_action",initial));
+        assertFalse(NativeFeedback.latest(store.calls(id)).permits("window_input_action"));
+
+        runDispatcherTick();
+        String nextBid="win_000000000000ed02",nextSid="uia_000000000000ed02";
+        var view=uiaSnap(nextBid,nextSid,"document","Index","u2","link","Report","u3")
+                .put("pageHostHash",host).put("focus","MATCHED");
+        var doc=(ObjectNode)view.at("/refs/0");
+        doc.put("f",true).putArray("p").add("scroll");
+        doc.putObject("scroll").put("verticalPercent",25);
+        view.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
+        answer(read,view);
+        var calls=store.calls(id);
+        var feedback=NativeFeedback.latest(calls);
+        assertTrue(feedback.permits("window_input_action"));
+        assertEquals(0,RoutineRecovery.attempts(calls,feedback));
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+
+        var input=clickArgs(nextBid,nextSid,"u2").put("action","scroll").put("text","down").put("steps",2);
+        var tc=new NativeToolCall("reveal","window_input_action",input.toString(),input,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Reveal the control",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(id);
+        UUID scroll=currentReq(id);
+        runDispatcherTick();
+        var bound=history.get(OWNER,scroll).arguments();
+        assertEquals("scroll",bound.path("action").textValue());
+        assertEquals(nextSid,bound.path("snapshot_id").textValue());
+        // The unexecuted link is not a navigation. The new scroll is scoped to its own document.
+        assertFalse(bound.has("expected_host_hash"));
+        assertEquals(nextBid,bound.path("binding_id").textValue());
+        assertEquals("u2",bound.path("ref").textValue());
+        assertTrue(loop.allows(scroll,OWNER,device,"window_input_action",bound));
+        assertNotEquals(initial.path("permit_id"),bound.path("permit_id"));
+        assertFalse(bound.has("retry_of"));
+        assertEquals(1,dispatched(scroll).size());
+        answer(scroll,clickSentUnverified(bound).put("action","scroll").put("targetState","TRACKED")
+                .put("transition","UNKNOWN"));
+        var followUp=awaitAutoRead(id);
+        runDispatcherTick();
+        var after=uiaSnap("win_000000000000ed03","uia_000000000000ed03",
+                "document","Index","u4","link","Report","u5").put("pageHostHash",host).put("focus","MATCHED");
+        var scrolled=(ObjectNode)after.at("/refs/0");
+        scrolled.put("f",true).putArray("p").add("scroll");
+        scrolled.putObject("scroll").put("verticalPercent",45);
+        after.putObject("reactionTo").put("snapshotId",nextSid).put("relation","FOREGROUND");
+        answer(followUp,after);
+        assertEquals("EXPECTED",store.calls(id).getLast().result().path("transition").asText());
+        assertTrue(NativeFeedback.latest(store.calls(id)).permits("window_input_action"));
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        assertFalse(store.find(id).orElseThrow().terminal());
+        loop.cancel(id);
+    }
 }

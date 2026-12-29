@@ -110,7 +110,7 @@ class EmergencyStopArbiterTest {
                     @Override public ResolveResult resolve(String b, String s, String r) { return uia.resolveForInput(b, s, r); }
                     @Override public void invalidate(String b) { uia.invalidateBinding(b); }
                 },
-                new WindowInputController.SurfaceProbe() {
+                new ElementClickTest.ClearSurface() {
                     @Override public boolean desktopUnlocked() { return true; }
                     @Override public long foregroundHwnd() { return 101L; }
                     @Override public Point cursorPos() { return new Point(100, 100); }

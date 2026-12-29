@@ -14,11 +14,13 @@ public class NexaCUIAutomation {}
 
 [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface INexaUIAutomation {
-    void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
+    void CompareElements(INexaUIAutomationElement a, INexaUIAutomationElement b, [MarshalAs(UnmanagedType.Bool)] out bool same);
+    void CompareRuntimeIds(); void GetRootElement();
     void ElementFromHandle(IntPtr hwnd, out INexaUIAutomationElement element);
-    void ElementFromPoint(); void GetFocusedElement(out INexaUIAutomationElement element); void GetRootElementBuildCache();
+    void ElementFromPoint(NexaTextPoint point, out INexaUIAutomationElement element);
+    void GetFocusedElement(out INexaUIAutomationElement element); void GetRootElementBuildCache();
     void ElementFromHandleBuildCache(); void ElementFromPointBuildCache(); void GetFocusedElementBuildCache();
-    void CreateTreeWalker(); void get_ControlViewWalker(); void get_ContentViewWalker(); void get_RawViewWalker();
+    void CreateTreeWalker(); void get_ControlViewWalker(); void get_ContentViewWalker(); void get_RawViewWalker(out INexaTreeWalker walker);
     void get_RawViewCondition(); void get_ControlViewCondition(); void get_ContentViewCondition();
     void CreateCacheRequest(out INexaCacheRequest request);
     void CreateTrueCondition(); void CreateFalseCondition();
@@ -99,7 +101,148 @@ public interface INexaTextRange {
  void Clone(out INexaTextRange range);void Compare();void CompareEndpoints();void ExpandToEnclosingUnit(int unit);void FindAttribute();void FindText();void GetAttributeValue();void GetBoundingRectangles();void GetEnclosingElement();void GetText(int maxLength,[MarshalAs(UnmanagedType.BStr)] out string text);void Move();
  void MoveEndpointByUnit(int endpoint,int unit,int count,out int moved);
 }
+[ComImport, Guid("4042c624-389c-4afc-a630-9df854a541fc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INexaTreeWalker {
+    void GetParentElement(INexaUIAutomationElement element, out INexaUIAutomationElement parent);
+}
+
+// Physical screen pixels. The rectangle suggests candidates, never proof of what a click would hit.
+public static class NexaClickPoint {
+    public static bool Within(int[] box, int x, int y, int inset) {
+        return box != null && box.Length == 4 && box[2] > 0 && box[3] > 0
+            && x >= (long)box[0] + inset && x < (long)box[0] + box[2] - inset
+            && y >= (long)box[1] + inset && y < (long)box[1] + box[3] - inset;
+    }
+
+    // Also used by the headless contract tests. Only non-interactive decoration may stand in for its parent.
+    public static bool Decoration(int kind, Func<int,bool> property) {
+        if (kind != 50020 && kind != 50006) return false; // Text, Image
+        foreach (int id in new int[] {30009,30019,30022,30028,30031,30033,30034,30036,30041,30043,30137})
+            if (property(id)) return false; // focus, password, offscreen, or independent action
+        return true;
+    }
+
+    // hit returns null on unreadable evidence. Never convert that to a positive hit, or to proof of occlusion.
+    public static string Pick(int[] box, int[] root, int inset, string required,
+            Func<int,int,bool?> hit, Func<double[]> suggested, out int x, out int y) {
+        x = y = 0;
+        if (box[2] <= 0 || box[3] <= 0) return "NO_BOUNDS";
+        if (root[2] <= 0 || root[3] <= 0) return "UNVERIFIED";
+        if (!String.IsNullOrEmpty(required)) {
+            string[] points = required.Split('|');
+            if (points.Length > 5) return "UNVERIFIED";
+            int firstX = 0, firstY = 0;
+            foreach (string p in points) {
+                int px,py; string[] pair = p.Split(',');
+                if (pair.Length != 2 || !Int32.TryParse(pair[0], out px) || !Int32.TryParse(pair[1], out py))
+                    return "UNVERIFIED";
+                if (!Within(box,px,py,inset) || !Within(root,px,py,inset)) return "MOVED";
+                bool? matched = hit(px,py);
+                if (matched != true) return matched.HasValue ? "OCCLUDED" : "UNVERIFIED";
+                if (p == points[0]) { firstX = px; firstY = py; }
+            }
+            x = firstX; y = firstY;
+            return "CONFIRMED";
+        }
+        int left = checked(Math.Max(box[0],root[0]) + inset), top = checked(Math.Max(box[1],root[1]) + inset);
+        int right = checked(Math.Min(box[0]+box[2],root[0]+root[2])-1-inset);
+        int bottom = checked(Math.Min(box[1]+box[3],root[1]+root[3])-1-inset);
+        if (left > right || top > bottom) return "OCCLUDED";
+        var tried = new HashSet<long>();
+        bool missing = false;
+        Func<int,int,bool> test = (px,py) => {
+            if (px < left || px > right || py < top || py > bottom || !tried.Add(((long)px << 32) | (uint)py)) return false;
+            bool? match = hit(px,py);
+            if (!match.HasValue) missing = true;
+            return match == true;
+        };
+        x = box[0]+box[2]/2; y = box[1]+box[3]/2;
+        if (test(x,y)) return "CENTER";
+        var hint = suggested(); // A provider's ClickablePoint can itself be covered.
+        if (hint != null && hint.Length == 2 && hint[0] >= left && hint[0] <= right && hint[1] >= top && hint[1] <= bottom) {
+            x = (int)Math.Round(hint[0]); y = (int)Math.Round(hint[1]);
+            if (test(x,y)) return "EXPOSED";
+        }
+        int w = right-left, h = bottom-top;
+        // Prefer the interior, also probe narrow exposed strips along any edge. No real pointer motion.
+        int[] cols = {left+(w+1)/2, left+w/4, right-w/4, left, right};
+        int[] rows = {top+(h+1)/2, bottom-h/4, top+h/4, bottom, top};
+        foreach (int col in cols) foreach (int row in rows)
+            if (test(col,row)) { x = col; y = row; return "EXPOSED"; }
+        x = y = 0;
+        return missing ? "UNVERIFIED" : "OCCLUDED";
+    }
+}
+
 public static class NexaUia3 {
+
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NexaTextPoint point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    private static int[] PixelBox(INexaUIAutomationElement el) {
+        double[] b = RectProp(el);
+        if (b == null || b.Length != 4) throw new InvalidOperationException();
+        return Array.ConvertAll(b, v => checked((int)Math.Round(v)));
+    }
+
+    private static bool Flag(INexaUIAutomationElement el, int id) {
+        object value; el.GetCurrentPropertyValue(id,out value);
+        if (!(value is bool)) throw new InvalidOperationException();
+        return (bool)value;
+    }
+
+    private static bool? ElementHit(INexaUIAutomation uia, INexaUIAutomationElement target, HashSet<int> owners,
+            long hwnd, int x, int y) {
+        var pt = new NexaTextPoint { X=x, Y=y };
+        IntPtr live = WindowFromPoint(pt);
+        if (live == IntPtr.Zero) return null;
+        if (live.ToInt64() != hwnd && GetAncestor(live,2).ToInt64() != hwnd) return false;
+        INexaUIAutomationElement hit;
+        uia.ElementFromPoint(pt,out hit);
+        INexaTreeWalker tree = null;
+        for (int depth=0; depth<=5 && hit!=null; depth++) {
+            if (!owners.Contains(IntProp(hit,30002))) return false;
+            bool same;
+            uia.CompareElements(target,hit,out same);
+            if (same) return true;
+            // A nested action, including one wrapped in text or an icon, never counts as hitting its ancestor.
+            if (!NexaClickPoint.Decoration(IntProp(hit,30003), id => Flag(hit,id))) return false;
+            if (tree == null) uia.get_RawViewWalker(out tree);
+            INexaUIAutomationElement parent;
+            tree.GetParentElement(hit,out parent);
+            hit = parent;
+        }
+        return null;
+    }
+
+    private static int ClickProbe(INexaUIAutomation uia, INexaUIAutomationElement root,
+            INexaUIAutomationElement target, HashSet<int> owners, long hwnd, int ownerId,
+            string targetRid, string pattern, string required, JavaScriptSerializer json) {
+        if (target == null || !owners.Contains(IntProp(target,30002)) || !Flag(target,30010)) return 3;
+        if (Flag(target,30019)) { Console.WriteLine("PRIVATE"); return 0; }
+        int[] box = PixelBox(target), client = PixelBox(root);
+        int x=0, y=0;
+        string status = Flag(target,30022) ? "OCCLUDED" : NexaClickPoint.Pick(box,client,
+            pattern=="inset" ? 2 : 0,required,
+            (px,py) => ElementHit(uia,target,owners,hwnd,px,py),
+            () => { object v; try { target.GetCurrentPropertyValue(30014,out v); } catch (COMException) { return null; }
+                    return v as double[]; },out x,out y);
+        if (!ValidRoot(root,hwnd,ownerId) || Rid(target)!=targetRid || !Flag(target,30010)
+                || Flag(target,30019) || !owners.Contains(IntProp(target,30002))) return 3;
+        if (!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(box,PixelBox(target))
+                || !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(client,PixelBox(root))) status = "MOVED";
+        if (status=="CENTER" || status=="EXPOSED" || status=="CONFIRMED") {
+            if (Flag(target,30022)) status="OCCLUDED";
+            else {
+                bool? last = ElementHit(uia,target,owners,hwnd,x,y);
+                if (last!=true) status = last.HasValue ? "OCCLUDED" : "UNVERIFIED";
+            }
+        }
+        if (status!="CENTER" && status!="EXPOSED" && status!="CONFIRMED") x = y = 0;
+        Console.WriteLine(json.Serialize(new { hit=status, x=x, y=y, box=box, client=client }));
+        return 0;
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", SetLastError = true)]
@@ -460,7 +603,7 @@ public static class NexaUia3 {
 
     public static int Run(long hwnd, int ownerId, string action, string targetRid, string pattern, string val, string dir) {
         if (action != "snapshot" && action != "invoke" && action != "probe_control" && action != "probe_box" && action != "restore_window_focus"
-                && action != "probe_link" && action != "probe_document") return 2;
+                && action != "probe_link" && action != "probe_click" && action != "probe_document") return 2;
         var json = new JavaScriptSerializer();
         IntPtr previousDpi = IntPtr.Zero;
         bool sent = false; // after this, a failed read-back must not look like "nothing was sent"
@@ -491,7 +634,7 @@ public static class NexaUia3 {
 
             foreach (var el in all) {
                 if (owners.Contains(SeenInt(el, 30002)) && !SeenBool(el, 30022) && SeenBool(el, 30010) && SeenBool(el, 30019)) {
-                    if (action == "probe_control" || action == "probe_box" || action == "probe_link" || action == "probe_document") Console.WriteLine("PRIVATE");
+                    if (action == "probe_control" || action == "probe_box" || action == "probe_link" || action == "probe_click" || action == "probe_document") Console.WriteLine("PRIVATE");
                     else Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                         { "private", true }, { "truncated", false }, { "refs", new object[0] }
                     }));
@@ -770,7 +913,8 @@ public static class NexaUia3 {
 
             if (string.IsNullOrEmpty(targetRid)) return 2;
             INexaUIAutomationElement target = null;
-            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard" && pattern!="chain_navigation") break; } }
+            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard" && pattern!="chain_navigation" && action!="probe_click") break; } }
+            if (action == "probe_click") return ClickProbe(uia,root,target,owners,hwnd,ownerId,targetRid,pattern,val,json);
             if (target == null && targetRid[0] != '@') return 3;
             int wheel;
             if (action == "invoke" && pattern == "scroll" && int.TryParse(val, out wheel)) {

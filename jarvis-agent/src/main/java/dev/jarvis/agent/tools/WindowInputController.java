@@ -124,6 +124,10 @@ final class WindowInputController {
         Point cursorPos();
         long lastInputTickMs();
         Optional<ControlProbe> inspectControl(WindowCandidate target, String runtimeId, BooleanSupplier permit) throws Exception;
+        default ElementClick clickPoint(WindowCandidate target,String runtimeId,ControlProbe control,
+                                        BooleanSupplier active) throws Exception {
+            return ElementClick.refused(ElementClick.UNVERIFIED);
+        }
         default Optional<ControlProbe> inspectEditor(WindowCandidate target, String id, BooleanSupplier permit) throws Exception {
             return inspectControl(target,id,permit);
         }
@@ -267,7 +271,11 @@ final class WindowInputController {
                     || dev.jarvis.shared.protocol.WindowInputSafety.mechanicalConsequence(action, text)
                         != dev.jarvis.shared.protocol.WindowInputSafety.Consequence.NONE))
             return result("TARGET_MISMATCH",bindingId,snapshotId,ref,action,effectClass,"false","NONE","CONSEQUENCE_REQUIRES_REVIEW");
-        if(args.containsKey("x"))return new VisualInputController(resolver,probe,sender,sleeper,clearOverlay,arbiter).execute(args,permit);
+        final boolean elementClick=Set.of("click","right_click","double_click").contains(action);
+        if (args.containsKey("x")) {
+            if (elementClick) System.out.println("NEXA click source=IMAGE_PIXELS hit=UNCHANGED");
+            return new VisualInputController(resolver,probe,sender,sleeper,clearOverlay,arbiter).execute(args,permit);
+        }
         ResolveResult resolved = resolver.resolve(bindingId, snapshotId, ref);
         if (resolved == null || resolved.status() == ResolveStatus.STALE_TARGET) {
             return result("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE",
@@ -373,7 +381,9 @@ final class WindowInputController {
                     () -> probe.inspectEditor(window,control.runtimeId(),active).orElse(null),
                     local -> {
                         clearOverlay.run();
-                        var point=safeTargetPoint(local.physicalBox(),local.clientBox());
+                        var pick=probe.clickPoint(window,control.runtimeId(),local,active);
+                        if (pick.reason()!=null) return pick.reason();
+                        var point=pick.point();
                         if (point==null || findObscuredAt(window,point.x,point.y).isPresent()) return "TARGET_OBSCURED";
                         String refused=check.gap();
                         if (refused!=null) return refused;
@@ -477,6 +487,18 @@ final class WindowInputController {
                     obscured = targetPoint == null ? Optional.empty() : findObscuredAt(window, targetPoint.x, targetPoint.y);
                 }
             }
+            if (elementClick) {
+                var picked=probe.clickPoint(window,control.runtimeId(),pre,permit);
+                if (picked.reason()!=null) {
+                    ElementClick.log("NATIVE",picked.reason());
+                    resolver.invalidate(bindingId);
+                    String status="PASSWORD_FIELD_VISIBLE".equals(picked.reason()) ? "PRIVATE" : "STALE_TARGET";
+                    return result(status,bindingId,snapshotId,ref,action,effectClass,"false","NONE",picked.reason());
+                }
+                targetPoint=picked.point();
+                ElementClick.log("NATIVE",picked.alternate() ? "EXPOSED" : "CENTER");
+                obscured=targetPoint==null ? Optional.empty() : findObscuredAt(window,targetPoint.x,targetPoint.y);
+            }
             if (targetPoint == null) {
                 return result("TARGET_MISMATCH", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_CLIENT");
             }
@@ -503,6 +525,8 @@ final class WindowInputController {
             return result(status, bindingId, snapshotId, ref, action, effectClass, "false", "NONE",
                     recheck == null ? "WINDOW_CHANGED" : recheck.reason());
         }
+        if (elementClick && !sameEditable(control,recheck))
+            return result("STALE_TARGET",bindingId,snapshotId,ref,action,effectClass,"false","NONE","WINDOW_CHANGED");
         if (needsEditor && !sameEditable(control,recheck))
             return new EditorFocus.Result(null,"EDITOR_WINDOW_CHANGED",true).receipt(args);
         if (requiresForeground && probe.foregroundHwnd() != window.hwnd()) {
@@ -538,6 +562,10 @@ final class WindowInputController {
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
                     window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument, emission);
+        }
+        if (elementClick && findObscuredAt(window,targetPoint.x,targetPoint.y).isPresent()) {
+            resolver.invalidate(bindingId);
+            return result("STALE_TARGET",bindingId,snapshotId,ref,action,effectClass,"false","NONE",ElementClick.COVERED);
         }
         if (!beginDispatch(needsEditor,initialCursor,dispatchOwnerEpoch))
             return new EditorFocus.Result(null,"ENTRY_CANCELLED",true).receipt(args);
@@ -1028,6 +1056,11 @@ final class WindowInputController {
     }
 
     private static final class Win32SurfaceProbe implements SurfaceProbe {
+        @Override public ElementClick clickPoint(WindowCandidate target,String runtimeId,ControlProbe control,
+                                                  BooleanSupplier active) throws Exception {
+            // Pick and repeat the exact hit inside the same helper, after any foreground activation.
+            return ElementClick.inspect(target,runtimeId,control,java.util.List.of(),active);
+        }
         private final Path approvalHost = approvalHostPath();
 
         private static Path approvalHostPath() {

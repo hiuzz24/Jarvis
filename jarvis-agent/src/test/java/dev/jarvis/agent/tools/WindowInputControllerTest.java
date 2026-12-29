@@ -46,6 +46,7 @@ class WindowInputControllerTest {
         boolean focused = true;
         boolean exact=true, document=true;
         Runnable afterFocusClick = () -> {};
+        java.util.function.Supplier<ElementClick> hitTest;
         Runnable afterText = () -> {};
         Runnable beforeDispatch = () -> {};
         boolean approvalHost = false;
@@ -107,7 +108,13 @@ class WindowInputControllerTest {
                 }
             };
 
-            SurfaceProbe probe = new SurfaceProbe() {
+            SurfaceProbe probe = new ElementClickTest.ClearSurface() {
+                @Override public ElementClick clickPoint(WindowCandidate window, String id, ControlProbe control,
+                                                        java.util.function.BooleanSupplier active) {
+                    assertEquals(HWND,window.hwnd());
+                    assertEquals("42.1.7",id);
+                    return hitTest==null ? ElementClickTest.ClearSurface.super.clickPoint(window,id,control,active) : hitTest.get();
+                }
                 @Override public boolean desktopUnlocked() { return unlocked; }
                 @Override public long foregroundHwnd() { return foregroundHwnd; }
                 @Override public Point cursorPos() { return cursor; }
@@ -278,7 +285,7 @@ class WindowInputControllerTest {
                 }
                 @Override public void invalidate(String b) {}
             };
-            SurfaceProbe probe = new SurfaceProbe() {
+            SurfaceProbe probe = new ElementClickTest.ClearSurface() {
                 @Override public boolean desktopUnlocked() { return true; }
                 @Override public long foregroundHwnd() { return 100L; }
                 @Override public Point cursorPos() { return new Point(10, 10); }
@@ -340,7 +347,7 @@ class WindowInputControllerTest {
                     }
                     @Override public void invalidate(String b) {}
                 },
-                new SurfaceProbe() {
+                new ElementClickTest.ClearSurface() {
                     @Override public boolean desktopUnlocked() { return true; }
                     @Override public long foregroundHwnd() { return fg1.get(); }
                     @Override public Point cursorPos() { return new Point(10, 10); }
@@ -382,7 +389,7 @@ class WindowInputControllerTest {
                     }
                     @Override public void invalidate(String b) {}
                 },
-                new SurfaceProbe() {
+                new ElementClickTest.ClearSurface() {
                     @Override public boolean desktopUnlocked() { return true; }
                     @Override public long foregroundHwnd() { return 999L; }
                     @Override public Point cursorPos() { return new Point(10, 10); }
@@ -425,7 +432,7 @@ class WindowInputControllerTest {
                     }
                     @Override public void invalidate(String b) {}
                 },
-                new SurfaceProbe() {
+                new ElementClickTest.ClearSurface() {
                     @Override public boolean desktopUnlocked() { return true; }
                     @Override public long foregroundHwnd() { return fg3.get(); }
                     @Override public Point cursorPos() { return new Point(10, 10); }
@@ -823,6 +830,52 @@ class WindowInputControllerTest {
             assertEquals("EMERGENCY_STOP",fx.arbiter.lastDecision().name());
             assertEquals(List.of("click:260,204"),fx.sentEvents);
             assertEquals("NOT_SENT",result.path("typedStatus").asText());
+        }
+    }
+
+    @Test void nativeControlAndEditorUseOnlyTheProvedPartOfTheSameElement() throws Exception {
+        for (boolean editor : List.of(false,true)) {
+            for (boolean covered : List.of(false,true)) {
+                var fx=new FakeCounterFixture();
+                if (editor) {
+                    fx.focused=false;
+                    fx.controlKind="edit";
+                    fx.afterFocusClick=() -> fx.focused=true;
+                }
+                fx.hitTest=() -> covered ? ElementClick.refused(ElementClick.COVERED)
+                        : new ElementClick(new Point(260,220),null,true);
+                var args=editor ? combined(fx,false) : fx.args("click","LOCAL_UI","",PERMIT_1);
+                var out=fx.controller().execute(args,()->true);
+                assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,out),out.toString());
+                if (covered) {
+                    assertEquals(ElementClick.COVERED,out.path("reason").asText());
+                    assertEquals("false",out.path("effectOccurred").asText());
+                    assertTrue(fx.sentEvents.isEmpty());
+                    assertFalse(fx.targetAlive);
+                } else {
+                    assertEquals(editor ? List.of("click:260,220","type:draft") : List.of("click:260,220"),fx.sentEvents);
+                }
+            }
+        }
+    }
+
+    @Test void nativePointProofNeverOutlivesThePermitWindowOrOwner() throws Exception {
+        for (String change : List.of("permit","lost","user","locked","popup")) {
+            var fx=new FakeCounterFixture();
+            var permit=new java.util.concurrent.atomic.AtomicBoolean(true);
+            fx.hitTest=() -> {
+                switch (change) {
+                    case "permit" -> permit.set(false);
+                    case "lost" -> fx.targetAlive=false;
+                    case "user" -> fx.lastInputTick+=50;
+                    case "locked" -> fx.unlocked=false;
+                    case "popup" -> fx.hitHwnd=HWND+1;
+                }
+                return new ElementClick(new Point(260,220),null,true);
+            };
+            var out=fx.controller().execute(fx.args("click","LOCAL_UI","",PERMIT_1),permit::get);
+            assertEquals("false",out.path("effectOccurred").asText(),change);
+            assertTrue(fx.sentEvents.isEmpty(),change);
         }
     }
 }

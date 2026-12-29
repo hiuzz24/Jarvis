@@ -353,7 +353,9 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.84",NativePrompt.VERSION);
+        assertEquals("native-v1.85",NativePrompt.VERSION);
+        assertTrue(NativePrompt.SYSTEM.contains("Never click noBounds=true."));
+        assertTrue(NativePrompt.SYSTEM.contains("If covered, reread, scroll, reread."));
         assertTrue(NativePrompt.SYSTEM.contains("samePositionFor2s alone cannot prove pause"));
         assertTrue(NativePrompt.SYSTEM.contains("Missing state is unknown"));
         assertTrue(NativePrompt.SYSTEM.contains("up to six times while error decreases"));
@@ -390,6 +392,8 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("send entry and Enter together with type_and_submit"));
         assertTrue(NativePrompt.SYSTEM.contains("instead of clicking on-screen buttons, keys or characters one by one"));
         for (String ruleSource : List.of(NativePrompt.SYSTEM,entrySchema)) {
+            assertTrue(ruleSource.contains("UIA_REF_OCCLUDED"));
+            assertEquals(ruleSource.indexOf("UIA_REF_OCCLUDED"),ruleSource.lastIndexOf("UIA_REF_OCCLUDED"));
             assertTrue(ruleSource.contains(MultiStepPlan.INSTRUCTION));
             assertEquals(ruleSource.indexOf("routineInputChain"),ruleSource.lastIndexOf("routineInputChain"));
             assertFalse(ruleSource.contains("one dependent action at a time"));
@@ -407,7 +411,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.67",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.68",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());

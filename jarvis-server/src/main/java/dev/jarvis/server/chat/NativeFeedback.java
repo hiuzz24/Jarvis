@@ -69,7 +69,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         String relation=proof.path("relation").asText("");
         boolean sameApp=!previous.path("app").asText("").isBlank()
                 && previous.path("app").asText().equalsIgnoreCase(current.path("app").asText(""));
-        boolean refused="failed".equals(step.result().path("status").asText())
+        boolean refused=occluded(step) || "failed".equals(step.result().path("status").asText())
                 && step.result().path("effectOccurred").isBoolean() && !step.result().path("effectOccurred").asBoolean();
         if (kind==WindowTransition.WINDOW_GONE) return waitFor(kind,step,before,after);
         // A refused request cannot inherit a matching title or a coincidentally
@@ -165,7 +165,18 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN || exhausted || lostMeasurement,step,before,after);
     }
 
+    static boolean occluded(LoopStore.Call step) {
+        var result=step.result();
+        return result!=null && "not_sent".equals(result.path("status").textValue())
+                && WindowTransition.OCCLUDED.equals(result.path("code").textValue())
+                && result.path("effectOccurred").isBoolean() && !result.path("effectOccurred").booleanValue()
+                && !result.path("stop").asBoolean() && !result.path("retryable").asBoolean()
+                && step.request()!=null && matchesReceipt(step) && WindowTransition.occluded(data(step))
+                && !step.arguments().has("x") && !step.arguments().has("y");
+    }
+
     static boolean refusedPoint(LoopStore.Call step) {
+        if (occluded(step)) return true;
         var result=step.result();
         var out=data(step);
         return matchesReceipt(step) && "failed".equals(result.path("status").asText())
@@ -610,7 +621,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
 
     private boolean nothingSent() {
         var receipt=action.result();
-        return "failed".equals(receipt.path("status").textValue())
+        return occluded(action) || "failed".equals(receipt.path("status").textValue())
                 && receipt.path("retryable").isBoolean() && receipt.path("retryable").booleanValue()
                 && receipt.path("effectOccurred").isBoolean() && !receipt.path("effectOccurred").booleanValue()
                 && WindowTransition.refusedBeforeInput(data(action));

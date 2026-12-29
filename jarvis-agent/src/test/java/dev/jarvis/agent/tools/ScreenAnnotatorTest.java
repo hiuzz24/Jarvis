@@ -438,7 +438,7 @@ class ScreenAnnotatorTest {
                     @Override public ResolveResult resolve(String b, String s, String r) { return new ResolveResult(ResolveStatus.OK, CTRL, null); }
                     @Override public void invalidate(String b) {}
                 },
-                new WindowInputController.SurfaceProbe() {
+                new ElementClickTest.ClearSurface() {
                     @Override public boolean desktopUnlocked() { return true; }
                     @Override public long foregroundHwnd() { return WIN.hwnd(); }
                     @Override public java.awt.Point cursorPos() { return new java.awt.Point(10, 10); }

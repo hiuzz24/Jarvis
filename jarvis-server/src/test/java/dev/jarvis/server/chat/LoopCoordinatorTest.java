@@ -3493,4 +3493,60 @@ class LoopCoordinatorTest {
             }
         }
     }
+
+    private List<LoopStore.Call> occludedLink() {
+        var path=pointRefusal();
+        var step=path.get(1);
+        ((ObjectNode)step.arguments()).put("link_kind","PUBLIC_READING");
+        ((ObjectNode)step.result()).put("code","UIA_REF_OCCLUDED").put("status","not_sent").put("retryable",false);
+        facts(path,1).put("effectClass","LOCAL_UI").put("reason","UIA_REF_OCCLUDED");
+        return path;
+    }
+
+    @Test void coveredLinkCostsNoAttemptAndCanScrollAfterTheWindowIsReadAgain() {
+        var p=occludedLink();
+        assertTrue(NativeFeedback.occluded(p.get(1)));
+        assertFalse(OwnerWebLaunch.deliveredStep(p.get(1)));
+        assertFalse(NativeNavigationCycle.blocked(p.get(1)));
+        assertEquals(0,NativeNavigationCycle.ignoredWarnings(p));
+        assertFalse(checkReaction(p.subList(0,2),"UNKNOWN",true).mayMoveOn());
+        var feedback=checkReaction(p,"UNKNOWN",true);
+        assertTrue(feedback.mayMoveOn());
+        assertFalse(RoutineRecovery.ready(feedback));
+        assertEquals(0,RoutineRecovery.attempts(p,feedback));
+        verdict("scroll",false,p,probeNext(p,"u4","scroll").put("text","down").put("steps",1));
+        verdict("other",false,p,probeNext(p,"u4","click").put("link_kind","PUBLIC_READING"));
+        verdict("no blind repeat",true,p,probeNext(p,"u3","click").put("link_kind","PUBLIC_READING"));
+        assertFalse(NativeGoal.reached("text:Document settled during the refused click",p,1,2));
+    }
+
+    @Test void unrelatedOrUncertainReceiptsCannotClaimNoDispatchBySayingCovered() {
+        for (String flaw:List.of("wrongBinding","wrongRef","point","private","sent","effect","verified","submitted",
+                "targetState","stopped","noRelation","background","anotherWindow","reused")) {
+            var p=occludedLink();
+            var out=facts(p,1);
+            var read=facts(p,2);
+            switch (flaw) {
+                case "wrongBinding" -> out.put("bindingId","win_1234123412341234");
+                case "wrongRef" -> out.put("ref","u9");
+                case "point" -> ((ObjectNode)p.get(1).arguments()).put("x",20).put("y",10);
+                case "private" -> out.put("status","PRIVATE");
+                case "sent" -> out.put("status","SENT_UNVERIFIED").put("effectOccurred","unknown");
+                case "effect" -> out.put("effectOccurred","unknown");
+                case "verified" -> out.put("verification","UIA_STATE_CHANGED");
+                case "submitted" -> out.put("typedStatus","COMPLETE").put("submitStatus","SENT");
+                case "targetState" -> out.put("targetState","TRACKED");
+                case "stopped" -> ((ObjectNode)p.get(1).result()).put("stop",true);
+                case "noRelation" -> read.remove("reactionTo");
+                case "background" -> ((ObjectNode)read.path("reactionTo")).put("relation","BACKGROUND");
+                case "anotherWindow" -> ((ObjectNode)read.path("reactionTo")).put("snapshotId","uia_9999999999999999");
+                case "reused" -> read.put("snapshotId",out.path("snapshotId").textValue());
+                default -> fail(flaw);
+            }
+            var feedback=NativeFeedback.latest(p);
+            assertFalse(feedback!=null && feedback.mayMoveOn(),flaw);
+            if (List.of("private","sent","effect","verified","submitted","targetState").contains(flaw))
+                assertFalse(dev.jarvis.shared.protocol.ToolCatalog.validOutput("window_input_action",out),flaw);
+        }
+    }
 }

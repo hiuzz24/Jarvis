@@ -104,7 +104,7 @@ class NexaCursorControllerTest {
                     @Override public ResolveResult resolve(String b, String s, String r) { return uia.resolveForInput(b, s, r); }
                     @Override public void invalidate(String b) { uia.invalidateBinding(b); }
                 },
-                new WindowInputController.SurfaceProbe() {
+                new ElementClickTest.ClearSurface() {
                     @Override public boolean desktopUnlocked() { return true; }
                     @Override public long foregroundHwnd() { return fg.get(); }
                     @Override public Point cursorPos() { return new Point(500, 500); }

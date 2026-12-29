@@ -14,6 +14,7 @@ import dev.jarvis.shared.protocol.WindowInputSafety;
 
 import javax.imageio.ImageIO;
 import java.awt.Graphics2D;
+import java.awt.Point;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -436,15 +437,24 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     void useUiaActionForTest(UiaAction action) { this.uiaAction = action; }
 
-    record RefPoint(int[] desktop,RefGap gap) {
+    record RefPoint(int[] desktop,RefGap gap,String refusal,boolean alternate) {
+        RefPoint(int[] desktop,RefGap gap) { this(desktop,gap,null,false); }
         static RefPoint at(int x,int y) { return new RefPoint(new int[]{x,y},null); }
     }
 
-    private RefPoint resolveObservedClick(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
+    private volatile ElementClick.Probe hitProbe=ElementClick::inspect;
+
+    private RefPoint resolveObservedPoint(WindowRecord rec, String ref, String id, boolean click,
+                                         List<Point> required, BooleanSupplier permitted) throws Exception {
         var target = liveTarget(rec);
-        var id = controlTargets.getOrDefault(rec, Map.of()).get(ref);
         if (id == null) return pointUnavailable(RefGap.REF_UNBOUND);
         if (target == null) return pointUnavailable(RefGap.TARGET_UNAVAILABLE);
+        if (click) {
+            var hit=hitProbe.read(target,id,null,required,permitted);
+            if (hit.reason()!=null) return new RefPoint(null,null,hit.reason(),false);
+            return new RefPoint(new int[]{hit.point().x,hit.point().y},null,null,hit.alternate());
+        }
+        // Scroll and hover use the existing coordinates and have no click authority.
         var probe = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
                 target, "probe_control", id, null, null, null, permitted, 8);
         if (probe.exitCode() != 0) return pointUnavailable(RefGap.PROBE_FAILED);
@@ -474,10 +484,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     /** Outcome of preparing the SDK frame for a UIA-ref click: a point, or the exact reason and SDK evidence. */
-    record ClickFrame(int[] point, String reason, ObjectNode detail, int[] desktopPoint) {
-        ClickFrame(int[] point, String reason, ObjectNode detail) { this(point, reason, detail, null); }
-        static ClickFrame failed(String reason, ObjectNode detail) { return new ClickFrame(null, reason, detail, null); }
-        ClickFrame at(int[] desktop) { return new ClickFrame(point, reason, detail, desktop); }
+    record ClickFrame(int[] point, String reason, ObjectNode detail, int[] desktopPoint,
+                      Bounds sdkBounds, int width, int height, Bounds liveBounds) {
+        static ClickFrame failed(String reason, ObjectNode detail) {
+            return new ClickFrame(null,reason,detail,null,null,0,0,null);
+        }
+        ClickFrame at(int[] desktop) { return new ClickFrame(point,reason,detail,desktop,sdkBounds,width,height,liveBounds); }
+        List<Point> landing() {
+            return ElementClick.landing(new Point(desktopPoint[0],desktopPoint[1]),sdkBounds,width,height,point);
+        }
     }
 
     /** Native single left click for the shell Taskbar when the SDK registry never holds its HWND. */
@@ -525,10 +540,16 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.remove(obsKey(bindingId, snapshotId));
         editableTargets.remove(rec);
         controlTargets.remove(rec);
-        showPointer(p, true);
+        BooleanSupplier active=() -> permitted.getAsBoolean() && (sessionActive==null || sessionActive.getAsBoolean());
+        boolean shown=false;
         try {
+            var covered=guardRefClick(rec,control,refused,args,active);
+            if (covered!=null) return covered;
+            showPointer(p, true);
+            shown=true;
+            if (!active.getAsBoolean()) return wireResult("CANCELLED",bindingId,snapshotId,ref,action,effectClass,"false","NONE","CANCELLED");
             // Start, Search and Task View toggle through UI Automation; app buttons offer no pattern and need the click below.
-            if (control != null && uiaAction.send(live, control, "toggle", null, null, permitted, null)) {
+            if (control != null && uiaAction.send(live, control, "toggle", null, null, active, null)) {
                 System.out.println("NEXA pointer=VIRTUAL route=UIA_TOGGLE action=click hwnd=" + rec.hwnd());
                 return wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass, "unknown", "UNVERIFIED",
                         "NATIVE_SHELL_CLICK_NEEDS_OBSERVATION");
@@ -536,6 +557,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             if (!permitted.getAsBoolean() || (sessionActive != null && !sessionActive.getAsBoolean())) {
                 return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
             }
+            if (control!=null) {
+                covered=guardRefClick(rec,control,refused,args,active);
+                if (covered!=null) return covered;
+            }
+            if (!active.getAsBoolean()) return wireResult("CANCELLED",bindingId,snapshotId,ref,action,effectClass,"false","NONE","CANCELLED");
             System.out.println("NEXA pointer=REAL reason=NO_UIA_PATTERN action=click hwnd=" + rec.hwnd());
             System.out.println("NEXA Cua click frame fallback=NATIVE_SHELL_CLICK sdkReason=" + refused.reason()
                     + " hwnd=" + rec.hwnd() + " pid=" + rec.pid() + " class=" + cls + " point=" + p[0] + "," + p[1]);
@@ -550,7 +576,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         } catch (Exception unknown) {
             return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "NATIVE_SHELL_CLICK_FAILED");
         } finally {
-            showPointer(p, false);
+            if (shown) showPointer(p, false);
         }
     }
 
@@ -645,7 +671,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         int[] mapped = {(int) ((long) dx * w / bounds.width()), (int) ((long) dy * h / bounds.height())};
         System.out.println("NEXA Cua click frame ok " + geometry + " mapped=" + mapped[0] + "," + mapped[1]
                 + " pidFilteredRows=" + filtered.size());
-        return new ClickFrame(mapped, null, null);
+        return new ClickFrame(mapped,null,null,screen,bounds,w,h,liveWindows.windowBounds(actual).orElse(null));
     }
 
     private static ClickFrame logged(ClickFrame frame) {
@@ -923,8 +949,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     private String focusOnce(WindowRecord rec, ObservedEdit editor,
                              WindowInputController.ControlProbe before, BooleanSupplier active) throws Exception {
-        var point=WindowInputController.safeTargetPoint(before.physicalBox(),before.clientBox());
+        var picked=hitProbe.read(liveTarget(rec),editor.id(),before,List.of(),active);
+        if (picked.reason()!=null) return picked.reason();
+        var point=picked.point();
         if (point==null || liveWindows.windowAtPoint(point.x,point.y)!=rec.hwnd()) return "TARGET_OBSCURED";
+        ElementClick.log("EDITOR",picked.alternate() ? "EXPOSED" : "CENTER");
         var frame=prepareCuaClickFrame(rec,new int[]{point.x,point.y},active);
         if (frame.point()==null) return frame.reason();
         // The SDK frame lookup can outlast the UIA read. Never aim at a moved field.
@@ -942,6 +971,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var input=withSession(Map.of("pid",rec.pid(),"window_id",rec.hwnd(),"delivery_mode","background",
                 "x",frame.point()[0],"y",frame.point()[1]));
         int[] desktop={point.x,point.y};
+        gap=confirmClick(rec,null,editor.id(),frame,before,active);
+        if (gap!=null) return "CANCELLED".equals(gap) ? "ENTRY_CANCELLED" : gap;
         showPointer(desktop,true);
         try {
             if (!active.getAsBoolean() || editorWindowGap(rec)!=null) return "ENTRY_CANCELLED";
@@ -1285,11 +1316,14 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         cuaArgs.put("delivery_mode", pointerClick ? "background" : "foreground");
         int[] shownPoint = null;
         int[] dragEnd = null;
+        ClickFrame selected=null;
+        String controlId=controlTargets.getOrDefault(rec,Map.of()).get(ref);
 
         switch (action) {
             case "click", "double_click", "right_click", "hover" -> {
                 int[] mapped;
                 if (args.containsKey("x") && args.containsKey("y")) {
+                    if (pointerClick) System.out.println("NEXA click source=IMAGE_PIXELS hit=UNCHANGED");
                     mapped = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                     shownPoint = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                 } else {
@@ -1297,11 +1331,19 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     boolean publicLink="click".equals(action) && "PUBLIC_READING".equals(args.get("link_kind"))
                             && "ROUTINE".equals(args.get("input_policy")) && "DRIVE".equals(args.get("execution_mode"))
                             && java.util.Set.of("PUBLIC_READING","SEARCH_RESULT","HOST_ONLY").contains(args.getOrDefault("link_policy",""));
-                    var frame = refFrame(rec, ref, permitted, publicLink);
+                    var frame = refFrame(rec, ref, entryActive, publicLink, pointerClick);
+                    if (pointerClick) selected=frame;
                     if (frame.point() == null && "click".equals(action) && "SDK_WINDOW_NOT_ENUMERATED".equals(frame.reason())) {
                         return nativeShellClick(rec, frame, args, permitted, sessionActive);
                     }
-                    if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
+                    if (frame.point() == null) {
+                        if (pointerClick) {
+                            observations.remove(obsKey(bindingId,snapshotId),rec);
+                            editableTargets.remove(rec);
+                            controlTargets.remove(rec);
+                        }
+                        return refusedFrame(frame,bindingId,snapshotId,ref,action,effectClass);
+                    }
                     mapped = frame.point();
                     shownPoint = frame.desktopPoint();
                 }
@@ -1369,7 +1411,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 int[] pt;
                 if (!"IMAGE_PIXELS".equals(rec.coordinateSpace()) && !(args.containsKey("x") && args.containsKey("y"))) {
                     // A UIA observation (e.g. a browser document) scrolls at its verified ref, as a click does.
-                    var frame = refFrame(rec, ref, permitted, false);
+                    var frame = refFrame(rec, ref, permitted, false, false);
                     if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
                     pt = frame.point();
                     shownPoint = frame.desktopPoint();
@@ -1452,6 +1494,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 releaseOrb.run();
             }
         } else {
+            // A hit test can refuse without any click. Do not paint a press over a blocked target.
+            var covered=guardRefClick(rec,controlId,selected,args,entryActive);
+            if (covered!=null) return covered;
             showPointer(shownPoint, pointerClick || "drag".equals(action));
             if ("scroll".equals(action))
                 System.out.println("NEXA scroll phase=BEGIN route=SDK_WHEEL utc=" + Instant.now());
@@ -1462,8 +1507,13 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     showPointer(shownPoint, false);
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
                 }
-                System.out.println("NEXA pointer=REAL reason=BACKGROUND_UNAVAILABLE action=" + action + " hwnd=" + rec.hwnd());
                 cuaArgs.put("delivery_mode", "foreground");
+                covered=guardRefClick(rec,controlId,selected,args,entryActive);
+                if (covered!=null) {
+                    showPointer(shownPoint,false);
+                    return covered;
+                }
+                System.out.println("NEXA pointer=REAL reason=BACKGROUND_UNAVAILABLE action=" + action + " hwnd=" + rec.hwnd());
                 res = emission.invoke(transport,cuaTool,withSession(cuaArgs),entryActive);
             } else if ("scroll".equals(action)) {
                 System.out.println("NEXA pointer=REAL reason=NO_UIA_SCROLL action=scroll hwnd=" + rec.hwnd());
@@ -1582,16 +1632,67 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (observer != null && desktopPoint != null) observer.accept(new NativePointerOverlay.Event(desktopPoint[0], desktopPoint[1], pressed));
     }
 
+    // The frame read, pointer paint or a refused background route can outlive the original hit.
+    // The snapshot has been spent. Keep only this permit's runtime id and recheck the exact landing pixels.
+    private String confirmClick(WindowRecord rec, String ref, String id, ClickFrame frame,
+                                WindowInputController.ControlProbe editor, BooleanSupplier active) throws Exception {
+        if (!active.getAsBoolean()) return "CANCELLED";
+        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
+        var target=liveTarget(rec);
+        if (target==null) return "TARGET_IDENTITY_CHANGED";
+        List<Point> required=frame.landing();
+        Point wanted=required.getFirst();
+        String gap=null;
+        try {
+            if (editor!=null) {
+                var proof=hitProbe.read(target,id,editor,required,active);
+                if (!wanted.equals(proof.point())) gap=proof.reason()==null ? ElementClick.UNVERIFIED : proof.reason();
+            } else {
+                var proof=resolvedRefPoint.resolve(rec,ref,id,true,required,active);
+                if (proof==null || proof.gap()!=null || !Arrays.equals(frame.desktopPoint(),proof.desktop()))
+                    gap=proof!=null && proof.refusal()!=null ? proof.refusal() : ElementClick.UNVERIFIED;
+            }
+        } catch (ToolFailure read) {
+            if (read.code!=ToolProtocol.Error.DEADLINE_EXCEEDED) throw read;
+            gap=ElementClick.UNVERIFIED;
+        }
+        if (!active.getAsBoolean() || Thread.currentThread().isInterrupted()) return "CANCELLED";
+        if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
+        var live=liveTarget(rec);
+        if (live==null || frame.liveBounds()!=null && !liveWindows.windowBounds(live).filter(frame.liveBounds()::equals).isPresent())
+            return "TARGET_IDENTITY_CHANGED";
+        if (gap==null) for (var p:required) {
+            if (liveWindows.windowAtPoint(p.x,p.y)!=rec.hwnd()) { gap=ElementClick.COVERED; break; }
+        }
+        ElementClick.log("RECHECK",gap==null ? "CONFIRMED" : gap);
+        return gap;
+    }
+
+    private ObjectNode guardRefClick(WindowRecord rec,String control, ClickFrame selected,
+                                     Map<String,String> args, BooleanSupplier active) throws Exception {
+        if (selected==null) return null; // Image coordinates, hover and non-click actions do not use UIA targeting.
+        String gap=confirmClick(rec,args.get("ref"),control,selected,null,active);
+        if (gap==null) return null;
+        return refusedFrame(ClickFrame.failed(gap,null),args.get("binding_id"),args.get("snapshot_id"),
+                args.get("ref"),args.get("action"),args.get("effect_class"));
+    }
+
     /** Verified desktop point of a UIA ref, mapped into a frame the SDK read in this session. */
-    private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted, boolean publicLink) throws Exception {
+    private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted,
+                                boolean publicLink, boolean click) throws Exception {
         RefPoint probe;
         try {
-            probe = resolvedRefPoint.resolve(rec, ref, permitted);
+            var id=controlTargets.getOrDefault(rec,Map.of()).get(ref);
+            probe = resolvedRefPoint.resolve(rec,ref,id,click,List.of(),permitted);
         } catch (ToolFailure slow) {
             // Only a read ran out of time and nothing was sent, so the model may observe again (1135 ab3735e).
             if (slow.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw slow;
             WindowsTools.check(permitted);
             probe = pointUnavailable(RefGap.TIMEOUT);
+        }
+        if (probe!=null && probe.refusal()!=null) {
+            ElementClick.log("PICK",probe.refusal());
+            return ClickFrame.failed(probe.refusal(),null);
         }
         if (probe!=null && probe.gap()==RefGap.NO_BOUNDS)
             return ClickFrame.failed("UIA_REF_NO_BOUNDS",null);
@@ -1602,13 +1703,20 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());
             return ClickFrame.failed("UIA_REF_POINT_UNVERIFIED", null);
         }
+        if (click) ElementClick.log("PICK",probe.alternate() ? "EXPOSED" : "CENTER");
         return prepareCuaClickFrame(rec, desktopPoint, permitted).at(desktopPoint);
     }
 
     /** Nothing was sent: the receipt keeps the exact SDK reason and payload, never a replay. */
     private static ObjectNode refusedFrame(ClickFrame frame, String bindingId, String snapshotId, String ref,
             String action, String effectClass) {
-        var refused = wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", frame.reason());
+        String status=switch(frame.reason()) {
+            case "PASSWORD_FIELD_VISIBLE" -> "PRIVATE";
+            case "DESKTOP_LOCKED_OR_UAC" -> "UAC_SECURE_DESKTOP";
+            case "CANCELLED" -> "CANCELLED";
+            default -> "STALE_TARGET";
+        };
+        var refused = wireResult(status, bindingId, snapshotId, ref, action, effectClass, "false", "NONE", frame.reason());
         if (frame.detail() != null) refused.set("errorDetail", frame.detail());
         return refused;
     }
@@ -1617,11 +1725,18 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         RefPoint resolve(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception;
     }
 
-    private volatile RefPointResolver resolvedRefPoint = this::resolveObservedClick;
+    interface PointProbe {
+        RefPoint resolve(WindowRecord rec,String ref,String runtimeId,boolean click,List<Point> required,
+                         BooleanSupplier active) throws Exception;
+    }
+    private volatile PointProbe resolvedRefPoint = this::resolveObservedPoint;
 
     private java.util.function.Supplier<Runnable> orbHold = () -> liveWindows == null ? () -> {} : liveWindows.keepOrbInactive();
     void useOrbHoldForTest(java.util.function.Supplier<Runnable> hold) { this.orbHold = hold; }
-    void useRefPointResolverForTest(RefPointResolver resolver) { this.resolvedRefPoint = resolver; }
+    void useRefPointResolverForTest(RefPointResolver resolver) {
+        this.resolvedRefPoint = (rec,ref,id,click,required,active) -> resolver.resolve(rec,ref,active);
+    }
+    void useHitProbeForTest(ElementClick.Probe probe) { hitProbe=probe; }
 
     void rememberControlForTest(WindowRecord record, String ref, String runtimeId) { controlTargets.put(record, Map.of(ref, runtimeId)); }
     void rememberObservationForTest(WindowRecord record) { observations.put(obsKey(record.bindingId(), record.snapshotId()), record); }

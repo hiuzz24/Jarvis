@@ -10,6 +10,8 @@ import java.util.Set;
 public enum WindowTransition {
     EXPECTED, NO_CHANGE, PAGE_CHANGED, FOCUS_LOST, DIALOG, WINDOW_GONE, UNKNOWN;
 
+    public static final String OCCLUDED = "UIA_REF_OCCLUDED";
+
     private static final Set<String> LOST_FOCUS = Set.of(
             "FOREGROUND_CHANGED", "FOREGROUND_ACTIVATION_FAILED", "APPROVAL_FOCUS_RETURN_FAILED");
 
@@ -86,7 +88,22 @@ public enum WindowTransition {
                 && !out.has("targetState") && !out.has("linkTransition") && !InputInterruption.interrupted(out);
     }
 
+    /** Only an element click (including a focus click) can prove that occlusion prevented all input. */
+    public static boolean occluded(JsonNode out) {
+        if (!refusedBeforeInput(out) || !OCCLUDED.equals(out.path("reason").textValue())
+                || out.has("errorDetail") || out.has("interruption")) return false;
+        return switch (out.path("action").asText("")) {
+            case "click","right_click","double_click" -> "STALE_TARGET".equals(out.path("status").textValue())
+                    && !out.has("typedStatus") && !out.has("submitStatus");
+            case "type","type_and_submit" -> "TARGET_MISMATCH".equals(out.path("status").textValue())
+                    && "NOT_SENT".equals(out.path("typedStatus").textValue())
+                    && "NOT_SENT".equals(out.path("submitStatus").textValue());
+            default -> false;
+        };
+    }
+
     public static boolean consistent(JsonNode out) {
+        if (out!=null && OCCLUDED.equals(out.path("reason").textValue()) && !occluded(out)) return false;
         if (!InputInterruption.consistent(out)) return false;
         if (out.has("targetState") && (!out.path("targetState").isTextual()
                 || !Set.of("GONE","OWNED_MODAL","LOST_FOREGROUND","TRACKED","UNAVAILABLE").contains(out.path("targetState").asText())

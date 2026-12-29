@@ -103,7 +103,7 @@ final class RoutineRecovery {
 
     // Count dispatches, not reads, refused proposals, expired permits or model turns.
     static int attempts(List<LoopStore.Call> calls,NativeFeedback feedback) {
-        if (feedback==null || feedback.before()==null) return 0;
+        if (feedback==null || feedback.before()==null || NativeFeedback.occluded(feedback.action())) return 0;
         int count=1;
         var current=feedback;
         while (count<=MAX_RETRIES) {

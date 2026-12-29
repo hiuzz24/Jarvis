@@ -1716,7 +1716,7 @@ class CuaReceiptContractTest {
 
     @Test void boundCuaFocusClickUsesOneRefAndSendsNoTextOnAnyGap() throws Exception {
         for (String change : List.of("ok","focus","unreadable","window","takeover","stop","password",
-                "moved","readOnly","document","privateBefore","badFrame","lostAfterType","clickError")) {
+                "moved","readOnly","document","privateBefore","badFrame","lostAfterType","clickError","covered","coveredLate")) {
             var sdk=new ScriptedSdk();
             var rec=taskbarRecord();
             var image=frame(1920,40);
@@ -1740,6 +1740,12 @@ class CuaReceiptContractTest {
             try(var backend=backend(sdk,windows)) {
                 backend.useOrbHoldForTest(() -> () -> {});
                 backend.rememberObservationForTest(rec);
+                backend.useHitProbeForTest((target,id,editor,required,on) -> {
+                    assertEquals("42,7",id);
+                    if ("covered".equals(change) || "coveredLate".equals(change) && !required.isEmpty())
+                        return ElementClick.refused(ElementClick.COVERED);
+                    return new ElementClick(new java.awt.Point(80,1060),null,false);
+                });
                 backend.useEntryReaderForTest(rec,"u1","42,7",false,(window,id,allowed) -> {
                     assertEquals("42,7",id);
                     boolean clicked=sdk.calls.contains("click(pid)");
@@ -1762,7 +1768,8 @@ class CuaReceiptContractTest {
                 boolean sent=change.equals("ok") || change.equals("lostAfterType");
                 assertEquals(sent,sdk.calls.contains("type_text(pid)"),change+result);
                 assertEquals(change.equals("ok"),sdk.calls.contains("press_key(pid)"),change+result);
-                long expected=List.of("moved","privateBefore","readOnly","badFrame").contains(change)?0:1;
+                long expected=List.of("moved","privateBefore","readOnly","badFrame","covered","coveredLate").contains(change)?0:1;
+                if (change.startsWith("covered")) assertEquals(ElementClick.COVERED,result.path("reason").asText());
                 assertEquals(expected,sdk.calls.stream().filter("click(pid)"::equals).count(),change+result);
                 if (!sent) {
                     assertEquals("NOT_SENT",result.path("typedStatus").asText(),change);
@@ -2143,5 +2150,111 @@ class CuaReceiptContractTest {
             assertFalse(out.has("verticalFrom"));
             assertTrue(sdk.calls.isEmpty());
         }
+    }
+
+    @Test void verifiedPointSurvivesScalingOnlyIfAllPossibleLandingPixelsStillHitTheSameControl() throws Exception {
+        for (String mode:List.of("center","exposed","covered","coveredAfterRead","otherHit","wrongWindow",
+                "timeout","private","coveredOnFallback","normalFallback","revoked","stop","movedWindow")) {
+            var sdk=new ScriptedSdk();
+            var rec=taskbarRecord();
+            var position=new java.util.concurrent.atomic.AtomicReference<>(rec.windowBounds());
+            var windows=new FakeWindows() {
+                @Override public Optional<Bounds> windowBounds(WindowCandidate candidate) {
+                    return Optional.of(position.get());
+                }
+            };
+            var reads=new java.util.concurrent.atomic.AtomicInteger();
+            var active=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var permit=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var sent=new java.util.concurrent.CopyOnWriteArrayList<String>();
+            String state=frame(1440,30);
+            sdk.replies.put("list_windows",a -> new ScriptedSdk.Reply(0,rows(TASKBAR),""));
+            sdk.replies.put("get_window_state",a -> new ScriptedSdk.Reply(0,state,""));
+            sdk.replies.put("click",a -> {
+                sent.add(a.path("delivery_mode").asText()+":"+a.path("x").asInt()+","+a.path("y").asInt());
+                if (mode.endsWith("Fallback") && sent.size()==1)
+                    return new ScriptedSdk.Reply(0,"{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"background_unavailable\"}]}","");
+                return new ScriptedSdk.Reply(0,"{}","");
+            });
+            try (var driver=backend(sdk,windows)) {
+                driver.rememberObservationForTest(rec);
+                driver.rememberControlForTest(rec,"u1","77,12");
+                var shown=new java.util.concurrent.CopyOnWriteArrayList<NativePointerOverlay.Event>();
+                driver.pointerObserver(shown::add);
+                var chosen=new java.awt.Point(960,mode.equals("center") ? 1060 : 1071);
+                driver.useHitProbeForTest((window,id,editor,required,on) -> {
+                    assertEquals("77,12",id);
+                    assertEquals(rec.hwnd(),window.hwnd());
+                    int n=reads.incrementAndGet();
+                    if (n==1) {
+                        assertTrue(required.isEmpty());
+                        if ("covered".equals(mode)) return ElementClick.refused(ElementClick.COVERED);
+                    } else {
+                        assertEquals(chosen,required.getFirst());
+                        assertTrue(sdk.calls.contains("get_window_state(pid)"));
+                        if ("center".equals(mode)) assertEquals(1,required.size());
+                        else assertTrue(required.contains(new java.awt.Point(960,1070)),required.toString());
+                        if ("coveredAfterRead".equals(mode) || n==3 && "coveredOnFallback".equals(mode))
+                            return ElementClick.refused(ElementClick.COVERED);
+                        if ("private".equals(mode)) return ElementClick.refused("PASSWORD_FIELD_VISIBLE");
+                        if ("otherHit".equals(mode)) return new ElementClick(new java.awt.Point(961,1071),null,true);
+                        if ("wrongWindow".equals(mode)) windows.hit=9999;
+                        if ("movedWindow".equals(mode)) position.set(new Bounds(0,1039,1920,40));
+                        if ("timeout".equals(mode)) throw new ToolFailure(ToolProtocol.Error.DEADLINE_EXCEEDED);
+                        if ("revoked".equals(mode)) permit.set(false);
+                        if ("stop".equals(mode)) active.set(false);
+                    }
+                    return new ElementClick(chosen,null,!"center".equals(mode));
+                });
+                var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                        "action","click","effect_class","LOCAL_UI","text","","permit_id","inp_"+"c".repeat(32));
+                var result=driver.windowInputAction(args,permit::get,active::get);
+                assertTrue(ToolCatalog.validOutput("window_input_action",result),mode+result);
+                boolean success=List.of("center","exposed","normalFallback").contains(mode);
+                assertEquals(success,"SENT_UNVERIFIED".equals(result.path("status").asText()),mode+result);
+                if (!success) {
+                    assertEquals("false",result.path("effectOccurred").textValue(),mode);
+                    assertEquals("NONE",result.path("verification").textValue(),mode);
+                    assertFalse(result.has("targetState") || result.has("linkTransition"));
+                }
+                if (mode.startsWith("covered")) assertEquals(ElementClick.COVERED,result.path("reason").asText());
+                if (mode.equals("covered")) assertTrue(sdk.calls.isEmpty());
+                if (sent.isEmpty()) assertTrue(shown.isEmpty(),"no pressed pointer for a rejected hit: "+mode);
+                else assertEquals(new NativePointerOverlay.Event(chosen.x,chosen.y,false),shown.getLast());
+                assertEquals(mode.endsWith("Fallback")?3:"covered".equals(mode)?1:2,reads.get(),mode);
+                assertEquals(switch(mode) {
+                    case "center" -> List.of("background:720,15");
+                    case "exposed","coveredOnFallback" -> List.of("background:720,23");
+                    case "normalFallback" -> List.of("background:720,23","foreground:720,23");
+                    default -> List.of();
+                },sent,mode+result);
+                assertEquals("PERMIT_REPLAYED",driver.windowInputAction(args,()->true,()->true).path("reason").asText());
+                var fresh=new java.util.HashMap<>(args);
+                fresh.put("permit_id","inp_"+"d".repeat(32));
+                assertEquals("BINDING_EXPIRED_OR_STALE",driver.windowInputAction(fresh,()->true,()->true).path("reason").asText());
+            }
+        }
+    }
+
+    @Test void imagePixelClicksAreNeitherShiftedNorReinterpretedAsElementTargets() throws Exception {
+        var sdk=new ScriptedSdk();
+        var sent=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        for (var action:List.of("click","right_click","double_click")) {
+            sdk.replies.put(action,a -> {
+                sent.add(a.path("x").asInt()+","+a.path("y").asInt());
+                return new ScriptedSdk.Reply(0,"{}","");
+            });
+            try (var driver=backend(sdk,new FakeWindows())) {
+                driver.useHitProbeForTest((w,id,control,required,on)->fail("Image coordinates have no UIA target"));
+                var rec=new CuaDesktopBackend.WindowRecord(TASKBAR,EXPLORER_PID,77L,"Fixture","",
+                        new Bounds(0,1040,1920,40),1,1920,40,1920,40,"win_0000000000000001","img_0000000000000001",
+                        "IMAGE_PIXELS","",Instant.now(),List.of("u1"));
+                driver.rememberObservationForTest(rec);
+                var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
+                        "action",action,"x","501","y","17","effect_class","LOCAL_UI","permit_id","inp_"+"b".repeat(32));
+                assertEquals("SENT_UNVERIFIED",driver.windowInputAction(args,()->true,()->true).path("status").asText());
+            }
+        }
+        assertEquals(List.of("501,17","501,17","501,17"),sent);
     }
 }

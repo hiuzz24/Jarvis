@@ -1611,6 +1611,18 @@ import java.util.*;
             stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
             return;
         }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt
+                && "not_sent".equals(result.path("status").textValue())) {
+            // The input permit is spent, but no click took place. Keep the normal guard on every new proposal.
+            loops.finish(id,c,receipt);
+            chains.remove(id);
+            for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
+                loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
+            LOG.info("NEXA click run={} input={} result=UIA_REF_OCCLUDED dispatched=false",id,c.ordinal());
+            if (lookAgain(r,c,calls)) advance(id);
+            else queue(loops.find(id).orElseThrow());
+            return;
+        }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt) {
             if ("DRIVE".equals(v.arguments().path("execution_mode").asText())
                     && "ROUTINE".equals(v.arguments().path("input_policy").asText())
@@ -2323,6 +2335,22 @@ import java.util.*;
                 if(permits!=null)permits.consume(v.arguments().path("permit_id").asText(""));
                 if(!ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION, data)) return envelope("unknown","RESULT_UNVERIFIED",null,false);
                 String status = data.path("status").asText();
+                if (dev.jarvis.shared.protocol.WindowTransition.occluded(data)) {
+                    var args=v.arguments();
+                    if (args.has("x") || args.has("y") || !"DRIVE".equals(args.path("execution_mode").textValue())
+                            || !args.path("action").equals(data.path("action")) || !args.path("ref").equals(data.path("ref"))
+                            || !args.path("binding_id").equals(data.path("bindingId"))
+                            || !args.path("snapshot_id").equals(data.path("snapshotId"))
+                            || !args.path("effect_class").equals(data.path("effectClass"))
+                            || data.has("typedStatus") && !Set.of("FOCUS","FOCUS_DOCUMENT").contains(args.path("editor_guard").asText("")))
+                        return envelope("unknown","RESULT_UNVERIFIED",null,false);
+                    var skipped=envelope("not_sent",dev.jarvis.shared.protocol.WindowTransition.OCCLUDED,false,false);
+                    skipped.put("goalVerified",false).put("nextObservation","uia_snapshot")
+                            .put("nextStep","Target covered. No click, typing or submission. Read this window, scroll to reveal the target, then read again and choose a fresh ref.");
+                    history.executionId(owner,v.id()).ifPresent(execution->skipped.put("executionId",execution.toString()));
+                    skipped.set("data",data);
+                    return skipped;
+                }
                 boolean ownerInterrupted = "USER_INTERVENED".equals(status)
                         || ("UNKNOWN".equals(status) && Set.of("OWNER_INPUT_DURING_DISPATCH",
                             "OWNER_INPUT_DURING_VERIFICATION").contains(data.path("reason").asText()));
