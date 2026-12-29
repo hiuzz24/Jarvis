@@ -43,8 +43,9 @@ final class WindowsTools implements AutoCloseable {
     }
     private void refreshWindowFilter() {
         var limited = existingWindow;
-        backend.restrictNativeProcesses(w -> (boundary == null || boundary.contains(w)) && nativeProcessAllowed(w.pid(), w.processStartEpochMs())
-                && (limited == null || limited.matches(w) && uia.ordinaryWindow(w)));
+        backend.restrictNativeProcesses(new ExistingWindowScope.Filter(w ->
+                (boundary == null || boundary.contains(w)) && nativeProcessAllowed(w.pid(), w.processStartEpochMs())
+                        && (limited == null || uia.ordinaryWindow(w)), limited));
     }
     private boolean nativeProcessAllowed(long pid,long start){var scope=nativeProcessScope;return scope==null||java.util.Objects.equals(scope.get(pid),start);}
     private boolean nativeWindowAllowed(BrowserWindowActivator.WindowInfo w){return nativeProcessScope==null||ProcessHandle.of(w.pid()).flatMap(p->p.info().startInstant()).map(t->nativeProcessAllowed(w.pid(),t.toEpochMilli())).orElse(false);}
@@ -203,7 +204,7 @@ final class WindowsTools implements AutoCloseable {
                         && !emergencyStop.isStopped() && emergencyStop.physicalInputEpoch()==pending.epoch();
                 output=observeSubmittedPage(pending,output,action,request.arguments(),active);
             }
-            if (limited != null && "uia_snapshot".equals(request.toolCode())) limited.observe(output, backend);
+            if (limited != null && "uia_snapshot".equals(request.toolCode())) limited.observe(output, backend, request.arguments().get("app"));
             var witness=lastInput==null && resumingInput!=null ? resumingInput.window() : lastInput;
             if (witness!=null && "uia_snapshot".equals(request.toolCode())
                     && output instanceof com.fasterxml.jackson.databind.node.ObjectNode view

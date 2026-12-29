@@ -572,4 +572,32 @@ class WindowsUiaInspectorTest {
         assertEquals("OK", exact.path("status").asText());
         assertEquals("Exact", exact.path("title").asText());
     }
+
+    @Test void pinnedNativeReadFollowsTheVerifiedRootOnlyWithinTheCurrentTask() throws Exception {
+        var windows = new FakeWindowSource();
+        var inspector = new WindowsUiaInspector(windows, okBackend(List.of(), null), () -> true, List::of,
+                new MutableClock(Instant.parse("2026-12-27T04:00:00Z")), 9999L);
+        var backend = new NexaNativeDesktopBackend(inspector,null,null,null);
+        var scope = new ExistingWindowScope(java.util.UUID.randomUUID());
+        var filter = new ExistingWindowScope.Filter(w -> true, scope);
+        inspector.restrictWindows(filter);
+        windows.windows.add(win(501,4001,1000,"C:\\Apps\\Reader.exe","Draft - Blue Viewer"));
+        var first = inspector.snapshot("Blue Viewer",PERMIT);
+        assertEquals("OK",first.path("status").asText());
+        scope.observe(first, backend, "Blue Viewer");
+        var root = win(501,4001,1000,"C:\\Apps\\Reader.exe","Renamed");
+        windows.windows.set(0, root);
+        var later = inspector.snapshot("Blue Viewer",PERMIT);
+        assertEquals("OK", later.path("status").asText());
+        assertEquals("Renamed", later.path("title").asText());
+        assertNotEquals(first.path("snapshotId"), later.path("snapshotId"));
+        var other = win(502,4001,1000,"C:\\Apps\\Reader.exe","Blue Viewer");
+        assertEquals(2, filter.includeRoot("blue viewer",List.of(root,other),List.of(other)).size());
+        assertEquals("NOT_FOUND",inspector.snapshot("Viewer",PERMIT).path("status").asText());
+        inspector.restrictWindows(new ExistingWindowScope.Filter(w -> false, scope));
+        assertEquals("NOT_FOUND",inspector.snapshot("Blue Viewer",PERMIT).path("status").asText());
+        var next = new ExistingWindowScope(java.util.UUID.randomUUID());
+        inspector.restrictWindows(new ExistingWindowScope.Filter(w -> true, next));
+        assertEquals("NOT_FOUND",inspector.snapshot("Blue Viewer",PERMIT).path("status").asText());
+    }
 }

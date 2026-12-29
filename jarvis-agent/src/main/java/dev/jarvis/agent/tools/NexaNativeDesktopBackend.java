@@ -128,8 +128,9 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
-    public void restrictNativeProcesses(Predicate<WindowsUiaInspector.WindowCandidate> allow) {
-        uia.restrictWindows(w -> !"true".equalsIgnoreCase(System.getenv("NEXA_UIA_MANAGED_ONLY")) && allow.test(w));
+    public void restrictNativeProcesses(ExistingWindowScope.Filter allow) {
+        uia.restrictWindows(new ExistingWindowScope.Filter(w ->
+                !"true".equalsIgnoreCase(System.getenv("NEXA_UIA_MANAGED_ONLY")) && allow.policy().test(w), allow.scope()));
         vision.restrictWindows(allow);
     }
 

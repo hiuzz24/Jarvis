@@ -289,6 +289,7 @@ final class WindowsVisionCapture {
             if (matches.isEmpty()) {
                 matches = WindowsUiaInspector.matchByTitle(eligible, needle);
             }
+            matches = windowScope.includeRoot(needle, eligible, matches);
             if (matches.isEmpty() && allowForegroundRecovery) {
                 var minimized = eligibleMinimizedWindows();
                 var minMatches = matchByExecutable(minimized, needle);
@@ -676,8 +677,11 @@ final class WindowsVisionCapture {
         return out;
     }
 
-    private volatile java.util.function.Predicate<WindowCandidate> windowScope=w->true;
-    void restrictWindows(java.util.function.Predicate<WindowCandidate> scope){windowScope=java.util.Objects.requireNonNull(scope);resetObservationState(ObservationEventBuffer.Health.READY);}
+    private volatile ExistingWindowScope.Filter windowScope = new ExistingWindowScope.Filter(w -> true, null);
+    void restrictWindows(java.util.function.Predicate<WindowCandidate> scope) {
+        restrictWindows(new ExistingWindowScope.Filter(scope, null));
+    }
+    void restrictWindows(ExistingWindowScope.Filter scope){windowScope=java.util.Objects.requireNonNull(scope);resetObservationState(ObservationEventBuffer.Health.READY);}
     private List<WindowCandidate> discoveryWindows() {
         var result = new java.util.LinkedHashMap<Long, WindowCandidate>();
         long fg = windowSource.foregroundHwnd();

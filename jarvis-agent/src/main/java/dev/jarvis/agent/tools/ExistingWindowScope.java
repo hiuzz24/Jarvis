@@ -5,7 +5,10 @@ import dev.jarvis.agent.tools.WindowsUiaInspector.WindowCandidate;
 import dev.jarvis.shared.protocol.DesktopInteractionPolicy;
 import dev.jarvis.shared.protocol.ToolProtocol;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /** One ToolRunner task. The first live UIA observation pins the window, never just its process or title. */
 final class ExistingWindowScope {
@@ -15,6 +18,33 @@ final class ExistingWindowScope {
     private final boolean lostPin;
     private final WindowsUiaInspector.WindowSource windows;
     private volatile boolean observedInTask;
+    // Kept only in this task. Never add selectors or titles to the pin echoed during steering.
+    private volatile String firstSelector;
+
+    /** Always filter by the live process and task before resolving the original read selector.
+     * If a navigation pushed the product name beyond the redacted title, the pinned root remains
+     * a candidate. A competing eligible match must remain ambiguous. Never add a missing root. */
+    record Filter(Predicate<WindowCandidate> policy, ExistingWindowScope scope) implements Predicate<WindowCandidate> {
+        @Override public boolean test(WindowCandidate w) {
+            return policy.test(w) && (scope == null || scope.matches(w));
+        }
+
+        List<WindowCandidate> includeRoot(String needle, List<WindowCandidate> eligible, List<WindowCandidate> matches) {
+            if (scope == null || needle == null || !needle.equals(scope.firstSelector)) return matches;
+            Pin root = scope.pin;
+            if (root == null || scope.lostPin || !scope.observedInTask) return List.of();
+            for (var w : eligible) {
+                if (w.hwnd() != root.hwnd() || w.pid() != root.pid() || w.processStartEpochMs() != root.started()
+                        || !w.visible() || w.iconic() || w.elevated() || !test(w)) continue;
+                if (matches.contains(w)) return matches;
+                if (matches.isEmpty()) return List.of(w);
+                var ambiguous = new java.util.ArrayList<>(matches);
+                ambiguous.add(w);
+                return List.copyOf(ambiguous);
+            }
+            return List.of();
+        }
+    }
 
     ExistingWindowScope(UUID taskId) { this(taskId, null, false, null); }
 
@@ -81,6 +111,10 @@ final class ExistingWindowScope {
     }
 
     void observe(JsonNode result, DesktopControlBackend backend) {
+        observe(result, backend, null);
+    }
+
+    void observe(JsonNode result, DesktopControlBackend backend, String selector) {
         if (!"OK".equals(result.path("status").asText())) return;
         String binding = result.path("bindingId").asText(), snapshot = result.path("snapshotId").asText();
         var live = backend.observedWindow(binding, snapshot);
@@ -91,6 +125,8 @@ final class ExistingWindowScope {
         // Serialized by ToolRunner. The server echoes only this first anchor, never a HWND or a model choice.
         if (pin == null) {
             pin = new Pin(binding, live.hwnd(), live.pid(), live.processStartEpochMs());
+            if (DesktopInteractionPolicy.inWindowScope(binding, "uia_snapshot", selector))
+                firstSelector = selector.strip().toLowerCase(Locale.ROOT);
             System.out.println("NEXA existing window pinned hwnd=" + live.hwnd() + " pid=" + live.pid());
         }
     }

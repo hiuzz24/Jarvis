@@ -250,8 +250,11 @@ final class WindowsUiaInspector {
 
     private volatile java.util.function.BiPredicate<WindowCandidate,RawRef> refScope=(w,r)->true;
     void restrictRefs(java.util.function.BiPredicate<WindowCandidate,RawRef> scope){refScope=java.util.Objects.requireNonNull(scope);invalidateAll();}
-    private volatile java.util.function.Predicate<WindowCandidate> windowScope=w->true;
-    void restrictWindows(java.util.function.Predicate<WindowCandidate> scope){windowScope=java.util.Objects.requireNonNull(scope);invalidateAll();}
+    private volatile ExistingWindowScope.Filter windowScope = new ExistingWindowScope.Filter(w -> true, null);
+    void restrictWindows(java.util.function.Predicate<WindowCandidate> scope) {
+        restrictWindows(new ExistingWindowScope.Filter(scope, null));
+    }
+    void restrictWindows(ExistingWindowScope.Filter scope){windowScope=java.util.Objects.requireNonNull(scope);invalidateAll();}
     private final WindowSource windowSource;
     WindowSource reactionSource() { return windowSource; }
     private final UiaBackend backend;
@@ -380,6 +383,7 @@ final class WindowsUiaInspector {
             if (matches.isEmpty()) {
                 matches = matchByHostedExecutable(windowSource, eligible, needle);
             }
+            matches = windowScope.includeRoot(needle, eligible, matches);
             if (matches.isEmpty()) {
                 return snapshotError("NOT_FOUND", "", "", "WINDOW_NOT_FOUND");
             }

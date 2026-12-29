@@ -87,7 +87,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private volatile WindowsVisionCapture.PayloadUploader uploader = (ref, jpeg, permit) -> {
         throw new LargePayloadClient.UploadException(0, "UPLOAD_UNCONFIGURED", "Vision payload uploader is not configured");
     };
-    private volatile Predicate<WindowsUiaInspector.WindowCandidate> processAllow = w -> true;
+    private volatile ExistingWindowScope.Filter processAllow = new ExistingWindowScope.Filter(w -> true, null);
     private volatile boolean windowOnly;
     private volatile java.util.function.Consumer<NativePointerOverlay.Event> pointerObserver;
 
@@ -734,6 +734,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var found = WindowsUiaInspector.matchByExecutable(eligible, needle);
         if (found.isEmpty()) found = WindowsUiaInspector.matchByTitle(eligible, needle);
         if (found.isEmpty()) found = WindowsUiaInspector.matchByHostedExecutable(liveWindows, eligible, needle);
+        if (windowOnly) found = processAllow.includeRoot(needle, eligible, found);
         return found.stream().map(this::nativeRow).toList();
     }
 
@@ -1725,7 +1726,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
-    public void restrictNativeProcesses(Predicate<WindowsUiaInspector.WindowCandidate> allow) {
+    public void restrictNativeProcesses(ExistingWindowScope.Filter allow) {
         if (allow != null) this.processAllow = allow;
     }
 

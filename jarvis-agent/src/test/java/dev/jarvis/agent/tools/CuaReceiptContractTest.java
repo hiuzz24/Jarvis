@@ -319,15 +319,20 @@ class CuaReceiptContractTest {
     private static final String SID = "uia_0000000000000001";
 
     private static ExistingWindowScope pin(CuaDesktopBackend backend, UUID task) {
+        return pin(backend, task, "reader");
+    }
+
+    private static ExistingWindowScope pin(CuaDesktopBackend backend, UUID task, String selector) {
         var scope = new ExistingWindowScope(task);
-        backend.restrictNativeProcesses(scope::matches);
-        var request = scoped(task, ToolProtocol.ACQUIRE_WINDOW, "uia_snapshot", "reader");
+        backend.restrictNativeProcesses(new ExistingWindowScope.Filter(w -> true, scope));
+        var request = scoped(task, ToolProtocol.ACQUIRE_WINDOW, "uia_snapshot", selector);
         backend.prepareForApprovedRequest(request.task());
         assertTrue(scope.accepts(request));
         assertFalse(scope.accepts(scoped(task, ToolProtocol.ACQUIRE_WINDOW, "window_vision_read", "reader")));
         backend.rememberObservationForTest(new CuaDesktopBackend.WindowRecord(241, 75, 91, "reader", "Initial",
                 new Bounds(0,0,100,80),1,100,80,100,80,FIRST,SID,"UIA_REF","",Instant.now(),List.of("u1")));
-        scope.observe(JSON.createObjectNode().put("status","OK").put("bindingId",FIRST).put("snapshotId",SID), backend);
+        scope.observe(JSON.createObjectNode().put("status","OK").put("bindingId",FIRST).put("snapshotId",SID),
+                backend, request.arguments().get("app"));
         backend.prepareForApprovedRequest(scoped(task,FIRST,"uia_snapshot","reader").task());
         return scope;
     }
@@ -1978,6 +1983,30 @@ class CuaReceiptContractTest {
             windows.extra.set(0, reader(241, 75, 92, "Draft - Blue\u200B Viewer"));
             assertTrue(backend.findMatchingWindows("Blue Viewer").isEmpty());
             assertTrue(sdk.calls.isEmpty(), "neither a sibling nor a recycled HWND can trigger an SDK fallback");
+        }
+    }
+
+    @Test void sameTaskReobservesThePinnedRootAfterItsOnlyTitleMatchPassesThePrivacyLimit() throws Exception {
+        var sdk = new ScriptedSdk();
+        var windows = new ManyWindows();
+        String initial = "Blank - Blue Viewer";
+        String next = "Public pages and archives for the annual report 2026 - Blue Viewer";
+        assertFalse(WindowsUiaInspector.safeTitle(next).contains("Blue Viewer"));
+        windows.extra.add(reader(241,75,91, initial));
+        try (var backend = backend(sdk, windows)) {
+            assertEquals(241L, backend.findMatchingWindows("Blue Viewer").getFirst().path("window_id").asLong());
+            pin(backend, UUID.randomUUID(), "Blue Viewer");
+            windows.extra.set(0, reader(241,75,91,next));
+            windows.extra.add(reader(242,75,91,initial));
+            assertEquals(List.of(241L), backend.findMatchingWindows("Blue Viewer").stream()
+                    .map(w -> w.path("window_id").asLong()).toList());
+            assertTrue(backend.findMatchingWindows("Viewer").isEmpty(), "no new match in the private title tail");
+            assertTrue(backend.findMatchingWindows("Blue Viewer #242").isEmpty());
+            windows.extra.set(0, reader(241,75,92,next));
+            assertTrue(backend.findMatchingWindows("Blue Viewer").isEmpty(), "reused HWND is not a pin");
+            windows.extra.remove(0);
+            assertTrue(backend.findMatchingWindows("Blue Viewer").isEmpty(), "sibling never becomes the root");
+            assertTrue(sdk.calls.isEmpty());
         }
     }
 }

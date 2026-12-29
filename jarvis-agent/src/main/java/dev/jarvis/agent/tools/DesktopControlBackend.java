@@ -89,7 +89,11 @@ interface DesktopControlBackend extends AutoCloseable {
 
     void clearVisionUpload();
 
-    void restrictNativeProcesses(java.util.function.Predicate<WindowsUiaInspector.WindowCandidate> allow);
+    default void restrictNativeProcesses(java.util.function.Predicate<WindowsUiaInspector.WindowCandidate> allow) {
+        restrictNativeProcesses(new ExistingWindowScope.Filter(allow, null));
+    }
+
+    void restrictNativeProcesses(ExistingWindowScope.Filter allow);
 
     void markActionOccurred();
 
