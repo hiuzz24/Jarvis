@@ -7,8 +7,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.UUID;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "JARVIS_TEST_DB_URL", matches = "jdbc:postgresql:.+")
 class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
@@ -68,5 +72,129 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         assertFalse(loop.projection(OWNER,conversation).goalVerified());
         assertFalse(loop.allows(scroll,OWNER,device,"window_input_action",bound));
         loop.cancel(id);
+    }
+
+    // Readback scenarios share this suite's isolated Flyway schema and synthetic Owner.
+    // Keep the real minute limit intact so unrelated auto-approval cases cannot exhaust it.
+    // V05. The refusal occurred before the pointer dispatch. The window still needs
+    // to be witnessed twice before a different input can be proposed.
+    @Test void refusedClickNeedsTwoFreshReadbacksBeforeADifferentControlCanBeDispatched() throws Exception {
+        pointRefusalThenDifferentControl(false);
+    }
+
+    @Test void linkOutsideWindowCanOnlyYieldANewProposalAfterTwoFreshReads() throws Exception {
+        pointRefusalThenDifferentControl(true);
+    }
+
+    private void pointRefusalThenDifferentControl(boolean link) throws Exception {
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        String bid="win_0000000000000c01",sid="uia_0000000000000c01";
+        String role=link?"link":"button";
+        UUID id=observedRun(uiaSnap(bid,sid,role,"Browse","u1").put("pageHostHash",host));
+        var click=clickArgs(bid,sid,"u1");
+        if (link) click.put("link_kind","PUBLIC_READING");
+        replyChain(click);
+        loop.process(id);
+        UUID rejected=currentReq(id);
+        runDispatcherTick();
+        answer(rejected,clickVerified(history.get(OWNER,rejected).arguments())
+                .put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE")
+                .put("reason",link?"UIA_REF_WINDOW_MISMATCH":"UIA_REF_NO_BOUNDS").put("transition","UNKNOWN"));
+        assertTrue(NativeFeedback.refusedPoint(store.calls(id).getLast()),()->store.calls(id).toString());
+        assertTrue(NativeFeedback.latest(store.calls(id)).needsRead());
+        for(int i=2;i<4;i++) {
+            var args=json.createObjectNode().put("app","any-app");
+            var tc=new NativeToolCall("scan"+i,"uia_snapshot",args.toString(),args,null);
+            when(provider.requestNative(anyList(),anySet())).thenReturn(
+                    new NativeReply("Inspect",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
+            loop.process(id);
+            UUID read=currentReq(id);
+            runDispatcherTick();
+            var view=uiaSnap("win_0000000000000c0"+i,"uia_0000000000000c0"+i,
+                    role,"Browse","u1","button","Next","u2").put("pageHostHash",host);
+            if (!link) ((ObjectNode)view.at("/refs/0")).put("noBounds",true);
+            view.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
+            answer(read,view);
+            var feedback=NativeFeedback.latest(store.calls(id));
+            assertEquals(!link,store.calls(id).getLast().result().at("/data/refs/0/noBounds").asBoolean());
+            assertEquals(i==2,feedback.needsRead());
+            assertEquals(i==2?"UNKNOWN":"NO_CHANGE",feedback.transition().name());
+            assertEquals(1,dispatched(read).size());
+        }
+        var next=clickArgs("win_0000000000000c03","uia_0000000000000c03","u2");
+        var tc=new NativeToolCall("other","window_input_action",next.toString(),next,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Use visible control",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(id);
+        UUID chosen=currentReq(id);
+        runDispatcherTick();
+        var bound=history.get(OWNER,chosen).arguments();
+        assertEquals("u2",bound.path("ref").asText());
+        assertEquals("uia_0000000000000c03",bound.path("snapshot_id").asText());
+        assertEquals(host,bound.path("expected_host_hash").asText());
+        assertEquals(1,dispatched(rejected).size());
+        assertEquals(1,dispatched(chosen).size());
+        assertNotEquals(rejected,chosen);
+        answer(chosen,clickSentUnverified(bound));
+        var confirm=awaitAutoRead(id);
+        runDispatcherTick();
+        answer(confirm,uiaSnap("win_0000000000000c04","uia_0000000000000c04",
+                "button","New content","u3").put("pageHostHash",host));
+        assertEquals(2,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        assertFalse(store.find(id).orElseThrow().terminal());
+        loop.cancel(id);
+    }
+
+    @Test void refusedQueryRequiresASeparateSelectAllPermitForTheSameEditor() throws Exception {
+        String bid="win_000000000000e101",sid="uia_000000000000e101";
+        String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
+        var initial=uiaSnap(bid,sid,"combo","Find","u1").put("pageHostHash",host)
+                .put("pageHost","example.org").put("webSafety","HTTPS").put("focus","MATCHED");
+        ((ObjectNode)initial.at("/refs/0")).put("inDocument",true).putArray("p").add("value");
+        UUID run=observedRun(initial);
+        var query=clickArgs(bid,sid,"u1").put("action","type_and_submit").put("text","new query");
+        replyChain(query);
+        loop.process(run);
+        UUID first=currentReq(run);
+        runDispatcherTick();
+        var payload=history.get(OWNER,first).arguments();
+        assertEquals("FOCUS",payload.path("editor_guard").asText());
+        answer(first,clickVerified(payload).put("action","type_and_submit").put("status","TARGET_MISMATCH")
+                .put("effectOccurred","false").put("verification","NONE").put("reason","ENTRY_NOT_SELECTED")
+                .put("typedStatus","NOT_SENT").put("submitStatus","NOT_SENT").put("transition","UNKNOWN"));
+        assertTrue(NativeFeedback.latest(store.calls(run)).needsRead());
+        var args=json.createObjectNode().put("app","any-app");
+        var read=new NativeToolCall("lookAgain","uia_snapshot",args.toString(),args,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Inspect",List.of(read),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(run);
+        var check=currentReq(run);
+        runDispatcherTick();
+        String freshBid="win_000000000000e102", freshSid="uia_000000000000e102";
+        var fresh=initial.deepCopy().put("bindingId",freshBid).put("snapshotId",freshSid);
+        ((ObjectNode)fresh.at("/refs/0")).put("r","u3").put("f",true);
+        fresh.putArray("texts").add("Suggestions");
+        fresh.putObject("reactionTo").put("relation","FOREGROUND").put("snapshotId",sid)
+                .put("editorRef","u3").put("editorChange","SELECTION_REQUIRED");
+        answer(check,fresh);
+        var feedback=NativeFeedback.latest(store.calls(run));
+        assertTrue(feedback.selectionOnly());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        var select=clickArgs(freshBid,freshSid,"u3").put("action","hotkey").put("text","ctrl+a");
+        var call=new NativeToolCall("selectOnly","window_input_action",select.toString(),select,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Select",List.of(call),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(run);
+        UUID next=currentReq(run);
+        var bound=(ObjectNode)history.get(OWNER,next).arguments();
+        assertNotEquals(payload.path("permit_id"),bound.path("permit_id"));
+        assertTrue(loop.allows(next,OWNER,device,"window_input_action",bound));
+        assertFalse(loop.allows(next,OWNER,device,"window_input_action",bound.deepCopy().put("ref","u1")));
+        assertFalse(loop.allows(next,OWNER,device,"window_input_action",bound.deepCopy().put("text","Enter")));
+        runDispatcherTick();
+        assertEquals(1,dispatched(first).size());
+        assertEquals(1,dispatched(next).size());
+        answer(next,clickSentUnverified(bound).put("action","hotkey"));
+        loop.cancel(run);
     }
 }
