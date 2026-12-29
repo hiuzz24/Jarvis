@@ -973,3 +973,9 @@ Ngày 29/12/2026, Edge thường trên Orb `6f6ad0e` và bộ đo `938ac76` đã
 Ngày 29/12/2026, Orb thật `6645927`, DESKTOP_GUI, G4 tắt. Brave thường V08 dừng ở giây 5 thay vì 130. Sau cú bấm có 4 cây UIA chưa xác minh phản ứng, 6 kết quả ảnh hợp lệ, 12 đề xuất đọc bị chặn. Edge thường V07 chưa gửi lệnh vì hộp giới thiệu có thêm nhãn nhập dữ liệu. Điểm riêng Brave thường qua nhiều bản là 0/5, Edge thường chưa có lượt hợp lệ. Còn 2 đề Brave, 6 Edge, 19 Windows và 10 phép ngắt S1. Mốc 4.148/8.000, B còn 514. Xem FIXES mục 119–120.
 
 Ngày 29/12/2026, A/B/C trên Orb 1135 `041d39c`, DESKTOP_GUI, Brave thường G4 tắt. Đo riêng lại V08, V06, V04, đạt 0/3. V06 và V04 đã chuyển từ bấm chưa rõ kết quả sang cuộn và xác minh cuộn. V08 kẹt kiểm đối số, V06 kết thúc với phản hồi sai cấu trúc, V04 dừng do HTTP 402. Owner thấy một lần bấm nhầm thanh đầu trang ở V06, chưa xác định được phần tử nhận bấm từ log. Không có lượt Server báo xong. Chưa đo đủ bốn đề xuất lặp liên tiếp, nhánh bị từ chối trước khi phát, hay thử lại địa chỉ trên Orb. I04 chờ số dư. Dùng 99 request, mốc 4.247/8.000, B còn 415. Giữ riêng với kết quả trước. Xem FIXES mục 121.
+
+### Điểm bấm trong phần tử bị che, 29/12/2026
+
+Ngày 29/12/2026, B1 chọn điểm bấm theo phần tử `182f00a`, G5 đạt. Orb thật V06 riêng với A/B/C, Brave thường, G4 tắt, đạt 0/1. Agent chọn phần lộ khi lấy focus và gửi được truy vấn. Đến liên kết, Agent báo bị che và chưa bấm. Server trả `RESULT_UNVERIFIED` và dừng trước bước cuộn. 5 request, 4.252/8.000, B còn 410. Xem FIXES mục 122.
+
+Áp dụng chung ở Agent cho Cua và Win32, kể cả cú bấm lấy focus trước khi gõ. Không đổi tọa độ do model chọn trên ảnh. Phải kiểm nút con, cửa sổ, nhận dạng UIA và quyền tại điểm thực thi. Không đủ bằng chứng thì quan sát lại. Không dùng kết quả chưa gửi làm bằng chứng đã đạt mục tiêu.
