@@ -65,4 +65,50 @@ class PublicNavigationTest {
         assertFalse(BrowserLinkPolicy.transition(proof.put("actual","www.example.com")));
         assertFalse(BrowserLinkPolicy.transition(proof.put("actual","127.0.0.1")));
     }
+
+    @Test void aSiteOperatorInTheCurrentDocumentIsSearchTextNotAnAppProtocol() {
+        for (String q : List.of("site%3Adocs.example.org+open+guide", "SITE:example.org%20tr%C3%ACnh%20%C4%91%E1%BB%8Dc",
+                "site%3Anews.example.co.uk%20reader%20guide")) {
+            String current="https://search.example.net/results?lang=en&q="+q+"&page=2";
+            assertEquals(PublicNavigation.Verdict.HTTPS, PublicNavigation.document(current,"results"));
+            assertEquals(PublicNavigation.Verdict.HTTP, PublicNavigation.document(
+                    current.replace("https:", "http:"), "results"));
+            // An observed document may be read. This text grants no right to open the address.
+            assertEquals(PublicNavigation.Verdict.BLOCK,PublicNavigation.review(null,current,"",false));
+            assertEquals(REFUSE,from(current));
+            assertFalse(PublicNavigation.launchable(current));
+        }
+    }
+
+    @Test void searchOperatorsCannotHideAnApplicationRedirectOrInternalAddress() {
+        String root="https://search.example.net/results?";
+        for (String value : List.of("site%3Aexample.org+topic", "site:example.org%20some+words")) {
+            for (String extra : List.of("url=", "u=", "next=", "redirect_uri=")) {
+                assertFalse(PublicNavigation.document(root+extra+value,"").readable());
+                assertFalse(PublicNavigation.document(root+extra+"http%3A%2F%2Flocalhost&q="+value,"").readable());
+                assertFalse(PublicNavigation.document(root+"q="+value+"&"+extra+"javascript:alert(1)","").readable());
+                assertFalse(PublicNavigation.document(root+extra+"https%3A%2F%2Fexample.org%2F%3Fq%3D"+
+                        java.net.URLEncoder.encode(value,java.nio.charset.StandardCharsets.UTF_8),"").readable());
+            }
+        }
+        for (String q : List.of("javascript:alert(1)", "file:///x", "app:example.org+terms", "data:text/plain,x",
+                "site:example.org","site:localhost+terms","site:127.0.0.1+terms","site:10.0.0.1+words",
+                "site:x.local+word","site:example.org:8080+term","site:x@example.org+terms",
+                "site:xn--bad-9ta.org+term","site:example.org+%2F%2Ffoo.net","site:example.org+file%3A%2F%2Fx",
+                "site:example.org+%0Afoo","site:example.org+%252Ftest","site:example.org+terms&q=other",
+                "other&q=site:example.org+words","site:example.org+https%3A%2F%2Flocalhost"))
+            assertFalse(PublicNavigation.document(root+"q="+q,"").readable(),q);
+    }
+
+    @Test void currentSearchStillChecksSurfaceHostAndAccountPolicy() {
+        String path="/find?q=site%3Adocs.example.org+reader+help";
+        String address="https://search.example.net"+path;
+        assertEquals(PublicNavigation.Verdict.WARNING,PublicNavigation.document(address,"Your connection is not private"));
+        assertEquals(PublicNavigation.Verdict.LEAVE,PublicNavigation.document(address,"Please install this plugin"));
+        assertEquals(PublicNavigation.Verdict.ASK,PublicNavigation.document(address.replace("reader","account"),""));
+        assertEquals(PublicNavigation.Verdict.BLOCK,PublicNavigation.document(address+"&token=testvalue",""));
+        assertEquals(PublicNavigation.Verdict.BLOCK,PublicNavigation.document("https://127.0.0.1"+path,""));
+        assertEquals(PublicNavigation.Verdict.BLOCK,PublicNavigation.document("https://user@sample.net"+path,""));
+        assertFalse(PublicNavigation.document("https://sample.net:8000"+path,"").readable());
+    }
 }

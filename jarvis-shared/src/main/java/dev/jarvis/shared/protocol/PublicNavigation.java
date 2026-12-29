@@ -77,7 +77,7 @@ public final class PublicNavigation {
         if (!alert.readable()) return alert;
         String host = host(value);
         if (host == null) return invalid(value);
-        return review(null,value,"",false);
+        return review(null,value,"",false,0,true);
     }
 
     private static Verdict invalid(String value) {
@@ -105,10 +105,10 @@ public final class PublicNavigation {
     /** Display text can only veto an address, never authorize one. A redirect exception needs a real query
      * and an exact, independently parsed public destination on the same search origin. */
     public static Verdict review(String source, String value, String label, boolean search) {
-        return review(source,value,label,search,0);
+        return review(source,value,label,search,0,false);
     }
 
-    private static Verdict review(String source,String value,String label,boolean search,int depth) {
+    private static Verdict review(String source,String value,String label,boolean search,int depth,boolean observedDocument) {
         String host=host(value);
         if(host==null) return invalid(value);
         if (depth>2 || ToolCatalog.sensitive(value)) return Verdict.BLOCK;
@@ -125,6 +125,7 @@ public final class PublicNavigation {
         while(redirects.find()) {
             String param=redirects.group(1);
             String nested=URLDecoder.decode(param,StandardCharsets.UTF_8);
+            if (observedDocument && depth == 0 && documentSiteQuery(query,nested)) continue;
             // Accept a wrapped URL only when decoding recovers the absolute web destination itself.
             if(nested.length()>=12 && nested.matches("[A-Za-z0-9_-]+={0,2}")) {
                 for (int skip=0;skip<=3;skip++) try {
@@ -137,7 +138,7 @@ public final class PublicNavigation {
                 if (!redirects.group().matches("(?is)&?q=.*")) return Verdict.ASK;
                 continue;
             }
-            var inner=review(host,nested,"",false,depth+1);
+            var inner=review(host,nested,"",false,depth+1,false);
             if(!inner.readable())return inner;
             if (redirect != null) return Verdict.ALTERNATIVE;
             redirect=host(nested);
@@ -150,6 +151,18 @@ public final class PublicNavigation {
                     && redirect!=null && BrowserLinkPolicy.sameHost(text,redirect)))return Verdict.ALTERNATIVE;
         }
         return "http".equalsIgnoreCase(uri.getScheme())?Verdict.HTTP:Verdict.HTTPS;
+    }
+
+    // Only a document already observed in the bound window may contain a site: search
+    // operator as text. It is never a target for a click, launch or nested redirect.
+    private static boolean documentSiteQuery(String rawQuery, String value) {
+        if (!value.regionMatches(true, 0, "site:", 0, 5)) return false;
+        int gap = value.indexOf(' ', 5);
+        if (gap <= 5 || BrowserLinkPolicy.registeredDomain(value.substring(5, gap)) == null) return false;
+        String terms = value.substring(gap + 1);
+        if (terms.codePoints().noneMatch(Character::isLetterOrDigit) || !terms.matches("[\\p{L}\\p{M}\\p{N} .-]+")) return false;
+        var fields = REDIRECT_PARAM.matcher(rawQuery);
+        return fields.find() && fields.group().matches("(?is)&?q=.*") && !fields.find();
     }
 
     public static boolean searchDocument(String address) {

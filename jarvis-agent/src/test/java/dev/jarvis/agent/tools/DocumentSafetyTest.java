@@ -64,4 +64,21 @@ class DocumentSafetyTest {
         refs.add(ref.deepCopy());
         assertTrue(DocumentSafety.read(input).links().isEmpty());
     }
+
+    @Test void siteQueryDoesNotReplaceTheRealHostOrMintARef() {
+        String actual="https://example.org/search?q=site%3Amanual.example.net+reader+help";
+        var input=data(actual);
+        input.putArray("refs").addObject().put("runtimeId","4").put("kind","link")
+                .put("documentLink",actual).put("name","current page");
+        var page=DocumentSafety.read(input);
+        assertEquals(PublicNavigation.Verdict.HTTPS,page.verdict());
+        assertEquals("example.org",page.host());
+        assertTrue(page.links().isEmpty());
+        assertFalse(page.toString().contains("manual.example.net"));
+        assertEquals(PublicNavigation.Verdict.BLOCK,DocumentSafety.read(
+                input.put("documentHost","manual.example.net")).verdict());
+        input.put("documentHost","example.org").put("documentAddress",actual.replace("https:","http:"));
+        assertEquals("BROWSER_HTTP_READ_ONLY",DocumentSafety.denial(
+                Map.of("action","type_and_submit","text","hello"),DocumentSafety.read(input)));
+    }
 }
