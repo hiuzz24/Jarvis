@@ -880,7 +880,22 @@ public final class ToolCatalog {
             if (output.has("reactionTo")) {
                 var proof=output.path("reactionTo");
                 var fields=Set.of("snapshotId","relation");
-                if (proof.has("appended") || proof.has("appendRef")) {
+                if (proof.has("editorRef") || proof.has("editorChange")) {
+                    fields=Set.of("snapshotId","relation","editorRef","editorChange");
+                    if (!"FOREGROUND".equals(proof.path("relation").asText())
+                            || !"MATCHED".equals(output.path("focus").asText())
+                            || !"HTTPS".equals(output.path("webSafety").asText())
+                            || !Set.of("FOCUS_ENTERED","EMPTY_TO_EXACT").contains(proof.path("editorChange").asText())
+                            || !UIA_REF_ID.matcher(proof.path("editorRef").asText()).matches()) return false;
+                    int count=0;
+                    for (var row:output.path("refs")) if (row.path("f").asBoolean()) {
+                        if (!row.path("r").equals(proof.path("editorRef")) || !row.path("inDocument").asBoolean()
+                                || !Set.of("edit","combo").contains(row.path("k").asText())
+                                || !"NONE".equals(row.path("consequence").asText("NONE"))) return false;
+                        count++;
+                    }
+                    if (count!=1) return false;
+                } else if (proof.has("appended") || proof.has("appendRef")) {
                     fields=Set.of("snapshotId","relation","appended","appendRef");
                     if (!"FOREGROUND".equals(proof.path("relation").asText())
                             || !proof.path("appended").isIntegralNumber() || !proof.path("appended").canConvertToInt()

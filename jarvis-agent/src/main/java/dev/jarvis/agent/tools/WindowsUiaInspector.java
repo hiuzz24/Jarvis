@@ -618,6 +618,14 @@ final class WindowsUiaInspector {
 
     record WindowResolveResult(ResolveStatus status, WindowCandidate window, String reason) {}
 
+    String observedEditorId(String bindingId, String snapshotId, String ref) {
+        var resolved = resolveWindowForAnnotate(bindingId, snapshotId);
+        if (ref==null || resolved.status()!=ResolveStatus.OK || resolved.window()==null) return null;
+        var binding = bindings.get(bindingId);
+        var target = binding==null || !binding.snapshotId().equals(snapshotId) ? null : binding.refs().get(ref);
+        return target==null || !Set.of("edit","combo").contains(target.kind()) ? null : target.runtimeId();
+    }
+
     String observedLinkId(String bindingId, String snapshotId, String ref) {
         var binding = bindings.get(bindingId);
         if (binding == null || !binding.snapshotId().equals(snapshotId) || !binding.expiresAt().isAfter(clock.instant())) return null;

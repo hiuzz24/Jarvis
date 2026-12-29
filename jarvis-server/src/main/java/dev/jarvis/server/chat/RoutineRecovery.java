@@ -211,6 +211,10 @@ final class RoutineRecovery {
             var now=data(f.after());
             var target=target(now,next);
             var oldTarget=target(data(f.before()),prev);
+            var proof=now.path("reactionTo");
+            if (target!=null && "EMPTY_TO_EXACT".equals(proof.path("editorChange").asText())
+                    && target.path("r").equals(proof.path("editorRef"))
+                    && prev.path("text").asText().endsWith(next.path("text").asText())) return BLOCK;
             if (target!=null && oldTarget!=null && oldTarget.path("n").equals(target.path("n"))
                     && oldTarget.path("k").equals(target.path("k"))
                     && prev.path("text").equals(next.path("text")))return BLOCK;

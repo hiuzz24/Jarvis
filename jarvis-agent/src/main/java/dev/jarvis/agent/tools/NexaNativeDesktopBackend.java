@@ -102,6 +102,11 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public String observedEditorId(String binding, String snapshot, String ref) {
+        return uia.observedEditorId(binding,snapshot,ref);
+    }
+
+    @Override
     public String observedRuntimeId(String binding, String snapshot, String ref) {
         return uia.observedLinkId(binding, snapshot, ref);
     }

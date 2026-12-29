@@ -212,8 +212,17 @@ final class WindowsTools implements AutoCloseable {
                 try {
                     var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
                     output=witness.readback(view,target,uia.reactionSource());
+                    var editor=lastEditor;
+                    if (editor!=null && lastInput==witness) {
+                        output=editor.observe(output,target,backend::observedEditorId,
+                                () -> lastEditor==editor && lastInput==witness && sessionActive.getAsBoolean()
+                                        && permitted.getAsBoolean() && !emergencyStop.isStopped()
+                                        && emergencyStop.physicalInputEpoch()==editor.epoch()
+                                        && uia.reactionSource().foregroundHwnd()==witness.handle(),
+                                (w,idRef,active) -> WindowInputController.readEditor(w,idRef,active).orElse(null));
+                    }
                     var draft=lastDraft==null && resumingInput!=null ? resumingInput.draft() : lastDraft;
-                    if (draft!=null)
+                    if (draft!=null && !output.path("reactionTo").has("editorChange"))
                         output=draft.observe(output,target,backend,emergencyStop.physicalInputEpoch(),
                                 () -> permitted.getAsBoolean() && sessionActive.getAsBoolean() && !emergencyStop.isStopped());
                 } catch (RuntimeException | LinkageError unavailable) {
@@ -285,6 +294,7 @@ final class WindowsTools implements AutoCloseable {
         lastChain=null;
         long inputEpoch=emergencyStop.physicalInputEpoch();
         lastDraft=null;
+        lastEditor=null;
         lastInput=null;
         pendingDocument.set(null);
         WindowReaction before=null;
@@ -326,15 +336,17 @@ final class WindowsTools implements AutoCloseable {
                 || continuation!=null && !continuation.allows(before,args))
             return chainRefusal(args,"INTERRUPTED_TARGET_CHANGED");
         DraftAppend draft=null;
+        EditorReadback editor=null;
         boolean retry=args.containsKey("retry_of");
         if (retry || "DRIVE".equals(mode) && "type".equals(args.get("action"))
                 && "ROUTINE".equals(args.get("input_policy")) && before!=null) {
             var bound=backend.observedWindow(args.get("binding_id"),args.get("snapshot_id"));
             String rid=backend.observedRuntimeId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref"));
+            String field=backend.observedEditorId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref"));
             long epoch=emergencyStop.physicalInputEpoch();
             BooleanSupplier active=() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()
                     && !emergencyStop.isStopped() && epoch==emergencyStop.physicalInputEpoch();
-            var state=DraftAppend.read(bound,rid,active);
+            var state=DraftAppend.read(bound,rid==null ? field : rid,active);
             check(active);
             if (retry && (before==null || previousDraft==null || !previousDraft.accepts(bound,rid,args,epoch,state)
                     || uia.reactionSource().foregroundHwnd()!=bound.hwnd())) {
@@ -344,6 +356,11 @@ final class WindowsTools implements AutoCloseable {
                         .put("effectOccurred","false").put("verification","NONE").put("reason","DRAFT_READBACK_CHANGED");
             }
             draft=DraftAppend.begin(bound,rid,args,epoch,state);
+            if (rid==null || rid.equals(field)) editor=EditorReadback.begin(before,field,inputEpoch,args,state);
+        } else if (before!=null && "DRIVE".equals(mode) && "click".equals(args.get("action"))
+                && args.get("ref")!=null && !args.containsKey("x") && !args.containsKey("y")) {
+            String field=backend.observedEditorId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref"));
+            editor=EditorReadback.begin(before,field,inputEpoch,args,null);
         }
         if (source!=null && !allowed.getAsBoolean()) return chainRefusal(args,"CHAIN_INTERRUPTED");
         // Register before dispatch. The old worker can lose its socket or finish before
@@ -365,6 +382,9 @@ final class WindowsTools implements AutoCloseable {
                     lastInput=before;
                 if ("TRACKED".equals(state)) {
                     lastDraft=draft;
+                    if (inputEpoch==emergencyStop.physicalInputEpoch() && !emergencyStop.isStopped()
+                            && java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText()))
+                        lastEditor=editor;
                     if (inputEpoch==emergencyStop.physicalInputEpoch() && !emergencyStop.isStopped())
                         pendingDocument.set(DocumentReadback.submitted(args,result,before,inputEpoch));
                 }
@@ -456,6 +476,7 @@ final class WindowsTools implements AutoCloseable {
     DesktopControlBackend.StopOutcome cancelActiveInput(java.util.UUID requestId) {
         lastChain=null;
         lastDraft=null;
+        lastEditor=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         if (requestId != null) {
@@ -477,6 +498,7 @@ final class WindowsTools implements AutoCloseable {
             new java.util.concurrent.atomic.AtomicReference<>();
     private volatile WindowReaction.ChainWitness lastChain;
     private volatile DraftAppend lastDraft;
+    private volatile EditorReadback lastEditor;
     private final InterruptedInput interruptedInput=new InterruptedInput();
     private InterruptedInput.Readback resumingInput;
     private boolean missingReadback;
@@ -496,6 +518,7 @@ final class WindowsTools implements AutoCloseable {
                     emergencyStop.physicalInputEpoch(),System.nanoTime());
             missingReadback=task!=null && task.interruptedRequest()!=null && resumingInput==null;
             pendingDocument.set(null);
+            lastEditor=null;
             lastInput=resumingInput==null ? null : resumingInput.window();
             lastDraft=resumingInput==null ? null : resumingInput.draft();
             currentExecutionTask = next;
@@ -512,6 +535,7 @@ final class WindowsTools implements AutoCloseable {
         lastInput=null;
         pendingDocument.set(null);
         lastDraft=null;
+        lastEditor=null;
         pointerOverlay.clear();
         surfaces.cancelActive();
         annotator.clear(reason == null ? "EMERGENCY_STOP" : reason);
@@ -574,6 +598,7 @@ final class WindowsTools implements AutoCloseable {
         lastInput=null;
         pendingDocument.set(null);
         lastDraft=null;
+        lastEditor=null;
         pointerOverlay.close();
         surfaces.close();
         if (inputGuard != null) inputGuard.close();

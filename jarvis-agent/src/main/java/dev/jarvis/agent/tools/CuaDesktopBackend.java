@@ -1685,6 +1685,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public String observedEditorId(String binding, String snapshot, String ref) {
+        if (ref==null) return null;
+        var record = observations.get(obsKey(binding, snapshot));
+        if (record==null || liveTarget(record)==null || !"UIA_REF".equals(record.coordinateSpace())) return null;
+        var editor = editableTargets.getOrDefault(record,Map.of()).get(ref);
+        return editor==null || !Set.of("edit","combo").contains(editor.kind()) ? null : editor.id();
+    }
+
+    @Override
     public String observedRuntimeId(String binding, String snapshot, String ref) {
         var record = observations.get(obsKey(binding, snapshot));
         if (record == null || liveTarget(record) == null || !"UIA_REF".equals(record.coordinateSpace())) return null;

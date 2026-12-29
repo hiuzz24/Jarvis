@@ -2940,4 +2940,79 @@ class LoopCoordinatorTest {
             assertEquals(RoutineRecovery.BLOCK,InterruptedRecovery.decision(fence,fresh,next));
         }
     }
+
+    // The title, visible text and other refs need not change when an editor gets focus
+    // or accepts text. A placeholder can disappear. Its accessible name is not its ID.
+    private List<LoopStore.Call> pageEntryReaction(String action) {
+        var calls=tracked("TRACKED","FOREGROUND");
+        ((ObjectNode)calls.get(1).arguments()).put("action",action).put("text","type".equals(action)?"word":"");
+        facts(calls,1).put("action",action);
+        for (int index:List.of(0,2)) {
+            var view=facts(calls,index).put("focus","MATCHED").put("truncated",false).put("offset",0)
+                    .put("webSafety","HTTPS").put("pageHost","example.org")
+                    .put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org"));
+            view.putArray("candidates");
+            var field=(ObjectNode)view.at("/refs/0");
+            field.put("k","click".equals(action)?"combo":"edit").put("inDocument",true)
+                    .put("n",index==0?"Find items":"Search here").putArray("p").add("value");
+            if (index==2) field.put("f",true);
+            else field.remove("f");
+        }
+        return calls;
+    }
+
+    @Test void requireTheAgentsLiveControlProofWhenAnEditorChangesItsLabelOrHidesItsValue() {
+        for (String action:List.of("click","type")) {
+            var path=pageEntryReaction(action);
+            checkReaction(path,"UNKNOWN",true);
+            var view=facts(path,2);
+            var evidence=(ObjectNode)view.path("reactionTo");
+            evidence.put("editorRef","u3").put("editorChange","click".equals(action)?"FOCUS_ENTERED":"EMPTY_TO_EXACT");
+            var observed=checkReaction(path,"EXPECTED",false);
+            assertEquals("click".equals(action) ? NativeFeedback.EditorProof.FOCUS_ENTERED
+                    : NativeFeedback.EditorProof.EMPTY_TO_EXACT, observed.editorProof());
+            assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput("uia_snapshot",view));
+            assertEquals("SENT_UNVERIFIED",path.get(1).result().path("code").asText());
+            assertFalse(NativeGoal.reached("text:Article of the week",path,1,2));
+            if ("type".equals(action)) {
+                var next=((ObjectNode)path.get(1).arguments()).deepCopy().put("ref","u3")
+                        .put("binding_id",view.path("bindingId").asText()).put("snapshot_id",view.path("snapshotId").asText());
+                assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next).verdict());
+                assertEquals(RoutineRecovery.Verdict.BLOCK,RoutineRecovery.decision(path,next.put("text","ord")).verdict());
+            }
+        }
+    }
+
+    @Test void editorEvidenceDoesNotTransferAcrossActionsPagesFocusOrWindowBindings() {
+        for (String fault:List.of("action","address","unbound","stale","another","background","many","kind","noFocus",
+                "unsafe","differentRef","coords","noHost","alreadyFocused","missingBefore","truncated","unknown","status")) {
+            var path=pageEntryReaction("click");
+            var view=facts(path,2);
+            var old=facts(path,0);
+            var editor=(ObjectNode)view.at("/refs/0");
+            var proof=(ObjectNode)view.path("reactionTo");
+            proof.put("editorRef","u3").put("editorChange","FOCUS_ENTERED");
+            switch (fault) {
+                case "action" -> proof.put("editorChange","EMPTY_TO_EXACT");
+                case "address" -> editor.remove("inDocument");
+                case "unbound" -> proof.put("snapshotId","uia_0000000000000017");
+                case "stale" -> view.put("snapshotId",old.path("snapshotId").asText());
+                case "another" -> proof.put("relation","DIFFERENT");
+                case "background" -> proof.put("relation","BACKGROUND");
+                case "many" -> ((ObjectNode)view.at("/refs/1")).put("f",true);
+                case "kind" -> editor.put("k","edit");
+                case "noFocus" -> editor.remove("f");
+                case "unsafe" -> editor.put("consequence","EXTERNAL_DISCLOSURE");
+                case "differentRef" -> proof.put("editorRef","u4");
+                case "coords" -> ((ObjectNode)path.get(1).arguments()).put("x",40).put("y",50);
+                case "noHost" -> {old.remove("pageHostHash");view.remove("pageHostHash");}
+                case "alreadyFocused" -> ((ObjectNode)old.at("/refs/0")).put("f",true);
+                case "missingBefore" -> ((ObjectNode)old.at("/refs/0")).remove("inDocument");
+                case "truncated" -> view.put("truncated",true);
+                case "unknown" -> proof.put("editorChange","SUGGESTED");
+                case "status" -> facts(path,1).put("targetState","UNAVAILABLE");
+            }
+            assertTrue(NativeFeedback.latest(path).needsRead(), fault);
+        }
+    }
 }

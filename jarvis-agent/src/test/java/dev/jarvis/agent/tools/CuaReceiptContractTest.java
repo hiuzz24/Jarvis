@@ -2009,4 +2009,25 @@ class CuaReceiptContractTest {
             assertTrue(sdk.calls.isEmpty());
         }
     }
+
+    @Test void editorIdentityRequiresTheExactLiveBindingAndAnEditableReference() {
+        var windows=new ManyWindows();
+        windows.extra.add(reader(241,75,91,"Initial"));
+        try (var backend=backend(new ScriptedSdk(),windows)) {
+            var record=new CuaDesktopBackend.WindowRecord(241,75,91,"reader","Initial",
+                    new Bounds(0,0,100,80),1,100,80,100,80,FIRST,SID,"UIA_REF","",Instant.now(),List.of("u1","u2"));
+            backend.rememberObservationForTest(record);
+            backend.rememberControlForTest(record,"u2","22,2");
+            backend.useEntryReaderForTest(record,"u1","22,1",false,(w,id,on)->Optional.empty());
+            assertEquals("22,1",backend.observedEditorId(FIRST,SID,"u1"));
+            assertNull(backend.observedEditorId(FIRST,SID,"u2"));
+            assertNull(backend.observedEditorId(FIRST,"uia_0000000000000009","u1"));
+            assertNull(backend.observedEditorId("win_0000000000000008",SID,"u1"));
+            windows.extra.set(0,reader(241,75,92,"Initial"));
+            assertNull(backend.observedEditorId(FIRST,SID,"u1"));
+            windows.extra.set(0,reader(241,75,91,"Initial"));
+            backend.resetObservationState();
+            assertNull(backend.observedEditorId(FIRST,SID,"u1"));
+        }
+    }
 }

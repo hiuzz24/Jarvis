@@ -83,6 +83,9 @@ interface DesktopControlBackend extends AutoCloseable {
     /** Agent-only lookup. Neither the model nor the server provides a Windows RuntimeId. */
     default String observedRuntimeId(String binding, String snapshot, String ref) { return null; }
 
+    /** Only editable controls can witness focus. This never supplies a link or an input permit. */
+    default String observedEditorId(String binding, String snapshot, String ref) { return null; }
+
     void prepareForApprovedRequest(dev.jarvis.shared.protocol.ToolProtocol.ExecutionTask task);
 
     void configureVisionUpload(HttpClient http, int serverPort, Supplier<String> credentialSupplier);

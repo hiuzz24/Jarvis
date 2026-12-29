@@ -122,6 +122,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         }
         var measurement=after.result().path("measurement");
         if (pageChanged(previous,current)) kind=WindowTransition.PAGE_CHANGED;
+        else if (!imageBound && editorReadback(step,previous,current)) kind=WindowTransition.EXPECTED;
         else if (WindowTransition.sameVisibleState(previous,current)) kind=WindowTransition.NO_CHANGE;
         else if (measurement.isObject())
             kind=measurement.path("requestedDirection").asBoolean() ? WindowTransition.EXPECTED : WindowTransition.UNKNOWN;
@@ -198,6 +199,35 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 && data(tree).path("title").equals(data(picture).path("title"));
     }
 
+    // Proof of a specific field reaction, never proof of the task, a form submission or a retry permit.
+    private static boolean editorReadback(LoopStore.Call step,JsonNode before,JsonNode after) {
+        var proof=after.path("reactionTo");
+        var args=step.arguments();
+        if (!proof.hasNonNull("editorRef") || !completeForegroundPair(step,before,after)
+                || !Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText())
+                || args.hasNonNull("x") || args.hasNonNull("y") || args.hasNonNull("link_kind")
+                || !"MATCHED".equals(before.path("focus").asText()) || !"MATCHED".equals(after.path("focus").asText())
+                || !"HTTPS".equals(before.path("webSafety").asText()) || !"HTTPS".equals(after.path("webSafety").asText())
+                || !before.path("pageHostHash").asText("").matches("[0-9a-f]{64}")
+                || !ordinary(before) || !ordinary(after)
+                || dev.jarvis.shared.protocol.WindowInputSafety.classify(before,args)
+                        !=dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE) return false;
+        var prior=ref(before,args.path("ref").asText(""));
+        var current=ref(after,proof.path("editorRef").asText(""));
+        if (prior==null || current==null || !ordinary(prior) || !ordinary(current)
+                || !prior.path("inDocument").asBoolean() || !current.path("inDocument").asBoolean()
+                || !Set.of("edit","combo").contains(prior.path("k").asText())
+                || !prior.path("k").equals(current.path("k")) || !current.path("f").asBoolean()) return false;
+        for (var item : after.path("refs")) if (item!=current && item.path("f").asBoolean()) return false;
+        return switch (proof.path("editorChange").asText()) {
+            case "FOCUS_ENTERED" -> "click".equals(args.path("action").asText()) && !prior.path("f").asBoolean();
+            case "EMPTY_TO_EXACT" -> "type".equals(args.path("action").asText())
+                    && !args.path("text").asText("").isBlank() && !data(step).hasNonNull("submitStatus")
+                    && "COMPLETE".equals(data(step).path("typedStatus").asText("COMPLETE"));
+            default -> false;
+        };
+    }
+
     private static boolean observedReaction(LoopStore.Call step, JsonNode before, JsonNode after, boolean imageBound) {
         if (!Set.of("SENT_UNVERIFIED","VERIFIED").contains(data(step).path("status").asText())) return false;
         if (before.path("offset").asInt()!=after.path("offset").asInt()) return false;
@@ -238,9 +268,17 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
 
     // A trigger and the editor it reveals have different roles and different IDs.
     // No labels or page contents leave the comparison. This only explains focus.
-    enum EditorProof { NOT_APPLICABLE, UNBOUND, UNSAFE, AMBIGUOUS, LABEL_MISMATCH, MATCHED }
+    enum EditorProof { NOT_APPLICABLE, UNBOUND, UNSAFE, AMBIGUOUS, LABEL_MISMATCH, MATCHED,
+        FOCUS_ENTERED, EMPTY_TO_EXACT }
 
     EditorProof editorProof() {
+        if (before!=null && after!=null && "uia_snapshot".equals(before.code()) && "uia_snapshot".equals(after.code())
+                && data(after).path("reactionTo").has("editorRef")) {
+            if (needsRead || transition!=WindowTransition.EXPECTED || !editorReadback(action,data(before),data(after)))
+                return EditorProof.UNBOUND;
+            return "click".equals(action.arguments().path("action").asText())
+                    ? EditorProof.FOCUS_ENTERED : EditorProof.EMPTY_TO_EXACT;
+        }
         if (before==null || after==null || !"uia_snapshot".equals(before.code()) || !"uia_snapshot".equals(after.code())
                 || !"click".equals(action.arguments().path("action").asText())) return EditorProof.NOT_APPLICABLE;
         return editorProof(action,data(before),data(after),ref(data(before),action.arguments().path("ref").asText("")));
