@@ -189,6 +189,54 @@ SELECT jsonb_build_object('run',to_jsonb(runs),'steps',(
  'agentStatus',e.output->>'status','reason',e.output->>'reason','role',e.output->>'surfaceRole','focus',e.output->>'focus',
  'scroll',(SELECT jsonb_agg(x->'scroll') FROM jsonb_array_elements(CASE jsonb_typeof(e.output->'refs') WHEN 'array' THEN e.output->'refs' ELSE '[]'::jsonb END) x WHERE x ? 'scroll')
  ) || jsonb_build_object(
+ -- Compare the clicked button with subsequent UIA reads. Only counts and flags leave SQL.
+ -- A matching name or slot is not evidence of runtime identity and never determines the score.
+ 'buttonProbe',CASE WHEN c.tool_code='uia_snapshot' AND c.result#>>'{data,status}'='OK'
+    AND jsonb_typeof(c.result#>'{data,refs}')='array' THEN (
+   WITH attempt AS (
+     SELECT a.ordinal,a.arguments,a.result->'data' AS receipt
+       FROM loop_calls a WHERE a.request_id=c.request_id AND a.ordinal<c.ordinal
+       AND a.tool_code IN ('window_input_action','open_application','browser_open_in')
+       AND a.tool_request_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1
+   ), target AS (
+     SELECT a.ordinal,b.result#>'{data,refs}' AS original,j.rowdata AS item,j.slot
+       FROM attempt a JOIN loop_calls b ON b.request_id=c.request_id AND b.ordinal<a.ordinal
+       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.result#>'{data,refs}')='array'
+         THEN b.result#>'{data,refs}' ELSE '[]'::jsonb END) WITH ORDINALITY j(rowdata,slot)
+       WHERE b.tool_code='uia_snapshot' AND b.result#>>'{data,status}'='OK'
+         AND a.arguments->>'action'='click' AND a.receipt->>'action'='click'
+         AND a.receipt->>'status' IN ('SENT_UNVERIFIED','VERIFIED') AND a.receipt->>'targetState'='TRACKED'
+         AND a.receipt->>'bindingId'=a.arguments->>'binding_id'
+         AND a.receipt->>'snapshotId'=a.arguments->>'snapshot_id'
+         AND a.receipt->>'ref'=a.arguments->>'ref'
+         AND b.result#>>'{data,bindingId}'=a.arguments->>'binding_id'
+         AND b.result#>>'{data,snapshotId}'=a.arguments->>'snapshot_id'
+         AND j.rowdata->>'r'=a.arguments->>'ref'
+         AND c.result#>>'{data,reactionTo,snapshotId}'=a.arguments->>'snapshot_id'
+         AND c.result#>>'{data,reactionTo,relation}'='FOREGROUND'
+         AND c.result#>>'{data,snapshotId}'<>a.arguments->>'snapshot_id'
+   ), positions AS (
+     SELECT t.ordinal,t.slot,t.item,o.lhs,o.rhs,o.pos FROM target t
+       CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(t.original),
+         jsonb_array_elements(c.result#>'{data,refs}')) WITH ORDINALITY o(lhs,rhs,pos)
+       WHERE t.item->>'k'='button' AND (SELECT count(*) FROM target)=1
+   )
+   SELECT jsonb_build_object(
+     'clickStep',ordinal,
+     'previousMatches',count(*) FILTER (WHERE lhs->'k'=item->'k' AND lhs->'n'=item->'n'),
+     'currentMatches',count(*) FILTER (WHERE rhs->'k'=item->'k' AND rhs->'n'=item->'n'),
+     'focusedButtons',count(*) FILTER (WHERE rhs->>'k'='button' AND rhs->'f'='true'::jsonb),
+     'slotFocused',bool_or(coalesce(rhs->>'k'='button' AND rhs->'f'='true'::jsonb,false)) FILTER (WHERE pos=slot),
+     'slotNameChanged',bool_or(rhs->'n' IS DISTINCT FROM item->'n') FILTER (WHERE pos=slot AND rhs->>'k'='button'),
+     'slotSamePatterns',bool_or(rhs->'p' IS NOT DISTINCT FROM item->'p') FILTER (WHERE pos=slot AND rhs->>'k'='button'),
+     'slotSameConsequence',bool_or(rhs->'consequence' IS NOT DISTINCT FROM item->'consequence')
+       FILTER (WHERE pos=slot AND rhs->>'k'='button'),
+     'slotNamedPair',bool_or(coalesce(btrim(rhs->>'n')<>'',false) AND coalesce(btrim(item->>'n')<>'',false))
+       FILTER (WHERE pos=slot AND rhs->>'k'='button'),
+     'otherDifferences',count(*) FILTER (WHERE pos<>slot AND (lhs IS NULL OR rhs IS NULL OR
+       (lhs->'k',lhs->'n',lhs->'p') IS DISTINCT FROM (rhs->'k',rhs->'n',rhs->'p'))))
+   FROM positions GROUP BY ordinal
+ ) END,
  'entryProbe',CASE WHEN c.tool_code='window_input_action' AND c.arguments->>'action' IN ('type','type_and_submit') THEN
    jsonb_build_object(
      'explicitNullX',coalesce(c.arguments->'x'='null'::jsonb,false),
