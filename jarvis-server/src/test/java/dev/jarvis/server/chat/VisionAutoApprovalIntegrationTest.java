@@ -614,16 +614,27 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
     // V05. The refusal occurred before the pointer dispatch. The window still needs
     // to be witnessed twice before a different input can be proposed.
     @Test void refusedClickNeedsTwoFreshReadbacksBeforeADifferentControlCanBeDispatched() throws Exception {
+        pointRefusalThenDifferentControl(false);
+    }
+
+    @Test void linkOutsideWindowCanOnlyYieldANewProposalAfterTwoFreshReads() throws Exception {
+        pointRefusalThenDifferentControl(true);
+    }
+
+    private void pointRefusalThenDifferentControl(boolean link) throws Exception {
         String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
         String bid="win_0000000000000c01",sid="uia_0000000000000c01";
-        UUID id=observedRun(uiaSnap(bid,sid,"button","Browse","u1").put("pageHostHash",host));
-        replyChain(clickArgs(bid,sid,"u1"));
+        String role=link?"link":"button";
+        UUID id=observedRun(uiaSnap(bid,sid,role,"Browse","u1").put("pageHostHash",host));
+        var click=clickArgs(bid,sid,"u1");
+        if (link) click.put("link_kind","PUBLIC_READING");
+        replyChain(click);
         loop.process(id);
         UUID rejected=currentReq(id);
         runDispatcherTick();
         answer(rejected,clickVerified(history.get(OWNER,rejected).arguments())
                 .put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE")
-                .put("reason","UIA_REF_NO_BOUNDS").put("transition","UNKNOWN"));
+                .put("reason",link?"UIA_REF_WINDOW_MISMATCH":"UIA_REF_NO_BOUNDS").put("transition","UNKNOWN"));
         assertTrue(NativeFeedback.refusedPoint(store.calls(id).getLast()),()->store.calls(id).toString());
         assertTrue(NativeFeedback.latest(store.calls(id)).needsRead());
         for(int i=2;i<4;i++) {
@@ -635,12 +646,12 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
             UUID read=currentReq(id);
             runDispatcherTick();
             var view=uiaSnap("win_0000000000000c0"+i,"uia_0000000000000c0"+i,
-                    "button","Browse","u1","button","Next","u2").put("pageHostHash",host);
-            ((ObjectNode)view.at("/refs/0")).put("noBounds",true);
+                    role,"Browse","u1","button","Next","u2").put("pageHostHash",host);
+            if (!link) ((ObjectNode)view.at("/refs/0")).put("noBounds",true);
             view.putObject("reactionTo").put("snapshotId",sid).put("relation","FOREGROUND");
             answer(read,view);
             var feedback=NativeFeedback.latest(store.calls(id));
-            assertTrue(store.calls(id).getLast().result().at("/data/refs/0/noBounds").asBoolean());
+            assertEquals(!link,store.calls(id).getLast().result().at("/data/refs/0/noBounds").asBoolean());
             assertEquals(i==2,feedback.needsRead());
             assertEquals(i==2?"UNKNOWN":"NO_CHANGE",feedback.transition().name());
             assertEquals(1,dispatched(read).size());

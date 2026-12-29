@@ -3015,4 +3015,58 @@ class LoopCoordinatorTest {
             assertTrue(NativeFeedback.latest(path).needsRead(), fault);
         }
     }
+
+    private List<LoopStore.Call> missedPublicLink() {
+        var path=pointRefusal();
+        facts(path,1).put("reason","UIA_REF_WINDOW_MISMATCH");
+        ((ObjectNode)path.get(1).arguments()).put("link_kind","PUBLIC_READING");
+        return path;
+    }
+
+    @Test void anObscuredPublicLinkNeedsTwoVerifiedForegroundViewsThenOnlyADifferentAttempt() {
+        var path=missedPublicLink();
+        checkReaction(path,"UNKNOWN",true);
+        path.add(anotherReading(path.getLast(),3));
+        var feedback=checkReaction(path,"NO_CHANGE",false);
+        var same=((ObjectNode)path.get(1).arguments()).deepCopy().put("ref","u3")
+                .put("binding_id","win_0000000000000004").put("snapshot_id","uia_0000000000000004");
+        assertTrue(feedback.repeats(same));
+        assertFalse(feedback.repeats(same.deepCopy().put("ref","u4")));
+        assertFalse(NativeGoal.reached("text:Document settled during the refused click",path,1,3));
+    }
+
+    @Test void aPointOutsideTheWindowNeverRelaxesAmbiguousOrUnrelatedReads() {
+        for (String fault:List.of("unknown","legacy","review","private","button","xy","sameSnapshot","sent",
+                "foreground","proof","host","title","noHost","loading","wrongRef","differentApp","offset","notRetryable")) {
+            var path=missedPublicLink();
+            path.add(anotherReading(path.getLast(),3));
+            var args=(ObjectNode)path.get(1).arguments();
+            var receipt=facts(path,1);
+            var last=facts(path,3);
+            switch (fault) {
+                case "unknown" -> receipt.put("effectOccurred","unknown");
+                case "legacy" -> receipt.put("reason","UIA_REF_POINT_UNVERIFIED");
+                case "review" -> args.put("consequence","EXTERNAL_DISCLOSURE");
+                case "private" -> args.put("link_kind","SENSITIVE");
+                case "button" -> ((ObjectNode)facts(path,0).at("/refs/0")).put("k","button");
+                case "xy" -> args.put("x",100).put("y",5);
+                case "sameSnapshot" -> last.set("snapshotId",facts(path,2).path("snapshotId"));
+                case "sent" -> receipt.put("status","SENT_UNVERIFIED");
+                case "foreground" -> ((ObjectNode)last.path("reactionTo")).put("relation","BACKGROUND");
+                case "proof" -> facts(path,2).remove("reactionTo");
+                case "host" -> { for(int i:List.of(2,3))facts(path,i).put("pageHostHash","b".repeat(64)); }
+                case "title" -> { for(int i:List.of(2,3))facts(path,i).put("title","Unrelated"); }
+                case "noHost" -> { for(int i:List.of(0,2,3))facts(path,i).remove("pageHostHash"); }
+                case "loading" -> last.withArray("texts").add("Updating");
+                case "wrongRef" -> receipt.put("ref","u2");
+                case "differentApp" -> last.put("app","OtherReader");
+                case "offset" -> last.put("offset",5);
+                case "notRetryable" -> ((ObjectNode)path.get(1).result()).put("retryable",false);
+            }
+            var f=NativeFeedback.latest(path);
+            assertNotNull(f,fault);
+            assertTrue(f.needsRead(),fault);
+            assertFalse(f.permits("window_input_action"),fault);
+        }
+    }
 }

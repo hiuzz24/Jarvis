@@ -1279,7 +1279,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     mapped = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                     shownPoint = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                 } else {
-                    var frame = refFrame(rec, ref, permitted);
+                    // Only the public-link path has already re-read the link under its signed policy.
+                    boolean publicLink="click".equals(action) && "PUBLIC_READING".equals(args.get("link_kind"))
+                            && "ROUTINE".equals(args.get("input_policy")) && "DRIVE".equals(args.get("execution_mode"))
+                            && java.util.Set.of("PUBLIC_READING","SEARCH_RESULT","HOST_ONLY").contains(args.getOrDefault("link_policy",""));
+                    var frame = refFrame(rec, ref, permitted, publicLink);
                     if (frame.point() == null && "click".equals(action) && "SDK_WINDOW_NOT_ENUMERATED".equals(frame.reason())) {
                         return nativeShellClick(rec, frame, args, permitted, sessionActive);
                     }
@@ -1350,7 +1354,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 int[] pt;
                 if (!"IMAGE_PIXELS".equals(rec.coordinateSpace()) && !(args.containsKey("x") && args.containsKey("y"))) {
                     // A UIA observation (e.g. a browser document) scrolls at its verified ref, as a click does.
-                    var frame = refFrame(rec, ref, permitted);
+                    var frame = refFrame(rec, ref, permitted, false);
                     if (frame.point() == null) return refusedFrame(frame, bindingId, snapshotId, ref, action, effectClass);
                     pt = frame.point();
                     shownPoint = frame.desktopPoint();
@@ -1564,7 +1568,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     /** Verified desktop point of a UIA ref, mapped into a frame the SDK read in this session. */
-    private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted) throws Exception {
+    private ClickFrame refFrame(WindowRecord rec, String ref, BooleanSupplier permitted, boolean publicLink) throws Exception {
         RefPoint probe;
         try {
             probe = resolvedRefPoint.resolve(rec, ref, permitted);
@@ -1576,6 +1580,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         }
         if (probe!=null && probe.gap()==RefGap.NO_BOUNDS)
             return ClickFrame.failed("UIA_REF_NO_BOUNDS",null);
+        if (publicLink && probe!=null && probe.gap()==RefGap.POINT_WINDOW_MISMATCH)
+            return ClickFrame.failed("UIA_REF_WINDOW_MISMATCH",null);
         int[] desktopPoint=probe==null || probe.gap()!=null ? null : probe.desktop();
         if (desktopPoint == null) {
             System.out.println("NEXA Cua click frame reason=UIA_REF_POINT_UNVERIFIED hwnd=" + rec.hwnd());

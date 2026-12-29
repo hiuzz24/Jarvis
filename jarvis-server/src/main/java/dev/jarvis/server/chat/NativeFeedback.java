@@ -82,8 +82,12 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         }
         // A refused point is a pre-dispatch result. Similar labels or a different
         // surface cannot stand in for the missing live window and control proof.
-        if (Set.of("UIA_REF_NO_BOUNDS","UIA_REF_POINT_UNVERIFIED").contains(output.path("reason").asText(""))) {
-            if (!refused || !sameApp || !WindowTransition.noPointRefusal(output)
+        if (Set.of("UIA_REF_NO_BOUNDS","UIA_REF_POINT_UNVERIFIED","UIA_REF_WINDOW_MISMATCH").contains(output.path("reason").asText(""))) {
+            boolean missedLink=WindowTransition.missedLink(output) && OwnerWebLaunch.isLink(step.arguments(),previous)
+                    && "PUBLIC_READING".equals(step.arguments().path("link_kind").textValue())
+                    && previous.path("title").equals(current.path("title"))
+                    && RoutineRecovery.routine(previous,step.arguments());
+            if (!refused || !sameApp || !(WindowTransition.noPointRefusal(output) || missedLink)
                     || !settledAfterPointRefusal(calls,step,before,after))
                 return waitFor(WindowTransition.UNKNOWN,step,before,after);
             kind=pageChanged(previous,current) ? WindowTransition.PAGE_CHANGED : WindowTransition.NO_CHANGE;
@@ -143,7 +147,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 && "STALE_TARGET".equals(out.path("status").asText()) && "false".equals(out.path("effectOccurred").textValue())
                 && "NONE".equals(out.path("verification").asText())
                 && !step.arguments().hasNonNull("x") && !step.arguments().hasNonNull("y")
-                && (WindowTransition.noPointRefusal(out) || "UIA_REF_POINT_UNVERIFIED".equals(out.path("reason").asText()));
+                && (WindowTransition.noPointRefusal(out) || WindowTransition.missedLink(out) || "UIA_REF_POINT_UNVERIFIED".equals(out.path("reason").asText()));
     }
 
     private static boolean settledAfterPointRefusal(List<LoopStore.Call> calls,LoopStore.Call step,
@@ -488,7 +492,8 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         if (before==null || after==null) return false;
         var args=action.arguments();
         if (transition==WindowTransition.NO_CHANGE) {
-            if (WindowTransition.noPointRefusal(data(action)) && !next.hasNonNull("x") && !next.hasNonNull("y")
+            if ((WindowTransition.noPointRefusal(data(action)) || WindowTransition.missedLink(data(action)))
+                    && !next.hasNonNull("x") && !next.hasNonNull("y")
                     && args.path("action").equals(next.path("action"))) {
                 var rejected=ref(data(before),args.path("ref").asText(""));
                 var offered=ref(data(after),next.path("ref").asText(""));

@@ -2030,4 +2030,28 @@ class CuaReceiptContractTest {
             assertNull(backend.observedEditorId(FIRST,SID,"u1"));
         }
     }
+
+    @Test void publicLinkWhosePointLandsOnAnotherWindowIsNeverDispatched() throws Exception {
+        for (var gap:CuaDesktopBackend.RefGap.values()) {
+            var sdk=new ScriptedSdk();
+            var driver=backend(sdk,new FakeWindows());
+            driver.useRefPointResolverForTest((rec,ref,permit)->new CuaDesktopBackend.RefPoint(null,gap));
+            var rec=taskbarRecord();
+            driver.rememberObservationForTest(rec);
+            var args=new java.util.HashMap<>(Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),
+                    "action","click","ref","u1","effect_class","LOCAL_UI","link_kind","PUBLIC_READING",
+                    "link_policy","PUBLIC_READING","input_policy","ROUTINE","execution_mode","DRIVE",
+                    "permit_id","inp_"+UUID.randomUUID().toString().replace("-","")));
+            var out=driver.windowInputAction(args,()->true,()->true);
+            assertTrue(sdk.calls.isEmpty());
+            assertEquals("STALE_TARGET",out.path("status").asText());
+            assertEquals("false",out.path("effectOccurred").textValue());
+            assertEquals("NONE",out.path("verification").textValue());
+            assertTrue(ToolCatalog.validOutput("window_input_action",out));
+            assertEquals(gap==CuaDesktopBackend.RefGap.POINT_WINDOW_MISMATCH,
+                    "UIA_REF_WINDOW_MISMATCH".equals(out.path("reason").asText()),gap.name());
+            assertEquals("UNKNOWN",WindowReaction.receipt(out,"TRACKED").path("transition").asText());
+            assertEquals("PERMIT_REPLAYED",driver.windowInputAction(args,()->true,()->true).path("reason").asText());
+        }
+    }
 }

@@ -205,13 +205,16 @@ final class WindowsTools implements AutoCloseable {
                 output=observeSubmittedPage(pending,output,action,request.arguments(),active);
             }
             if (limited != null && "uia_snapshot".equals(request.toolCode())) limited.observe(output, backend, request.arguments().get("app"));
-            var witness=lastInput==null && resumingInput!=null ? resumingInput.window() : lastInput;
+            var refusal=lastRefusal;
+            var witness=refusal!=null ? refusal.window()
+                    : lastInput==null && resumingInput!=null ? resumingInput.window() : lastInput;
             if (witness!=null && "uia_snapshot".equals(request.toolCode())
                     && output instanceof com.fasterxml.jackson.databind.node.ObjectNode view
                     && "OK".equals(view.path("status").asText()) && permitted.getAsBoolean() && sessionActive.getAsBoolean()) {
                 try {
                     var target=backend.observedWindow(view.path("bindingId").asText(),view.path("snapshotId").asText());
-                    output=witness.readback(view,target,uia.reactionSource());
+                    var bound=witness.readback(view,target,uia.reactionSource());
+                    if (refusal==null || currentRefusal(refusal,permitted,sessionActive)) output=bound;
                     var editor=lastEditor;
                     if (editor!=null && lastInput==witness) {
                         output=editor.observe(output,target,backend::observedEditorId,
@@ -296,6 +299,7 @@ final class WindowsTools implements AutoCloseable {
         lastDraft=null;
         lastEditor=null;
         lastInput=null;
+        lastRefusal=null;
         pendingDocument.set(null);
         WindowReaction before=null;
         if (!"GUIDE".equals(mode) && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
@@ -369,7 +373,8 @@ final class WindowsTools implements AutoCloseable {
         var result=sendDesktopAction(args,mode,allowed,sessionActive);
         if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
-        if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
+        boolean refused=dev.jarvis.shared.protocol.WindowTransition.missedLink(result);
+        if (result!=null && (refused || java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
                 || dev.jarvis.shared.protocol.WindowTransition.settledUnknown(result)
                 || dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result))
                 && before!=null && before.snapshot().equals(result.path("snapshotId").asText())
@@ -378,7 +383,10 @@ final class WindowsTools implements AutoCloseable {
                 state=before.state(uia.reactionSource());
                 // A refused click has no effect. Its local witness only identifies the next
                 // readback. Do not carry it across a missing window, modal or focus change.
-                if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
+                if (refused) {
+                    if ("TRACKED".equals(state) && !emergencyStop.isStopped() && inputEpoch==emergencyStop.physicalInputEpoch())
+                        lastRefusal=new RefusalRead(before,inputEpoch);
+                } else if (!dev.jarvis.shared.protocol.WindowTransition.noPointRefusal(result) || "TRACKED".equals(state))
                     lastInput=before;
                 if ("TRACKED".equals(state)) {
                     lastDraft=draft;
@@ -396,6 +404,11 @@ final class WindowsTools implements AutoCloseable {
             }
         }
         return WindowReaction.receipt(result,state);
+    }
+
+    private boolean currentRefusal(RefusalRead read,BooleanSupplier permitted,BooleanSupplier sessionActive) {
+        return read==lastRefusal && permitted.getAsBoolean() && sessionActive.getAsBoolean()
+                && !emergencyStop.isStopped() && read.epoch()==emergencyStop.physicalInputEpoch();
     }
 
     static boolean chainFocus(WindowInputController.ControlProbe focus) {
@@ -494,6 +507,8 @@ final class WindowsTools implements AutoCloseable {
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
+    private record RefusalRead(WindowReaction window,long epoch) {}
+    private volatile RefusalRead lastRefusal;
     private final java.util.concurrent.atomic.AtomicReference<DocumentReadback> pendingDocument =
             new java.util.concurrent.atomic.AtomicReference<>();
     private volatile WindowReaction.ChainWitness lastChain;
@@ -519,6 +534,7 @@ final class WindowsTools implements AutoCloseable {
             missingReadback=task!=null && task.interruptedRequest()!=null && resumingInput==null;
             pendingDocument.set(null);
             lastEditor=null;
+            lastRefusal=null;
             lastInput=resumingInput==null ? null : resumingInput.window();
             lastDraft=resumingInput==null ? null : resumingInput.draft();
             currentExecutionTask = next;
@@ -533,6 +549,7 @@ final class WindowsTools implements AutoCloseable {
     DesktopControlBackend.StopOutcome emergencyStop(String reason) {
         lastChain=null;
         lastInput=null;
+        lastRefusal=null;
         pendingDocument.set(null);
         lastDraft=null;
         lastEditor=null;
@@ -596,6 +613,7 @@ final class WindowsTools implements AutoCloseable {
         interruptedInput.clear();
         resumingInput=null;
         lastInput=null;
+        lastRefusal=null;
         pendingDocument.set(null);
         lastDraft=null;
         lastEditor=null;

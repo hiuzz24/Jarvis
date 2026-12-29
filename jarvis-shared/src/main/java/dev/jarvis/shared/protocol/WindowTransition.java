@@ -54,6 +54,14 @@ public enum WindowTransition {
                 && Set.of("click","double_click","right_click","hover","scroll").contains(out.path("action").asText());
     }
 
+    /** A live point hit another HWND before dispatch. It is never permission to click that HWND. */
+    public static boolean missedLink(JsonNode out) {
+        return out!=null && "UIA_REF_WINDOW_MISMATCH".equals(out.path("reason").textValue())
+                && "click".equals(out.path("action").textValue()) && "STALE_TARGET".equals(out.path("status").textValue())
+                && "false".equals(out.path("effectOccurred").textValue()) && "NONE".equals(out.path("verification").textValue())
+                && !out.has("targetState") && !out.has("linkTransition") && !InputInterruption.interrupted(out);
+    }
+
     public static boolean consistent(JsonNode out) {
         if (!InputInterruption.consistent(out)) return false;
         if (out.has("targetState") && (!out.path("targetState").isTextual()
