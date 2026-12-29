@@ -165,6 +165,13 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         return new NativeFeedback(kind,kind==WindowTransition.UNKNOWN || exhausted || lostMeasurement,step,before,after);
     }
 
+    // Strict tool JSON may keep optional nulls in storage. ToolCatalog.arguments omits them on the wire.
+    // A non-null field, even a malformed or partial point, must never count as a ref-only refusal.
+    static boolean noPixelCoordinates(JsonNode args) {
+        return args!=null && args.isObject() && !args.hasNonNull("x") && !args.hasNonNull("y")
+                && !args.hasNonNull("x2") && !args.hasNonNull("y2");
+    }
+
     static boolean occluded(LoopStore.Call step) {
         var result=step.result();
         return result!=null && "not_sent".equals(result.path("status").textValue())
@@ -172,7 +179,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 && result.path("effectOccurred").isBoolean() && !result.path("effectOccurred").booleanValue()
                 && !result.path("stop").asBoolean() && !result.path("retryable").asBoolean()
                 && step.request()!=null && matchesReceipt(step) && WindowTransition.occluded(data(step))
-                && !step.arguments().has("x") && !step.arguments().has("y");
+                && noPixelCoordinates(step.arguments());
     }
 
     static boolean refusedPoint(LoopStore.Call step) {

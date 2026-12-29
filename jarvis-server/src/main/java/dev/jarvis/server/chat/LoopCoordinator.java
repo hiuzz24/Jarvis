@@ -1618,7 +1618,8 @@ import java.util.*;
             chains.remove(id);
             for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
                 loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
-            LOG.info("NEXA click run={} input={} result=UIA_REF_OCCLUDED dispatched=false",id,c.ordinal());
+            LOG.info("NEXA click run={} input={} result=UIA_REF_OCCLUDED dispatched=false nullXY={}",
+                    id,c.ordinal(),v.arguments().path("x").isNull() || v.arguments().path("y").isNull());
             if (lookAgain(r,c,calls)) advance(id);
             else queue(loops.find(id).orElseThrow());
             return;
@@ -2337,7 +2338,7 @@ import java.util.*;
                 String status = data.path("status").asText();
                 if (dev.jarvis.shared.protocol.WindowTransition.occluded(data)) {
                     var args=v.arguments();
-                    if (args.has("x") || args.has("y") || !"DRIVE".equals(args.path("execution_mode").textValue())
+                    if (!NativeFeedback.noPixelCoordinates(args) || !"DRIVE".equals(args.path("execution_mode").textValue())
                             || !args.path("action").equals(data.path("action")) || !args.path("ref").equals(data.path("ref"))
                             || !args.path("binding_id").equals(data.path("bindingId"))
                             || !args.path("snapshot_id").equals(data.path("snapshotId"))

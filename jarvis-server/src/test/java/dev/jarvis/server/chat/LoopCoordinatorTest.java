@@ -3520,6 +3520,39 @@ class LoopCoordinatorTest {
         assertFalse(NativeGoal.reached("text:Document settled during the refused click",p,1,2));
     }
 
+    @Test void optionalNullPixelsRemainAnElementAfterTheRefusalAndFreshRead() {
+        for (int mask=1; mask<16; mask++) {
+            var p=occludedLink();
+            var args=(ObjectNode)p.get(1).arguments();
+            var keys=List.of("x","y","x2","y2");
+            for (int i=0; i<keys.size(); i++) if ((mask & (1<<i))!=0) args.putNull(keys.get(i));
+            assertTrue(NativeFeedback.occluded(p.get(1)),"mask "+mask);
+            assertFalse(checkReaction(p.subList(0,2),"UNKNOWN",true).mayMoveOn());
+            var feedback=checkReaction(p,"UNKNOWN",true);
+            assertTrue(feedback.mayMoveOn());
+            assertEquals(0,RoutineRecovery.attempts(p,feedback));
+            verdict("scroll",false,p,probeNext(p,"u4","scroll").put("text","down").put("steps",1));
+            verdict("repeat",true,p,probeNext(p,"u3","click").put("link_kind","PUBLIC_READING"));
+        }
+    }
+
+    @Test void nonNullPixelsEvenPartialOrMalformedCannotProduceAnElementRefusal() {
+        for (String key:List.of("x","y","x2","y2")) for (String kind:List.of("number","string","boolean")) {
+            var p=occludedLink();
+            var args=(ObjectNode)p.get(1).arguments();
+            args.putNull("x").putNull("y").putNull("x2").putNull("y2");
+            switch (kind) {
+                case "number" -> args.put(key,0);
+                case "string" -> args.put(key,"null");
+                case "boolean" -> args.put(key,false);
+                default -> fail(kind);
+            }
+            assertFalse(NativeFeedback.occluded(p.get(1)),key+" "+kind);
+            var feedback=NativeFeedback.latest(p);
+            assertFalse(feedback!=null && feedback.mayMoveOn(),key+" "+kind);
+        }
+    }
+
     @Test void unrelatedOrUncertainReceiptsCannotClaimNoDispatchBySayingCovered() {
         for (String flaw:List.of("wrongBinding","wrongRef","point","private","sent","effect","verified","submitted",
                 "targetState","stopped","noRelation","background","anotherWindow","reused")) {

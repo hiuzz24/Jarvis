@@ -205,22 +205,39 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
     }
 
     @Test void coveredLinkReadsThenScrollsWithANewPermitBeforeAnotherChoice() throws Exception {
+        coveredLink(false);
+    }
+
+    @Test void explicitNullCoordinatesPreserveTheElementReceiptAcrossStorageAndDispatch() throws Exception {
+        coveredLink(true);
+    }
+
+    private void coveredLink(boolean explicitNulls) throws Exception {
         String host=dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org");
         String bid="win_000000000000ed01",sid="uia_000000000000ed01";
         UUID id=observedRun(uiaSnap(bid,sid,"link","Report","u1").put("pageHostHash",host));
-        replyChain(clickArgs(bid,sid,"u1").put("link_kind","PUBLIC_READING"));
+        var link=clickArgs(bid,sid,"u1").put("link_kind","PUBLIC_READING");
+        if (explicitNulls) link.putNull("x").putNull("y").putNull("x2").putNull("y2").putNull("steps").putNull("consequence");
+        assertNull(NativeToolSchema.validationError("window_input_action",link));
+        replyChain(link);
         loop.process(id);
         UUID click=currentReq(id);
         runDispatcherTick();
         var initial=history.get(OWNER,click).arguments();
         assertEquals(host,initial.path("expected_host_hash").textValue());
+        var wire=dev.jarvis.shared.protocol.ToolCatalog.arguments("window_input_action",initial);
+        assertNotNull(wire);
+        for (String key:List.of("x","y","x2","y2")) {
+            assertEquals(explicitNulls,initial.path(key).isNull(),key);
+            assertFalse(wire.containsKey(key),key);
+        }
         answer(click,clickVerified(initial).put("status","STALE_TARGET")
                 .put("effectOccurred","false").put("verification","NONE")
                 .put("reason","UIA_REF_OCCLUDED").put("transition","UNKNOWN"));
 
-        UUID read=awaitAutoRead(id);
         var first=store.calls(id).stream().filter(c -> click.equals(c.request())).findFirst().orElseThrow();
         assertTrue(NativeFeedback.occluded(first),()->first.result().toString());
+        UUID read=awaitAutoRead(id);
         assertFalse(OwnerWebLaunch.deliveredStep(first));
         assertFalse(first.result().path("goalVerified").asBoolean(true));
         assertTrue(first.result().path("nextStep").asText().contains("scroll"));
@@ -243,6 +260,7 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         assertFalse(loop.projection(OWNER,conversation).goalVerified());
 
         var input=clickArgs(nextBid,nextSid,"u2").put("action","scroll").put("text","down").put("steps",2);
+        if (explicitNulls) input.putNull("x").putNull("y").putNull("x2").putNull("y2").putNull("consequence").putNull("link_kind");
         var tc=new NativeToolCall("reveal","window_input_action",input.toString(),input,null);
         when(provider.requestNative(anyList(),anySet())).thenReturn(
                 new NativeReply("Reveal the control",List.of(tc),new AiProvider.Usage(5,5),"tool_calls"));
