@@ -147,6 +147,21 @@ def require_g4(text, expected):
             and text.lower().count("nexa.native.multistep") == 1, "G4_FLAG_MISMATCH")
 
 
+def verify_window_boundary(meta, expected, stub, env):
+    if meta.get("protocol") != "S1_SUPPLEMENT":
+        require(bool(env.get("NEXA_BENCH_BOUNDARY")) == (meta["arm"] in ("edge", "brave")), "WRONG_WINDOW_LIMIT")
+        return
+    require(stub and expected == meta["g4"] == "off" and meta["arm"] == "stop"
+            and env.get("S1_MODE") in ("type", "drag")
+            and meta["case"] == "s1-" + env["S1_MODE"], "WRONG_START_MODE")
+    fields = ["NEXA_STOP_PROBE_PID", "S1_TIME", "S1_HWND"]
+    require(all(re.fullmatch(r"[0-9]+", env.get(field, "")) for field in fields), "WRONG_WINDOW_LIMIT")
+    pid, stamp, hwnd = (int(env[field]) for field in fields)
+    started = stamp // 10000 - 11644473600000
+    require(min(pid, started, hwnd) > 0 and env.get("NEXA_BENCH_BOUNDARY") == f"{pid}:{started}:{hwnd}",
+            "WRONG_WINDOW_LIMIT")
+
+
 def verify_running(live, expected, stub):
     """Bind measurements to the started JVM, not a claim in release.json or an edited script."""
     rt = live / "runtime"
@@ -186,7 +201,7 @@ if($env:NEXA_BENCH_BOUNDARY) {
     require(package == live.parent.parent / tag / "live/nexa-desktop-1135", "WRONG_PACKAGE")
     jar = (package / "jarvis-server-0.0.1.jar").resolve(strict=True)
     require(jar.parent == package, "PACKAGE_REDIRECT")
-    require(bool(os.environ.get("NEXA_BENCH_BOUNDARY")) == (meta["arm"] in ("edge", "brave")), "WRONG_WINDOW_LIMIT")
+    verify_window_boundary(meta, expected, stub, os.environ)
     result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
                             timeout=15, capture_output=True, text=True,
                             env={**os.environ, "NEXA_BENCH_IDENTITIES": str(rt / "candidate-pids.json"),

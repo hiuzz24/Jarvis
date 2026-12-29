@@ -10,7 +10,7 @@ import time
 
 from orb_case import save
 from orb_desktop import display, require, EXTERNAL_PRIMARY
-from orb_prepare import HERE, ROOT, verify_trial, package_for, windows_case, read
+from orb_prepare import HERE, ROOT, verify_trial, package_for, windows_case, read, supplementary
 
 LEDGER = Path("D:/jarvis/.local/nexa-fence-fix-20261221/deepseek-ledger.ndjson")
 PS = ["powershell.exe", "-NoProfile", "-NonInteractive"]
@@ -51,6 +51,8 @@ def command(live, meta):
     arm = meta["arm"]
     base = [sys.executable, "-B"]
     ev = live / "runtime/evidence"
+    if supplementary(meta):
+        return base + [str(HERE / "s1_session.py"), str(live)]
     if arm == "stop":
         return base + [str(HERE / "stop-bench.py"), "run", "--live", str(live), "--g4", meta["g4"],
                        "--runs", "1", "--out", str(ev / "stop-row.jsonl")]
@@ -82,6 +84,8 @@ def run(live, until, acknowledged, web_display="laptop"):
     require(acknowledged == "máy yên", "WAIT_FOR_OWNER")
     require(105 < until - time.time() <= 3600, "CONFIRMED_TIME_REQUIRED")
     meta = verify_trial(live)
+    s1 = supplementary(meta)
+    require(not s1 or web_display == "laptop", "S1_REQUIRES_LAPTOP_AND_STUB")
     arm = meta["arm"]
     _, release = package_for(meta["tag"])
     require(meta["source"] == release["source"], "SOURCE_CHANGED")
@@ -108,7 +112,7 @@ def run(live, until, acknowledged, web_display="laptop"):
     require(check.returncode == 0, "OTHER_ORB_RUNNING")
     print("BEGIN_5S_THEN_QUIET", live.parent.name, arm, meta["case"], meta["g4"], start_count, flush=True)
     time.sleep(5)
-    guard = starter = worker = browser = None
+    guard = starter = worker = browser = probe = None
     cleanup = []
     worker_ok = False
 
@@ -126,6 +130,11 @@ def run(live, until, acknowledged, web_display="laptop"):
             require(time.monotonic() < limit, "QUIET_NOT_CONFIRMED")
             time.sleep(.09)
         active()
+        if s1:
+            from s1_owned import OwnedProbe
+            probe = OwnedProbe(live, meta["case"][3:], env)
+            probe.open()
+            active()
         if arm in ("brave", "edge"):
             from orb_browser import PrivateBrowser
             browser = PrivateBrowser(live, arm, env)
@@ -151,6 +160,9 @@ def run(live, until, acknowledged, web_display="laptop"):
             verify_private_check(check)
         require(time.time() < end - 50 and display(arm, web_display) == panel and latest() == start_count, "NOT_READY_FOR_INPUT")
         active()
+        if probe:
+            probe.check()
+            active()
         (rt / "driver.ready").touch(exist_ok=False)
         print("ORB_READY", meta["case"], "G4", meta["g4"], flush=True)
         with (ev / "driver.log").open("xb") as log:
@@ -158,6 +170,7 @@ def run(live, until, acknowledged, web_display="laptop"):
         while worker.poll() is None:
             active()
             require(not browser or browser.proc.poll() is None, "PRIVATE_WINDOW_LOST")
+            require(not probe or probe.proc.poll() is None, "PROBE_LOST")
             time.sleep(.1)
         active()
         require(worker.returncode == 0, "MEASUREMENT_FAILED")
@@ -188,6 +201,11 @@ def run(live, until, acknowledged, web_display="laptop"):
                 browser.close()
             except Exception as issue:
                 cleanup.append("BROWSER_CLOSE_" + type(issue).__name__)
+        if probe:
+            try:
+                probe.close()
+            except Exception as issue:
+                cleanup.append("S1_PROBE_CLOSE_" + type(issue).__name__)
         if guard:
             (rt / "guard.finish").touch()
             guard.wait(timeout=8)

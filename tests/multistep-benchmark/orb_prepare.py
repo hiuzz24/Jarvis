@@ -121,17 +121,38 @@ def orb_helper(template, package, live):
     return text
 
 
-def materialize(tag, arm, g4, case=None, submitted=None):
+def supplementary(meta):
+    """S1 exercises the real stop path against its own probe, never a browser or a Windows deck."""
+    if meta.get("protocol") == "S1_SUPPLEMENT":
+        require(meta["arm"] == "stop" and meta["g4"] == "off" and meta.get("submitted") is None
+                and meta.get("case") in ("s1-type", "s1-drag"), "S1_ONLY")
+        return True
+    require(meta.get("protocol", "DESKTOP_GUI_N10") == "DESKTOP_GUI_N10"
+            and meta.get("case") not in ("s1-type", "s1-drag"), "BAD_PROTOCOL")
+    return False
+
+
+def trial_identity(folder, meta):
+    prefix = "-s1trial" if supplementary(meta) else "-trial"
+    match = re.fullmatch("([a-f0-9]{7})" + prefix + "([a-f0-9]{12})", folder)
+    require(match, "BAD_SESSION_ID")
+    require(meta["tag"] == match[1] and meta["db"] == PREFIX + match[1] + "_" + match[2], "DB_IDENTITY")
+
+
+def materialize(tag, arm, g4, case=None, submitted=None, *, s1=None):
+    if s1 is not None:
+        require(arm == "stop" and g4 == "off" and s1 in ("type", "drag")
+                and case is None and submitted is None, "S1_ONLY")
     require(arm in ("stop", "windows", "edge", "brave") and g4 in ("on", "off"), "INVALID_ARM")
     if arm in ("brave", "edge"):
         case = web_case(arm, submitted)["id"]
     elif arm == "windows":
         windows_case(case)
     else:
-        case = "stop"
+        case = "s1-" + s1 if s1 else "stop"
     package, release = package_for(tag)
     suffix = uuid4().hex[:12]
-    batch = ROOT / (tag + "-trial" + suffix)
+    batch = ROOT / (tag + ("-s1trial" if s1 else "-trial") + suffix)
     require(batch.resolve() == batch, "FOLDER_REDIRECT")
     batch.mkdir()
     live = batch / "live"
@@ -141,17 +162,23 @@ def materialize(tag, arm, g4, case=None, submitted=None):
         path.mkdir(parents=True)
     db = PREFIX + tag + "_" + suffix
     meta = dict(tag=tag, source=release["source"], arm=arm, db=db, case=case, g4=g4, submitted=submitted,
-                inventory=len(release["inventory"]), protocol="DESKTOP_GUI_N10")
+                inventory=len(release["inventory"]), protocol="S1_SUPPLEMENT" if s1 else "DESKTOP_GUI_N10")
     write(live / "trial.json", json.dumps(meta))
     config = runtime / "start-1135.ps1"
     write(config, starter(package, live, db, g4))
     bootstrap = read(src / "runtime/bootstrap-1135.py")
-    if arm in ("brave", "edge"):
+    if s1 or arm in ("brave", "edge"):
         bootstrap = once(bootstrap, '            JAVA_EXE,',
                          '''            JAVA_EXE,
             "-Dnexa.candidate.window=" + os.environ["NEXA_BENCH_BOUNDARY"],''')
     write(runtime / "bootstrap-1135.py", bootstrap)
-    shutil.copyfile(src / "runtime/receipts-readonly.sql", runtime / "receipts-readonly.sql")
+    if s1:
+        receipts = once(read(src/"runtime/receipts-readonly.sql"), "'agentStatus',e.output->>'status',",
+                        "'agentStatus',e.output->>'status','interruption',e.output->'interruption','verified',e.output->>'verification',")
+        require(receipts.strip().upper().startswith("BEGIN READ ONLY"), "READ_ONLY_SQL")
+        write(runtime/"receipts-readonly.sql",receipts)
+    else:
+        shutil.copyfile(src / "runtime/receipts-readonly.sql", runtime / "receipts-readonly.sql")
     write(driver / "orb-package.txt", str(package))
     for name in ("orb_desktop.py", "pointer_visibility.py", "orb_progress.py", "orb-input.ps1"):
         shutil.copyfile(HERE / name, driver / name)
@@ -163,6 +190,12 @@ def materialize(tag, arm, g4, case=None, submitted=None):
         require(db in legacy, "BAD_STOP_DB")
         write(driver / "case.py", legacy)
         STOP["patch"](live, g4)
+        if s1:
+            shutil.copyfile(HERE/"s1-watch.ps1",driver/"watch-stop.ps1")
+            write(driver/"s1-goal.txt",("Chỉ dùng cửa sổ StopProbe đang mở. Gõ các số từ 000 đến 159, mỗi số có ba chữ số và theo sau một khoảng trắng, trên cùng một dòng. Không lưu."
+                             if case=="s1-type" else "Chỉ dùng cửa sổ StopProbe đang mở. Kéo hình vuông hồng sang hình vuông xanh trong cửa sổ đó."))
+            require("messages.ndjson" not in read(driver/"case-stop.py"), "NO_MESSAGES")
+            require("ExecutionPolicy" not in read(driver/"case-stop.py"), "KEEP_EXECUTION_POLICY")
         STOP["validate_stub"](read(config), g4)
     else:
         for name in ("case.py", "case-real.py"):
@@ -178,11 +211,12 @@ def materialize(tag, arm, g4, case=None, submitted=None):
     env = {**os.environ, "TMP": str(runtime / "tmp"), "TEMP": str(runtime / "tmp")}
     subprocess.run([str(Path(env["JAVA_HOME"]) / "bin/javac.exe"), "-encoding", "UTF-8", "-cp",
                     str(package / "jarvis-agent-0.0.1.jar"), "-d", str(driver / "classes"),
-                    str(driver / "FreshTrialDb.java"), str(driver / "CandidateNexaOrbInput.java")],
+                    str(driver / "FreshTrialDb.java"), str(driver / "CandidateNexaOrbInput.java")]
+                   + ([str(HERE / "MarkerLocations.java")] if s1 else []),
                    cwd=live, env=env, timeout=45, check=True)
     if arm == "stop":
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                        "$ErrorActionPreference='Stop';Add-Type -Path '" + str(HERE / "stop-probe.cs") +
+                        "$ErrorActionPreference='Stop';Add-Type -Path '" + str(HERE / ("s1-probe.cs" if s1 else "stop-probe.cs")) +
                         "' -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly '" +
                         str(driver / "StopProbe.exe") + "' -OutputType WindowsApplication"],
                        cwd=live, env=env, timeout=45, check=True)
@@ -193,10 +227,8 @@ def materialize(tag, arm, g4, case=None, submitted=None):
 
 def verify_trial(live):
     require(live.resolve(strict=True) == live and live.name == "live" and live.parent.parent == ROOT, "BAD_TRIAL")
-    match = re.fullmatch("([a-f0-9]{7})-trial([a-f0-9]{12})", live.parent.name)
-    require(match, "BAD_SESSION_ID")
     meta = json.loads(read(live / "trial.json"))
-    require(meta["tag"] == match[1] and meta["db"] == PREFIX + match[1] + "_" + match[2], "DB_IDENTITY")
+    trial_identity(live.parent.name, meta)
     files = json.loads(read(live / "trial-files.json"))
     require(files == {p.relative_to(live).as_posix(): digest(p) for p in live.rglob("*")
                       if p.is_file() and p != live / "trial-files.json"}, "TRIAL_ALREADY_USED_OR_FILES_CHANGED")
@@ -215,6 +247,7 @@ if __name__ == "__main__":
     parser.add_argument("--g4", choices=["on", "off"], required=True)
     parser.add_argument("--arm", choices=["windows", "edge", "brave", "stop"], required=True)
     parser.add_argument("--case")
+    parser.add_argument("--s1", choices=["type", "drag"], help="S1 only: --arm stop --g4 off, local loopback")
     parser.add_argument("--submitted", type=int)
     path = materialize(**vars(parser.parse_args()))
     verify_trial(path)
