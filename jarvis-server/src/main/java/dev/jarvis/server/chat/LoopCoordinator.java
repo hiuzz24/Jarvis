@@ -1628,6 +1628,18 @@ import java.util.*;
             return;
         }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt
+                && receipt.at("/data/entryDifference").isTextual()
+                && EntryCorrection.mark(boundObservation(calls,c),v.arguments(),receipt)) {
+            // Complete write, verified zero submission. Observe without replaying input or assuming navigation.
+            loops.finish(id,c,receipt);
+            chains.remove(id);
+            for (var other:loops.calls(id)) if (!other.state().equals("FINAL"))
+                loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
+            if (lookAgain(r,c,calls)) advance(id);
+            else queue(loops.find(id).orElseThrow());
+            return;
+        }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt
                 && "not_sent".equals(result.path("status").textValue())) {
             // The input permit is spent, but no click took place. Keep the normal guard on every new proposal.
             loops.finish(id,c,receipt);

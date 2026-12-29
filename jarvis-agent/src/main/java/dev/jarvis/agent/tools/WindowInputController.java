@@ -235,6 +235,7 @@ final class WindowInputController {
     JsonNode execute(Map<String, String> args, BooleanSupplier permit) throws Exception {
         var emission=new InputEmission();
         var out=executeChecked(args,permit,emission);
+        if (dev.jarvis.shared.protocol.WindowTransition.withheldEntry(out) && permit.getAsBoolean() && !arbiter.isStopped()) return out;
         if (emission.mayHaveTyped() && !out.has("interruption") && "UNKNOWN".equals(out.path("status").asText()))
             return emission.interrupted(out,args.getOrDefault("text",""));
         return out;
@@ -561,7 +562,7 @@ final class WindowInputController {
             showBesideEditor(pre);
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
-                    window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument, emission);
+                    window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument, emission, EntryVerification.routine(args));
         }
         if (elementClick && findObscuredAt(window,targetPoint.x,targetPoint.y).isPresent()) {
             resolver.invalidate(bindingId);
@@ -726,7 +727,7 @@ final class WindowInputController {
             String bindingId, String snapshotId, String ref, String action, String effectClass, String text,
             WindowCandidate window, ResolvedControl control,
             BooleanSupplier permit, long dispatchOwnerEpoch, Point initialCursor, boolean needsEditor, boolean inDocument,
-            InputEmission emission) {
+            InputEmission emission, boolean routine) {
         ControlProbe beforeEnter;
         String typedStatus = "NOT_SENT";
         String submitStatus = "NOT_SENT";
@@ -773,42 +774,43 @@ final class WindowInputController {
                         result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "OWNER_INPUT_BEFORE_SUBMIT"),
                         typedStatus, "NOT_SENT");
             }
-            if (probe.foregroundHwnd() != window.hwnd()) {
-                return withSubmitReceipt(
-                        result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "FOCUS_LOST_BEFORE_SUBMIT"),
-                        typedStatus, "NOT_SENT");
+            BooleanSupplier liveSubmit=() -> permit.getAsBoolean() && !arbiter.isStopped()
+                    && arbiter.physicalInputEpoch()==dispatchOwnerEpoch && probe.desktopUnlocked();
+            var checked=EntryVerification.verify(text,routine,liveSubmit,() -> {
+                if (probe.foregroundHwnd()!=window.hwnd())
+                    return new EntryVerification.Check("FOCUS_LOST_BEFORE_SUBMIT",null);
+                var resolved=resolver.resolve(bindingId,snapshotId,ref);
+                if (!sameEditable(control,resolved))
+                    return new EntryVerification.Check("TARGET_CHANGED_BEFORE_SUBMIT",null);
+                ControlProbe state;
+                try {
+                    state=(needsEditor ? probe.inspectEditor(resolved.control().window(),control.runtimeId(),keepGoing)
+                            : probe.inspectControl(resolved.control().window(),control.runtimeId(),keepGoing)).orElse(null);
+                } catch (Exception failed) {
+                    if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
+                    return new EntryVerification.Check("PRE_SUBMIT_PROBE_FAILED",null);
+                }
+                if (state==null) return new EntryVerification.Check("PRE_SUBMIT_PROBE_FAILED",null);
+                if (!sameEditable(control,resolver.resolve(bindingId,snapshotId,ref)))
+                    return new EntryVerification.Check("TARGET_CHANGED_BEFORE_SUBMIT",null);
+                if (probe.foregroundHwnd()!=window.hwnd())
+                    return new EntryVerification.Check("FOCUS_LOST_BEFORE_SUBMIT",state);
+                String issue=needsEditor ? state.editorRefusal(control.kind(),true,inDocument) : null;
+                return new EntryVerification.Check(issue==null ? state.submitRefusal(text) : issue,state);
+            },sleeper);
+            String refusal=checked.refusal();
+            if ("ENTRY_CANCELLED".equals(refusal) || !liveSubmit.getAsBoolean()) refusal="CANCELLED_BEFORE_SUBMIT";
+            else if (refusal==null && probe.foregroundHwnd()!=window.hwnd()) {
+                refusal="FOCUS_LOST_BEFORE_SUBMIT";
+                checked=new EntryVerification.Outcome(refusal,null,routine ? EntryVerification.Comparison.FOCUS_LOST : null);
             }
-            ResolveResult preEnterResolve = resolver.resolve(bindingId, snapshotId, ref);
-            if (!sameEditable(control, preEnterResolve)) {
-                return withSubmitReceipt(
-                        result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "TARGET_CHANGED_BEFORE_SUBMIT"),
-                        typedStatus, "NOT_SENT");
+            if (refusal!=null) {
+                var withheld=withSubmitReceipt(result("UNKNOWN",bindingId,snapshotId,ref,action,effectClass,
+                        "unknown","NONE",refusal),typedStatus,"NOT_SENT");
+                return "CANCELLED_BEFORE_SUBMIT".equals(refusal) ? withheld : checked.describe(withheld);
             }
-            Optional<ControlProbe> preEnterControl;
             try {
-                preEnterControl = needsEditor ? probe.inspectEditor(preEnterResolve.control().window(),control.runtimeId(),permit)
-                        : probe.inspectControl(preEnterResolve.control().window(), control.runtimeId(), permit);
-            } catch (Exception readErr) {
-                return withSubmitReceipt(
-                        result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", "PRE_SUBMIT_PROBE_FAILED"),
-                        typedStatus, "NOT_SENT");
-            }
-            String refusal = preEnterControl.isEmpty() ? "PRE_SUBMIT_PROBE_FAILED" : preEnterControl.get().submitRefusal(text);
-            if (refusal==null && needsEditor)
-                refusal=preEnterControl.get().editorRefusal(control.kind(),true,inDocument);
-            // A UIA read can outlast the permit or an Owner intervention. Never release Enter on stale evidence.
-            if (refusal == null && !sameEditable(control, resolver.resolve(bindingId, snapshotId, ref))) {
-                refusal = "TARGET_CHANGED_BEFORE_SUBMIT";
-            }
-            if (refusal == null && !keepGoing.getAsBoolean()) refusal = "CANCELLED_BEFORE_SUBMIT";
-            if (refusal != null) {
-                return withSubmitReceipt(
-                        result("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", refusal),
-                        typedStatus, "NOT_SENT");
-            }
-
-            try {
-                beforeEnter = preEnterControl.orElseThrow();
+                beforeEnter=checked.control();
                 sender.sendHotkey("enter");
                 submitStatus = "SENT";
             } catch (RuntimeException submitErr) {

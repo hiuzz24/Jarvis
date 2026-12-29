@@ -971,8 +971,14 @@ public final class ToolCatalog {
             if (!refs.isArray() || refs.size() > 4096 || (!ok && !refs.isEmpty())) return false;
             var seenRefs = new java.util.HashSet<String>();
             for (JsonNode ref : refs) {
-                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll","toggled","selected","noBounds","expanded","inDocument","localLink","linkAvailable"))
+                if(!exactAllowedKeys(ref,Set.of("r","k","n","p"),Set.of("r","k","n","p","f","consequence","scroll","toggled","selected","noBounds","expanded","inDocument","localLink","linkAvailable","repairOf","repairSpent"))
                         ||(ref.has("noBounds")&&(!ref.path("noBounds").isBoolean()||!ref.path("noBounds").booleanValue()))||(ref.has("f")&&!ref.path("f").isBoolean())||(ref.has("consequence")&&(!ref.path("consequence").isTextual()||!Set.of("NONE","DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","SENSITIVE_TRANSFER","DANGEROUS_SYSTEM").contains(ref.path("consequence").asText()))))return false;
+                if (ref.has("repairOf") || ref.has("repairSpent")) {
+                    if (!Set.of("edit","combo","document").contains(ref.path("k").asText())
+                            || !ref.path("repairSpent").isBoolean()
+                            || !UIA_SNAPSHOT_ID.matcher(ref.path("repairOf").asText()).matches()
+                            || ref.path("repairOf").equals(output.path("snapshotId"))) return false;
+                }
                 if (ref.has("localLink") || ref.has("linkAvailable")) {
                     if (!"link".equals(ref.path("k").asText()) || !Set.of("HTTPS","HTTP").contains(output.path("webSafety").asText())
                             || ref.has("localLink")&&ref.has("linkAvailable")
@@ -1090,7 +1096,7 @@ public final class ToolCatalog {
             if (!output.get("reason").isTextual() || !REASON_CODE.matcher(output.get("reason").asText()).matches()) return false;
         }
         var required = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification");
-        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState","interruption");
+        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState","interruption","entryDifference");
         if (!WindowTransition.consistent(output)) return false;
         if (output.has("linkTransition")) {
             JsonNode link = output.path("linkTransition");

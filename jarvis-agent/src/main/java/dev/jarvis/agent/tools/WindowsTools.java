@@ -242,6 +242,11 @@ final class WindowsTools implements AutoCloseable {
                     // Do not lose the authorized observation. The Server will not infer a matching window.
                 }
             }
+            if ("uia_snapshot".equals(request.toolCode()) && output instanceof com.fasterxml.jackson.databind.node.ObjectNode tree
+                    && "OK".equals(tree.path("status").asText()) && permitted.getAsBoolean() && sessionActive.getAsBoolean()) {
+                var target=backend.observedWindow(tree.path("bindingId").asText(),tree.path("snapshotId").asText());
+                corrections.annotate(tree,target,backend::observedEditorId,emergencyStop.physicalInputEpoch());
+            }
             return new Result(id, new Output(output), null);
         } catch (UnconfirmedRelease failure) {
             return new Result(id,null,Error.STOP_UNQUIESCED,failure.progress);
@@ -382,18 +387,24 @@ final class WindowsTools implements AutoCloseable {
             else attemptedEntry=read;
         }
         if (source!=null && !allowed.getAsBoolean()) return chainRefusal(args,"CHAIN_INTERRUPTED");
+        var taskCorrections=corrections;
+        var field=before==null || !args.containsKey("ref") || !java.util.Set.of("type","type_and_submit","hotkey").contains(args.get("action"))
+                ? null : EntryCorrections.field(before,backend.observedEditorId(args.get("binding_id"),args.get("snapshot_id"),args.get("ref")));
+        if (!taskCorrections.admit(field,args,inputEpoch))
+            return chainRefusal(args,"ENTRY_CORRECTION_NOT_AVAILABLE");
         // Register before dispatch. The old worker can lose its socket or finish before
         // cancellation reaches it. Only the Server can identify a subsequent continuation.
         interruptedInput.beginning(requestId,before,draft,args.get("action"),System.nanoTime());
         var scroll="DRIVE".equals(mode) && backend instanceof CuaDesktopBackend
                 ? ScrollReadback.begin(before,inputEpoch,args,backend::observedRuntimeId) : null;
         var result=sendDesktopAction(args,mode,allowed,sessionActive,scroll);
+        taskCorrections.finish(field,args,result,inputEpoch);
         if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
         if (WindowTransition.refusedBeforeInput(result))
             return observeRefusal(before,args,result,inputEpoch,attemptedEntry,allowed,sessionActive);
         if (result!=null && (java.util.Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.path("status").asText())
-                || WindowTransition.settledUnknown(result))
+                || WindowTransition.settledUnknown(result) || WindowTransition.withheldEntry(result))
                 && before!=null && before.snapshot().equals(result.path("snapshotId").asText())
                 && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
             try {
@@ -567,6 +578,7 @@ final class WindowsTools implements AutoCloseable {
     private volatile WindowReaction.ChainWitness lastChain;
     private volatile DraftAppend lastDraft;
     private volatile EditorReadback lastEditor;
+    private volatile EntryCorrections corrections=new EntryCorrections();
     private volatile ScrollReadback lastScroll;
     private final InterruptedInput interruptedInput=new InterruptedInput();
     private InterruptedInput.Readback resumingInput;
@@ -592,6 +604,7 @@ final class WindowsTools implements AutoCloseable {
             lastRefusal=null;
             lastInput=resumingInput==null ? null : resumingInput.window();
             lastDraft=resumingInput==null ? null : resumingInput.draft();
+            corrections=new EntryCorrections();
             currentExecutionTask = next;
             boolean wasLimited = existingWindow != null;
             existingWindow = ExistingWindowScope.start(task, existingWindow, uia.reactionSource());
@@ -667,6 +680,7 @@ final class WindowsTools implements AutoCloseable {
 
     @Override public void close() {
         interruptedInput.clear();
+        corrections=new EntryCorrections();
         resumingInput=null;
         lastInput=null;
         lastRefusal=null;

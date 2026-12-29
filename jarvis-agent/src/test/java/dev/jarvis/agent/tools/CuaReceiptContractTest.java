@@ -1260,7 +1260,22 @@ class CuaReceiptContractTest {
 
     private JsonNode checkEntry(String oldValue, boolean selected, String typed, String readback, String change,
             List<String> calls) throws Exception {
+        return checkEntry(oldValue,selected,typed,readback,change,calls,false);
+    }
+
+    private JsonNode checkEntry(String oldValue, boolean selected, String typed, String readback, String change,
+            List<String> calls, boolean routine) throws Exception {
+        return checkEntry(oldValue,selected,typed,() -> readback,change,calls,routine);
+    }
+
+    private JsonNode checkEntry(String oldValue, boolean selected, String typed, java.util.function.Supplier<String> typedValue,
+                                String change, List<String> calls, boolean routine) throws Exception {
         var sdk = new ScriptedSdk();
+        var emitted = new StringBuilder();
+        sdk.replies.put("type_text", payload -> {
+            emitted.append(payload.path("text").asText());
+            return new ScriptedSdk.Reply(0, "{}", "");
+        });
         var active = new java.util.concurrent.atomic.AtomicBoolean(true);
         var permit = new java.util.concurrent.atomic.AtomicBoolean(true);
         var windows = new FakeWindows() {
@@ -1281,16 +1296,22 @@ class CuaReceiptContractTest {
             if (after && "read".equals(change)) throw new java.io.IOException("never log this");
             var box = new Bounds(0, 0, 120, 25);
             return Optional.of(new WindowInputController.ControlProbe(box, box, true, "password".equals(change),
-                    "local", after ? readback : oldValue, !(after && "focus".equals(change)), !after && selected));
+                    "local", after ? typedValue.get() : oldValue, !(after && "focus".equals(change)), !after && selected));
         });
         if ("enter".equals(change)) sdk.replies.put("press_key", args -> new ScriptedSdk.Reply(5, "{}", ""));
         var args = new java.util.HashMap<>(Map.of("binding_id", rec.bindingId(), "snapshot_id", rec.snapshotId(),
                 "ref", "u1", "action", "type_and_submit", "effect_class", "LOCAL_UI", "text", typed,
                 "permit_id", "inp_" + UUID.randomUUID().toString().replace("-", "")));
+        if (routine) {
+            args.put("input_policy","ROUTINE");
+            args.put("execution_mode","DRIVE");
+        }
         var out = backend.windowInputAction(args, permit::get, active::get);
         assertTrue(ToolCatalog.validOutput("window_input_action", out), out.toString());
         assertFalse(out.toString().contains(NEW_ENTRY));
         assertFalse(out.toString().contains("never log this"));
+        // The SDK sends the first character separately. Count the resulting text, not the packets.
+        if (routine && !emitted.isEmpty()) assertEquals(typed,emitted.toString());
         calls.addAll(sdk.calls);
         assertEquals("PERMIT_REPLAYED", backend.windowInputAction(args, () -> true, () -> true).path("reason").asText());
         assertEquals(calls, sdk.calls);
@@ -2256,5 +2277,74 @@ class CuaReceiptContractTest {
             }
         }
         assertEquals(List.of("501,17","501,17","501,17"),sent);
+    }
+
+    @Test
+    @org.junit.jupiter.api.parallel.ResourceLock(org.junit.jupiter.api.parallel.Resources.SYSTEM_OUT)
+    void mismatchedEntryOnlyLogsACoarseComparisonOfTheBoundField() throws Exception {
+        String wanted = "redacted-bound-value";
+        var variants = Map.of(
+                "", "EMPTY",
+                "redacted-bound", "MISSING_SUFFIX",
+                "edacted-bound-value", "DIFFERENT",
+                wanted + "-private", "EXTRA_SUFFIX",
+                "private-" + wanted, "DIFFERENT",
+                "redacTed-bound-value", "DIFFERENT");
+        var out = System.out;
+        for (var variant : variants.entrySet()) {
+            var bytes = new ByteArrayOutputStream();
+            var calls = new ArrayList<String>();
+            JsonNode result;
+            try (var sink = new java.io.PrintStream(bytes, true, java.nio.charset.StandardCharsets.UTF_8)) {
+                System.setOut(sink);
+                result = checkEntry("", false, wanted, variant.getKey(), "", calls, true);
+            } finally {
+                System.setOut(out);
+            }
+            String log = bytes.toString(java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals("ENTRY_VALUE_MISMATCH", result.path("reason").asText());
+            assertEquals("NOT_SENT", result.path("submitStatus").asText());
+            assertEquals(List.of("type_text(pid)", "type_text(pid)"), calls);
+            assertTrue(log.contains("difference=" + variant.getValue()), variant.getValue());
+            assertEquals(variant.getValue(), result.path("entryDifference").textValue());
+            assertTrue(log.contains("expectedLength=" + wanted.length() + " observedLength=" + variant.getKey().length()));
+            for (String text : List.of("redacted", "edacted", "private-", "-private", "bound-value")) {
+                assertFalse(log.contains(text));
+                assertFalse(result.toString().contains(text));
+            }
+        }
+    }
+
+    @Test void routineEnterAcceptsOnlyCanonicalFormsAndTrailingLineBreaks() throws Exception {
+        String typed="Tiếng Việt";
+        for (String visible : List.of(java.text.Normalizer.normalize(typed,java.text.Normalizer.Form.NFD),typed+"\r\n")) {
+            var calls=new ArrayList<String>();
+            var out=checkEntry("",false,typed,visible,"",calls,true);
+            assertEquals("SENT",out.path("submitStatus").textValue());
+            assertEquals(List.of("type_text(pid)","type_text(pid)","press_key(pid)"),calls);
+            assertFalse(out.has("entryDifference"));
+            calls.clear();
+            assertEquals("NOT_SENT",checkEntry("",false,typed,visible,"",calls).path("submitStatus").textValue());
+            assertFalse(calls.contains("press_key(pid)"));
+        }
+    }
+
+    @Test void lateFieldSettlesWithoutRetypingAndLostFocusWithholdsEnter() throws Exception {
+        for (var early:List.of("","prefix")) {
+            var calls = new ArrayList<String>();
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var accepted=checkEntry("",false,"prefix end",
+                    () -> reads.getAndIncrement()==0 ? early : "prefix end","",calls,true);
+            assertEquals(2,reads.get());
+            assertEquals("SENT",accepted.path("submitStatus").asText());
+            assertEquals(List.of("type_text(pid)","type_text(pid)","press_key(pid)"),calls);
+        }
+        for (String cause:List.of("focus","foreground")) {
+            var calls=new ArrayList<String>();
+            var lost=checkEntry("",false,"prefix end","prefix end",cause,calls,true);
+            assertEquals("FOCUS_LOST",lost.path("entryDifference").asText());
+            assertEquals("NOT_SENT",lost.path("submitStatus").asText());
+            assertEquals(List.of("type_text(pid)","type_text(pid)"),calls);
+        }
     }
 }

@@ -189,7 +189,10 @@ final class RoutineRecovery {
     }
 
     static Decision decision(List<LoopStore.Call> history,NativeFeedback f,JsonNode next) {
-        if (f==null || next==null) return NORMAL;
+        if (next==null) return NORMAL;
+        var correction=EntryCorrection.decision(history,f,next);
+        if (correction!=null) return correction;
+        if (f==null) return NORMAL;
         if (f.selectionOnly()) {
             var current=data(f.after());
             // No retry permit. Ctrl+A is a separate normal step bound to the new focused field.

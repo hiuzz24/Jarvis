@@ -99,6 +99,10 @@ final class SdkEmission {
     JsonNode finish(JsonNode result,String text,boolean active) {
         if (!started || result==null) return result;
         String status=result.path("status").asText();
+        // The SDK drained and all characters were accepted. A local value mismatch is
+        // not a cancelled SDK write. An actual cancellation still takes the interruption path.
+        if (active && fullyTyped(text) && dev.jarvis.shared.protocol.WindowTransition.withheldEntry(result))
+            return result;
         if (active && ("SENT_UNVERIFIED".equals(status) || (!observed && completed==0
                 && "CUA_ACTION_FAILED".equals(result.path("reason").asText())))) return result;
         var out=emission.interrupted(result,text);

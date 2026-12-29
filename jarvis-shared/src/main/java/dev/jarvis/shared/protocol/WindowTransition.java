@@ -102,7 +102,29 @@ public enum WindowTransition {
         };
     }
 
+    /** Typing has occurred. This permits another observation, never a replay or a bare Enter. */
+    public static boolean withheldEntry(JsonNode out) {
+        if (out==null || !"UNKNOWN".equals(out.path("status").textValue())
+                || !"LOCAL_UI".equals(out.path("effectClass").textValue())
+                || !"type_and_submit".equals(out.path("action").textValue())
+                || !"COMPLETE".equals(out.path("typedStatus").textValue())
+                || !"NOT_SENT".equals(out.path("submitStatus").textValue())
+                || !"unknown".equals(out.path("effectOccurred").textValue())
+                || !"NONE".equals(out.path("verification").textValue())
+                || out.has("interruption") || out.has("errorDetail") || out.has("linkTransition")
+                || out.has("targetState")) return false;
+        String reason=out.path("reason").asText("");
+        return switch (out.path("entryDifference").asText("")) {
+            case "EMPTY","MISSING_SUFFIX","EXTRA_SUFFIX","DIFFERENT" -> "ENTRY_VALUE_MISMATCH".equals(reason);
+            case "FOCUS_LOST" -> "FOCUS_LOST_BEFORE_SUBMIT".equals(reason)
+                    || "CONTROL_LOST_FOCUS_BEFORE_SUBMIT".equals(reason)
+                    || "EDITABLE_FOCUS_NOT_VERIFIED".equals(reason);
+            default -> false;
+        };
+    }
+
     public static boolean consistent(JsonNode out) {
+        if (out!=null && out.has("entryDifference") && !withheldEntry(out)) return false;
         if (out!=null && OCCLUDED.equals(out.path("reason").textValue()) && !occluded(out)) return false;
         if (!InputInterruption.consistent(out)) return false;
         if (out.has("targetState") && (!out.path("targetState").isTextual()

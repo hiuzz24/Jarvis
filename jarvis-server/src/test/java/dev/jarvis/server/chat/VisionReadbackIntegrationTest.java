@@ -295,4 +295,96 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         assertFalse(store.find(id).orElseThrow().terminal());
         loop.cancel(id);
     }
+
+    private UUID proposeOne(UUID run,String tag,ObjectNode args) throws Exception {
+        var call=new NativeToolCall(tag,"window_input_action",args.toString(),args,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("Step",List.of(call),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(run);
+        return currentReq(run);
+    }
+
+    private ObjectNode failedEntry(com.fasterxml.jackson.databind.JsonNode payload) {
+        return clickVerified(payload).put("action","type_and_submit").put("status","UNKNOWN")
+                .put("effectOccurred","unknown").put("verification","NONE").put("reason","ENTRY_VALUE_MISMATCH")
+                .put("entryDifference","MISSING_SUFFIX").put("typedStatus","COMPLETE").put("submitStatus","NOT_SENT")
+                .put("transition","UNKNOWN");
+    }
+
+    @Test void withheldSubmissionObservesWithoutReplayingThenUsesTwoFreshPermitsForOneChosenCorrection() throws Exception {
+        String bid="win_000000000000d101",sid="uia_000000000000d101";
+        var initial=uiaSnap(bid,sid,"combo","Find","u1").put("pageHost","example.org").put("webSafety","HTTPS")
+                .put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest("example.org")).put("focus","MATCHED");
+        ((ObjectNode)initial.at("/refs/0")).put("inDocument",true).putArray("p").add("value");
+        UUID run=observedRun(initial);
+        var query=clickArgs(bid,sid,"u1").put("action","type_and_submit").put("text","example topic");
+        var first=proposeOne(run,"originalEntry",query);
+        runDispatcherTick();
+        var original=history.get(OWNER,first).arguments();
+        answer(first,failedEntry(original));
+        assertFalse(store.find(run).orElseThrow().terminal());
+        var step=store.calls(run).stream().filter(c -> first.equals(c.request())).findFirst().orElseThrow();
+        assertTrue(EntryCorrection.withheld(step));
+        assertFalse(OwnerWebLaunch.deliveredStep(step));
+        assertFalse(loop.allows(first,OWNER,device,"window_input_action",original));
+        assertEquals(1,step.result().path("entryCorrectionsLeft").asInt());
+        var read=awaitAutoRead(run);
+        runDispatcherTick();
+        String freshBid="win_000000000000d102", freshSid="uia_000000000000d102";
+        var fresh=initial.deepCopy().put("bindingId",freshBid).put("snapshotId",freshSid);
+        ((ObjectNode)fresh.at("/refs/0")).put("r","u3").put("f",true).put("repairOf",sid).put("repairSpent",false);
+        fresh.putObject("reactionTo").put("relation","FOREGROUND").put("snapshotId",sid);
+        answer(read,fresh);
+        assertTrue(NativeFeedback.latest(store.calls(run)).mayMoveOn());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        assertEquals(1,store.calls(run).stream().filter(c->"window_input_action".equals(c.code())).count());
+        var select=clickArgs(freshBid,freshSid,"u3").put("action","hotkey").put("text","ctrl+a");
+        var key=proposeOne(run,"freshSelect",select);
+        runDispatcherTick();
+        var selection=history.get(OWNER,key).arguments();
+        assertNotEquals(original.get("permit_id"),selection.get("permit_id"));
+        answer(key,clickSentUnverified(selection).put("action","hotkey").put("targetState","TRACKED").put("transition","UNKNOWN"));
+
+        var selected=awaitAutoRead(run);
+        runDispatcherTick();
+        String newBid="win_000000000000d103", newSid="uia_000000000000d103";
+        fresh=fresh.deepCopy().put("bindingId",newBid).put("snapshotId",newSid);
+        ((ObjectNode)fresh.at("/refs/0")).put("r","u9");
+        fresh.putObject("reactionTo").put("relation","FOREGROUND").put("snapshotId",freshSid);
+        answer(selected,fresh);
+        var correction=clickArgs(newBid,newSid,"u9").put("action","type_and_submit").put("text","example topic");
+        var selectionHistory=store.calls(run);
+        var currentEditor=(ObjectNode)selectionHistory.getLast().result().at("/data/refs/0");
+        assertEquals(RoutineRecovery.NORMAL,RoutineRecovery.decision(selectionHistory,correction));
+        assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(selectionHistory,correction.deepCopy().put("ref","u5")));
+        assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(selectionHistory,
+                correction.deepCopy().put("action","hotkey").put("text","ctrl+a")));
+        currentEditor.remove("repairOf");
+        currentEditor.remove("repairSpent");
+        assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(selectionHistory,correction));
+        assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(selectionHistory,
+                correction.deepCopy().put("action","hotkey").put("text","enter")));
+        var retry=proposeOne(run,"freshRewrite",correction);
+        var payload=(ObjectNode)history.get(OWNER,retry).arguments();
+        assertNotEquals(selection.get("permit_id"),payload.get("permit_id"));
+        assertNotEquals(original.get("permit_id"),payload.get("permit_id"));
+        assertFalse(loop.allows(retry,OWNER,device,"window_input_action",payload.deepCopy().put("ref","u1")));
+        runDispatcherTick();
+        answer(retry,failedEntry(payload));
+        var retryRead=awaitAutoRead(run);
+        runDispatcherTick();
+        String finalBid="win_000000000000d104", finalSid="uia_000000000000d104";
+        fresh=fresh.deepCopy().put("bindingId",finalBid).put("snapshotId",finalSid);
+        ((ObjectNode)fresh.at("/refs/0")).put("repairOf",newSid).put("repairSpent",true);
+        fresh.putObject("reactionTo").put("relation","FOREGROUND").put("snapshotId",newSid);
+        answer(retryRead,fresh);
+        var prior=store.calls(run);
+        assertFalse(store.find(run).orElseThrow().terminal());
+        assertEquals(0,prior.stream().filter(c -> retry.equals(c.request())).findFirst().orElseThrow()
+                .result().path("entryCorrectionsLeft").asInt(-1));
+        assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(prior,correction.put("binding_id",finalBid).put("snapshot_id",finalSid)));
+        for(var request:List.of(first,key,retry)) assertEquals(1,dispatched(request).size());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        loop.cancel(run);
+    }
 }

@@ -3582,4 +3582,88 @@ class LoopCoordinatorTest {
                 assertFalse(dev.jarvis.shared.protocol.ToolCatalog.validOutput("window_input_action",out),flaw);
         }
     }
+
+    private List<LoopStore.Call> withheldQuery() {
+        var path=pageEntryReaction("click");
+        var args=(ObjectNode)path.get(1).arguments();
+        args.put("action","type_and_submit").put("text","new query").put("effect_class","LOCAL_UI");
+        var result=(ObjectNode)path.get(1).result();
+        result.put("status","unknown").put("code","UNKNOWN");
+        var out=facts(path,1);
+        out.remove("targetState");
+        out.put("action","type_and_submit").put("effectClass","LOCAL_UI").put("status","UNKNOWN")
+                .put("effectOccurred","unknown").put("verification","NONE").put("reason","ENTRY_VALUE_MISMATCH")
+                .put("typedStatus","COMPLETE").put("submitStatus","NOT_SENT").put("transition","UNKNOWN")
+                .put("entryDifference","MISSING_SUFFIX");
+        assertTrue(EntryCorrection.mark(facts(path,0),args.deepCopy().put("input_policy","ROUTINE")
+                .put("execution_mode","DRIVE"),result));
+        ((ObjectNode)facts(path,2).at("/refs/0")).put("repairOf",args.path("snapshot_id").asText()).put("repairSpent",false);
+        return path;
+    }
+
+    private ObjectNode correctedQuery(List<LoopStore.Call> path) {
+        var fresh=facts(path,2);
+        return ((ObjectNode)path.get(1).arguments()).deepCopy().put("binding_id",fresh.path("bindingId").asText())
+                .put("snapshot_id",fresh.path("snapshotId").asText()).put("ref",fresh.at("/refs/0/r").asText());
+    }
+
+    @Test void withholdingEnterOnlyPermitsASeparateCorrectionOnTheProvenFreshField() {
+        var path=withheldQuery();
+        var next=correctedQuery(path);
+        var prior=path.get(1);
+        assertTrue(EntryCorrection.withheld(prior));
+        assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput("uia_snapshot",facts(path,2)));
+        assertFalse(NativeFeedback.latest(path.subList(0,2)).permits("window_input_action"));
+        assertTrue(checkReaction(path,"UNKNOWN",true).mayMoveOn());
+        assertEquals(RoutineRecovery.NORMAL,RoutineRecovery.decision(path,next));
+        assertEquals(RoutineRecovery.NORMAL,RoutineRecovery.decision(path,next.deepCopy().put("action","hotkey").put("text","ctrl+a")));
+        for (var bad:List.of(next.deepCopy().put("ref","u88"),next.deepCopy().put("action","type"),
+                next.deepCopy().put("action","hotkey").put("text","Enter"),next.deepCopy().put("x",1),
+                next.deepCopy().put("action","hotkey").put("text","ctrl+enter"),next.deepCopy().put("consequence","FINANCIAL"),
+                next.deepCopy().put("effect_class","SUBMIT_OR_WRITE"),next.deepCopy().put("snapshot_id","uia_3333333333333333")))
+            assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(path,bad),bad::toString);
+        assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(path,prior.arguments()));
+    }
+
+    @Test void noSecondWriteAfterSpentCorrectionOrAChangedOrUnprovenField() {
+        for (var fault:List.of("spent","identity","differentWindow","host","app","surface","expired","focus","missing","count")) {
+            var path=withheldQuery();
+            var next=correctedQuery(path);
+            var view=facts(path,2);
+            var ref=(ObjectNode)view.at("/refs/0");
+            switch(fault) {
+                case "spent" -> ref.put("repairSpent",true);
+                case "identity" -> ref.put("repairOf","uia_cccccccccccccccc");
+                case "differentWindow" -> ((ObjectNode)view.path("reactionTo")).put("relation","DIFFERENT");
+                case "host" -> view.put("pageHostHash","c".repeat(64));
+                case "app" -> view.put("app","wrong");
+                case "surface" -> ref.put("k","button");
+                case "expired" -> view.put("snapshotId",facts(path,0).path("snapshotId").asText());
+                case "focus" -> view.put("focus","OTHER_PROCESS");
+                case "missing" -> ref.remove("repairOf");
+                case "count" -> ((ObjectNode)path.get(1).result()).put("entryCorrectionsLeft",0);
+            }
+            assertEquals(RoutineRecovery.BLOCK,RoutineRecovery.decision(path,next),fault);
+        }
+    }
+
+    @Test void uncertainEnterOrRiskyEffectNeverOpensCorrection() {
+        var path=withheldQuery();
+        var action=path.get(1);
+        var permitted=((ObjectNode)action.arguments()).deepCopy().put("input_policy","ROUTINE").put("execution_mode","DRIVE");
+        for (var bad:List.of(permitted.deepCopy().put("input_policy","REVIEW"),permitted.deepCopy().put("consequence","EXTERNAL_DISCLOSURE"),
+                permitted.deepCopy().put("execution_mode","GUIDE"),permitted.deepCopy().put("ref","u99"),
+                permitted.deepCopy().put("y",0),permitted.deepCopy().put("chain_from","FIRST")))
+            assertFalse(EntryCorrection.mark(facts(path,0),bad,action.result().deepCopy()));
+        for (var name:List.of("DESTRUCTIVE","FINANCIAL","EXTERNAL_DISCLOSURE","DANGEROUS_SYSTEM")) {
+            var prior=facts(path,0).deepCopy();
+            ((ObjectNode)prior.at("/refs/0")).put("consequence",name);
+            assertFalse(EntryCorrection.mark(prior,permitted,action.result().deepCopy()));
+        }
+        for(var value:List.of("UNKNOWN","SENT")) {
+            var envelope=(ObjectNode)action.result().deepCopy();
+            ((ObjectNode)envelope.get("data")).put("submitStatus",value);
+            assertFalse(EntryCorrection.mark(facts(path,0),permitted,envelope));
+        }
+    }
 }

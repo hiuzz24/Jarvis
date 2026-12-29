@@ -881,41 +881,37 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         editorReader = reader;
     }
 
-    private record EntryCheck(String refusal, WindowInputController.ControlProbe control) {}
-
-    // The control probe checks the live UIA runtime id in this window, not a second focused edit or the page title.
-    // Selection and value stay local. A missing value is different from an empty field.
-    private String entryGap(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter,
-                            String verifiedKind, boolean document) {
-        return entryCheck(rec, id, active, text, beforeEnter, verifiedKind, document).refusal();
-    }
-
-    private EntryCheck entryCheck(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter,
+    // Probe the original editor identity on every read. Never use the new focused field as a substitute.
+    private EntryVerification.Check entryCheck(WindowRecord rec, String id, BooleanSupplier active, String text, boolean beforeEnter,
                                   String verifiedKind, boolean document) {
-        if (id == null || liveWindows == null) return new EntryCheck("ENTRY_UIA_REQUIRED", null);
-        if (!active.getAsBoolean()) return new EntryCheck("ENTRY_CANCELLED", null);
-        if (!unlockedProbe.getAsBoolean()) return new EntryCheck("DESKTOP_LOCKED_OR_UAC", null);
+        if (id == null || liveWindows == null) return new EntryVerification.Check("ENTRY_UIA_REQUIRED", null);
+        if (!active.getAsBoolean()) return new EntryVerification.Check("ENTRY_CANCELLED", null);
+        if (!unlockedProbe.getAsBoolean()) return new EntryVerification.Check("DESKTOP_LOCKED_OR_UAC", null);
         var window = liveTarget(rec);
-        if (window == null || liveWindows.foregroundHwnd() != rec.hwnd()) return new EntryCheck("ENTRY_TARGET_CHANGED", null);
+        if (window == null) return new EntryVerification.Check("ENTRY_TARGET_CHANGED", null);
+        if (liveWindows.foregroundHwnd() != rec.hwnd())
+            return new EntryVerification.Check(beforeEnter ? "FOCUS_LOST_BEFORE_SUBMIT" : "ENTRY_TARGET_CHANGED",null);
         WindowInputController.ControlProbe state;
         try {
             state = (verifiedKind==null ? entryReader : editorReader).read(window,id,active).orElse(null);
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            return new EntryCheck("ENTRY_READ_FAILED", null);
+            return new EntryVerification.Check("ENTRY_READ_FAILED", null);
         }
-        if (state == null) return new EntryCheck("ENTRY_READ_FAILED", null);
-        if (state.passwordSurface()) return new EntryCheck("PASSWORD_FIELD_VISIBLE", state);
-        if (!state.enabled() || !state.focused()) return new EntryCheck("EDITABLE_FOCUS_NOT_VERIFIED", state);
-        if (!unlockedProbe.getAsBoolean()) return new EntryCheck("DESKTOP_LOCKED_OR_UAC", state);
-        if (liveTarget(rec) == null || liveWindows.foregroundHwnd() != rec.hwnd()) return new EntryCheck("ENTRY_TARGET_CHANGED", state);
-        if (!active.getAsBoolean()) return new EntryCheck("ENTRY_CANCELLED", state);
+        if (state == null) return new EntryVerification.Check("ENTRY_READ_FAILED", null);
+        if (state.passwordSurface()) return new EntryVerification.Check("PASSWORD_FIELD_VISIBLE", state);
+        if (!state.enabled() || !state.focused()) return new EntryVerification.Check("EDITABLE_FOCUS_NOT_VERIFIED", state);
+        if (!unlockedProbe.getAsBoolean()) return new EntryVerification.Check("DESKTOP_LOCKED_OR_UAC", state);
+        if (liveTarget(rec) == null) return new EntryVerification.Check("ENTRY_TARGET_CHANGED",state);
+        if (liveWindows.foregroundHwnd() != rec.hwnd())
+            return new EntryVerification.Check(beforeEnter ? "FOCUS_LOST_BEFORE_SUBMIT" : "ENTRY_TARGET_CHANGED",state);
+        if (!active.getAsBoolean()) return new EntryVerification.Check("ENTRY_CANCELLED", state);
         if (verifiedKind!=null) {
             String refusal=state.editorRefusal(verifiedKind,true,document);
-            if (refusal!=null) return new EntryCheck(refusal, state);
+            if (refusal!=null) return new EntryVerification.Check(refusal, state);
         }
-        if (text == null) return new EntryCheck(null, state); // separately permitted Ctrl+A on the observed focused edit
-        return new EntryCheck(beforeEnter ? state.submitRefusal(text) : state.entryRefusal(text), state);
+        if (text == null) return new EntryVerification.Check(null, state); // separately permitted Ctrl+A on the observed focused edit
+        return new EntryVerification.Check(beforeEnter ? state.submitRefusal(text) : state.entryRefusal(text), state);
     }
 
     /** Places the virtual cursor strictly inside clientBox beside an observed editor; never guesses missing bounds. */
@@ -1580,14 +1576,19 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     "unknown", "NONE", "CUA_ACTION_FAILED").set("errorDetail", failure);
         }
 
-        // A type has already happened. Uncertain content must stop the run and must never be replayed.
+        // Typing is complete. Only a new, local read is allowed here, never a second write.
         if (entry) {
-            String refusal = entryGap(rec, runtimeId, entryActive, text, true, needsEditor ? edit.kind() : null, inDocument);
-            if (refusal == null && !entryActive.getAsBoolean()) refusal = "ENTRY_CANCELLED";
-            if (refusal != null) {
+            String fieldId=runtimeId;
+            var checked=EntryVerification.verify(text,EntryVerification.routine(args),entryActive,
+                    () -> entryCheck(rec,fieldId,entryActive,text,true,needsEditor ? edit.kind() : null,inDocument),
+                    Thread::sleep);
+            String refusal=checked.refusal();
+            if (!entryActive.getAsBoolean()) refusal="ENTRY_CANCELLED";
+            if (refusal!=null) {
                 System.out.println("NEXA entry submit=NOT_SENT reason=" + refusal);
-                return wireResult("UNKNOWN", bindingId, snapshotId, ref, action, effectClass, "unknown", "NONE", refusal)
-                        .put("typedStatus", "COMPLETE").put("submitStatus", "NOT_SENT");
+                var withheld=wireResult("UNKNOWN",bindingId,snapshotId,ref,action,effectClass,"unknown","NONE",refusal)
+                        .put("typedStatus","COMPLETE").put("submitStatus","NOT_SENT");
+                return "ENTRY_CANCELLED".equals(refusal) ? withheld : checked.describe(withheld);
             }
             CuaSdkTransport.InvokeResult enterRes = transport.invokeInput("press_key", withSession(Map.of(
                     "pid", rec.pid(), "window_id", rec.hwnd(), "delivery_mode", "foreground", "key", "enter"

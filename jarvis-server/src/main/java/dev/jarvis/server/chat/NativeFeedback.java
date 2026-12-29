@@ -91,6 +91,9 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 return waitFor(kind==WindowTransition.FOCUS_LOST || "OTHER_PROCESS".equals(current.path("focus").textValue())
                         ? WindowTransition.FOCUS_LOST : WindowTransition.UNKNOWN,step,before,after);
         }
+        // The typed characters may change the view, but they cannot prove submission.
+        if (EntryCorrection.withheld(step))
+            return waitFor(WindowTransition.UNKNOWN,step,before,after);
         // The focus click may have expanded a suggestion list. It is not evidence of a
         // submitted query. Nothing except an exact live field proof can settle this refusal.
         if ("ENTRY_NOT_SELECTED".equals(output.path("reason").asText())
@@ -615,7 +618,7 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                 || !prior.path("app").asText().equalsIgnoreCase(now.path("app").asText())
                 || "OTHER_PROCESS".equals(now.path("focus").asText())
                 || !provesWindow(action,now) || !"FOREGROUND".equals(now.at("/reactionTo/relation").textValue())) return false;
-        if (nothingSent()) return true;
+        if (nothingSent() || EntryCorrection.withheld(action)) return true;
         var args=action.arguments();
         boolean byImage="window_vision_read".equals(before.code());
         if (byImage!=args.hasNonNull("x") || byImage!=args.hasNonNull("y")) return false;

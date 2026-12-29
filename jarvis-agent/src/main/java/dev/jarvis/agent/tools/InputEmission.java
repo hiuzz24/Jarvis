@@ -77,7 +77,7 @@ final class InputEmission {
     ObjectNode interrupted(JsonNode raw, String requested) {
         ObjectNode out = (ObjectNode) raw.deepCopy();
         out.put("status","UNKNOWN").put("effectOccurred","unknown").put("verification","NONE");
-        out.remove(java.util.List.of("errorDetail","targetState","transition","linkTransition"));
+        out.remove(java.util.List.of("errorDetail","targetState","transition","linkTransition","entryDifference"));
         if ("drag".equals(out.path("action").asText())) {
             out.set("interruption",InputInterruption.drag(down,up));
         } else {
