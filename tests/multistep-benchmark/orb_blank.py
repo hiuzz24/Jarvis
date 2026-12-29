@@ -1,4 +1,4 @@
-"""Evidence and teardown for a blocked *blank* test browser. No in-run dismissal."""
+"""Preparation and teardown restricted to an empty, owned browser before the Orb driver."""
 import ctypes as c
 from ctypes import wintypes as wt
 import json
@@ -7,7 +7,7 @@ import time
 from orb_desktop import require
 
 # Never return captions, control values, browser addresses, coordinates or account details.
-# No UIA invocation. The modal can only be closed after this trial has already stopped.
+# UIA only reads. Never invoke a button, choose an account or accept any terms.
 READ_BLANK = r"""
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $A=[System.Windows.Automation.AutomationElement]
@@ -29,6 +29,8 @@ if($docs.Count -eq 1){
 $category='NONE'
 $nButtons=0
 $nEdits=0
+$credential=$false
+$closeButtons=0
 $notice=@()
 if($env:WEB_TEST_OWNED_DIALOG -and [long]$env:WEB_TEST_OWNED_DIALOG -ne 0){
  $modal=$A::FromHandle([IntPtr][long]$env:WEB_TEST_OWNED_DIALOG)
@@ -37,17 +39,20 @@ if($env:WEB_TEST_OWNED_DIALOG -and [long]$env:WEB_TEST_OWNED_DIALOG -ne 0){
  $nodes=$modal.FindAll('Descendants',[System.Windows.Automation.Condition]::TrueCondition)
  $marks=@($modal.Current.Name)
  foreach($node in $nodes){
+  if($node.Current.IsPassword){$credential=$true;continue}
   if($node.Current.ControlType -eq $CT::Edit){$nEdits++}
+  if($node.Current.ControlType -eq $CT::Button -and $node.Current.IsEnabled -and -not $node.Current.IsOffscreen -and
+     $node.Current.Name -match '^\s*(close|đóng|dismiss)\s*$'){$closeButtons++}
   if($node.Current.ControlType -eq $CT::Button){$nButtons++}
   if($node.Current.IsPassword -or $node.Current.IsOffscreen -or $node.Current.ControlType -notin $CT::Text,$CT::Button,$CT::Window){continue}
   $marks+=$node.Current.Name
  }
  $s=[string]::Join(' ',$marks)
- $d=@{'SIGN_IN'='sign in|sign-in|log in|đăng nhập';'IMPORT'='import|another browser|your browsing|nhập dữ liệu';'FIRST_RUN'='welcome|first.run|get started|chào mừng';'CONSENT'='consent|agree|privacy|accept|đồng ý|riêng tư';'ACCOUNT'='account|profile|sync|hồ sơ|tài khoản';'RESTORE'='restore|khôi phục';'SECURITY'='security|SmartScreen|certificate|warning|bảo mật';'UPDATE'='update|cập nhật';'DEFAULT'='default browser|mặc định'}
+ $d=@{'PAYMENT'='\b(visa|mastercard|paypal|payment|billing|checkout|credit card|debit card|purchase|wallet|cvv|cvc|thanh toán|tín dụng|ghi nợ|mua hàng|ví điện tử)\b';'SIGN_IN'='sign in|sign-in|log in|đăng nhập';'IMPORT'='import|another browser|your browsing|nhập dữ liệu';'FIRST_RUN'='welcome|first.run|get started|chào mừng';'CONSENT'='consent|agree|privacy|accept|đồng ý|riêng tư';'ACCOUNT'='account|profile|sync|hồ sơ|tài khoản';'RESTORE'='restore|khôi phục';'SECURITY'='security|SmartScreen|certificate|warning|bảo mật';'UPDATE'='update|cập nhật';'DEFAULT'='default browser|mặc định'}
  foreach($key in $d.Keys){ if($s -match $d[$key]){$notice+=$key} }
  if($notice.Count -gt 0){$category='CLASSIFIED'}
 }
-[PSCustomObject]@{enabled=$root.Current.IsEnabled;tabs=$tabs.Count;documents=$docs.Count;blank=$tabBlank -and $docBlank;popup=$category;labels=$notice;buttons=$nButtons;editFields=$nEdits} | ConvertTo-Json -Compress -Depth 2
+[PSCustomObject]@{enabled=$root.Current.IsEnabled;tabs=$tabs.Count;documents=$docs.Count;blank=$tabBlank -and $docBlank;popup=$category;labels=$notice;buttons=$nButtons;editFields=$nEdits;credential=$credential;closeButtons=$closeButtons} | ConvertTo-Json -Compress -Depth 2
 """
 
 
@@ -112,6 +117,7 @@ def discard_blank_dialog(browser, *, find=disabled_popup, read=read_blank, close
     browser.check()
     info = read(browser, dialog)
     labels = set(info["labels"])
+    require("PAYMENT" not in labels, "STOP_PAYMENT")
     require(labels.issubset({"SIGN_IN","IMPORT","FIRST_RUN","CONSENT","ACCOUNT","RESTORE",
                               "SECURITY","UPDATE","DEFAULT"}), "UNKNOWN_MODAL_METADATA")
     print("STARTUP_MODAL", ",".join(sorted(labels)) or "UNKNOWN", "single_blank", info["blank"] is True,
@@ -132,3 +138,61 @@ def discard_blank_dialog(browser, *, find=disabled_popup, read=read_blank, close
             return
         require(current == dialog and time.monotonic() < deadline, "DIALOG_REMAINS")
         time.sleep(.05)
+
+def prepare_regular_blank(browser, active, *, find=disabled_popup, read=read_blank, close=close_owned):
+    """An account introduction can disable the empty browser. WM_CLOSE only, before driver.ready.
+    Never dismiss a website, sign-in form, permission or security warning. A new dialog ends setup.
+    """
+    if browser.browsing != "regular":
+        return False
+    rt = browser.live / "runtime"
+
+    def check():
+        active()
+        require((rt / "guard.ready").is_file() and not (rt / "driver.ready").exists()
+                and not (rt / "stop.request").exists() and not (rt / "evidence/owner-interrupt.json").exists()
+                and browser.env.get("WEB_TEST_TIME") and browser.env.get("WEB_TEST_HWND")
+                and str(browser.proc.pid) == browser.env.get("WEB_TEST_PID")
+                and browser.env.get("WEB_TEST_BROWSING") == "regular", "NOT_IN_BLANK_SETUP")
+
+    check()
+    dialog = find(browser)
+    if not dialog:
+        return False
+    # The blank document, owning process and visible modal must agree on two independent reads.
+    previous = None
+    for _ in range(2):
+        check()
+        browser.check()
+        require(find(browser) == dialog, "DIALOG_CHANGED")
+        info = read(browser, dialog)
+        labels = set(info["labels"])
+        require("PAYMENT" not in labels, "STOP_PAYMENT")
+        print("EMPTY_WINDOW_INTRO", ",".join(sorted(labels)) or "UNKNOWN",
+              "closeButtons", info.get("closeButtons"), "editFields", info.get("editFields"), flush=True)
+        require(info["enabled"] is False and info["tabs"] == 1 and info["blank"] is True
+                and info["documents"] in (0, 1) and info.get("credential") is False
+                and info.get("editFields") == 0 and info.get("popup") == "CLASSIFIED"
+                and "ACCOUNT" in labels and labels.issubset({"ACCOUNT","FIRST_RUN"})
+                and (previous is None or info == previous), "NOT_AN_EMPTY_ACCOUNT_INTRO")
+        previous = info
+    check()
+    require(find(browser) == dialog, "DIALOG_CHANGED")
+    check()
+    close(dialog)
+    deadline = time.monotonic() + 4
+    while True:
+        check()
+        current = find(browser)
+        if not current:
+            break
+        require(current == dialog and time.monotonic() < deadline, "DIALOG_REMAINS")
+        time.sleep(.05)
+    check()
+    browser.check()
+    state = read(browser, 0)
+    check()
+    require(state["enabled"] is True and state["tabs"] == 1 and state["blank"] is True
+            and state["documents"] in (0, 1) and state["popup"] == "NONE" and not find(browser), "BLANK_CHANGED")
+    print("OWNED_INTRO_CLOSED_BEFORE_INPUT", flush=True)
+    return True

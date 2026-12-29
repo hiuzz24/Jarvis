@@ -166,6 +166,10 @@ def run(live, until, acknowledged, web_display="laptop"):
             time.sleep(.1)
         if browser:
             browser.check()
+            if browser.browsing == "regular":
+                from orb_blank import prepare_regular_blank
+                prepare_regular_blank(browser, active)
+                active()
             probe_mode = "CheckRegular" if browser.browsing == "regular" else "CheckPrivate"
             check = sp.run(PS + ["-File", str(live / "driver/web-observe.ps1"), probe_mode],
                            capture_output=True, env=env, cwd=live, timeout=20)
