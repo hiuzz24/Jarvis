@@ -941,3 +941,7 @@ Trong DESKTOP_GUI, tên sản phẩm ở tiêu đề có thể có ký tự vô 
 
 - Năm lượt Orb thật 1135 `a0a6e1c` sau N10, G4 tắt, 0/5 mục tiêu, 53 lượt model và 55 request. Edge đã chọn đúng cửa sổ đầu ở 3/3 ca. Lượt I04 vẫn có cửa sổ nhưng tên sản phẩm nằm ngoài đoạn đã lọc. Trên Brave, chưa đủ bằng chứng để xác minh đúng ô ở hai ca. Cờ khai mục tiêu không thay thế phép đo tại đích.
 - B1 `bb89f8b` cho truy vấn ban đầu tìm lại đúng cửa sổ đã gắn khi tiêu đề dài ra. `019bfd6` đối chiếu ô trong tài liệu bằng định danh UIA cục bộ. Chỉ xác nhận chuyển focus hoặc từ ô trống thành giá trị khớp chính xác, không nhận đó là hoàn thành tác vụ. Giữ nguyên các giới hạn quyền, số lần thử và dữ liệu được chia sẻ. Cả hai CHỈ CÓ MÃ tại thời điểm đóng gói. Xem [FIXES mục 99–101](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 29/12/2026 · S1 có đường kiểm riêng qua Orb
+
+[Quy trình thử ngắt](../../tests/multistep-benchmark/S1.md) trong `37c8395` dùng mô hình cục bộ, kiểm cửa sổ gõ hoặc kéo độc lập cùng biên nhận của Agent. Tách lần khởi động bộ đo, thao tác thật đang dở và lượt đã kiểm chứng. Ghi số thực tế khi có quan sát trước Dừng, xác nhận xả input và đối chiếu sau Dừng. Lượt đầu trên `019bfd6` chưa tới bước gửi. Sửa đọc thời hạn đã qua kiểm ngoại tuyến, S1 vẫn CHỈ CÓ MÃ. Xem [FIXES mục 102](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
