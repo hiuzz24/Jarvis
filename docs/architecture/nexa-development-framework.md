@@ -936,3 +936,8 @@ Bộ theo dõi `c411ff3` chỉ thêm mã chẩn đoán cố định nếu mất 
 Trong DESKTOP_GUI, tên sản phẩm ở tiêu đề có thể có ký tự vô hình ngay trước dấu cách. Đã đo trên một cửa sổ InPrivate trống, 2/2 mẫu có đúng hiện tượng. Sau khi che thông tin riêng, hai dấu cách làm bộ so cũ bỏ sót tên. B1 `a0a6e1c` dùng chung cách so khoảng trắng trên nhãn đã che. Giữ ràng buộc danh tính và báo mơ hồ khi trùng tên. CHỈ CÓ MÃ. Chưa chứng minh nguyên nhân của mọi lượt tìm cửa sổ thất bại.
 
 Đến 3.833/8.000 request, G4 tắt, mục tiêu Brave 0/6 và Edge 0/5. Không chấm I03 Edge do bị ngắt trước khi gửi. Cờ mục tiêu từ đối số Agent cũ không xác nhận model có khai điều kiện ở đề xuất gốc hay không. Bộ đo `6c5e174` chỉ lấy cờ từ đúng đề xuất, không lưu giá trị. Phân biệt mục tiêu khai báo, kết quả thực tế, trạng thái Server và câu trả lời hiển thị trên Orb. Xem [FIXES mục 97–98](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 29/12/2026 · Cửa sổ sau điều hướng và bằng chứng tại ô nhập
+
+- Năm lượt Orb thật 1135 `a0a6e1c` sau N10, G4 tắt, 0/5 mục tiêu, 53 lượt model và 55 request. Edge đã chọn đúng cửa sổ đầu ở 3/3 ca. Lượt I04 vẫn có cửa sổ nhưng tên sản phẩm nằm ngoài đoạn đã lọc. Trên Brave, chưa đủ bằng chứng để xác minh đúng ô ở hai ca. Cờ khai mục tiêu không thay thế phép đo tại đích.
+- B1 `bb89f8b` cho truy vấn ban đầu tìm lại đúng cửa sổ đã gắn khi tiêu đề dài ra. `019bfd6` đối chiếu ô trong tài liệu bằng định danh UIA cục bộ. Chỉ xác nhận chuyển focus hoặc từ ô trống thành giá trị khớp chính xác, không nhận đó là hoàn thành tác vụ. Giữ nguyên các giới hạn quyền, số lần thử và dữ liệu được chia sẻ. Cả hai CHỈ CÓ MÃ tại thời điểm đóng gói. Xem [FIXES mục 99–101](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
