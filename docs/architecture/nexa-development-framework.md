@@ -945,3 +945,7 @@ Trong DESKTOP_GUI, tên sản phẩm ở tiêu đề có thể có ký tự vô 
 ### 29/12/2026 · S1 có đường kiểm riêng qua Orb
 
 [Quy trình thử ngắt](../../tests/multistep-benchmark/S1.md) trong `37c8395` dùng mô hình cục bộ, kiểm cửa sổ gõ hoặc kéo độc lập cùng biên nhận của Agent. Tách lần khởi động bộ đo, thao tác thật đang dở và lượt đã kiểm chứng. Ghi số thực tế khi có quan sát trước Dừng, xác nhận xả input và đối chiếu sau Dừng. Lượt đầu trên `019bfd6` chưa tới bước gửi. Sửa đọc thời hạn đã qua kiểm ngoại tuyến, S1 vẫn CHỈ CÓ MÃ. Xem [FIXES mục 102](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
+
+### 29/12/2026 · Phân biệt nút nhận focus và kết quả mong muốn
+
+V05 Brave trên `019bfd6` đã tới trang video. Sau khi bấm, 41 mẫu liên tiếp vẫn ở giây 5. Lượt bị ngắt, không tính. Bộ đo `594bc29` thêm đối chiếu chỉ đọc giữa nút đích và danh sách mới. Thay nhãn, chuyển focus hay số phần tử thay đổi đều là dữ liệu chẩn đoán riêng, không cho phép coi việc đã xong. Chưa đo trường mới trên Orb. Xem [FIXES mục 103](../handoff/nexa-1135-orb-evidence/FIXES-20261225.md).
