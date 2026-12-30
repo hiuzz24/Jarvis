@@ -257,5 +257,86 @@ Check lateStop TRIAL_STOPPED 2 1
         self.assertEqual(result.returncode,0,result.stderr[:450])
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell contract")
+    def test_one_stale_chrome_read_needs_a_fresh_pinned_root_and_full_profile_check(self):
+        source = read(HERE / "web-observe.ps1")
+        # Synthetic records only. Never touch a browser, driver, desktop or account.
+        logic = source[source.index("function Test-PrivateIndicator"):source.index("function Get-ObservedBrowserProcess")]
+        logic += source[source.index("function Get-TestBrowser {"):source.index("function Assert-TestBrowser")]
+        tests = logic + r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$A=[Windows.Automation.AutomationElement]
+$CT=[Windows.Automation.ControlType]
+$L='memory'
+$env:NEXA_BENCH_BROWSER='brave'
+$env:WEB_TEST_HWND='42'
+function Is($prop,$value){return 0}
+function Test-Path([string]$LiteralPath) {
+    return $scenario -eq 'stop' -or ($scenario -eq 'lateStop' -and $script:calls -eq 2)
+}
+function Write-Observation($e) {
+    if($e.event -ne 'CHROME_READ_STALE' -or $e.hresult -cne '80040201' -or $e.Count -gt 3){throw 'UNSAFE_EVIDENCE'}
+    $script:notes++
+}
+function Get-ObservedBrowserRoot {
+    $script:roots++
+    if($scenario -eq 'swapped' -and $script:roots -gt 1){throw 'BROWSER_HANDLE_CHANGED'}
+    $win=[pscustomobject]@{Current=[pscustomobject]@{NativeWindowHandle=42}}
+    $win | Add-Member ScriptMethod FindAll {
+        param($scope,$filter)
+        $script:calls++
+        if($scenario -eq 'error'){throw [System.InvalidOperationException]::new('sensitive label')}
+        if($scenario -eq 'denied'){throw [System.UnauthorizedAccessException]::new('sensitive label')}
+        if($scenario -eq 'always' -or ($script:calls -eq 1 -and $scenario -notin 'ok','onlyPrivate')){
+            throw [Windows.Automation.ElementNotAvailableException]::new('sensitive label')
+        }
+        $label=if($scenario -in 'onlyPrivate','wentPrivate'){'Incognito'}else{'Normal'}
+        [pscustomobject]@{Current=[pscustomobject]@{NativeWindowHandle=42;IsOffscreen=$false;Name=$label;ClassName='Toolbar';ControlType=$CT::Button}}
+    }
+    $win
+}
+function Verify([string]$scenario,[string]$want,[int]$roots,[int]$calls,[int]$notes){
+    $script:roots=$script:calls=$script:notes=0
+    $case=if($scenario -eq 'boot'){'CheckRegular'}else{'Web'}
+    $script:observingSubmittedGoal=$scenario -ne 'before'
+    $script:verifiedHwnd=if($scenario -eq 'wrong'){99L}else{42L}
+    $mode='regular'
+    $result='OK'
+    try {
+        $win=Get-TestBrowser
+        if($win.Current.NativeWindowHandle -ne 42){throw 'TEST_ROOT_CHANGED'}
+    } catch {
+        $result=$_.Exception.Message
+        if($result -like '*sensitive label*'){$result='READ_FAILURE'}
+    }
+    if($result -ne $want -or $script:roots -ne $roots -or $script:calls -ne $calls -or $script:notes -ne $notes){
+        throw "scenario=$scenario actual=$result rootCount=$script:roots calls=$script:calls notes=$script:notes"
+    }
+}
+Verify ok OK 1 1 0
+Verify once OK 2 2 1
+Verify always READ_FAILURE 2 2 1
+Verify before READ_FAILURE 1 1 0
+Verify boot READ_FAILURE 1 1 0
+Verify wrong READ_FAILURE 1 1 0
+Verify denied READ_FAILURE 1 1 0
+Verify error READ_FAILURE 1 1 0
+Verify swapped BROWSER_HANDLE_CHANGED 2 1 1
+Verify stop TRIAL_STOPPED 1 1 0
+Verify lateStop TRIAL_STOPPED 2 2 1
+Verify wentPrivate REGULAR_CHROME_NOT_CONFIRMED 2 2 1
+Verify onlyPrivate REGULAR_CHROME_NOT_CONFIRMED 1 1 0
+$e=Get-ObserverFault ([System.Exception]::new("sensitive", [System.UnauthorizedAccessException]::new("secret")))
+if($e.Count -ne 2 -or $e.kind -cne 'ACCESS_DENIED' -or $e.hresult -cne '80070005'){throw 'BAD_DIAGNOSTIC'}
+$other=Get-ObserverFault ([System.Exception]::new('Never reveal this text'))
+if($other.Count -ne 2 -or $other.kind -cne 'OTHER' -or $other.hresult -cnotmatch '^[0-9A-F]{8}$'){throw 'SENSITIVE_DIAGNOSTIC'}
+"""
+        result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",tests],
+                                capture_output=True,stdin=subprocess.DEVNULL,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr[:450])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,6 +35,20 @@ function Test-ObservedMode([string]$expected,[bool]$hasChrome,[bool]$hasPrivateI
     if($expected -ceq 'private'){return $hasPrivateIndicator}
     return $expected -ceq 'regular' -and -not $hasPrivateIndicator
 }
+# Record only an allowlisted failure class and numeric HRESULT. UIA messages
+# can contain page titles, addresses, profile paths or text from controls.
+function Get-ObserverFault([Exception]$problem) {
+    $leaf=$problem.GetBaseException()
+    $kind=switch($leaf.GetType().FullName) {
+        'System.Windows.Automation.ElementNotAvailableException' {'ELEMENT_GONE'}
+        'System.Runtime.InteropServices.COMException' {'COM'}
+        'System.UnauthorizedAccessException' {'ACCESS_DENIED'}
+        'System.InvalidOperationException' {'INVALID_OPERATION'}
+        'System.TimeoutException' {'TIMEOUT'}
+        default {'OTHER'}
+    }
+    @{kind=$kind;hresult=$leaf.HResult.ToString('X8')}
+}
 function Get-ObservedBrowserProcess {
     if($env:NEXA_BENCH_BROWSER -notin 'brave','msedge'){throw 'UNEXPECTED_BROWSER'}
     $pr=Get-Process -Id ([int]$env:WEB_TEST_PID) -ErrorAction Stop
@@ -85,7 +99,24 @@ function Get-TestBrowser {
     $hasChrome=$false
     $privateIndicator=$false
     $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
-    foreach ($b in $window.FindAll('Descendants',(Is $A::ControlTypeProperty $CT::Button))) {
+    $filter=Is $A::ControlTypeProperty $CT::Button
+    try {
+        $buttons=$window.FindAll('Descendants',$filter)
+    } catch {
+        # Only a stale UIA handle during this read may be retried once. Never
+        # reuse the old root or accept a partial list as proof of the profile.
+        $fault=Get-ObserverFault $_.Exception
+        if($fault.hresult -cne '80040201' -or $fault.kind -notin 'ELEMENT_GONE','COM' -or
+           $Case -cne 'Web' -or -not $script:observingSubmittedGoal -or -not $script:verifiedHwnd -or
+           $script:verifiedHwnd -ne [long]$env:WEB_TEST_HWND){throw}
+        if(Test-Path -LiteralPath "$L/runtime/stop.request"){throw 'TRIAL_STOPPED'}
+        Write-Observation @{event='CHROME_READ_STALE';kind=$fault.kind;hresult=$fault.hresult}
+        $window=Get-ObservedBrowserRoot
+        if(Test-Path -LiteralPath "$L/runtime/stop.request"){throw 'TRIAL_STOPPED'}
+        $buttons=$window.FindAll('Descendants',$filter)
+        if(Test-Path -LiteralPath "$L/runtime/stop.request"){throw 'TRIAL_STOPPED'}
+    }
+    foreach ($b in $buttons) {
         if($b.Current.IsOffscreen){continue}
         $indicator=Test-PrivateIndicator $env:NEXA_BENCH_BROWSER $b.Current.ClassName $b.Current.Name
         if($hasChrome -and -not $indicator){continue}
@@ -456,7 +487,8 @@ try {
 }catch{
     $reason=$_.Exception.Message
     if($reason -cnotmatch '^[A-Z_0-9]{3,70}$'){$reason='OBSERVER_ERROR'}
-    Write-Observation @{event='DRIVER_ERROR';reason=$reason;line=$_.InvocationInfo.ScriptLineNumber}
+    $fault=Get-ObserverFault $_.Exception
+    Write-Observation @{event='DRIVER_ERROR';reason=$reason;line=$_.InvocationInfo.ScriptLineNumber;kind=$fault.kind;hresult=$fault.hresult}
     [IO.File]::WriteAllText("$L/runtime/stop.request",'')
     exit 1
 }
