@@ -10,6 +10,7 @@ import dev.jarvis.agent.voice.WindowsDesktop;
 import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import dev.jarvis.shared.protocol.SliderTarget;
+import dev.jarvis.agent.tools.SliderAction.Gap;
 import dev.jarvis.agent.tools.WindowsUiaInspector.Slider;
 import dev.jarvis.shared.protocol.ToolProtocol;
 import dev.jarvis.shared.protocol.WindowInputSafety;
@@ -1724,27 +1725,34 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private SliderAction.Reading readRange(WindowRecord rec, Slider expected, ClickFrame landing,
                                            BooleanSupplier active, boolean key)
             throws InterruptedException {
-        if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return SliderAction.Reading.unavailable();
+        if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return Gap.ACCESS.missing();
         var window=liveTarget(rec);
         if (window==null || !Objects.equals(window.exePath(),rec.app())
                 || !Objects.equals(window.title(),rec.title()) || PrivateSurfacePolicy.isPrivate(window.exePath(),window.title()))
-            return SliderAction.Reading.unavailable();
+            return Gap.IDENTITY.missing();
         var points=landing==null ? List.<Point>of() : landing.landing();
         try {
-            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return SliderAction.Reading.unavailable();
+            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return Gap.FOREGROUND.missing();
             var sample=(key?keyProbe:rangeProbe).read(window,expected.runtimeId(),points,active);
-            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return SliderAction.Reading.unavailable();
-            if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean() || !window.equals(liveTarget(rec))
-                    || !liveWindows.windowBounds(window).filter(rec.nativeBounds()::equals).isPresent()
-                    || landing!=null && landing.liveBounds()!=null && !landing.liveBounds().equals(rec.nativeBounds()))
-                return SliderAction.Reading.unavailable();
+            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return Gap.FOREGROUND.missing();
+            if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return Gap.ACCESS.missing();
+            if (!window.equals(liveTarget(rec))) return Gap.WINDOW_CHANGED.missing();
+            if (liveWindows.windowBounds(window).filter(rec.nativeBounds()::equals).isEmpty())
+                return Gap.WINDOW_BOUNDS.missing();
+            if (landing!=null && landing.liveBounds()!=null && !landing.liveBounds().equals(rec.nativeBounds()))
+                return Gap.FRAME_BOUNDS.missing();
             for (var p:points) if (liveWindows.windowAtPoint(p.x,p.y)!=rec.hwnd())
-                return SliderAction.Reading.unavailable();
-            return sample!=null ? sample : SliderAction.Reading.unavailable();
+                return Gap.POINT_WINDOW.missing();
+            if (sample==null) return Gap.EMPTY_SAMPLE.missing();
+            if (sample.value()!=null) {
+                var gap=SliderAction.difference(expected,sample.value());
+                if (gap!=null) gap.report();
+            }
+            return sample;
         } catch (InterruptedException stop) {
             throw stop;
         } catch (Exception unreadable) {
-            return SliderAction.Reading.unavailable(); // Never substitute the cached value, even if the SDK accepted the input.
+            return Gap.READ_ERROR.missing(); // Never substitute the cached value, even if the SDK accepted the input.
         }
     }
 

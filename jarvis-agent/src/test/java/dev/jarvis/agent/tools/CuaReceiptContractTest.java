@@ -2717,4 +2717,40 @@ class CuaReceiptContractTest {
         assertEquals("UNKNOWN",result.at("/rangeReadback/state").asText());
         assertFalse(dev.jarvis.shared.protocol.WindowTransition.occluded(result));
     }
+
+    @Test void rangeDiagnosticsDistinguishControlChangesWithoutTreatingProgressAsIdentityDrift() {
+        var t=position(21,false);
+        assertNull(SliderAction.difference(t,position(46,false)));
+        assertEquals(SliderAction.Gap.EMPTY_SAMPLE,SliderAction.difference(t,null));
+        assertEquals(SliderAction.Gap.INVALID_RANGE,SliderAction.difference(t,
+                new WindowsUiaInspector.Slider("Position",10,110,21)));
+        assertEquals(SliderAction.Gap.REF_CHANGED,SliderAction.difference(t,
+                new WindowsUiaInspector.Slider(t.name(),10,110,21,"42,8","horizontal",t.box(),false)));
+        assertEquals(SliderAction.Gap.LABEL_CHANGED,SliderAction.difference(t,
+                new WindowsUiaInspector.Slider("new label",10,110,21,"42,7","horizontal",t.box(),false)));
+        assertEquals(SliderAction.Gap.AXIS_CHANGED,SliderAction.difference(t,
+                new WindowsUiaInspector.Slider(t.name(),10,110,21,"42,7","vertical",t.box(),false)));
+        assertEquals(SliderAction.Gap.TRACK_BOUNDS,SliderAction.difference(t,
+                new WindowsUiaInspector.Slider(t.name(),10,110,21,"42,7","horizontal",new Bounds(101,1050,1200,20),false)));
+        assertEquals(SliderAction.Gap.LIMITS_CHANGED,SliderAction.difference(t,
+                new WindowsUiaInspector.Slider(t.name(),10,120,21,"42,7","horizontal",t.box(),false)));
+    }
+
+    @Test void failedProbeNeverLeaksItsMessageOrConvertsUnverifiedInputToAMiss() throws Exception {
+        for (boolean before:List.of(true,false)) {
+            var b=new SliderBench();
+            b.measure((w,id,points,active)-> {
+                if (before || points.isEmpty()) throw new java.io.IOException("synthetic-private-label");
+                return b.track;
+            });
+            var r=b.send();
+            assertEquals(before?0:1,b.clicks.size());
+            assertTrue(ToolCatalog.validOutput("window_input_action",r));
+            assertFalse(r.toString().contains("synthetic-private-label"));
+            if (before) {
+                assertEquals("false",r.path("effectOccurred").asText());
+                assertEquals("SLIDER_HIDDEN_OR_CHANGED",r.path("reason").asText());
+            } else assertEquals("UNKNOWN",r.at("/rangeReadback/state").asText());
+        }
+    }
 }

@@ -25,6 +25,20 @@ final class SliderAction {
         }
     }
 
+    // Keep local diagnostics separate from the receipt. Never print a window label, position or raw probe error.
+    enum Gap {
+        ACCESS, IDENTITY, FOREGROUND, WINDOW_CHANGED, WINDOW_BOUNDS, FRAME_BOUNDS, POINT_WINDOW,
+        READ_ERROR, EMPTY_SAMPLE, INVALID_JSON, INVALID_RANGE, REF_CHANGED, LABEL_CHANGED,
+        AXIS_CHANGED, TRACK_BOUNDS, LIMITS_CHANGED;
+
+        void report() { System.out.println("NEXA range check="+name()); }
+
+        Reading missing() {
+            report();
+            return Reading.unavailable();
+        }
+    }
+
     interface Probe {
         Reading read(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception;
     }
@@ -60,17 +74,26 @@ final class SliderAction {
                     ? new Reading(null,ElementClick.COVERED) : Reading.unavailable();
         }
         try {
-            return Reading.of(Slider.from(AgentProtocol.mapper().readTree(body)));
+            var slider=Slider.from(AgentProtocol.mapper().readTree(body));
+            return slider==null ? Gap.INVALID_RANGE.missing() : Reading.of(slider);
         } catch (java.io.IOException malformed) {
-            return Reading.unavailable();
+            return Gap.INVALID_JSON.missing();
         }
     }
 
+    static Gap difference(Slider before,Slider now) {
+        if (before==null || now==null) return Gap.EMPTY_SAMPLE;
+        if (!before.track() || !now.track()) return Gap.INVALID_RANGE;
+        if (!before.runtimeId().equals(now.runtimeId())) return Gap.REF_CHANGED;
+        if (!before.name().equals(now.name())) return Gap.LABEL_CHANGED;
+        if (!before.orientation().equals(now.orientation())) return Gap.AXIS_CHANGED;
+        if (!before.box().equals(now.box())) return Gap.TRACK_BOUNDS;
+        if (before.min()!=now.min() || before.max()!=now.max()) return Gap.LIMITS_CHANGED;
+        return null;
+    }
+
     static boolean same(Slider before,Slider now) {
-        return before!=null && now!=null && before.track() && now.track()
-                && before.runtimeId().equals(now.runtimeId()) && before.name().equals(now.name())
-                && before.orientation().equals(now.orientation()) && before.box().equals(now.box())
-                && before.min()==now.min() && before.max()==now.max();
+        return difference(before,now)==null;
     }
 
     static int[] point(Slider slider,SliderTarget target) {
