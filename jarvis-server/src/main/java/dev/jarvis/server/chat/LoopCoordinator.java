@@ -1143,7 +1143,8 @@ import java.util.*;
             }
             if (index==0 && chainRefused==null && schemaErr==null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())
                     && activeUia!=null && activeUia.matches(c.arguments().path("binding_id").asText(),c.arguments().path("snapshot_id").asText())
-                    && (NativeNavigationCycle.wouldRepeat(old,c.arguments())
+                    && (NativeAdjustment.repeatedKey(old,c.arguments())
+                        || NativeNavigationCycle.wouldRepeat(old,c.arguments())
                     || InterruptedRecovery.decision(interrupted(r),old,c.arguments()).verdict()==RoutineRecovery.Verdict.BLOCK)) blockedId=c.id();
             boolean repeatedRead=!origin.pending() && schemaErr==null && readCycle!=null && readCycle.wouldRepeat(old,c.name(),c.arguments());
             if (repeatedRead && blockedId==null) blockedId=c.id();
@@ -1223,6 +1224,9 @@ import java.util.*;
                 result.put("nextStep",blocked>=NativeNavigationCycle.MAX_BLOCKS || rejected>=NativeNavigationCycle.MAX_IGNORED
                         ? "Report the verified part and what is missing. The goal is incomplete. No more tools."
                         : "Nothing was dispatched. Only this repeated path is blocked. Try another permitted method or a verified routine retry.");
+                if (blocked<NativeNavigationCycle.MAX_BLOCKS && rejected<NativeNavigationCycle.MAX_IGNORED
+                        && NativeAdjustment.repeatedKey(old,item.arguments()))
+                    result.put("keyEffect","NO_EFFECT").put("nextStep",NativeAdjustment.ALTERNATIVE);
                 loops.finish(r.id(),item,result);
             }
             LOG.info("NEXA navigation run={} code=LOOP_BLOCKED count={} effectOccurred=false rejectedWithoutProgress={}",r.id(),blocked,rejected);
@@ -1751,6 +1755,7 @@ import java.util.*;
             }
             if (Set.of("VERIFIED","SENT_UNVERIFIED").contains(receipt.at("/data/status").asText()))
                 NativeAdjustment.dispatched(calls,c,loops.adjustment(id,c.id()),receipt);
+            NativeAdjustment.keyEvidence(receipt);
         }
         if ("uia_snapshot".equals(c.code()) && result instanceof ObjectNode receipt
                 && "verified".equals(receipt.path("status").asText())) {
@@ -1761,7 +1766,7 @@ import java.util.*;
             NativeAdjustment.sampleRanges(completed,finalRead,receipt,
                     v.execution()==null?null:v.execution().dispatchedAt(),
                     v.execution()==null?null:v.execution().finishedAt());
-            NativeAdjustment.readback(completed,finalRead,receipt);
+            NativeAdjustment.readback(completed,finalRead,receipt,chats.find(id).orElseThrow().input());
             completed.add(finalRead);
             var feedback=NativeFeedback.latest(completed);
             if (feedback!=null) {

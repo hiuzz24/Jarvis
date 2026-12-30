@@ -22,10 +22,19 @@ final class SliderAction {
     }
 
     static Slider inspect(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception {
+        return inspect(target,id,landing,active,"range");
+    }
+
+    static Slider measureKey(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception {
+        return inspect(target,id,landing,active,"measure_key");
+    }
+
+    private static Slider inspect(WindowCandidate target,String id,List<Point> landing,
+                                  BooleanSupplier active,String pattern) throws Exception {
         if (target==null || id==null || id.isBlank() || landing.size()>5) return null;
         String points=landing.stream().map(p -> p.x+","+p.y).collect(Collectors.joining("|"));
         var result=WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(target,"probe_slider",id,
-                "range",points,null,active,5);
+                pattern,points,null,active,5);
         WindowsTools.check(active);
         if ("PRIVATE".equals(result.stdout().strip())) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
         if (result.exitCode()!=0 || result.stdout().isBlank()) return null;

@@ -95,7 +95,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private WindowsUiaInspector.WindowSource liveWindows;
     private HoverPointer hoverPointer;
     private SliderAction.Probe rangeProbe=SliderAction::inspect;
-    void useRangeProbeForTest(SliderAction.Probe probe) { rangeProbe=probe; }
+    private SliderAction.Probe keyProbe=SliderAction::measureKey;
+    private final RangeKeyEffect rangeKeys=new RangeKeyEffect();
+    void useRangeProbeForTest(SliderAction.Probe probe) { rangeProbe=keyProbe=probe; }
     void hoverPointer(HoverPointer pointer) { this.hoverPointer = pointer; }
     private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
     private final Map<WindowRecord, Map<String, String>> controlTargets = new ConcurrentHashMap<>();
@@ -1261,9 +1263,11 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var trackGoal=SliderTarget.parse(args.get(SliderTarget.FIELD));
         Slider track=trackGoal==null || trackGoal.index()>rec.sliders().size() ? null : rec.sliders().get(trackGoal.index()-1);
         boolean onTrack=rec.sliders().stream().anyMatch(s -> s.track() && s.runtimeId().equals(controlId));
+        boolean keyAction="hotkey".equals(action);
         if (args.containsKey(SliderTarget.FIELD)) {
-            if (!"click".equals(action) || !"UIA_REF".equals(rec.coordinateSpace())
-                    || track==null || !track.track() || !track.runtimeId().equals(controlId)
+            if (!("click".equals(action) || keyAction) || !"UIA_REF".equals(rec.coordinateSpace())
+                    || track==null || !track.track() || (!keyAction || onTrack) && !track.runtimeId().equals(controlId)
+                    || controlId==null || !controlTargets.getOrDefault(rec,Map.of()).containsValue(track.runtimeId())
                     || !rec.validRefs().contains(ref) || args.containsKey("x") || args.containsKey("y")
                     || args.containsKey("link_kind") || args.containsKey("chain_from")
                     || SliderAction.point(track,trackGoal)==null)
@@ -1374,6 +1378,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         int[] dragEnd = null;
         ClickFrame selected=null;
         Slider rangeBefore=null;
+        Slider keyTrack=keyAction ? rangeKeys.watch(rec,track,controlId,text) : null;
         switch (action) {
             case "click", "double_click", "right_click", "hover" -> {
                 int[] mapped;
@@ -1577,8 +1582,19 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         } else {
             // A hit test can refuse without any click. Do not paint a press over a blocked target.
             ObjectNode covered=null;
-            if (track!=null) {
-                rangeBefore=readRange(rec,track,selected,entryActive);
+            if (keyTrack!=null) {
+                rangeBefore=readRange(rec,keyTrack,null,entryActive,true);
+                String gap=null;
+                if (!SliderAction.same(keyTrack,rangeBefore)) gap="SLIDER_HIDDEN_OR_CHANGED";
+                else if (rangeBefore.adPlaying() || keyTrack.adPlaying()) gap="AD_PLAYING";
+                else if (rangeKeys.repeated(rec,rangeBefore,text)) gap="NO_EFFECT";
+                else if (trackGoal!=null && trackGoal.seconds()
+                        && trackGoal.value().subtract(java.math.BigDecimal.valueOf(rangeBefore.value())).abs()
+                        .compareTo(java.math.BigDecimal.valueOf(30))>0) gap="LONG_SEEK_REQUIRES_TRACK";
+                else if (trackGoal!=null && trackGoal.reached(rangeBefore.value())) gap="SLIDER_ALREADY_IN_TOLERANCE";
+                if (gap!=null) return refusedFrame(ClickFrame.failed(gap,null),bindingId,snapshotId,ref,action,effectClass);
+            } else if (track!=null) {
+                rangeBefore=readRange(rec,track,selected,entryActive,false);
                 var gap=SliderAction.check(track,trackGoal,rangeBefore);
                 if (gap!=null) return refusedFrame(ClickFrame.failed(gap,null),bindingId,snapshotId,ref,action,effectClass);
             } else {
@@ -1699,11 +1715,12 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var receipt = wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
                 "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
         if (entry) receipt.put("typedStatus", "COMPLETE").put("submitStatus", "SENT");
-        if (track!=null) SliderAction.describe(receipt,rangeBefore,trackGoal,readRange(rec,track,null,entryActive));
+        if (keyTrack!=null) rangeKeys.record(receipt,rec,text,rangeBefore,readRange(rec,keyTrack,null,entryActive,true));
+        else if (track!=null) SliderAction.describe(receipt,rangeBefore,trackGoal,readRange(rec,track,null,entryActive,false));
         return receipt;
     }
 
-    private Slider readRange(WindowRecord rec,Slider expected,ClickFrame landing,BooleanSupplier active)
+    private Slider readRange(WindowRecord rec,Slider expected,ClickFrame landing,BooleanSupplier active,boolean key)
             throws InterruptedException {
         if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return null;
         var window=liveTarget(rec);
@@ -1712,7 +1729,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return null;
         var points=landing==null ? List.<Point>of() : landing.landing();
         try {
-            var sample=rangeProbe.read(window,expected.runtimeId(),points,active);
+            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return null;
+            var sample=(key?keyProbe:rangeProbe).read(window,expected.runtimeId(),points,active);
+            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return null;
             if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean() || !window.equals(liveTarget(rec))
                     || !liveWindows.windowBounds(window).filter(rec.nativeBounds()::equals).isPresent()
                     || landing!=null && landing.liveBounds()!=null && !landing.liveBounds().equals(rec.nativeBounds())) return null;
@@ -1999,6 +2018,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     @Override
     public void resetObservationState() {
+        rangeKeys.clear();
         observations.clear();
         editableTargets.clear();
         controlTargets.clear();
@@ -2015,6 +2035,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         observations.clear();
         editableTargets.clear();
         controlTargets.clear();
+        rangeKeys.clear();
         clearVisionUpload();
         transport.close();
     }

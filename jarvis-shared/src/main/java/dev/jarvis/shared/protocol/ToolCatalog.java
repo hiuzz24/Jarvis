@@ -367,10 +367,10 @@ public final class ToolCatalog {
         String text = args.get("text");
         if (action == null) return "$.action:required";
         if (text == null) return "$.text:required";
-        if (args.containsKey(SliderTarget.FIELD) && (!"click".equals(action)
+        if (args.containsKey(SliderTarget.FIELD) && (!Set.of("click","hotkey").contains(action)
                 || SliderTarget.parse(args.get(SliderTarget.FIELD))==null
                 || java.util.List.of("x","y","x2","y2","steps","chain_from","link_kind","link_policy","expected_direction")
-                .stream().anyMatch(args::containsKey))) return "$.range_target:slider_click_only";
+                .stream().anyMatch(args::containsKey))) return "$.range_target:slider_click_or_key";
         if (args.containsKey("editor_guard")) {
             String guard=args.get("editor_guard");
             if (!args.containsKey("permit_id") || args.containsKey("x") || args.containsKey("x2")
@@ -1150,14 +1150,19 @@ public final class ToolCatalog {
         if (output.has("rangeReadback")) {
             var reading=output.path("rangeReadback");
             String state=reading.path("state").asText();
-            if (!"SENT_UNVERIFIED".equals(status) || !"click".equals(output.path("action").textValue())
-                    || !reading.isObject() || !Set.of("UNKNOWN","IN_TOLERANCE","OUTSIDE_TOLERANCE").contains(state))
-                return false;
+            boolean key="hotkey".equals(output.path("action").textValue());
+            if (!"SENT_UNVERIFIED".equals(status) || !reading.isObject()
+                    || (key ? !Set.of("UNKNOWN","NO_EFFECT","CHANGED").contains(state)
+                            : !"click".equals(output.path("action").textValue())
+                            || !Set.of("UNKNOWN","IN_TOLERANCE","OUTSIDE_TOLERANCE").contains(state))) return false;
             if ("UNKNOWN".equals(state)) {
                 if (reading.size()!=1) return false;
             } else if (reading.size()!=3 || !reading.path("before").isNumber() || !reading.path("after").isNumber()
                     || !Double.isFinite(reading.path("before").asDouble()) || !Double.isFinite(reading.path("after").asDouble()))
                 return false;
+            if (key && !"UNKNOWN".equals(state)
+                    && "NO_EFFECT".equals(state)!=(reading.path("before").decimalValue()
+                        .compareTo(reading.path("after").decimalValue())==0)) return false;
         }
         if (output.has("buttonScope") && (!"click".equals(output.path("action").textValue())
                 || !Set.of("VERIFIED","SENT_UNVERIFIED").contains(status)

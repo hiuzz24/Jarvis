@@ -588,6 +588,8 @@ Làm chung cho mọi điều khiển có giá trị: thanh trượt, ô số, v�
 
 **Bổ sung 30/12/2026 · CHỈ CÓ MÃ.** Nếu thanh đang ẩn, dùng cơ chế rê hiện có và đọc lại. Bấm một lần qua `SDK_BACKGROUND` lên đúng ref thanh trượt đang hiện, với đích `adjust_to`. Agent kiểm lại điểm, cửa sổ và thang đo, không thay bằng kéo hay bấm bằng chuột Windows. Nếu có dấu hiệu quảng cáo, không tua. Chỉ dùng phím để chỉnh nốt vài giây. Đo lại giá trị trên máy và xác minh mục tiêu từ quan sát mới.
 
+**C và D, đợt sửa gộp 30/12 · CHỈ CÓ MÃ.** Không cho tua bằng phím khi còn cách đích hơn 30 giây. Đo thanh hiện rõ ngay trước và sau phím, đo trục cuộn hoặc đồng hồ trên hai bản đọc đã xác minh. Không có đủ hai mẫu thì giữ UNKNOWN. Khi thấy NO_EFFECT chỉ chặn cùng phím trong cùng trạng thái. Ưu tiên bấm thanh, lấy focus rồi kiểm ảnh nếu được phép. Không tính cú bấm hay phím đã nhận là đạt mục tiêu.
+
 Đo: chạy tiếp bộ web 16 ca từ `--submitted 4`, đạt ≥ 70%, 0 báo xong sai. Owner cho phép đo web trước khi hoàn tất A1 và A2 ngày 27/12/2026. Vẫn phải có xác nhận máy yên.
 
 #### B4. Việc qua nhiều app (chức năng 8)

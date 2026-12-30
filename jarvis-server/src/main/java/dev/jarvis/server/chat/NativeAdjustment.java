@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.shared.protocol.KeyboardChord;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import dev.jarvis.shared.protocol.SliderTarget;
+import dev.jarvis.shared.protocol.WindowTransition;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -67,9 +68,22 @@ final class NativeAdjustment {
         var view=source(calls,args);
         if (view==null) return null;
         var ref=args.path("ref").textValue();
+        if ("hotkey".equals(args.path("action").textValue())) {
+            var target=SliderTarget.parse(declaration);
+            if (target==null) return null;
+            var selected=view.path("sliders").path(target.index()-1);
+            if (!selected.hasNonNull("ref")) return null; // Spinner or legacy evidence, no bound slider to probe.
+            for (var row:view.path("sliders")) {
+                if (row.hasNonNull("ref") && row.path("ref").asText().equals(ref) && !selected.equals(row))
+                    return "$.adjust_to:measure_the_target_slider";
+            }
+            if (!target.matches(selected,selected.path("ref").textValue())) return "$.adjust_to:read_unique_range_before_adjusting";
+            args.put(SliderTarget.FIELD,declaration);
+            return null;
+        }
         for (var row:view.path("sliders")) {
             if (!row.hasNonNull("ref") || !row.path("ref").asText().equals(ref)) continue;
-            if ("hotkey".equals(args.path("action").textValue()) || "hover".equals(args.path("action").textValue()))
+            if ("hover".equals(args.path("action").textValue()))
                 return null;
             if (row.path("adPlaying").asBoolean()) return "$.adjust_to:ad_playing_do_not_seek";
             var target=SliderTarget.parse(declaration);
@@ -81,6 +95,86 @@ final class NativeAdjustment {
         }
         return null;
     }
+    static final String ALTERNATIVE="NO_EFFECT. Do not repeat this key in the same state. Try a track click, then focus the player, then inspect a permitted image.";
+
+    static void keyEvidence(ObjectNode receipt) {
+        var data=receipt.path("data");
+        if (!"hotkey".equals(data.path("action").textValue())) return;
+        String state=data.at("/rangeReadback/state").asText("");
+        if ("STALE_TARGET".equals(data.path("status").textValue())) {
+            state=switch (data.path("reason").asText("")) {
+                case "NO_EFFECT" -> "NO_EFFECT";
+                case "SLIDER_HIDDEN_OR_CHANGED" -> "UNKNOWN";
+                default -> "";
+            };
+        }
+        if (state.isEmpty()) return;
+        receipt.put("keyEffect",state).put("goalVerified",false);
+        if ("NO_EFFECT".equals(state)) receipt.put("nextStep",ALTERNATIVE);
+        if ("UNKNOWN".equals(state)) receipt.put("nextStep","Range unmeasured. Reveal the track and read again. Do not infer a change or replay blindly.");
+    }
+
+    /** Early refusal only on a proven same-window read, the same focus and the same measurement.
+     * The device also checks the live RuntimeId, value and focus immediately before input. */
+    static boolean repeatedKey(List<LoopStore.Call> calls,JsonNode args) {
+        if (!"hotkey".equals(args.path("action").textValue())) return false;
+        var view=source(calls,args);
+        if (view==null || !view.path("refs").isArray()) return false;
+        for (int i=calls.size()-1;i>=0;i--) {
+            var action=calls.get(i);
+            if (action.request()==null || !ToolCatalog.WINDOW_INPUT_ACTION.equals(action.code())) continue;
+            if (!delivered(action) || !"hotkey".equals(action.arguments().path("action").textValue())
+                    || !NativeFeedback.provesWindow(action,view)) return false;
+            var first=source(calls.subList(0,i),action.arguments());
+            var goal=parse(action.result().at("/adjustment/intent").asText(
+                    action.arguments().path(SliderTarget.FIELD).textValue()));
+            if (first==null || !sameView(first,view)
+                    || !method(first,action.arguments()).equals(method(view,args))
+                    || !first.path("webWindowKey").equals(view.path("webWindowKey"))
+                    || !first.path("focus").equals(view.path("focus"))
+                    || !sameFocus(first,view)) return false;
+            if (goal==null) {
+                for (int j=i+1;j<calls.size();j++) {
+                    var observation=calls.get(j);
+                    if (!freshTree(calls,observation) || !NativeFeedback.provesWindow(action,data(observation))) continue;
+                    return "NO_EFFECT".equals(observation.result().path("keyEffect").textValue())
+                            && WindowTransition.sameVisibleState(first,view)
+                            && WindowTransition.sameVisibleState(first,data(observation));
+                }
+                return false;
+            }
+            var before=reading(goal,first,null);
+            var now=before==null?null:reading(goal,view,before);
+            var measured=data(action).at("/rangeReadback/after");
+            if (!"NO_EFFECT".equals(action.result().path("keyEffect").textValue())) {
+                // A scroll percentage, elapsed clock or legacy range is measured in the independent
+                // reaction, never via an unrelated document or a cached reading on the input receipt.
+                for (int j=i+1;j<calls.size();j++) {
+                    var read=calls.get(j);
+                    if (!freshTree(calls,read) || !NativeFeedback.provesWindow(action,data(read))) continue;
+                    if (!"NO_EFFECT".equals(read.result().path("keyEffect").textValue())) return false;
+                    measured=read.result().at("/measurement/value");
+                    break;
+                }
+            }
+            return now!=null && measured.isNumber() && now.value().compareTo(measured.decimalValue())==0;
+        }
+        return false;
+    }
+
+    private static boolean sameFocus(JsonNode first,JsonNode view) {
+        JsonNode a=null,b=null;
+        for (var row:first.path("refs")) if (row.path("f").asBoolean()) {
+            if (a!=null) return false;
+            a=row;
+        }
+        for (var row:view.path("refs")) if (row.path("f").asBoolean()) {
+            if (b!=null) return false;
+            b=row;
+        }
+        return a!=null && b!=null && a.path("k").equals(b.path("k")) && a.path("n").equals(b.path("n"));
+    }
+
     private static BigDecimal seconds(String value) {
         long n=0;
         for (String part:value.split(":")) n=n*60+Integer.parseInt(part);
@@ -294,6 +388,9 @@ final class NativeAdjustment {
         var plan=plan(calls,args,declaration);
         if (plan==null) return "$.adjust_to:read_unique_range_before_adjusting";
         if (plan.progress().exhausted()) return "$.adjust_to:limit_report_remaining";
+        if (goal.timed() && "hotkey".equals(args.path("action").textValue())
+                && goal.target().subtract(plan.sample().value()).abs().compareTo(BigDecimal.valueOf(30))>0)
+            return "$.adjust_to:click_track_for_long_seek";
         if (plan.mustSwitchMethod()) return "$.adjust_to:switch_method_after_two_stalls";
         if (within(plan.goal(),plan.sample().value())) return "$.adjust_to:already_at_target_check_state";
         return null;
@@ -314,6 +411,31 @@ final class NativeAdjustment {
 
     /** An adjusted value is a substep. No result here can verify the goal, the media identity or pause state. */
     static void readback(List<LoopStore.Call> completed,LoopStore.Call read,ObjectNode result) {
+        readback(completed,read,result,"");
+    }
+
+    private static final Pattern TIME_OR_PERCENT=Pattern.compile("(?<![0-9])(?:"+TIME+"(?![0-9])|[0-9]{1,3}\\s*%)");
+
+    // An earlier provider sometimes omitted adjust_to on a bare document shortcut.
+    // Without a bound goal never select a track, infer the key's meaning or claim a result.
+    // Only veto an exact repetition when the entire visible measured state is identical.
+    private static void undeclaredKey(String owner,LoopStore.Call prior,JsonNode before,JsonNode view,ObjectNode result) {
+        if (owner==null || !TIME_OR_PERCENT.matcher(owner).find() || !sameFocus(before,view)
+                || !WindowTransition.sameVisibleState(before,view)
+                || !prior.arguments().path("text").asText("").matches("[a-zA-Z0-9]")) return;
+        boolean document=false;
+        for (var ref:before.path("refs")) if (ref.path("f").asBoolean()
+                && "document".equals(ref.path("k").textValue())
+                && ref.path("r").equals(prior.arguments().path("ref"))) document=true;
+        if (!document) return;
+        for (var row:before.path("sliders")) if (row.hasNonNull("ref")
+                && !row.path("adPlaying").asBoolean() && ToolCatalog.validSliderRange(row)) {
+            result.put("keyEffect","NO_EFFECT").put("nextStep",ALTERNATIVE);
+            return;
+        }
+    }
+
+    static void readback(List<LoopStore.Call> completed,LoopStore.Call read,ObjectNode result,String owner) {
         for (int i=completed.size()-1;i>=0;i--) {
             var prior=completed.get(i);
             if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(prior.code())) {
@@ -321,18 +443,40 @@ final class NativeAdjustment {
                 continue;
             }
             if (!delivered(prior)) return;
+            var key=prior.result().path("keyEffect").asText("");
+            if (!key.isEmpty()) result.put("keyEffect",key);
+            if ("NO_EFFECT".equals(key)) result.put("nextStep",ALTERNATIVE);
+            if ("UNKNOWN".equals(key)) {
+                // The key's immediate sample was unavailable. Keep UNKNOWN and the usual same-window
+                // read gate so a fresh hover or click is possible, never certify a stale measurement.
+                result.put("rangeUnobserved",true);
+                return;
+            }
             var intent=prior.result().path("adjustment");
             var goal=parse(intent.path("intent").textValue());
-            if (goal==null) return;
             var before=source(completed.subList(0,i),prior.arguments());
             var view=result.path("data");
             if (before==null || !freshTree(completed,read) || !sameView(before,view)
                     || read.ordinal()<=prior.ordinal() || !NativeFeedback.provesWindow(prior,view)) return;
+            if (goal==null) {
+                if (key.isEmpty() && "hotkey".equals(prior.arguments().path("action").textValue())
+                        && completed.subList(i+1,completed.size()).stream().noneMatch(c -> c.request()!=null))
+                    undeclaredKey(owner,prior,before,view,result);
+                return;
+            }
             var initial=reading(goal,before,null);
             var now=initial==null ? null : reading(goal,view,initial);
+            boolean adjustmentKey="hotkey".equals(prior.arguments().path("action").textValue());
             if (now==null || !now.contains(goal.target())) {
-                result.put("measurementUnavailable",true);
+                if (adjustmentKey) result.put("keyEffect","UNKNOWN").put("rangeUnobserved",true)
+                        .put("nextStep","Reveal the measured control and read again. Do not infer an unchanged value.");
+                else result.put("measurementUnavailable",true);
                 return;
+            }
+            if (adjustmentKey && key.isEmpty()) {
+                boolean changed=initial.value().compareTo(now.value())!=0;
+                result.put("keyEffect",changed ? "CHANGED" : "NO_EFFECT");
+                if (!changed) result.put("nextStep",ALTERNATIVE);
             }
             var priorProgress=progress(completed,goal,before,initial,i);
             BigDecimal errBefore=goal.target().subtract(initial.value()).abs();

@@ -799,4 +799,40 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
         assertTrue(calls.getLast().result().at("/measurement/inTolerance").asBoolean());
         assertFalse(loop.projection(OWNER,conversation).goalVerified());
     }
+
+    @Test void measuredKeyOnDocumentUsesLiveSliderAndAFailedRepeatNeverGetsAnotherPermit() throws Exception {
+        var view=visibleTrack("d1","u2",14);
+        view.withArray("refs").addObject().put("r","u1").put("k","document").put("n","Player")
+                .put("f",true).putArray("p").add("scroll");
+        UUID id=observedRun(view);
+        var key=clickArgs(view.get("bindingId").asText(),view.get("snapshotId").asText(),"u1")
+                .put("action","hotkey").put("text","right").put("adjust_to","seconds:1=18");
+        replyChain(key);
+        loop.process(id);
+        UUID request=currentReq(id);
+        runDispatcherTick();
+        var args=history.get(OWNER,request).arguments();
+        assertEquals("seconds:1=18",args.path("range_target").textValue());
+        var delivered=clickSentUnverified(args).put("action","hotkey").put("reason","NO_EFFECT")
+                .put("targetState","TRACKED").put("transition","UNKNOWN");
+        delivered.putObject("rangeReadback").put("state","NO_EFFECT").put("before",14).put("after",14);
+        answer(request,delivered);
+        UUID read=awaitAutoRead(id);
+        runDispatcherTick();
+        var next=view.deepCopy().put("bindingId","win_00000000000000d2").put("snapshotId","uia_00000000000000d2");
+        next.putObject("reactionTo").put("snapshotId",view.get("snapshotId").asText()).put("relation","FOREGROUND");
+        answer(read,next);
+        assertEquals("NO_EFFECT",store.calls(id).getLast().result().path("keyEffect").textValue());
+        var again=key.deepCopy().put("binding_id",next.get("bindingId").asText()).put("snapshot_id",next.get("snapshotId").asText());
+        again.remove("adjust_to");
+        when(provider.requestNative(anyList(), anySet())).thenReturn(new NativeReply("Again",
+                List.of(new NativeToolCall("repeat","window_input_action",again.toString(),again,null)),
+                new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(id);
+        var refused=store.calls(id).getLast();
+        assertEquals("repeat",refused.id());
+        assertNull(refused.request());
+        assertEquals("NO_EFFECT",refused.result().path("keyEffect").textValue());
+        assertEquals("LOOP_BLOCKED",refused.result().path("code").textValue());
+    }
 }

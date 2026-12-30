@@ -165,6 +165,10 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
         }
         var measurement=after.result().path("measurement");
         if (pageChanged(previous,current)) kind=WindowTransition.PAGE_CHANGED;
+        else if ("UNKNOWN".equals(after.result().path("keyEffect").textValue())
+                || "UNKNOWN".equals(step.result().path("keyEffect").textValue())
+                || step.result().has("keyEffect") && after.result().path("measurementUnavailable").asBoolean())
+            kind=WindowTransition.UNKNOWN;
         else if (!imageBound && editorReadback(step,previous,current)) kind=WindowTransition.EXPECTED;
         else if (WindowTransition.sameVisibleState(previous,current)) kind=WindowTransition.NO_CHANGE;
         else if (measurement.isObject())

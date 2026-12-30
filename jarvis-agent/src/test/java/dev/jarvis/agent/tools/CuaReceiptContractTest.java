@@ -2440,11 +2440,13 @@ class CuaReceiptContractTest {
             @Override public Optional<Bounds> windowBounds(WindowCandidate w) { return Optional.of(box); }
         };
         final CuaDesktopBackend backend=backend(sdk,windows);
-        final WindowsUiaInspector.Slider track=position(21,false);
+        final WindowsUiaInspector.Slider track;
         final List<JsonNode> clicks=new java.util.concurrent.CopyOnWriteArrayList<>();
         final java.util.concurrent.atomic.AtomicBoolean live=new java.util.concurrent.atomic.AtomicBoolean(true);
         final Map<String,String> args=new java.util.HashMap<>();
-        SliderBench() throws Exception {
+        SliderBench() throws Exception { this(position(21,false)); }
+        SliderBench(WindowsUiaInspector.Slider track) throws Exception {
+            this.track=track;
             var rec=new CuaDesktopBackend.WindowRecord(TASKBAR,EXPLORER_PID,77L,windows.taskbar.exePath(),"",box,
                     1.0,1920,40,1920,40,"win_0000000000000001","uia_0000000000000001","UIA_REF","",
                     Instant.now(),List.of("u1"),box,List.of(track));
@@ -2519,5 +2521,156 @@ class CuaReceiptContractTest {
             assertFalse(result.has("rangeReadback"));
             if ("ad".equals(reason)) assertEquals("AD_PLAYING",result.path("reason").asText());
         }
+    }
+
+    @Test void aMeasuredKeySamplesTheSameLiveTrackBeforeAndAfterAndIdsNeverLeaveTheDevice() throws Exception {
+        for (String result:List.of("NO_EFFECT","CHANGED","hidden","moved","ad","different","stopped")) {
+            var b=new SliderBench();
+            b.args.put("action","hotkey");
+            b.args.put("text","right");
+            b.args.put("range_target","seconds:1=25");
+            var samples=new java.util.concurrent.atomic.AtomicInteger();
+            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+                assertEquals(b.track.runtimeId(),id);
+                if (samples.getAndIncrement()==0) {
+                    assertFalse(b.sdk.calls.contains("press_key(pid)"));
+                    return position(20,false);
+                }
+                assertTrue(b.sdk.calls.contains("press_key(pid)"));
+                return switch(result) {
+                    case "hidden" -> null;
+                    case "moved" -> new WindowsUiaInspector.Slider("Position",10,110,20,id,
+                            "horizontal",new Bounds(100,1050,1199,20),false);
+                    case "ad" -> position(20,true);
+                    case "different" -> new WindowsUiaInspector.Slider("Position",10,110,20,"other",
+                            "horizontal",b.track.box(),false);
+                    case "CHANGED" -> position(25,false);
+                    default -> position(20,false);
+                };
+            });
+            if ("stopped".equals(result)) b.sdk.replies.put("press_key",a -> {
+                b.live.set(false);
+                return new ScriptedSdk.Reply(0,"{}","");
+            });
+            var out=b.send();
+            assertTrue(ToolCatalog.validOutput("window_input_action",out),out::toString);
+            assertEquals(1,b.sdk.calls.stream().filter("press_key(pid)"::equals).count());
+            if ("stopped".equals(result)) {
+                assertEquals(1,samples.get());
+                assertFalse(out.at("/rangeReadback/state").asText().equals("NO_EFFECT"));
+                continue;
+            }
+            assertEquals(2,samples.get());
+            var proof=out.path("rangeReadback");
+            assertFalse(out.toString().contains(b.track.runtimeId()));
+            if ("NO_EFFECT".equals(result) || "CHANGED".equals(result)) {
+                assertEquals(result,proof.path("state").textValue());
+                assertEquals(20,proof.path("before").asDouble()); // observation said 21
+                assertEquals("NO_EFFECT".equals(result)?20:25,proof.path("after").asDouble());
+                var forged=((ObjectNode)out).deepCopy();
+                ((ObjectNode)forged.path("rangeReadback")).put("state","NO_EFFECT".equals(result)?"CHANGED":"NO_EFFECT");
+                assertFalse(ToolCatalog.validOutput("window_input_action",forged));
+            } else {
+                assertEquals("UNKNOWN",proof.path("state").textValue());
+                assertFalse(proof.has("after"));
+            }
+        }
+    }
+
+    @Test void noEffectBlocksOnlyTheSameShortcutAtTheSameMeasuredStateAndFocusInThisTask() throws Exception {
+        var b=new SliderBench();
+        b.args.put("action","hotkey");
+        b.args.put("text","right");
+        b.args.put("range_target","seconds:1=25");
+        var sample=new java.util.concurrent.atomic.AtomicReference<>(b.track);
+        b.backend.useRangeProbeForTest((w,id,points,active) -> sample.get());
+        assertEquals("NO_EFFECT",b.send().at("/rangeReadback/state").textValue());
+        b.args.remove("range_target");
+        for (int i=0;i<5;i++) {
+            String token="%016x".formatted(10+i);
+            var rec=new CuaDesktopBackend.WindowRecord(TASKBAR,EXPLORER_PID,77L,b.windows.taskbar.exePath(),"",b.box,
+                    1.0,1920,40,1920,40,"win_"+token,"uia_"+token,"UIA_REF","",Instant.now(),List.of("u9"),
+                    b.box,List.of(b.track));
+            if (i==2) sample.set(position(22,false));
+            if (i==3) sample.set(new WindowsUiaInspector.Slider("Position",10,110,21,"42,7","horizontal",
+                    b.track.box(),false,"new-focus"));
+            if (i==4) {
+                b.backend.resetObservationState();
+                sample.set(b.track);
+            }
+            b.backend.rememberObservationForTest(rec);
+            b.backend.rememberControlForTest(rec,"u9",b.track.runtimeId());
+            b.args.put("ref","u9");
+            b.args.put("binding_id",rec.bindingId());
+            b.args.put("snapshot_id",rec.snapshotId());
+            b.args.put("permit_id","inp_"+"%032x".formatted(i));
+            b.args.put("text",i==1 ? "left" : "vk_0x27");
+            var out=b.send();
+            if (i==0) {
+                assertEquals("false",out.path("effectOccurred").textValue());
+                assertEquals("NO_EFFECT",out.path("reason").textValue());
+            } else assertEquals("SENT_UNVERIFIED",out.path("status").textValue(),out::toString);
+            assertEquals(i+1,b.sdk.calls.stream().filter("press_key(pid)"::equals).count());
+        }
+    }
+
+    @Test void unmeasuredShortcutNeverInfersFailureFromNearbyRangesAndHiddenBeforeIsNotSent() throws Exception {
+        for (String key:List.of("ctrl+f","right")) {
+            var b=new SliderBench();
+            b.args.put("action","hotkey");
+            b.args.put("text",key);
+            b.args.remove("range_target");
+            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+                assertNotEquals("ctrl+f",key);
+                return null;
+            });
+            var result=b.send();
+            if ("ctrl+f".equals(key)) {
+                assertTrue(b.sdk.calls.contains("hotkey(pid)"));
+                assertFalse(result.has("rangeReadback"));
+            } else {
+                assertFalse(b.sdk.calls.contains("press_key(pid)"));
+                assertEquals("SLIDER_HIDDEN_OR_CHANGED",result.path("reason").textValue());
+                assertEquals("false",result.path("effectOccurred").textValue());
+            }
+        }
+    }
+
+    @Test void timeTrackTwentyFiveMinutesToTwoTenUsesTheSdkFrameAt125And150Percent() throws Exception {
+        var slider=new WindowsUiaInspector.Slider("Position",0,1500,0,"42,7","horizontal",
+                new Bounds(100,1050,1200,20),false);
+        assertArrayEquals(new int[]{204,1060},SliderAction.point(slider,
+                dev.jarvis.shared.protocol.SliderTarget.parse("seconds:1=130")));
+        for (int[] pixels:List.of(new int[]{1536,32},new int[]{1280,27})) {
+            var b=new SliderBench(slider);
+            var photo=frame(pixels[0],pixels[1]);
+            b.sdk.replies.put("get_window_state",a -> new ScriptedSdk.Reply(0,photo,""));
+            b.args.put("range_target","seconds:1=130");
+            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+                if (!points.isEmpty()) {
+                    assertTrue(b.clicks.isEmpty());
+                    assertEquals(new java.awt.Point(204,1060),points.getFirst());
+                    assertTrue(points.stream().allMatch(p->p.x>=202 && p.x<=205 && p.y>=1058 && p.y<=1061));
+                    return slider;
+                }
+                return new WindowsUiaInspector.Slider("Position",0,1500,131,id,"horizontal",slider.box(),false);
+            });
+            var result=b.send();
+            assertEquals("IN_TOLERANCE",result.at("/rangeReadback/state").asText(),result::toString);
+            assertEquals(1,b.clicks.size());
+            assertEquals(204*pixels[0]/1920,b.clicks.getFirst().path("x").asInt());
+            assertEquals(20*pixels[1]/40,b.clicks.getFirst().path("y").asInt());
+            assertEquals("background",b.clicks.getFirst().path("delivery_mode").asText());
+        }
+    }
+
+    @Test void keyBlockedIfTrackMovedTooFarBetweenPlanAndDispatch() throws Exception {
+        var b=new SliderBench();
+        b.args.put("action","hotkey");
+        b.args.put("text","right");
+        b.args.put("range_target","seconds:1=50");
+        b.backend.useRangeProbeForTest((w,id,points,active) -> position(19,false));
+        assertEquals("LONG_SEEK_REQUIRES_TRACK",b.send().path("reason").textValue());
+        assertFalse(b.sdk.calls.contains("press_key(pid)"));
     }
 }

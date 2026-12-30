@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.73";
+    static final String VERSION = "native-tools-v1.74";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -185,7 +185,7 @@ final class NativeToolSchema {
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(name)) {
             var measure=props.putObject(NativeAdjustment.FIELD);
             measure.putArray("type").add("string").add("null");
-            measure.put("description","One numeric action. Click a visible slider ref with seconds:<index>=<seconds> or range:<index>=<value> (1-based sliders index, exact matching ref). No coordinates. Use clock=<seconds> for a single clock pair without a range, vertical:<scroll ref>=<percent> or horizontal:<scroll ref>=<percent>. Null otherwise. Up to 6 attempts while error decreases. Switch after 2 stalls.");
+            measure.put("description","Required for every adjustment key or track click. Over 30s away use a track click. Use seconds:<index>=<seconds> or range:<index>=<value> (1-based sliders, click matching ref). Other measures: clock=<seconds> for one clock pair, vertical:<scroll ref>=<percent> or horizontal:<scroll ref>=<percent>. Null for unmeasured actions. Up to 6 attempts while improving. Switch after 2 stalls.");
         }
         if (NativeGoal.accepts(name)) {
             var goal=props.putObject(NativeGoal.FIELD);

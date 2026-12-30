@@ -270,10 +270,13 @@ public final class WindowInputSafety {
                     refFound = true;
                     if (args.has(SliderTarget.FIELD)) {
                         var target=SliderTarget.parse(args.path(SliderTarget.FIELD).textValue());
-                        if (target==null || !"slider".equals(ref.path("k").textValue())
-                                || !"click".equals(args.path("action").textValue())) return Tier.OBSERVATION_REQUIRED;
+                        boolean key="hotkey".equals(args.path("action").textValue());
+                        if (target==null || !key && (!"slider".equals(ref.path("k").textValue())
+                                || !"click".equals(args.path("action").textValue()))) return Tier.OBSERVATION_REQUIRED;
                         var track=snapshot.path("sliders").path(target.index()-1);
-                        if (track.path("adPlaying").asBoolean() || !target.matches(track,targetRef))
+                        boolean separate=key && !"slider".equals(ref.path("k").textValue());
+                        if (track.path("adPlaying").asBoolean()
+                                || !target.matches(track,separate?track.path("ref").textValue():targetRef))
                             return Tier.OBSERVATION_REQUIRED;
                     } else if ("slider".equals(ref.path("k").textValue())
                             && !Set.of("hotkey","hover").contains(args.path("action").asText())) return Tier.OBSERVATION_REQUIRED;

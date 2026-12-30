@@ -1021,6 +1021,15 @@ public static class NexaUia3 {
                 if (row==null || !row.ContainsKey("runtimeId") || !Object.Equals(row["runtimeId"],targetRid)
                     || !ValidRoot(root,hwnd,ownerId)) return 3;
                 if (ad) row["adPlaying"]=true;
+                if (pattern=="measure_key") {
+                    INexaUIAutomationElement focused;
+                    uia.GetFocusedElement(out focused);
+                    if (focused==null || GetForegroundWindow().ToInt64()!=hwnd ||
+                            !owners.Contains(IntProp(focused,30002)) || Flag(focused,30019)) return 3;
+                    string focus=Rid(focused);
+                    if (String.IsNullOrEmpty(focus)) return 3;
+                    row["focusedId"]=focus; // local only, never packed
+                }
                 Console.WriteLine(json.Serialize(row));
                 return 0;
             }

@@ -2521,7 +2521,7 @@ class LoopCoordinatorTest {
     @Test void twoNonDecreasingAttemptsForceMethodSwitchAndThirdFailureExhausts() {
         var name="seconds:1=90";
         // Branch 1: two stalls on UIA click reject same click (even new ref), allow hotkey switch, and recover.
-        var recover=adjustmentPath(0,0);
+        var recover=adjustmentPath(60,60);
         var m1=adjust(recover,name);
         assertFalse(m1.at("/measurement/errorDecreased").asBoolean());
         assertEquals(1,m1.at("/measurement/nonDecreasingStreak").intValue());
@@ -2534,7 +2534,7 @@ class LoopCoordinatorTest {
                 .put("binding_id",v1.path("bindingId").asText())
                 .put("snapshot_id",v1.path("snapshotId").asText())
                 .put("ref","u6");
-        nextAdjustmentStep(recover,click2,0,"u7");
+        nextAdjustmentStep(recover,click2,60,"u7");
         var m2=adjust(recover,name);
         assertFalse(m2.at("/measurement/errorDecreased").asBoolean());
         assertEquals(2,m2.at("/measurement/nonDecreasingStreak").intValue());
@@ -2551,7 +2551,7 @@ class LoopCoordinatorTest {
 
         var hotkey3=click3.deepCopy().put("action","hotkey").put("text","right");
         assertNull(NativeAdjustment.rejection(recover,hotkey3,name));
-        nextAdjustmentStep(recover,hotkey3,50,"u8");
+        nextAdjustmentStep(recover,hotkey3,80,"u8");
         var m3=adjust(recover,name);
         assertTrue(m3.at("/measurement/errorDecreased").asBoolean());
         assertEquals(0,m3.at("/measurement/nonDecreasingStreak").intValue());
@@ -2604,7 +2604,7 @@ class LoopCoordinatorTest {
     }
 
     @Test void imageAdjustmentMethodEnforcesSwitchAfterTwoStalls() {
-        var name="seconds:1=90";
+        var name="seconds:1=30";
         var path=new ArrayList<LoopStore.Call>();
         var base=adjustmentPath(0,0);
         var firstRead=base.getFirst();
@@ -3738,5 +3738,131 @@ class LoopCoordinatorTest {
         numeric.put("adPlaying",true);
         assertEquals("$.adjust_to:ad_playing_do_not_seek",NativeAdjustment.rejection(before,args,"seconds:1=30"));
         assertNotNull(NativeAdjustment.bindTrack(before,args.deepCopy(),"seconds:1=30"));
+    }
+
+    @Test void aNoEffectKeyIsSuppressedOnFreshIdsButNotAfterChangingFocusOrMeasuredState() {
+        var path=adjustmentPath(14,14);
+        var first=facts(path,0);
+        var last=facts(path,2);
+        for (var view:List.of(first,last)) {
+            view.putArray("refs").addObject().put("k","document").put("r","u1").put("n","Page").put("f",true);
+            view.withArray("refs").addObject().put("k","slider").put("r","u2").put("n","Position");
+            ((ObjectNode)view.at("/sliders/0")).put("ref","u2").put("orientation","horizontal");
+        }
+        var args=(ObjectNode)path.get(1).arguments();
+        args.put("action","hotkey").put("text","right").put("ref","u1");
+        args.remove(List.of("x","y","link_kind"));
+        assertNull(NativeAdjustment.bindTrack(path.subList(0,1),args,"seconds:1=19"));
+        assertEquals("seconds:1=19",args.path("range_target").textValue());
+        var evidence=facts(path,1).put("action","hotkey").put("ref","u1");
+        evidence.putObject("rangeReadback").put("state","NO_EFFECT").put("before",14).put("after",14);
+        var receipt=(ObjectNode)path.get(1).result();
+        NativeAdjustment.keyEvidence(receipt);
+        assertEquals("NO_EFFECT",receipt.path("keyEffect").textValue());
+        assertTrue(receipt.path("nextStep").asText().contains("focus"));
+        var result=adjust(path,"seconds:1=19");
+        assertEquals("NO_EFFECT",result.path("keyEffect").textValue());
+        var repeat=args.deepCopy().put("binding_id",last.path("bindingId").asText())
+                .put("snapshot_id",last.path("snapshotId").asText()).put("text","vk_0x27");
+        repeat.remove("range_target");
+        assertTrue(NativeAdjustment.repeatedKey(path,repeat));
+        assertFalse(NativeAdjustment.repeatedKey(path,repeat.deepCopy().put("text","left")));
+        ((ObjectNode)last.at("/refs/0")).put("n","Player");
+        assertFalse(NativeAdjustment.repeatedKey(path,repeat));
+        ((ObjectNode)last.at("/refs/0")).put("n","Page");
+        ((ObjectNode)last.at("/sliders/0")).put("value",17);
+        assertFalse(NativeAdjustment.repeatedKey(path,repeat));
+        last.remove("sliders");
+        assertFalse(NativeAdjustment.repeatedKey(path,repeat));
+    }
+
+    @Test void hiddenMeasurementDoesNotBecomeNoChangeFromAnIdenticalCachedValue() {
+        var path=adjustmentPath(14,14);
+        var args=(ObjectNode)path.get(1).arguments();
+        args.put("action","hotkey").put("text","right");
+        var action=facts(path,1).put("action","hotkey");
+        action.putObject("rangeReadback").put("state","UNKNOWN");
+        var pending=(ObjectNode)path.get(1).result();
+        NativeAdjustment.keyEvidence(pending);
+        var result=adjust(path,"seconds:1=19");
+        assertEquals("UNKNOWN",result.path("keyEffect").textValue());
+        assertFalse(result.has("measurement"));
+        assertEquals("UNKNOWN",NativeFeedback.latest(path).transition().name());
+        assertFalse(NativeAdjustment.repeatedKey(path,args));
+        action.remove("rangeReadback");
+        pending.remove("keyEffect");
+        NativeAdjustment.keyEvidence(pending);
+        assertFalse(pending.has("keyEffect"));
+    }
+
+    @Test void fineTuningUsesSecondsNotVolumeOrWheelAndRefusesBeyondThirtySeconds() {
+        var path=adjustmentPath(14,14);
+        var prior=path.subList(0,1);
+        var args=((ObjectNode)path.get(1).arguments()).deepCopy().put("action","hotkey").put("text","right");
+        assertNull(NativeAdjustment.rejection(prior,args,"seconds:1=44"));
+        assertEquals("$.adjust_to:click_track_for_long_seek",
+                NativeAdjustment.rejection(prior,args,"seconds:1=44.001"));
+        assertNull(NativeAdjustment.rejection(prior,args,"range:1=72"));
+        facts(path,0).putArray("texts").add("02:10 / 25:00");
+        assertEquals("$.adjust_to:click_track_for_long_seek",NativeAdjustment.rejection(prior,args,"clock=20"));
+        assertNull(NativeAdjustment.rejection(prior,args,"clock=100"));
+        assertNull(NativeAdjustment.rejection(prior,args.put("action","click").put("text",""),"seconds:1=150"));
+    }
+
+    @Test void declaredScrollKeyRequiresTheSameMeasuredAxisAndNeverReplaysWithoutProgress() {
+        for (String mode:List.of("unchanged","moved","gone","axis","focus")) {
+            var path=tracked("TRACKED","FOREGROUND");
+            for(int step:List.of(0,2)) {
+                var ref=(ObjectNode)facts(path,step).at("/refs/0");
+                ref.put("f",true).put("k","document").put("n","Page");
+                if(step==0 || !"gone".equals(mode)) ref.putObject("scroll")
+                        .put(step==2 && "axis".equals(mode)?"horizontalPercent":"verticalPercent",
+                            step==2 && "moved".equals(mode)?14:10);
+            }
+            ((ObjectNode)path.get(1).arguments()).put("action","hotkey").put("text","pagedown");
+            facts(path,1).put("action","hotkey");
+            if ("focus".equals(mode)) ((ObjectNode)facts(path,2).at("/refs/0")).put("f",false);
+            var read=adjust(path,"vertical:u1=80");
+            var last=facts(path,2);
+            var again=path.get(1).arguments().deepCopy();
+            ((ObjectNode)again).put("binding_id",last.path("bindingId").asText())
+                    .put("snapshot_id",last.path("snapshotId").asText());
+            boolean unknown=List.of("gone","axis").contains(mode);
+            assertEquals(unknown?"UNKNOWN":"moved".equals(mode)?"CHANGED":"NO_EFFECT",
+                    read.path("keyEffect").asText(),mode);
+            assertEquals("unchanged".equals(mode),NativeAdjustment.repeatedKey(path,again),mode);
+            if (unknown) assertEquals("UNKNOWN",NativeFeedback.latest(path).transition().name());
+            if ("unchanged".equals(mode)) assertTrue(read.path("nextStep").asText().contains("image"));
+        }
+    }
+
+    @Test void unchangedMeasuredDocumentBlocksAnUndeclaredSingleKeyButNotCopyOrAChangedState() {
+        for(String sample:List.of("still","copy","newState","hidden","edit","noGoal")) {
+            var path=adjustmentPath(14,14);
+            for(var view:List.of(facts(path,0),facts(path,2))) {
+                view.put("focus","MATCHED").putArray("refs").addObject()
+                        .put("k","edit".equals(sample)?"edit":"document").put("r","u1").put("f",true).put("n","Page");
+                view.withArray("refs").addObject().put("k","slider").put("r","u2").put("n","Position");
+                ((ObjectNode)view.at("/sliders/0")).put("ref","u2").put("orientation","horizontal");
+                range(view,"Sound",100,100).put("ref","u3").put("orientation","vertical");
+            }
+            var first=facts(path,0);
+            var last=facts(path,2);
+            for(var field:List.of("title","app","surfaceRole","status","pageHostHash","texts","truncated","offset","nextOffset","foreground","consequence"))
+                if (first.has(field)) last.set(field,first.path(field).deepCopy()); else last.remove(field);
+            if ("newState".equals(sample)) ((ObjectNode)last.at("/sliders/1")).put("value",80);
+            if ("hidden".equals(sample)) last.remove("sliders");
+            var args=(ObjectNode)path.get(1).arguments();
+            args.put("action","hotkey").put("text","copy".equals(sample)?"ctrl+c":"l").put("ref","u1");
+            facts(path,1).put("action","hotkey");
+            var result=(ObjectNode)path.get(2).result();
+            NativeAdjustment.readback(path.subList(0,2),path.get(2),result,
+                    "noGoal".equals(sample)?"Read the page":"Pause at 00:30");
+            var again=args.deepCopy().put("binding_id",last.path("bindingId").asText())
+                    .put("snapshot_id",last.path("snapshotId").asText());
+            assertEquals("still".equals(sample),"NO_EFFECT".equals(result.path("keyEffect").asText()),sample);
+            assertEquals("still".equals(sample),NativeAdjustment.repeatedKey(path,again),sample);
+            assertFalse(NativeAdjustment.repeatedKey(path,again.put("text","x")));
+        }
     }
 }

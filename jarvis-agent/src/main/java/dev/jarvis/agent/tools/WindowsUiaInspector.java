@@ -119,7 +119,10 @@ final class WindowsUiaInspector {
     }
 
     record Slider(String name, double min, double max, double value,
-                  String runtimeId, String orientation, WindowLayout.Bounds box, boolean adPlaying) {
+                  String runtimeId, String orientation, WindowLayout.Bounds box, boolean adPlaying, String focusedId) {
+        Slider(String name,double min,double max,double value,String id,String axis,WindowLayout.Bounds box,boolean ad) {
+            this(name,min,max,value,id,axis,box,ad,"");
+        }
         Slider(String name,double min,double max,double value) {
             this(name,min,max,value,null,null,null,false);
         }
@@ -135,7 +138,7 @@ final class WindowsUiaInspector {
                     && ("horizontal".equals(axis) && box.width()>1 || "vertical".equals(axis) && box.height()>1);
             return new Slider(label,row.path("min").asDouble(),row.path("max").asDouble(),
                     row.path("value").asDouble(),track?id:null,track?axis:null,track?box:null,
-                    row.path("adPlaying").asBoolean());
+                    row.path("adPlaying").asBoolean(),row.path("focusedId").asText(""));
         }
         @Override public String toString() { return "[slider reading]"; }
     }
