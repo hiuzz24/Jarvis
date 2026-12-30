@@ -194,6 +194,13 @@ final class WebReadback {
         String selector=null;
         UUID lastUnreadable=null;
         for (var c:calls) {
+            if (DelayedLinkRead.loading(c)) {
+                failures=1;
+                String app=LoopCoordinator.actedOn(c,calls);
+                selector=app==null ? "" : app;
+                lastUnreadable=c.request();
+                continue;
+            }
             if (OwnerWebLaunch.deliveredStep(c)) {
                 failures=0;
                 selector=null;
@@ -228,6 +235,8 @@ final class WebReadback {
         if (returning.active()) return returning.verify(owner,calls,read,result);
         var wait=addressWait(calls);
         if (!wait.permits(read.code(),read.arguments())) return OwnerWebLaunch.LINK_DENIED;
+        var slow=DelayedLinkRead.source(calls,read);
+        if (slow!=null) return DelayedLinkRead.verify(owner,calls,slow,read,result);
         if (wait.pending() && (!"verified".equals(result.path("status").textValue())
                 || !"OK".equals(data.path("status").textValue()) || !hostEvidence(data)))
             return OwnerWebLaunch.UNREADABLE;

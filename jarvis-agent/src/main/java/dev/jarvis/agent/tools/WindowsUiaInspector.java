@@ -392,7 +392,19 @@ final class WindowsUiaInspector {
             }
         }
 
-        WindowCandidate target = matches.getFirst();
+        return targetSnapshot(matches.getFirst(),offset,pageSize,permit,null);
+    }
+
+    JsonNode readAfterLink(WindowCandidate target,String outgoing,BooleanSupplier permit) throws Exception {
+        WindowsTools.check(permit);
+        evictExpired();
+        if (target==null || outgoing==null || !unlocked.getAsBoolean() || !ordinaryWindow(target)
+                || !windowScope.test(target)) throw new ToolFailure(Error.ACCESS_DENIED);
+        return targetSnapshot(target,0,256,permit,outgoing);
+    }
+
+    private JsonNode targetSnapshot(WindowCandidate target,int offset,int pageSize,BooleanSupplier permit,
+                                    String outgoing) throws Exception {
         String appLabel = safeApp(target.exePath());
         String titleLabel = safeTitle(target.title());
         if (target.elevated()) {
@@ -412,6 +424,8 @@ final class WindowsUiaInspector {
         if (raw == null || raw.state() == SnapshotState.STALE) {
             return snapshotError("NOT_FOUND", appLabel, titleLabel, "WINDOW_CHANGED");
         }
+        if (PendingDocumentRead.awaiting(outgoing,raw))
+            return snapshotError("UNAVAILABLE","","","DOCUMENT_PENDING");
         if (raw.state() == SnapshotState.PRIVATE) {
             return snapshotError("PRIVATE", appLabel, titleLabel, "PASSWORD_FIELD_VISIBLE");
         }

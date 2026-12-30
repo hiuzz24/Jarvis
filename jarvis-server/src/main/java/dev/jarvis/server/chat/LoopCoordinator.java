@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.server.tools.*;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.PendingPublicLink;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -1306,8 +1307,12 @@ import java.util.*;
     private boolean lookAgain(LoopStore.Run r,LoopStore.Call acted,List<LoopStore.Call> before) {
         var calls=loops.calls(r.id());
         var done=calls.stream().filter(c->c.id().equals(acted.id())&&c.result()!=null).findFirst().orElse(null);
-        String app=done==null||r.stop()||!r.tools().contains("uia_snapshot")||!LoopStore.fitsToolBudget(calls.size(),1)?null:actedOn(done,before);
-        if(app==null||app.isBlank())return false;
+        return done!=null && scheduleRead(r,acted,calls,actedOn(done,before));
+    }
+
+    private boolean scheduleRead(LoopStore.Run r, LoopStore.Call acted,List<LoopStore.Call> calls,String app) {
+        if (r.stop() || !r.tools().contains("uia_snapshot") || !LoopStore.fitsToolBudget(calls.size(),1)
+                || app==null || app.isBlank()) return false;
         var args=json.createObjectNode().put("app",app);
         if(ToolCatalog.arguments("uia_snapshot",args)==null||NativeToolSchema.validationError("uia_snapshot",args)!=null)return false;
         var look=new NativeToolCall(LOOK_PREFIX+UUID.nameUUIDFromBytes((r.id()+":"+acted.id()).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().replace("-",""),
@@ -1447,6 +1452,23 @@ import java.util.*;
                 stopBatch(r,c,envelope("failed","STALE_SURFACE",false,false));return;
             }
             JsonNode proposeArgs = c.arguments();
+            var slow=DelayedLinkRead.source(calls,c);
+            if (slow!=null) {
+                String key=DelayedLinkRead.token(slow,calls);
+                if (key==null || !"uia_snapshot".equals(c.code()) || !c.id().startsWith(LOOK_PREFIX)
+                        || c.arguments().size()!=1 || !r.tools().contains("uia_snapshot")
+                        || executionModes==null || !"DRIVE".equals(executionModes.get(r.owner()))
+                        || !consents.valid(id)) {
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.LINK_DENIED);
+                    return;
+                }
+                proposeArgs=((ObjectNode)c.arguments().deepCopy()).put(PendingPublicLink.BIND,key);
+                if (!DelayedLinkRead.matches(slow,calls,c,proposeArgs)
+                        || ToolCatalog.arguments(c.code(),proposeArgs)==null) {
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.LINK_DENIED);
+                    return;
+                }
+            }
             if("surface_pointer".equals(c.code())) {
                 if(permits==null||executionModes==null||!"DRIVE".equals(executionModes.get(r.owner()))){stopBatch(r,c,envelope("failed","SURFACE_DRIVE_AUTHORIZATION_REQUIRED",false,false));return;}
                 var issued=permits.issue(r.owner(),r.device(),r.id(),c.id(),c.target(),c.arguments().path("surface_id").asText(),c.arguments().path("snapshot_id").asText(),c.arguments().path("ref").asText()+">"+c.arguments().path("target_ref").asText(),c.arguments().path("action").asText(),"LOCAL_UI",r.epoch(),r.deadline().toInstant());
@@ -1649,13 +1671,17 @@ import java.util.*;
                     && !r.stop() && !c.arguments().path("app").asText("").isBlank()) {
                 // Not a wrong site, only no evidence yet. Keep page content out, allow another read, never an input.
                 var retry=envelope("failed",issue,false,true);
-                retry.put("nextStep","Retry uia_snapshot on the same app selector. No other tool until the address is verified.");
+                boolean automatic=DelayedLinkRead.source(calls,c)!=null;
+                if (!automatic) retry.put("nextStep","Retry uia_snapshot on the same app selector. No other tool until the address is verified.");
                 retry.put("addressRetriesLeft",WebReadback.AddressWait.RETRIES-origin.failures());
                 loops.finish(id,c,retry);
                 chains.remove(id);
                 for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
                     loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
-                queue(loops.find(id).orElseThrow());
+                if (automatic) {
+                    if (scheduleRead(r,c,loops.calls(id),origin.selector())) advance(id);
+                    else terminal(loops.find(id).orElseThrow(),"FAILED",OwnerWebLaunch.UNREADABLE);
+                } else queue(loops.find(id).orElseThrow());
                 return;
             }
             if (issue != null) {
@@ -1663,6 +1689,21 @@ import java.util.*;
                 stopBatch(r, c, envelope("failed", issue, false, false), issue);
                 return;
             }
+        }
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result.path("data").has(PendingPublicLink.FIELD)) {
+            if (!DelayedLinkRead.authorized(webConstraints(r,chats.find(id).orElseThrow().input()),
+                    calls,c,v.arguments(),result)) {
+                stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
+                return;
+            }
+            ((ObjectNode)result).put("goalVerified",false);
+            loops.finish(id,c,result);
+            chains.remove(id);
+            for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
+                loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
+            if (lookAgain(r,c,calls)) advance(id);
+            else terminal(loops.find(id).orElseThrow(),"FAILED",OwnerWebLaunch.UNREADABLE);
+            return;
         }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && !OwnerWebLaunch.projectLinkEvidence(result,v.arguments())) {
             stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
@@ -2765,6 +2806,8 @@ import java.util.*;
     }
 
     private static JsonNode stripServerArgs(String code, JsonNode args) {
+        if ("uia_snapshot".equals(code) && args!=null && args.has(PendingPublicLink.BIND))
+            return ((ObjectNode)args.deepCopy()).without(PendingPublicLink.BIND);
         if("surface_pointer".equals(code)&&args!=null&&args.isObject()){var copy=(ObjectNode)args.deepCopy();copy.remove("permit_id");copy.remove("execution_mode");return copy;}
         if ("window_vision_read".equals(code) && args != null && args.isObject()
                 && (args.has("payload_ref") || args.has("execution_mode"))) {
@@ -2799,6 +2842,13 @@ import java.util.*;
                                      String ownerCommand, InterruptedRecovery priorInput) {
         String code = call.code();
         JsonNode callArgs = call.arguments();
+        if ("uia_snapshot".equals(code)) {
+            var pending=DelayedLinkRead.source(calls,call);
+            if (pending!=null) return call.id().startsWith(LOOK_PREFIX) && dispatchedArgs!=null
+                    && DelayedLinkRead.matches(pending,calls,call,dispatchedArgs);
+            if (callArgs!=null && callArgs.has(PendingPublicLink.BIND)
+                    || dispatchedArgs!=null && dispatchedArgs.has(PendingPublicLink.BIND)) return false;
+        }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(code)) {
             if (callArgs == null || !callArgs.isObject() || callArgs.has("expected_host_hash")
                     || dispatchedArgs == null || !dispatchedArgs.isObject()) return false;

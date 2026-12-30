@@ -406,4 +406,95 @@ class BrowserReadinessTest {
         assertEquals(2,reads.get());
         assertEquals(1,sends.get());
     }
+
+    private Evidence knownOrigin() {
+        return new Evidence("www.example.org",true,"https://www.example.org/details/",false,"",false,
+                dev.jarvis.shared.protocol.PublicNavigation.Verdict.HTTPS,
+                BrowserLinkGuard.documentKey("https://www.example.org/first"));
+    }
+    @Test void onlyPositiveLoadingEvidenceCanRequestBoundReadbackAfterOneAuthorizedClick() throws Exception {
+        args.put("input_policy","ROUTINE");
+        var result=run(knownOrigin(),(w,r,on)->{time.set(5_000_000_000L);return Evidence.loading();});
+        assertEquals(1,sends.get());
+        assertEquals(1,reads.get());
+        assertEquals("SENT_UNVERIFIED",result.path("status").asText());
+        assertEquals("PUBLIC_LINK_LOADING",result.path("reason").asText());
+        assertTrue(ToolCatalog.validOutput("window_input_action",result));
+        assertTrue(dev.jarvis.shared.protocol.PendingPublicLink.valid(result));
+        assertTrue(dev.jarvis.shared.protocol.PendingPublicLink.valid(WindowReaction.receipt(result,"TRACKED")));
+        for (String field:java.util.List.of("errorDetail","linkTransition","typedStatus","interruption","rawUrl"))
+            assertFalse(ToolCatalog.validOutput("window_input_action",((ObjectNode)result.deepCopy()).put(field,"x")));
+        for (String host:java.util.List.of("127.0.0.1","localhost","name:bad","https://www.example.org/details/","192.168.0.1")){
+            ObjectNode altered=result.deepCopy();
+            ((ObjectNode)altered.get("pendingLink")).put("to",host);
+            assertFalse(ToolCatalog.validOutput("window_input_action",altered));
+        }
+        assertFalse(result.toString().contains("details"));
+    }
+
+    @Test void privatePageTimeoutOrOrdinaryMissingProbeIsNotLoadingEvidence() throws Exception {
+        args.put("input_policy","ROUTINE");
+        var result=run(knownOrigin(),(w,r,on)->{ time.addAndGet(9_000_000_000L);return null; });
+        assertEquals(1,sends.get());
+        assertFalse(result.has("pendingLink"));
+        assertEquals("BROWSER_DOMAIN_UNVERIFIED",result.path("reason").asText());
+    }
+
+    @Test void outgoingOldDocumentDoesNotGetAnotherWaitWindow() throws Exception {
+        args.put("input_policy","ROUTINE");
+        var result=run(knownOrigin(),(w,r,on)->{
+            if (reads.get()==1) return knownOrigin();
+            time.addAndGet(4_000_000_000L);
+            return Evidence.loading();
+        });
+        assertEquals(1,sends.get());
+        assertFalse(result.has("pendingLink"));
+        assertEquals("UNKNOWN",result.path("status").asText());
+    }
+
+    @Test void noDelayedReadAfterAnUnconfirmedOrWrongPayloadClick() throws Exception {
+        args.put("input_policy","ROUTINE");
+        for (String state:java.util.List.of("UNKNOWN","CANCELLED","SENT_UNVERIFIED")) {
+            var result=BrowserLinkGuard.click(args,window,"ref",active::get,(w,r,on)->{
+                if(r!=null) return knownOrigin();
+                time.addAndGet(6_000_000_000L);
+                return Evidence.loading();
+            },()->sent().put("ref","u2").put("status",state),time::get);
+            assertFalse(result.has("pendingLink"));
+        }
+    }
+
+    @Test void pendingReadIsBoundToTaskWindowProcessStartPhysicalEpochAndThreeAttempts() {
+        var task=java.util.UUID.randomUUID();
+        var key="ww_"+"7".repeat(32);
+        var binding=new DocumentReadback(prior,11);
+        String request=key+"."+prior.snapshot();
+        var pending=PendingDocumentRead.bind(task,binding,knownOrigin().documentKey(),key);
+        assertNotNull(pending);
+        assertNull(PendingDocumentRead.bind(null,binding,knownOrigin().documentKey(),key));
+        assertNull(PendingDocumentRead.bind(task,binding,null,key));
+        assertFalse(pending.claim(java.util.UUID.randomUUID(),request,window,714,11));
+        assertFalse(pending.claim(task,request+"a",window,714,11));
+        assertFalse(pending.claim(task,request,window,715,11));
+        assertFalse(pending.claim(task,request,window,714,12));
+        assertFalse(pending.claim(task,request,new WindowCandidate(714,92,22L,"viewer.exe","",
+                true,false,false,false,false),714,11));
+        assertFalse(pending.claim(task,request,new WindowCandidate(714,93,21L,"viewer.exe","",
+                true,false,false,false,false),714,11));
+        for (int i=0;i<3;i++) assertTrue(pending.claim(task,request,window,714,11));
+        assertFalse(pending.claim(task,request,window,714,11));
+    }
+
+    @Test void outgoingAddressAndMissingMetadataNeverReleaseContentAndWarningsWin() {
+        String key=knownOrigin().documentKey();
+        var same=new DocumentSafety.Page("www.example.org",dev.jarvis.shared.protocol.PublicNavigation.Verdict.HTTPS,Map.of(),key);
+        var changed=new DocumentSafety.Page("www.example.org",dev.jarvis.shared.protocol.PublicNavigation.Verdict.HTTPS,Map.of(),
+                BrowserLinkGuard.documentKey("https://www.example.org/details/"));
+        var warning=new DocumentSafety.Page(null,dev.jarvis.shared.protocol.PublicNavigation.Verdict.WARNING,Map.of(),null);
+        for (var page:java.util.Arrays.asList(same,changed,warning,null)) {
+            var view=new WindowsUiaInspector.SnapshotResult(WindowsUiaInspector.SnapshotState.OK,java.util.List.of(),
+                    false,"",null,null,java.util.List.of(),page);
+            assertEquals(page==same || page==null,PendingDocumentRead.awaiting(key,view));
+        }
+    }
 }

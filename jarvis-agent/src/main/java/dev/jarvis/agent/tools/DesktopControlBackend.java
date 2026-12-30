@@ -66,6 +66,10 @@ interface DesktopControlBackend extends AutoCloseable {
 
     JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception;
 
+    default JsonNode readAfterLink(WindowsUiaInspector.WindowCandidate target,String outgoing,
+                                   BooleanSupplier permitted) throws Exception {
+        throw new ToolFailure(dev.jarvis.shared.protocol.ToolProtocol.Error.ACCESS_DENIED);
+    }
     default JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted, boolean cite) throws Exception {
         return uiaSnapshot(app, offset, limit, permitted);
     }

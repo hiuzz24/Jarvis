@@ -15,6 +15,7 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.util.Map;
+import dev.jarvis.shared.protocol.PendingPublicLink;
 import java.util.function.BooleanSupplier;
 
 final class WindowsTools implements AutoCloseable {
@@ -205,7 +206,9 @@ final class WindowsTools implements AutoCloseable {
             var taskWindows=webWindowKeys;
             long observationEpoch=emergencyStop.physicalInputEpoch();
             var pending = pendingDocument.getAndSet(null);
-            var output = action.run(request.arguments(), permitted);
+            String follow="uia_snapshot".equals(request.toolCode()) ? request.arguments().get(PendingPublicLink.BIND) : null;
+            var output = follow==null ? action.run(request.arguments(), permitted)
+                    : readAfterLink(follow,permitted,sessionActive);
             if (pending!=null && "uia_snapshot".equals(request.toolCode()) && DocumentReadback.missing(output)) {
                 BooleanSupplier active=() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()
                         && !emergencyStop.isStopped() && emergencyStop.physicalInputEpoch()==pending.epoch();
@@ -324,6 +327,7 @@ final class WindowsTools implements AutoCloseable {
         lastScroll=null;
         lastInput=null;
         lastRefusal=null;
+        pendingLink=null;
         pendingDocument.set(null);
         WindowReaction before=null;
         if (!"GUIDE".equals(mode) && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
@@ -497,13 +501,41 @@ final class WindowsTools implements AutoCloseable {
         long epoch=emergencyStop.physicalInputEpoch();
         var witness=WindowReaction.begin(sid,target,uia.reactionSource());
         var inspected=witness==null ? null : new DocumentReadback(witness,epoch);
-        return BrowserLinkGuard.click(args,target,rid,() -> permitted.getAsBoolean() && sessionActive.getAsBoolean(),
+        var outgoing=new java.util.concurrent.atomic.AtomicReference<String>();
+        var keys=webWindowKeys;
+        var task=currentExecutionTask;
+        var receipt=BrowserLinkGuard.click(args,target,rid,() -> permitted.getAsBoolean() && sessionActive.getAsBoolean(),
                 (window,ref,active) -> {
-                    if (ref!=null) return BrowserLinkGuard.probe(window,ref,active);
+                    if (ref!=null) {
+                        var source=BrowserLinkGuard.probe(window,ref,active);
+                        if (source!=null) outgoing.set(source.documentKey());
+                        return source;
+                    }
                     if (inspected==null || !documentBound(inspected)) return null;
                     var observed=BrowserLinkGuard.probe(window,null,active);
                     return documentBound(inspected) ? observed : null;
                 }, () -> backend.windowInputAction(args,permitted,sessionActive));
+        if (PendingPublicLink.valid(receipt) && inspected!=null && keys==webWindowKeys
+                && task!=null && task.equals(currentExecutionTask) && documentBound(inspected)
+                && sessionActive.getAsBoolean() && permitted.getAsBoolean()) {
+            pendingLink=PendingDocumentRead.bind(task,inspected,outgoing.get(),keys.existing(target,epoch));
+        }
+        return receipt;
+    }
+
+    private JsonNode readAfterLink(String token,BooleanSupplier permitted,BooleanSupplier sessionActive) throws Exception {
+        var pending=pendingLink;
+        if (pending==null) throw new ToolFailure(Error.ACCESS_DENIED);
+        var windows=uia.reactionSource();
+        var target=windows.findWindow(pending.window.source().handle()).orElse(null);
+        BooleanSupplier bound=() -> pendingLink==pending && permitted.getAsBoolean()
+                && sessionActive.getAsBoolean() && documentBound(pending.window);
+        if (!bound.getAsBoolean() || !pending.claim(currentExecutionTask,token,target,windows.foregroundHwnd(),
+                emergencyStop.physicalInputEpoch())) throw new ToolFailure(Error.ACCESS_DENIED);
+        // Read only this HWND; an app name alone could resolve to a different browser/profile.
+        var snapshot=backend.readAfterLink(target,pending.outgoing,bound);
+        if (!bound.getAsBoolean()) throw new ToolFailure(Error.ACCESS_DENIED);
+        return snapshot;
     }
 
     private boolean documentBound(DocumentReadback pending) {
@@ -542,6 +574,7 @@ final class WindowsTools implements AutoCloseable {
     void clearOverlay(String reason) { annotator.clear(reason); }
     void cancelOverlayForRequest(java.util.UUID requestId) { annotator.cancelRequest(requestId); }
     DesktopControlBackend.StopOutcome cancelActiveInput(java.util.UUID requestId) {
+        pendingLink=null;
         lastChain=null;
         lastDraft=null;
         lastEditor=null;
@@ -591,6 +624,7 @@ final class WindowsTools implements AutoCloseable {
         }
     }
     private volatile RefusalRead lastRefusal;
+    private volatile PendingDocumentRead pendingLink;
     private final java.util.concurrent.atomic.AtomicReference<DocumentReadback> pendingDocument =
             new java.util.concurrent.atomic.AtomicReference<>();
     private volatile WindowReaction.ChainWitness lastChain;
@@ -618,6 +652,7 @@ final class WindowsTools implements AutoCloseable {
             resumingInput=interruptedInput.take(task==null ? null : task.interruptedRequest(),
                     emergencyStop.physicalInputEpoch(),System.nanoTime());
             missingReadback=task!=null && task.interruptedRequest()!=null && resumingInput==null;
+            pendingLink=null;
             pendingDocument.set(null);
             lastEditor=null;
             lastScroll=null;
@@ -639,6 +674,7 @@ final class WindowsTools implements AutoCloseable {
         lastChain=null;
         lastInput=null;
         lastRefusal=null;
+        pendingLink=null;
         pendingDocument.set(null);
         lastDraft=null;
         lastEditor=null;
@@ -708,6 +744,7 @@ final class WindowsTools implements AutoCloseable {
         resumingInput=null;
         lastInput=null;
         lastRefusal=null;
+        pendingLink=null;
         pendingDocument.set(null);
         lastDraft=null;
         lastEditor=null;

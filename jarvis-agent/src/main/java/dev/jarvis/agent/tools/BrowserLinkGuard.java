@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.agent.tools.WindowsUiaInspector.WindowCandidate;
 import dev.jarvis.shared.protocol.BrowserDestination;
 import dev.jarvis.shared.protocol.BrowserLinkPolicy;
+import dev.jarvis.shared.protocol.PendingPublicLink;
 import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.PublicNavigation;
 
@@ -80,7 +81,7 @@ final class BrowserLinkGuard {
 
     // Only for local equality during this click. An anchor does not imply a new document.
     // Called after PublicNavigation has checked scheme, host and any explicit port.
-    private static String documentKey(String address) {
+    static String documentKey(String address) {
         var uri = URI.create(address);
         String path = uri.getRawPath();
         String key = uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getHost().toLowerCase(Locale.ROOT)
@@ -160,6 +161,7 @@ final class BrowserLinkGuard {
         var budget = new DocumentReadback.Budget(clock);
         BooleanSupplier readPermit = active;
         String actual = null;
+        boolean loading=false;
         do {
             WindowsTools.check(active);
             Evidence after;
@@ -175,7 +177,9 @@ final class BrowserLinkGuard {
             WindowsTools.check(active);
             // An explicit gap is distinct from a positive read of the old document.
             // Recheck every surface before deciding to wait. Never issue the click again.
-            if (after != null && after.pending() && budget.waitForDocument(active)) {
+            loading=Evidence.loading().equals(after);
+            if (loading) {
+                if (!budget.waitForDocument(active)) break;
                 audit(oldHost,target,null,"DOCUMENT_PENDING");
                 continue;
             }
@@ -222,6 +226,23 @@ final class BrowserLinkGuard {
             if(redirected) proof.put("checked",after.state().name());
             return verified;
         } while (budget.available());
+        WindowsTools.check(active);
+        if (loading && budget.allowServerRead() && (follow || expectDocument)
+                && before.documentKey()!=null && BrowserLinkPolicy.publicScope(scope)
+                && "DRIVE".equals(args.get("execution_mode")) && "ROUTINE".equals(args.get("input_policy"))
+                && "PUBLIC_READING".equals(args.get("link_kind")) && "LOCAL_UI".equals(args.get("effect_class"))
+                && "click".equals(receipt.path("action").textValue()) && !receipt.has("interruption")
+                && args.get("binding_id").equals(receipt.path("bindingId").textValue())
+                && args.get("snapshot_id").equals(receipt.path("snapshotId").textValue())
+                && args.get("ref").equals(receipt.path("ref").textValue())) {
+            var waiting=WindowInputController.result("SENT_UNVERIFIED",args.get("binding_id"),args.get("snapshot_id"),
+                    args.get("ref"),"click","LOCAL_UI","unknown","UNVERIFIED",PendingPublicLink.WAIT);
+            waiting.putObject(PendingPublicLink.FIELD).put("from",oldHost).put("to",target);
+            if (PendingPublicLink.valid(waiting)) {
+                audit(oldHost,target,null,PendingPublicLink.WAIT);
+                return waiting;
+            }
+        }
         audit(oldHost,target,actual,"UNVERIFIED");
         return fail(args,true,UNKNOWN);
     }

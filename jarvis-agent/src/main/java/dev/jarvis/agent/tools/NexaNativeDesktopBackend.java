@@ -51,6 +51,12 @@ final class NexaNativeDesktopBackend implements DesktopControlBackend {
     }
 
     @Override
+    public JsonNode readAfterLink(WindowsUiaInspector.WindowCandidate target,String outgoing,
+                                  BooleanSupplier permitted) throws Exception {
+        return uia.readAfterLink(target,outgoing,permitted);
+    }
+
+    @Override
     public JsonNode uiaSnapshot(String app, int offset, int limit, BooleanSupplier permitted) throws Exception {
         return uia.snapshot(app, offset, limit, permitted);
     }

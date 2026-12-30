@@ -24,6 +24,7 @@ record DocumentReadback(WindowReaction source, long epoch) {
         // Seeing the previous document after dispatch is not a loading signal. Once seen,
         // even a later gap must not buy more time for this click.
         void limitToInitialRead() { outgoing=true; }
+        boolean allowServerRead() { return !outgoing; }
 
         Budget(LongSupplier clock) {
             this.clock=clock;

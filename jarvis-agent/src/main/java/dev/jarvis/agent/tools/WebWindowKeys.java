@@ -24,4 +24,9 @@ final class WebWindowKeys {
         var key=new Window(target.hwnd(),target.pid(),target.processStartEpochMs(),epoch);
         view.put("webWindowKey",identities.computeIfAbsent(key,ignored -> "ww_"+UUID.randomUUID().toString().replace("-","")));
     }
+
+    synchronized String existing(WindowsUiaInspector.WindowCandidate target,long epoch) {
+        if (target==null) return null;
+        return identities.get(new Window(target.hwnd(),target.pid(),target.processStartEpochMs(),epoch));
+    }
 }

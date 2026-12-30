@@ -730,4 +730,16 @@ class NativeProviderTest {
             sink.stop();
         }
     }
+
+    @Test void modelCannotDeclareAnInternalLinkWaitOrExpandItToAnotherRead() {
+        var request=dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode().put("app","Reader")
+                .put("read_after_link","ww_"+"8".repeat(32)+".uia_"+"3".repeat(16));
+        assertFalse(NativeToolSchema.function("uia_snapshot").toString().contains("read_after_link"));
+        assertEquals("$:additional_properties",NativeToolSchema.validationError("uia_snapshot",request));
+        assertNotNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request));
+        assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("app","DESKTOP_SHELL")));
+        assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("offset",5)));
+        assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("citation_for","secret")));
+        assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("read_after_link","other")));
+    }
 }

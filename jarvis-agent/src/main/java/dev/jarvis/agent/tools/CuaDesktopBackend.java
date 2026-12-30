@@ -329,6 +329,19 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             }
         }
         if (target == null) return withForeground(emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND"));
+        return targetSnapshot(target,offset,limit,permitted,cite,null);
+    }
+
+    @Override public JsonNode readAfterLink(WindowsUiaInspector.WindowCandidate target,String outgoing,
+                                            BooleanSupplier permitted) throws Exception {
+        WindowsTools.check(permitted);
+        if (!unlockedProbe.getAsBoolean() || target==null || outgoing==null || liveWindows==null)
+            throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+        return targetSnapshot(target,0,256,permitted,false,outgoing);
+    }
+
+    private JsonNode targetSnapshot(WindowsUiaInspector.WindowCandidate target,int offset,int limit,
+                                    BooleanSupplier permitted,boolean cite,String outgoing) throws Exception {
         if (!target.visible() || target.iconic() || !processAllow.test(target)) {
             return emptyUiaResult("NOT_FOUND", "WINDOW_NOT_FOUND");
         }
@@ -344,7 +357,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             if (busy.code != ToolProtocol.Error.DEADLINE_EXCEEDED) throw busy;
             return emptyUiaResult("UNAVAILABLE", "UIA_UNAVAILABLE_USE_VISION");
         }
-        if ("NONE".equals(liveUia.lastFocusEvidence) && liveWindows.foregroundHwnd() == target.hwnd()
+        if (outgoing==null && "NONE".equals(liveUia.lastFocusEvidence) && liveWindows.foregroundHwnd() == target.hwnd()
                 && snapshot.state() == WindowsUiaInspector.SnapshotState.OK
                 && snapshot.refs().stream().anyMatch(r -> editableKind(r.kind()))) {
             // A surface that just opened (Search) takes a moment to focus its box; one more read here saves the model
@@ -352,6 +365,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             Thread.sleep(300);
             snapshot = readScopedUia(target, offset, Math.min(limit, 256), permitted, cite);
         }
+        if (outgoing!=null && snapshot.state()==WindowsUiaInspector.SnapshotState.ELEVATED)
+            return emptyUiaResult("UAC_SECURE_DESKTOP","ELEVATED_WINDOW");
+        if (PendingDocumentRead.awaiting(outgoing,snapshot))
+            return emptyUiaResult("UNAVAILABLE","DOCUMENT_PENDING");
         String focusEvidence = liveUia.lastFocusEvidence;
         var texts = liveUia.lastTexts;
         if (snapshot.state() != WindowsUiaInspector.SnapshotState.OK) {

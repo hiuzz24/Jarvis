@@ -9,7 +9,8 @@ import java.util.Map;
 /** Transient UIA evidence. Raw document paths and warning text never leave this process. */
 final class DocumentSafety {
     private DocumentSafety() {}
-    record Page(String host, PublicNavigation.Verdict verdict, Map<String,String> links) {
+    record Page(String host, PublicNavigation.Verdict verdict, Map<String,String> links, String documentKey) {
+        Page(String host, PublicNavigation.Verdict verdict, Map<String,String> links) { this(host,verdict,links,null); }
         Page { links=Map.copyOf(links); }
         @Override public String toString() { return "[local document check "+verdict+"]"; }
     }
@@ -41,7 +42,7 @@ final class DocumentSafety {
             }
         }
         System.out.println("NEXA document actualHost="+(host==null?"UNVERIFIED":host)+" verdict="+verdict);
-        return new Page(host,verdict,links);
+        return new Page(host,verdict,links,verdict.readable() ? BrowserLinkGuard.documentKey(address) : null);
     }
 
     static String denial(Map<String,String> args,Page page) {

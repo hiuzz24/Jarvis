@@ -137,6 +137,9 @@ final class BrowserReturn {
 
     /** Only these constants go into the model's history. The current binding is offered separately. */
     static JsonNode history(JsonNode result) {
+        if (result!=null && result.at("/data/pendingLink").isObject())
+            return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                    .put("status","unknown").put("code","PUBLIC_LINK_LOADING").put("goalVerified",false);
         if (result==null || !result.path("backOnly").asBoolean()) return result;
         return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
                 .put("status","restricted").put("code",ONLY).put("goalVerified",false)

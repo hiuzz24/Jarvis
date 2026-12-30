@@ -1604,4 +1604,149 @@ import static org.mockito.Mockito.*;
         assertEquals(1,store.calls(id).stream().filter(c -> "hover".equals(c.arguments().path("action").asText())).count());
         loop.cancel(id);
     }
+
+    private static final String DOCUMENT_WINDOW="ww_"+"4".repeat(32);
+
+    private UUID startLoadingLink() throws Exception {
+        var modes=app.getBean(ExecutionModeRegistry.class);
+        savedLinkMode=modes.get(OWNER);
+        modes.set(OWNER,"DRIVE");
+        var id=run("Consult two public references");
+        allowTool("uia_snapshot");allowTool("window_input_action");
+        reply(toolCall("read_start","uia_snapshot",json.createObjectNode().put("app","reader")));
+        loop.process(id);
+        var doc=webPage("www.example.org","0123456789abcdef").put("webSafety","HTTPS")
+                .put("pageHost","www.example.org").put("webWindowKey",DOCUMENT_WINDOW);
+        receiveOutput(current(id),doc);
+        loop.reconcile();
+        assertTrue(store.calls(id).getLast().result().hasNonNull("checkedWebHost"));
+        reply(toolCall("follow_once","window_input_action",inputArgs("click","").put("link_kind","PUBLIC_READING")));
+        loop.process(id);
+        UUID click=current(id);
+        var payload=history.get(OWNER,click).arguments();
+        assertTrue(loop.allows(click,OWNER,device,"window_input_action",payload));
+        var receipt=documentClick().put("reason","PUBLIC_LINK_LOADING").put("targetState","TRACKED")
+                .put("transition","UNKNOWN");
+        receipt.remove("linkTransition");
+        receipt.putObject("pendingLink").put("from","www.example.org").put("to","docs.example.org");
+        receiveOutput(click,receipt);
+        loop.reconcile();
+        var calls=store.calls(id);
+        assertEquals(3,calls.size(),calls::toString);
+        assertEquals("uia_snapshot",calls.getLast().code());
+        assertNull(calls.getLast().request());
+        assertEquals(1,WebReadback.addressWait(calls).failures());
+        assertTrue(store.addressReadAgeMillis(id,click).isPresent());
+        assertFalse(store.addressReadAgeMillis(UUID.randomUUID(),click).isPresent());
+        assertFalse(loop.allows(click,OWNER,device,"window_input_action",payload));
+        assertTrue(store.messages(id).stream().noneMatch(m->String.valueOf(m.content()).contains("docs.example.org")));
+        return id;
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode delayedPage(String host) {
+        var page=webPage(host,"abcabcabcabcabca").put("webSafety","HTTPS")
+                .put("pageHost",host).put("webWindowKey",DOCUMENT_WINDOW);
+        page.putObject("reactionTo").put("snapshotId","uia_0123456789abcdef").put("relation","FOREGROUND");
+        return page;
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode loadingAgain() {
+        var page=json.createObjectNode().put("status","UNAVAILABLE").put("app","").put("title","")
+                .put("bindingId","").put("snapshotId","").put("truncated",false).put("reason","DOCUMENT_PENDING");
+        page.putArray("refs"); page.putArray("candidates");
+        return page;
+    }
+
+    private UUID dueRead(UUID id, LoopCoordinator controller,long minimum) throws Exception {
+        var before=store.calls(id);
+        var prior=before.get(before.size()-2).request();
+        long limit=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(minimum+5000);
+        while (store.calls(id).getLast().request()==null && !store.find(id).orElseThrow().terminal() && System.nanoTime()<limit) {
+            controller.reconcile();
+            Thread.sleep(55);
+        }
+        var last=store.calls(id).getLast();
+        assertEquals("uia_snapshot",last.code());
+        assertNotNull(last.request(),()->String.valueOf(last.result()));
+        var wire=(com.fasterxml.jackson.databind.node.ObjectNode)history.get(OWNER,last.request()).arguments();
+        assertEquals(DOCUMENT_WINDOW+".uia_0123456789abcdef",wire.path("read_after_link").textValue());
+        assertTrue(controller.allows(last.request(),OWNER,device,"uia_snapshot",wire));
+        assertFalse(controller.allows(last.request(),OWNER,device,"uia_snapshot",wire.deepCopy().without("read_after_link")));
+        assertFalse(controller.allows(last.request(),OWNER,device,"uia_snapshot",wire.deepCopy().put("app","other")));
+        long elapsed=jdbc.sql("""
+            SELECT floor(extract(epoch FROM (t.created_at-e.finished_at))*1000)::bigint
+            FROM tool_requests t CROSS JOIN tool_executions e WHERE t.id=? AND e.request_id=?
+            """).params(last.request(),prior).query(Long.class).single();
+        System.out.printf("NEXA_METRIC pending_link_retry_ms=%d minimum_ms=%d%n",elapsed,minimum);
+        assertTrue(elapsed>=minimum,"elapsed="+elapsed);
+        assertEquals(1L,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+        return last.request();
+    }
+
+    @Test void slowLinkPersistsThreeBoundReadsAcrossRestartAndOnlyThenReturnsASafePage() throws Exception {
+        var id=startLoadingLink();
+        var restored=new LoopCoordinator(new LoopStore(jdbc,json),chats,consents,requests,history,provider,usage,settings,json,tm,true);
+        restored.executionModeRegistry(app.getBean(ExecutionModeRegistry.class));
+        restored.recover();
+        for (long minimum:List.of(2000L,4000L,8000L)) {
+            UUID read=dueRead(id,restored,minimum);
+            var page=minimum==8000 ? delayedPage("reference.net") : loadingAgain();
+            receiveOutput(read,page);
+            restored.reconcile();
+        }
+        var done=store.calls(id);
+        assertEquals(5,done.size());
+        assertEquals("verified",done.getLast().result().path("status").asText(),done::toString);
+        assertEquals(BrowserDestination.hostDigest("reference.net"),done.getLast().result().path("checkedWebHost").textValue());
+        assertFalse(WebReadback.addressWait(done).pending());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        loop.cancel(id);
+    }
+
+    @Test void slowLinkNeverForwardsContentFromAnotherWindow() throws Exception {
+        var id=startLoadingLink();
+        var other=delayedPage("reference.net").put("title","NEVER_FORWARD").put("webWindowKey","ww_"+"a".repeat(32));
+        receiveOutput(dueRead(id,loop,2000),other);
+        loop.reconcile();
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertEquals(OwnerWebLaunch.LINK_DENIED,store.calls(id).getLast().result().path("code").textValue());
+        assertTrue(store.messages(id).stream().noneMatch(m -> String.valueOf(m.content()).contains("NEVER_FORWARD")));
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
+
+    @Test void slowLinkWarningIsTerminalAndContentIsWithheld() throws Exception {
+        var id=startLoadingLink();
+        var blocked=delayedPage("reference.net").put("title","NEVER_FORWARD").put("webSafety","WARNING");
+        blocked.remove(List.of("webWindowKey","pageHostHash","pageHost"));
+        receiveOutput(dueRead(id,loop,2000),blocked);
+        loop.reconcile();
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertEquals(WebReadback.WARNING,store.calls(id).getLast().result().path("code").textValue());
+        assertTrue(store.messages(id).stream().noneMatch(m -> String.valueOf(m.content()).contains("NEVER_FORWARD")));
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
+
+    @Test void slowLinkYieldsToStopWithoutAnotherDispatch() throws Exception {
+        var id=startLoadingLink();
+        loop.cancel(id);
+        loop.reconcile();
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertNull(store.calls(id).getLast().request());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
+
+    @Test void threeUnreadablePublicLinkChecksDoNotScheduleAFourthOrCallTheModel() throws Exception {
+        var id=startLoadingLink();
+        for (long minimum:List.of(2000L,4000L,8000L)) {
+            UUID read=dueRead(id,loop,minimum);
+            receiveOutput(read,loadingAgain());
+            loop.reconcile();
+        }
+        assertEquals(5,store.calls(id).size());
+        assertEquals(OwnerWebLaunch.UNREADABLE,store.calls(id).getLast().result().path("code").textValue());
+        assertTrue(store.find(id).orElseThrow().terminal());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
 }

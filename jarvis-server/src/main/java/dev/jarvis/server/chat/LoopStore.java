@@ -250,8 +250,11 @@ import java.util.*;
         return jdbc.sql("""
                 SELECT floor(extract(epoch FROM (clock_timestamp()-e.finished_at))*1000)::bigint
                 FROM loop_calls c JOIN tool_executions e ON e.request_id=c.tool_request_id
-                WHERE c.request_id=? AND c.tool_request_id=? AND c.tool_code='uia_snapshot'
-                  AND c.state='FINAL' AND c.result->>'code'=? AND e.finished_at IS NOT NULL
+                WHERE c.request_id=? AND c.tool_request_id=? AND c.state='FINAL' AND e.finished_at IS NOT NULL
+                  AND ((c.tool_code='uia_snapshot' AND c.result->>'code'=?)
+                    OR (c.tool_code='window_input_action' AND c.result->>'code'='SENT_UNVERIFIED'
+                        AND c.result->'data'->>'reason'='PUBLIC_LINK_LOADING'
+                        AND jsonb_typeof(c.result->'data'->'pendingLink')='object'))
                 """).params(run,request,OwnerWebLaunch.UNREADABLE).query(Long.class).optional();
     }
     void finish(UUID id,Call c,JsonNode result) {
