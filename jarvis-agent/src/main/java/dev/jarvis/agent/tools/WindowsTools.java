@@ -35,6 +35,8 @@ final class WindowsTools implements AutoCloseable {
     private final NexaCursorController cursorController = new NexaCursorController(uia, annotator, windowInput);
     private final WindowsVisionCapture vision = new WindowsVisionCapture(tabs::connectedBrowsers, uia);
     private final DesktopControlBackend backend = selectBackend();
+    private final HoverPointer reveal = new HoverPointer(new Win32Hover(uia.reactionSource()),
+            emergencyStop::physicalInputEpoch, () -> inputGuardActive() && !emergencyStop.isStopped());
     private final Win32InputGuard inputGuard;
     private volatile java.util.Map<Long,Long> nativeProcessScope;
     void restrictNativeProcesses(java.util.Map<Long,Long> identities){
@@ -103,7 +105,9 @@ final class WindowsTools implements AutoCloseable {
         } else {
             this.inputGuard = null;
         }
+        windowInput.hoverPointer(reveal);
         if (backend instanceof CuaDesktopBackend cua) {
+            cua.hoverPointer(reveal);
             cua.observeInputDrain(emergencyStop::lastInjectedEventNanos, this::inputGuardActive,
                     emergencyStop::injectedEventCount, emergencyStop::recentInjectedCadenceNanos);
         }
@@ -401,7 +405,16 @@ final class WindowsTools implements AutoCloseable {
         interruptedInput.beginning(requestId,before,draft,args.get("action"),System.nanoTime());
         var scroll="DRIVE".equals(mode) && backend instanceof CuaDesktopBackend
                 ? ScrollReadback.begin(before,inputEpoch,args,backend::observedRuntimeId) : null;
-        var result=sendDesktopAction(args,mode,allowed,sessionActive,scroll);
+        boolean hover="hover".equals(args.get("action"));
+        final BooleanSupplier actionPermit=allowed;
+        BooleanSupplier authorized=hover ? () -> actionPermit.getAsBoolean() && !emergencyStop.isStopped()
+                && emergencyStop.physicalInputEpoch()==inputEpoch : allowed;
+        var result=sendDesktopAction(args,mode,authorized,sessionActive,scroll);
+        if (!hover && "DRIVE".equals(mode) && reveal.parked()
+                && java.util.Set.of("SENT_UNVERIFIED","VERIFIED").contains(result.path("status").asText())) {
+            var used=before==null ? null : uia.reactionSource().findWindow(before.handle()).orElse(null);
+            reveal.restore(used, () -> actionPermit.getAsBoolean() && sessionActive.getAsBoolean());
+        }
         taskCorrections.finish(field,args,result,inputEpoch);
         if (continuation!=null && continuation.action().equals(args.get("action"))) resumingInput=null;
         String state="UNAVAILABLE";
@@ -534,6 +547,7 @@ final class WindowsTools implements AutoCloseable {
         lastEditor=null;
         lastScroll=null;
         pointerOverlay.clear();
+        reveal.interrupt();
         surfaces.cancelActive();
         if (requestId != null) {
             var outcome = backend.cancelActive(requestId, "CANCEL_REQUEST");
@@ -546,7 +560,7 @@ final class WindowsTools implements AutoCloseable {
         }
         return null;
     }
-    void revokeOverlay() { pointerOverlay.clear(); annotator.revokePermission(); }
+    void revokeOverlay() { reveal.interrupt(); pointerOverlay.clear(); annotator.revokePermission(); }
 
     private java.util.UUID currentExecutionTask;
     private volatile WindowReaction lastInput;
@@ -599,6 +613,7 @@ final class WindowsTools implements AutoCloseable {
         if(!java.util.Objects.equals(currentExecutionTask,next)) {
             lastChain=null;
             pointerOverlay.clear();
+            reveal.reset();
             backend.resetObservationState();
             resumingInput=interruptedInput.take(task==null ? null : task.interruptedRequest(),
                     emergencyStop.physicalInputEpoch(),System.nanoTime());
@@ -629,6 +644,7 @@ final class WindowsTools implements AutoCloseable {
         lastEditor=null;
         lastScroll=null;
         pointerOverlay.clear();
+        reveal.interrupt();
         surfaces.cancelActive();
         annotator.clear(reason == null ? "EMERGENCY_STOP" : reason);
         var outcome = backend.emergencyStop(reason == null ? "EMERGENCY_STOP" : reason);
@@ -685,6 +701,7 @@ final class WindowsTools implements AutoCloseable {
     }
 
     @Override public void close() {
+        reveal.interrupt();
         interruptedInput.clear();
         corrections=new EntryCorrections();
         webWindowKeys=new WebWindowKeys();

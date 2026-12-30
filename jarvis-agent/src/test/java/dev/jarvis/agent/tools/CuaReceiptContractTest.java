@@ -2348,4 +2348,38 @@ class CuaReceiptContractTest {
             assertEquals(List.of("type_text(pid)","type_text(pid)"),calls);
         }
     }
+
+    @Test void imageHoverUsesBoundDesktopPointNoCuaInvocationAndNoActivation() throws Exception {
+        for (String state : List.of("virtual","background","covered","moved","inactive")) {
+            var sdk=new ScriptedSdk();
+            var windows=new FakeWindows(){
+                @Override public long foregroundHwnd() { return "background".equals(state)?12:TASKBAR; }
+                @Override public Optional<Bounds> windowBounds(WindowCandidate target) {
+                    return Optional.of(new Bounds("moved".equals(state)?90:0,1040,1920,40));
+                }
+            };
+            if ("covered".equals(state)) windows.hit=8;
+            var backend=backend(sdk,windows);
+            var r=taskbarRecord();
+            var rec=new CuaDesktopBackend.WindowRecord(r.hwnd(),r.pid(),r.processStartEpochMs(),r.app(),r.title(),
+                    r.windowBounds(),1,960,20,1920,40,r.bindingId(),r.snapshotId(),"IMAGE_PIXELS","",
+                    Instant.now(),List.of("u1"));
+            backend.rememberObservationForTest(rec);
+            backend.useActivatorForTest((window,active)->{throw new AssertionError("hover cannot activate");});
+            var port=new VisualInputFeatureTest.MotionPort(windows.taskbar,new java.awt.Point(16,1050));
+            port.afterVirtual=()->port.visible=true;
+            backend.hoverPointer(port.pointer);
+            var args=port.args(1);
+            args.put("x","8");
+            args.put("y","5");
+            var receipt=backend.windowInputAction(args,()->!"inactive".equals(state),()->true);
+            assertTrue(ToolCatalog.validOutput("window_input_action",receipt),receipt::toString);
+            assertEquals("virtual".equals(state)?"SENT_UNVERIFIED":"inactive".equals(state)?"CANCELLED":"STALE_TARGET",
+                    receipt.path("status").asText(),state+" "+receipt);
+            assertEquals("virtual".equals(state),port.events.contains("virtual"),state);
+            assertTrue(port.destinations.isEmpty());
+            assertTrue(sdk.calls.isEmpty());
+            assertEquals("PERMIT_REPLAYED",backend.windowInputAction(args,()->true,()->true).path("reason").asText());
+        }
+    }
 }

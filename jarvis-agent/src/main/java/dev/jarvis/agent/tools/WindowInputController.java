@@ -174,6 +174,8 @@ final class WindowInputController {
     private final Sleeper sleeper;
     private final Runnable clearOverlay;
     private final EmergencyStopArbiter arbiter;
+    private HoverPointer hoverPointer;
+    void hoverPointer(HoverPointer pointer) { hoverPointer=pointer; }
     private final Set<String> seenPermits = Collections.newSetFromMap(new LinkedHashMap<>(64, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
@@ -229,7 +231,10 @@ final class WindowInputController {
         sender.releaseHeldInputs();
     }
     boolean hasHeldInputs() { return sender.hasHeldInputs(); }
-    void pointerObserver(java.util.function.Consumer<NativePointerOverlay.Event> observer){if(sender instanceof Win32InputSender nativeSender)nativeSender.observer=observer;}
+    void pointerObserver(java.util.function.Consumer<NativePointerOverlay.Event> observer){
+        if(sender instanceof Win32InputSender nativeSender) nativeSender.observer=observer;
+        if(hoverPointer!=null) hoverPointer.observe(observer);
+    }
 
 
     JsonNode execute(Map<String, String> args, BooleanSupplier permit) throws Exception {
@@ -275,7 +280,7 @@ final class WindowInputController {
         final boolean elementClick=Set.of("click","right_click","double_click").contains(action);
         if (args.containsKey("x")) {
             if (elementClick) System.out.println("NEXA click source=IMAGE_PIXELS hit=UNCHANGED");
-            return new VisualInputController(resolver,probe,sender,sleeper,clearOverlay,arbiter).execute(args,permit);
+            return new VisualInputController(resolver,probe,sender,sleeper,clearOverlay,arbiter).execute(args,permit,hoverPointer);
         }
         ResolveResult resolved = resolver.resolve(bindingId, snapshotId, ref);
         if (resolved == null || resolved.status() == ResolveStatus.STALE_TARGET) {
@@ -416,11 +421,13 @@ final class WindowInputController {
         }
         final boolean keyboardAction = Set.of("type", "type_and_submit", "hotkey").contains(action);
         Point targetPoint = null;
+        if ("hover".equals(action) && probe.foregroundHwnd() != window.hwnd())
+            return HoverPointer.refused(args,"HOVER_FOREGROUND_OR_POINT_CHANGED");
         if (!keyboardAction) {
             targetPoint = safeTargetPoint(pre.physicalBox(), pre.clientBox());
             clearOverlay.run();
             var obscured = targetPoint == null ? Optional.<ObscuredHit>empty() : findObscuredAt(window, targetPoint.x, targetPoint.y);
-            if ((targetPoint == null || obscured.isPresent()) && (probe.foregroundHwnd() != window.hwnd() || window.iconic())) {
+            if (!"hover".equals(action) && (targetPoint == null || obscured.isPresent()) && (probe.foregroundHwnd() != window.hwnd() || window.iconic())) {
                 if (!permit.getAsBoolean()) {
                     return result("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
                 }
@@ -488,16 +495,18 @@ final class WindowInputController {
                     obscured = targetPoint == null ? Optional.empty() : findObscuredAt(window, targetPoint.x, targetPoint.y);
                 }
             }
-            if (elementClick) {
+            if (elementClick || "hover".equals(action)) {
                 var picked=probe.clickPoint(window,control.runtimeId(),pre,permit);
                 if (picked.reason()!=null) {
                     ElementClick.log("NATIVE",picked.reason());
                     resolver.invalidate(bindingId);
+                    if ("hover".equals(action) && ElementClick.COVERED.equals(picked.reason()))
+                        return HoverPointer.refused(args,"HOVER_FOREGROUND_OR_POINT_CHANGED");
                     String status="PASSWORD_FIELD_VISIBLE".equals(picked.reason()) ? "PRIVATE" : "STALE_TARGET";
                     return result(status,bindingId,snapshotId,ref,action,effectClass,"false","NONE",picked.reason());
                 }
                 targetPoint=picked.point();
-                if ("button".equals(control.kind())) emission.buttonScope(picked.buttonScope());
+                if (elementClick && "button".equals(control.kind())) emission.buttonScope(picked.buttonScope());
                 ElementClick.log("NATIVE",picked.alternate() ? "EXPOSED" : "CENTER");
                 obscured=targetPoint==null ? Optional.empty() : findObscuredAt(window,targetPoint.x,targetPoint.y);
             }
@@ -576,7 +585,20 @@ final class WindowInputController {
                 case "click" -> sender.clickAt(targetPoint.x, targetPoint.y);
                 case "right_click" -> sender.rightClickAt(targetPoint.x,targetPoint.y);
                 case "double_click" -> {sender.clickAt(targetPoint.x,targetPoint.y);WindowsTools.check(permit);if(arbiter.isStopped()||arbiter.physicalInputEpoch()!=dispatchOwnerEpoch)throw new IllegalStateException("INTERRUPTED");sender.clickAt(targetPoint.x,targetPoint.y);}
-                case "hover" -> sender.movePointer(targetPoint.x,targetPoint.y);
+                case "hover" -> {
+                    if (hoverPointer==null) return HoverPointer.refused(args,"HOVER_BOUND_WINDOW_REQUIRED");
+                    Point at=targetPoint;
+                    var original=pre;
+                    BooleanSupplier live=()->permit.getAsBoolean() && !arbiter.isStopped()
+                            && arbiter.physicalInputEpoch()==editorEpoch && probe.desktopUnlocked();
+                    try {
+                        return hoverPointer.reveal(args,window,at,live,() -> {
+                            if (!sameEditable(control,resolver.resolve(bindingId,snapshotId,ref))) return false;
+                            var hit=probe.clickPoint(window,control.runtimeId(),original,live);
+                            return hit.reason()==null && at.equals(hit.point());
+                        });
+                    } finally { resolver.invalidate(bindingId); }
+                }
                 case "scroll" -> {for(int notch=0;notch<Integer.parseInt(args.getOrDefault("steps","1"));notch++){WindowsTools.check(permit);if(arbiter.isStopped()||arbiter.physicalInputEpoch()!=dispatchOwnerEpoch)throw new IllegalStateException("INTERRUPTED");sender.scrollAt(targetPoint.x,targetPoint.y,text);}}
                 case "type" -> {
                     showBesideEditor(pre);
@@ -1278,11 +1300,15 @@ final class WindowInputController {
         private volatile boolean leftButtonHeld = false;
 
         @Override public void movePointer(int x,int y){
-            var desktop=new Bounds(User32.INSTANCE.GetSystemMetrics(76),User32.INSTANCE.GetSystemMetrics(77),User32.INSTANCE.GetSystemMetrics(78),User32.INSTANCE.GetSystemMetrics(79));
-            INPUT[] inputs=clickInputs(x,y,desktop);
-            DWORD sent=User32.INSTANCE.SendInput(new DWORD(1),inputs,inputs[0].size());
-            if(sent.intValue()!=1)throw new IllegalStateException("MOVE_SENDINPUT_FAILED");
+            if (!moveOnly(x,y,()->true)) throw new IllegalStateException("MOVE_SENDINPUT_FAILED");
             feedback(x,y,leftButtonHeld);
+        }
+        static boolean moveOnly(int x,int y,BooleanSupplier allowed) {
+            var desktop=new Bounds(User32.INSTANCE.GetSystemMetrics(76),User32.INSTANCE.GetSystemMetrics(77),
+                    User32.INSTANCE.GetSystemMetrics(78),User32.INSTANCE.GetSystemMetrics(79));
+            INPUT[] inputs=motionInputs(x,y,desktop,1);
+            if (!allowed.getAsBoolean()) return false;
+            return User32.INSTANCE.SendInput(new DWORD(1),inputs,inputs[0].size()).intValue()==1;
         }
         @Override public synchronized void pressLeft(){
             leftButtonHeld=true;
@@ -1343,13 +1369,13 @@ final class WindowInputController {
             inputs[1].input.mi.dwExtraInfo = NEXA_TAG;
             return inputs;
         }
-        static INPUT[] clickInputs(int physicalX, int physicalY, Bounds desktop) {
+        static INPUT[] motionInputs(int physicalX, int physicalY, Bounds desktop, int size) {
             if (desktop.width() <= 1 || desktop.height() <= 1
                     || physicalX < desktop.left() || physicalX >= (long) desktop.left() + desktop.width()
                     || physicalY < desktop.top() || physicalY >= (long) desktop.top() + desktop.height()) {
                 throw new IllegalArgumentException("POINTER_OUTSIDE_DESKTOP");
             }
-            INPUT[] inputs = (INPUT[]) new INPUT().toArray(3);
+            INPUT[] inputs = (INPUT[]) new INPUT().toArray(size);
             inputs[0].type = new DWORD(INPUT.INPUT_MOUSE);
             inputs[0].input.setType("mi");
             inputs[0].input.mi = new MOUSEINPUT();
@@ -1357,6 +1383,10 @@ final class WindowInputController {
             inputs[0].input.mi.dy = new WinDef.LONG(Math.round((physicalY - (long)desktop.top()) * 65535.0 / (desktop.height() - 1)));
             inputs[0].input.mi.dwFlags = new DWORD(0x0001 | 0x8000 | 0x4000);
             inputs[0].input.mi.dwExtraInfo = NEXA_TAG;
+            return inputs;
+        }
+        static INPUT[] clickInputs(int physicalX, int physicalY, Bounds desktop) {
+            INPUT[] inputs = motionInputs(physicalX, physicalY, desktop, 3);
             for (int i = 1; i < inputs.length; i++) {
                 inputs[i].type = new DWORD(INPUT.INPUT_MOUSE);
                 inputs[i].input.setType("mi");

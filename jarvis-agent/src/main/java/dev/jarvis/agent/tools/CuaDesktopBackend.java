@@ -71,10 +71,20 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             String coordinateSpace,
             String cuaSnapshotId,
             Instant capturedAt,
-            List<String> validRefs) {}
+            List<String> validRefs,
+            Bounds nativeBounds) {
+        WindowRecord(long hwnd,long pid,long processStartEpochMs,String app,String title,Bounds windowBounds,
+                     double scaleFactor,int imageWidth,int imageHeight,int sdkWidth,int sdkHeight,String bindingId,
+                     String snapshotId,String coordinateSpace,String cuaSnapshotId,Instant capturedAt,List<String> validRefs) {
+            this(hwnd,pid,processStartEpochMs,app,title,windowBounds,scaleFactor,imageWidth,imageHeight,sdkWidth,
+                    sdkHeight,bindingId,snapshotId,coordinateSpace,cuaSnapshotId,capturedAt,validRefs,windowBounds);
+        }
+    }
 
     private final CuaSdkTransport transport;
     private WindowsUiaInspector.WindowSource liveWindows;
+    private HoverPointer hoverPointer;
+    void hoverPointer(HoverPointer pointer) { this.hoverPointer = pointer; }
     private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
     private final Map<WindowRecord, Map<String, String>> controlTargets = new ConcurrentHashMap<>();
     private record ObservedEdit(String id, boolean focused, String kind) {}
@@ -1039,6 +1049,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return visionFailure("PRIVATE", appName, title, "PRIVATE_SURFACE", List.of());
         }
 
+        // The screenshot may exclude the invisible resize border. Compare live Win32
+        // geometry with the Win32 geometry at capture, never with the SDK crop.
+        var nativeBounds = nativeBounds(hwnd,pid);
         var capture = windowOnly ? captureTarget(hwnd, pid) : null;
         if (windowOnly && capture == null) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
         CuaSdkTransport.InvokeResult res = transport.invoke("get_window_state", withSession(Map.of(
@@ -1107,7 +1120,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 hwnd, pid, startMs, appName, title, bounds,
                 sc == null ? 1.0 : sc.path("frame_scale").asDouble(1.0),
                 imgW, imgH, sdkW, sdkH, bid, sid, "IMAGE_PIXELS",
-                sc == null ? "" : sc.path("snapshot_id").asText(""), Instant.now(), List.of("u1")));
+                sc == null ? "" : sc.path("snapshot_id").asText(""), Instant.now(), List.of("u1"),
+                nativeBounds != null && nativeBounds.equals(nativeBounds(hwnd,pid))
+                        && (hasOrigin(sc) || (sc==null || !sc.has("bounds")) && hasOrigin(w)) ? nativeBounds : null));
 
         ObjectNode out = WindowsTools.JSON.objectNode();
         out.put("status", "CAPTURED");
@@ -1328,8 +1343,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     boolean publicLink="click".equals(action) && "PUBLIC_READING".equals(args.get("link_kind"))
                             && "ROUTINE".equals(args.get("input_policy")) && "DRIVE".equals(args.get("execution_mode"))
                             && java.util.Set.of("PUBLIC_READING","SEARCH_RESULT","HOST_ONLY").contains(args.getOrDefault("link_policy",""));
-                    var frame = refFrame(rec, ref, entryActive, publicLink, pointerClick);
-                    if (pointerClick) selected=frame;
+                    var frame = refFrame(rec, ref, entryActive, publicLink, true);
+                    selected=frame;
                     if (frame.point() == null && "click".equals(action) && "SDK_WINDOW_NOT_ENUMERATED".equals(frame.reason())) {
                         return nativeShellClick(rec, frame, args, permitted, sessionActive);
                     }
@@ -1339,6 +1354,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                             editableTargets.remove(rec);
                             controlTargets.remove(rec);
                         }
+                        if ("hover".equals(action) && ElementClick.COVERED.equals(frame.reason()))
+                            return HoverPointer.refused(args,"HOVER_FOREGROUND_OR_POINT_CHANGED");
                         return refusedFrame(frame,bindingId,snapshotId,ref,action,effectClass);
                     }
                     mapped = frame.point();
@@ -1347,7 +1364,24 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 if (mapped == null) {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "BOUNDS_OUT_OF_IMAGE");
                 }
-                cuaTool = "hover".equals(action) ? "move_mouse" : action;
+                if ("hover".equals(action)) {
+                    if (!observations.remove(obsKey(bindingId,snapshotId),rec))
+                        return HoverPointer.refused(args,"BINDING_EXPIRED_OR_STALE");
+                    editableTargets.remove(rec);
+                    controlTargets.remove(rec);
+                    var bound = liveTarget(rec);
+                    if (hoverPointer == null || bound == null || shownPoint == null)
+                        return HoverPointer.refused(args,"HOVER_BOUND_WINDOW_REQUIRED");
+                    var destination = new Point(shownPoint[0],shownPoint[1]);
+                    var frame = selected;
+                    BooleanSupplier stillBound = () -> entryActive.getAsBoolean() && unlockedProbe.getAsBoolean()
+                            && liveTarget(rec) != null && liveWindows.foregroundHwnd() == rec.hwnd()
+                            && rec.nativeBounds()!=null && liveWindows.windowBounds(bound).filter(rec.nativeBounds()::equals).isPresent()
+                            && liveWindows.windowAtPoint(destination.x,destination.y)==rec.hwnd();
+                    return hoverPointer.reveal(args,bound,destination,entryActive,stillBound,() -> frame == null
+                            || confirmClick(rec,ref,controlId,frame,null,entryActive,null)==null);
+                }
+                cuaTool = action;
                 cuaArgs.put("x", mapped[0]);
                 cuaArgs.put("y", mapped[1]);
             }
@@ -1786,6 +1820,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     @Override
     public StopOutcome cancelActive(UUID requestId, String reason) {
+        if (hoverPointer != null) hoverPointer.interrupt();
         CuaSdkTransport.CancelResult cr = transport.cancelActive(5_000L);
         observations.clear();
         editableTargets.clear();
@@ -1892,6 +1927,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     @Override
     public void pointerObserver(java.util.function.Consumer<NativePointerOverlay.Event> observer) {
         this.pointerObserver = observer;
+        if (hoverPointer != null) hoverPointer.observe(observer);
     }
 
     @Override
@@ -1971,6 +2007,23 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             }
         }
         return !exact.isEmpty() ? exact : partial;
+    }
+
+    private Bounds nativeBounds(long hwnd, int pid) {
+        if (liveWindows==null) return null;
+        try {
+            return liveWindows.findWindow(hwnd).filter(w -> w.pid()==pid && w.visible() && !w.iconic() && !w.elevated())
+                    .flatMap(liveWindows::windowBounds).orElse(null);
+        } catch (RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean hasOrigin(JsonNode data) {
+        if (data==null) return false;
+        var rect=data.path("bounds");
+        return (rect.path("x").isIntegralNumber() || rect.path("left").isIntegralNumber())
+                && (rect.path("y").isIntegralNumber() || rect.path("top").isIntegralNumber());
     }
 
     private static Bounds readBounds(JsonNode sc, JsonNode w) {

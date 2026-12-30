@@ -248,4 +248,12 @@ class GenericDesktopInputContractTest {
         assertEquals(confirm,BrowserLinkPolicy.classify(from,target,"UNKNOWN"));
         assertEquals(confirm,BrowserLinkPolicy.classify(from,target,"SENSITIVE"));
     }
+
+    @Test void hoverSpecifiesOnlyAControlNotTheDeliveryBackend() {
+        for (String goal : java.util.List.of("slider","slider:Timeline","button:Resume",""))
+            assertNotNull(ToolCatalog.arguments("window_input_action",args("hover",goal).put("x",10).put("y",18)),goal);
+        for (String bad : java.util.List.of("button:","move_mouse","windows","button:label\ntext","button:   "))
+            assertNull(ToolCatalog.arguments("window_input_action",args("hover",bad).put("x",10).put("y",18)),bad);
+        assertNull(ToolCatalog.arguments("window_input_action",args("click","slider").put("x",10).put("y",18)));
+    }
 }

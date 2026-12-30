@@ -392,7 +392,8 @@ public final class ToolCatalog {
         if (args.containsKey("x")!=args.containsKey("y")) return args.containsKey("x") ? "$.y:paired" : "$.x:paired";
         if (args.containsKey("x2")!=args.containsKey("y2")) return args.containsKey("x2") ? "$.y2:paired" : "$.x2:paired";
         return switch (action) {
-            case "click","double_click","right_click","hover" -> text.isEmpty() ? null : "$.text:empty_string_required";
+            case "hover" -> RevealTarget.parse(text) != null ? null : "$.text:hidden_control";
+            case "click","double_click","right_click" -> text.isEmpty() ? null : "$.text:empty_string_required";
             case "drag" -> args.containsKey("x")&&args.containsKey("x2")
                     || text.matches("u[1-9][0-9]{0,5}")&&!text.equals(args.get("ref")) ? null : "$.text:destination_ref";
             case "scroll" -> Set.of("up","down","left","right").contains(text) ? null : "$.text:direction";

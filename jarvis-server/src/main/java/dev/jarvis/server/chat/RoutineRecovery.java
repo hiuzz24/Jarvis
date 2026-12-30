@@ -246,6 +246,18 @@ final class RoutineRecovery {
             return replay ? BLOCK : NORMAL;
         if (f.needsRead() || f.after()==null) return BLOCK;
         var now=data(f.after());
+        // A second request is a different transport. Require a fresh, scoped observation and
+        // let the Agent re-check absence, foreground and budget before any system movement.
+        if (RevealReadback.afterVirtualMiss(f,next) && NativeFeedback.freshId(history,f.after())) {
+            if (next.hasNonNull("x") ? latestWindowImage(history,f,next)
+                    : next.path("binding_id").equals(now.path("bindingId"))
+                      && next.path("snapshot_id").equals(now.path("snapshotId")) && routine(now,next))
+                return new Decision(Verdict.RETRY,null);
+            return BLOCK;
+        }
+        if (RevealReadback.hover(f.action()) && "hover".equals(action)
+                && java.util.Objects.equals(dev.jarvis.shared.protocol.RevealTarget.parse(prev.path("text").textValue()),
+                        dev.jarvis.shared.protocol.RevealTarget.parse(next.path("text").textValue()))) return BLOCK;
         boolean unchanged=partial || unchanged(f);
         boolean related=replay || typed || sameIntent(prev,next) && !NativeFeedback.refusedPoint(f.action());
         boolean image=unchanged && next.hasNonNull("x") && "click".equals(previous)

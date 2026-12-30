@@ -92,6 +92,14 @@ record NativeFeedback(WindowTransition transition, boolean needsRead, LoopStore.
                         ? WindowTransition.FOCUS_LOST : WindowTransition.UNKNOWN,step,before,after);
         }
         // The typed characters may change the view, but they cannot prove submission.
+        if (RevealReadback.hover(step)) {
+            if (!sameApp || !"uia_snapshot".equals(after.code()) || !provesWindow(step,current)
+                    || !"FOREGROUND".equals(relation) || "OTHER_PROCESS".equals(current.path("focus").textValue()))
+                return waitFor(WindowTransition.UNKNOWN,step,before,after);
+            boolean confirmed=RevealReadback.confirmed(step,current);
+            return new NativeFeedback(confirmed ? WindowTransition.EXPECTED : WindowTransition.NO_CHANGE,
+                    false,step,before,after);
+        }
         if (EntryCorrection.withheld(step))
             return waitFor(WindowTransition.UNKNOWN,step,before,after);
         // The focus click may have expanded a suggestion list. It is not evidence of a

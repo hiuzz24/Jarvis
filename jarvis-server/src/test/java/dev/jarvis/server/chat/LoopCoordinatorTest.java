@@ -3666,4 +3666,49 @@ class LoopCoordinatorTest {
             assertFalse(EntryCorrection.mark(facts(path,0),permitted,envelope));
         }
     }
+
+    @Test void hoverMustRevealTheRequestedControlInAnImmediateBoundRead() {
+        var path=imageScrollWithTransientChild();
+        var input=path.get(2);
+        var args=(ObjectNode)input.arguments();
+        args.put("action","hover").put("text","slider:Time");
+        args.remove("steps");
+        var receipt=facts(path,2).put("action","hover").put("effectOccurred","unknown")
+                .put("verification","UNVERIFIED").put("reason","HOVER_VIRTUAL_STILL_HIDDEN");
+        assertEquals(0,LoopCoordinator.settleMillis(input));
+        checkReaction(path,"NO_CHANGE",false);
+        var follow=args.deepCopy().put("effect_class","LOCAL_UI");
+        assertTrue(RevealReadback.afterVirtualMiss(NativeFeedback.latest(path),follow));
+        assertFalse(RevealReadback.afterVirtualMiss(NativeFeedback.latest(path),follow.deepCopy().put("text","button:Open")));
+        assertFalse(RevealReadback.afterVirtualMiss(NativeFeedback.latest(path),follow.deepCopy().put("action","click")));
+        receipt.put("reason","HOVER_WINDOWS_REVEALED");
+        checkReaction(path,"NO_CHANGE",false);
+        var slider=facts(path,3).putArray("sliders").addObject().put("name","Volume")
+                .put("min",0.0).put("max",100.0).put("value",15.0);
+        checkReaction(path,"NO_CHANGE",false);
+        slider.put("name","Time");
+        checkReaction(path,"EXPECTED",false);
+        assertFalse(NativeGoal.reached("range:Time=15",path,2,3));
+        ((ObjectNode)facts(path,3).path("reactionTo")).put("relation","BACKGROUND");
+        assertFalse(RevealReadback.confirmed(input,facts(path,3)));
+        assertTrue(NativeFeedback.latest(path).needsRead());
+    }
+
+    @Test void hoverRefusalCanObserveButPrivateOrUnknownInputCannotBeReclassified() {
+        var path=tracked("TRACKED","FOREGROUND");
+        var step=path.get(1);
+        ((ObjectNode)step.arguments()).put("action","hover").put("text","button:Resume");
+        var ack=(ObjectNode)step.result();
+        ack.put("effectOccurred",false).put("status","failed").put("retryable",true);
+        var data=facts(path,1).put("status","STALE_TARGET").put("action","hover").put("effectOccurred","false")
+                .put("reason","HOVER_FOREGROUND_OR_POINT_CHANGED").put("verification","NONE");
+        data.remove("targetState");
+        assertTrue(RevealReadback.observeMiss(step,ack));
+        data.put("status","PRIVATE");
+        assertFalse(RevealReadback.observeMiss(step,ack));
+        data.put("status","UNKNOWN").put("effectOccurred","unknown");
+        assertFalse(RevealReadback.observeMiss(step,ack));
+        data.put("status","STALE_TARGET").put("effectOccurred","false").put("ref","u55");
+        assertFalse(RevealReadback.observeMiss(step,ack));
+    }
 }

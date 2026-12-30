@@ -1319,6 +1319,7 @@ import java.util.*;
     }
     /** How long a window is given to show the effect before it is read. */
     static long settleMillis(LoopStore.Call acted) {
+        if (RevealReadback.hover(acted)) return 0;
         if("browser_open_in".equals(acted.code()))return 1500;
         return LAUNCHES.contains(acted.code())?800:"type_and_submit".equals(acted.arguments().path("action").asText())?1200:400;
     }
@@ -1701,6 +1702,11 @@ import java.util.*;
             if (receipt.hasNonNull("matchedLinkHostHash") && kind==dev.jarvis.shared.protocol.WindowTransition.UNKNOWN)
                 kind=dev.jarvis.shared.protocol.WindowTransition.PAGE_CHANGED;
             receipt.put("transition",kind.name());
+            if (RevealReadback.hover(c)) {
+                receipt.put("goalVerified",false);
+                if (RevealReadback.observeMiss(c,result))
+                    receipt.put("nextStep","No reveal confirmed. Read this window, then use another method.");
+            }
             if (Set.of("VERIFIED","SENT_UNVERIFIED").contains(receipt.at("/data/status").asText()))
                 NativeAdjustment.dispatched(calls,c,loops.adjustment(id,c.id()),receipt);
         }
@@ -1790,7 +1796,8 @@ import java.util.*;
         }
         if ((ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || LAUNCHES.contains(c.code()))
                 && ("SENT_UNVERIFIED".equals(result.path("code").asText())
-                    || RoutineRecovery.mayObserveFailure(result)
+                    || RevealReadback.observeMiss(c,result)
+                || RoutineRecovery.mayObserveFailure(result)
                     || (addressSubmit || webLink) && "verified".equals(result.path("status").asText()) && "VERIFIED".equals(result.at("/data/status").asText()))) {
             // The Agent has acknowledged input delivery and released held inputs. Read-only recovery is allowed;
             // the consumed observation/permit can never dispatch the same action again.
@@ -2437,7 +2444,7 @@ import java.util.*;
                 }
                 boolean ownerInterrupted = "USER_INTERVENED".equals(status)
                         || ("UNKNOWN".equals(status) && Set.of("OWNER_INPUT_DURING_DISPATCH",
-                            "OWNER_INPUT_DURING_VERIFICATION").contains(data.path("reason").asText()));
+                            "OWNER_INPUT_DURING_VERIFICATION","HOVER_INTERRUPTED").contains(data.path("reason").asText()));
                 if("PRIVATE".equals(status)||"UAC_SECURE_DESKTOP".equals(status)||ownerInterrupted||"BACKGROUND_UNSUPPORTED".equals(status)) {
                     String handoffCode = (ownerInterrupted || "BACKGROUND_UNSUPPORTED".equals(status)) ? "WAITING_USER" : status;
                     var handoff = envelope("waiting_user", handoffCode,

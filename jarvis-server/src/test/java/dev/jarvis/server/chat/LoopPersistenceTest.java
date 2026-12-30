@@ -1539,4 +1539,69 @@ import static org.mockito.Mockito.*;
         assertEquals(1L,store.calls(id).stream().filter(c->"window_input_action".equals(c.code()) && c.request()!=null).count());
         loop.cancel(id);
     }
+
+    private UUID issueHover(String outcome,boolean dispatched) throws Exception {
+        var modes=app.getBean(ExecutionModeRegistry.class);
+        savedLinkMode=modes.get(OWNER);
+        modes.set(OWNER,"DRIVE");
+        UUID id=run("Reveal a hidden range control then adjust it.");
+        observeInputFixture(id,"reader");
+        reply(toolCall("show_controls","window_input_action",inputArgs("hover","slider")));
+        loop.process(id);
+        var sent=history.get(OWNER,current(id));
+        assertEquals(ToolState.QUEUED,sent.status());
+        assertEquals("DRIVE",sent.arguments().path("execution_mode").asText());
+        assertEquals("ROUTINE",sent.arguments().path("input_policy").asText());
+        var ack=documentClick().put("action","hover").put("reason",outcome);
+        ack.remove("linkTransition");
+        if (dispatched) ack.put("targetState","TRACKED").put("transition","UNKNOWN");
+        else ack.put("status","STALE_TARGET").put("effectOccurred","false").put("verification","NONE");
+        receiveOutput(current(id),ack);
+        loop.reconcile();
+        waitForLinkReadback(id);
+        var after=json.createObjectNode().put("status","OK").put("bindingId","win_2222222222222222")
+                .put("snapshotId","uia_2222222222222222").put("app","reader").put("title","Synthetic input fixture")
+                .put("truncated",false);
+        after.putArray("candidates");
+        var refs=after.putArray("refs");
+        refs.addObject().put("r","u1").put("k","edit").put("f",true).put("n","Draft").putArray("p").add("value");
+        refs.addObject().put("r","u2").put("k","button").put("n","Submit").putArray("p").add("invoke");
+        after.putObject("reactionTo").put("snapshotId","uia_0123456789abcdef").put("relation","FOREGROUND");
+        receiveOutput(current(id),after);
+        loop.reconcile();
+        var read=store.calls(id).getLast();
+        assertEquals("NO_CHANGE",read.result().path("transition").asText(),read.result()::toString);
+        assertFalse(read.result().path("requiresObservation").asBoolean(true));
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        return id;
+    }
+
+    @Test void virtualMissOnlyOffersAnotherAttemptOnAFreshObservationWithANewPermit() throws Exception {
+        var id=issueHover("HOVER_VIRTUAL_STILL_HIDDEN",true);
+        var prior=history.get(OWNER,store.calls(id).get(1).request()).arguments().path("permit_id").textValue();
+        assertNotNull(prior);
+        assertEquals(3,store.calls(id).size());
+        var next=inputArgs("hover","slider").put("binding_id","win_2222222222222222").put("snapshot_id","uia_2222222222222222");
+        reply(toolCall("second_hover","window_input_action",next));
+        loop.process(id);
+        var offered=store.calls(id).getLast();
+        assertNotNull(offered.request(),()->String.valueOf(offered.result()));
+        var retry=history.get(OWNER,offered.request());
+        assertEquals(ToolState.QUEUED,retry.status());
+        assertNotNull(retry.arguments().path("permit_id").textValue());
+        assertNotEquals(prior,retry.arguments().path("permit_id").textValue());
+        loop.cancel(id);
+    }
+
+    @Test void failedHoverRereadsOnceAndLetsTheModelChangeMethod() throws Exception {
+        var id=issueHover("HOVER_FOREGROUND_OR_POINT_CHANGED",false);
+        var alt=inputArgs("hotkey","tab").put("binding_id","win_2222222222222222").put("snapshot_id","uia_2222222222222222");
+        reply(toolCall("another_method","window_input_action",alt));
+        loop.process(id);
+        var offered=store.calls(id).getLast();
+        assertNotNull(offered.request(),()->String.valueOf(offered.result()));
+        assertEquals("hotkey",history.get(OWNER,offered.request()).arguments().path("action").asText());
+        assertEquals(1,store.calls(id).stream().filter(c -> "hover".equals(c.arguments().path("action").asText())).count());
+        loop.cancel(id);
+    }
 }

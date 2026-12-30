@@ -8,7 +8,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 final class VisualInputController {
  private final TargetResolver resolver;private final SurfaceProbe probe;private final InputSender sender;private final Sleeper sleeper;private final Runnable clear;private final EmergencyStopArbiter arbiter;
  VisualInputController(TargetResolver r,SurfaceProbe p,InputSender s,Sleeper sleep,Runnable clear,EmergencyStopArbiter a){resolver=r;probe=p;sender=s;sleeper=sleep;this.clear=clear;arbiter=a;}
- JsonNode execute(Map<String,String> args,BooleanSupplier permit)throws Exception{
+ JsonNode execute(Map<String,String> args,BooleanSupplier permit)throws Exception{return execute(args,permit,null);}
+ JsonNode execute(Map<String,String> args,BooleanSupplier permit,HoverPointer hoverPointer)throws Exception{
   String b=args.get("binding_id"),s=args.get("snapshot_id"),ref=args.getOrDefault("ref","u1"),action=args.get("action"),effect=args.get("effect_class"),text=args.getOrDefault("text","");
   if("ROUTINE".equals(args.get("input_policy"))
    &&(dev.jarvis.shared.protocol.WindowInputSafety.requiresReview(args.getOrDefault("consequence",""))
@@ -43,7 +44,10 @@ final class VisualInputController {
     case "click" -> sender.clickAt(point.x,point.y);
     case "right_click" -> sender.rightClickAt(point.x,point.y);
     case "double_click" -> {sender.clickAt(point.x,point.y);check(live);sender.clickAt(point.x,point.y);}
-    case "hover" -> sender.movePointer(point.x,point.y);
+    case "hover" -> {
+     if(hoverPointer==null)return HoverPointer.refused(args,"HOVER_BOUND_WINDOW_REQUIRED");
+     return hoverPointer.reveal(args,first.window(),point,live,live::getAsBoolean);
+    }
     case "scroll" -> {for(int i=0;i<Integer.parseInt(args.getOrDefault("steps","1"));i++){check(live);sender.scrollAt(point.x,point.y,text);}}
     case "hotkey" -> sender.sendHotkey(text);
     case "type" -> {

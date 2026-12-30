@@ -46,6 +46,7 @@ final class NativeGoal {
         if (!valid(declaration) || "open".equals(declaration) || lastEffect<0 || lastRead<=lastEffect
                 || lastRead!=calls.size()-1 || NativeNavigationCycle.readOnly(calls)) return false;
         var effect=calls.get(lastEffect);
+        if (RevealReadback.hover(effect)) return false;
         var look=calls.get(lastRead);
         if (!"FINAL".equals(effect.state()) || effect.request()==null || effect.result()==null
                 || !("SENT_UNVERIFIED".equals(effect.result().path("code").asText())
