@@ -19,6 +19,11 @@ record DocumentReadback(WindowReaction source, long epoch) {
         private final LongSupplier clock;
         private final long started;
         private boolean loading;
+        private boolean outgoing;
+
+        // Seeing the previous document after dispatch is not a loading signal. Once seen,
+        // even a later gap must not buy more time for this click.
+        void limitToInitialRead() { outgoing=true; }
 
         Budget(LongSupplier clock) {
             this.clock=clock;
@@ -27,7 +32,7 @@ record DocumentReadback(WindowReaction source, long epoch) {
 
         boolean available() {
             long age=clock.getAsLong()-started;
-            return age>=0 && age<(loading ? 2*READ_NS : READ_NS);
+            return age>=0 && age<(loading && !outgoing ? 2*READ_NS : READ_NS);
         }
 
         /** Only an explicit DOCUMENT_PENDING from the bound root, while still inside

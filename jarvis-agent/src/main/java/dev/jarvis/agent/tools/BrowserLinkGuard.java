@@ -5,9 +5,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.agent.tools.WindowsUiaInspector.WindowCandidate;
 import dev.jarvis.shared.protocol.BrowserDestination;
 import dev.jarvis.shared.protocol.BrowserLinkPolicy;
+import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.PublicNavigation;
 
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
@@ -19,7 +23,11 @@ final class BrowserLinkGuard {
     static final String CHANGED = "BROWSER_DOMAIN_CHANGED";
 
     record Evidence(String host, boolean secure, String target, boolean pending, String label,
-                    boolean search, PublicNavigation.Verdict state) {
+                    boolean search, PublicNavigation.Verdict state, String documentKey) {
+        Evidence(String host, boolean secure, String target, boolean pending, String label,
+                 boolean search, PublicNavigation.Verdict state) {
+            this(host,secure,target,pending,label,search,state,null);
+        }
         Evidence(String host, boolean secure, String target) {
             this(host,secure,target,false,"",false,secure ? PublicNavigation.Verdict.HTTPS : PublicNavigation.Verdict.HTTP);
         }
@@ -56,14 +64,29 @@ final class BrowserLinkGuard {
         }
         if (runtime == null && "DOCUMENT_PENDING".equals(output.stdout())) return Evidence.loading();
         if ("PRIVATE".equals(output.stdout())) return new Evidence(null, false, null);
-        var json = dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(output.stdout());
+        return parseEvidence(dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(output.stdout()));
+    }
+
+    static Evidence parseEvidence(JsonNode json) {
         if (json == null || !json.path("host").isTextual() || !json.path("target").isTextual()) return null;
         String address=json.path("documentAddress").asText("");
         String host=PublicNavigation.host(address);
         var state=PublicNavigation.document(address,json.path("surfaceText").asText(""));
         if (state.readable() && (host==null || !host.equalsIgnoreCase(json.path("host").asText()))) return null;
         return new Evidence(host,"https".equalsIgnoreCase(address.split(":",2)[0]),json.path("target").textValue(),
-                false,json.path("caption").asText(""),PublicNavigation.searchDocument(address),state);
+                false,json.path("caption").asText(""),PublicNavigation.searchDocument(address),state,
+                state.readable() ? documentKey(address) : null);
+    }
+
+    // Only for local equality during this click. An anchor does not imply a new document.
+    // Called after PublicNavigation has checked scheme, host and any explicit port.
+    private static String documentKey(String address) {
+        var uri = URI.create(address);
+        String path = uri.getRawPath();
+        String key = uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getHost().toLowerCase(Locale.ROOT)
+                + (path.isEmpty() ? "/" : path)
+                + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
+        return LargePayloadProtocol.sha256Hex(key.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String denied(PublicNavigation.Verdict verdict) {
@@ -126,18 +149,22 @@ final class BrowserLinkGuard {
             return fail(args,false,issue);
         }
         boolean follow=decision==BrowserLinkPolicy.Decision.FOLLOW;
+        boolean expectDocument = !follow && BrowserLinkPolicy.publicScope(scope)
+                && "PUBLIC_READING".equals(args.get("link_kind")) && before.documentKey()!=null
+                && !before.documentKey().equals(documentKey(before.target()));
         WindowsTools.check(active);
         var receipt = send.send(); // exactly once, including on timeout, redirect or an unverifiable effect
         String status = receipt.path("status").asText();
         if (!"SENT_UNVERIFIED".equals(status) && !"VERIFIED".equals(status)) return receipt;
         // The final host, not the syntax of the intermediate URL, determines the next binding.
         var budget = new DocumentReadback.Budget(clock);
+        BooleanSupplier readPermit = active;
         String actual = null;
         do {
             WindowsTools.check(active);
             Evidence after;
             try {
-                after = reader.read(window,null,active);
+                after = reader.read(window,null,readPermit);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw interrupted;
@@ -146,8 +173,8 @@ final class BrowserLinkGuard {
                 after = null;
             }
             WindowsTools.check(active);
-            // Only an explicitly loading document in the same bound window may be read again.
-            // A new page is checked independently. Never issue the click again.
+            // An explicit gap is distinct from a positive read of the old document.
+            // Recheck every surface before deciding to wait. Never issue the click again.
             if (after != null && after.pending() && budget.waitForDocument(active)) {
                 audit(oldHost,target,null,"DOCUMENT_PENDING");
                 continue;
@@ -166,12 +193,22 @@ final class BrowserLinkGuard {
                 audit(oldHost,target,actual,"ALTERNATIVE");
                 return fail(args,true,"BROWSER_ALTERNATIVE_REQUIRED");
             }
-            if (follow && BrowserLinkPolicy.sameHost(oldHost,actual)) {
-                // The browser still exposes the outgoing page. Only repeat the read, never the click.
+            boolean changed=!BrowserLinkPolicy.sameHost(oldHost,actual);
+            if (!changed && expectDocument && after.documentKey()==null) {
+                audit(oldHost,target,actual,"UNREADABLE");
+                return fail(args,true,UNKNOWN);
+            }
+            if (!changed && (follow || expectDocument && before.documentKey().equals(after.documentKey()))) {
+                if (!follow) {
+                    budget.limitToInitialRead();
+                    if (!budget.available()) break;
+                    readPermit=() -> active.getAsBoolean() && budget.available();
+                    audit(oldHost,target,actual,"OUTGOING_DOCUMENT");
+                }
                 Thread.sleep(60);
+                WindowsTools.check(active);
                 continue;
             }
-            boolean changed=!BrowserLinkPolicy.sameHost(oldHost,actual);
             if(changed && !BrowserLinkPolicy.publicScope(scope)) {
                 audit(oldHost,target,actual,"HOST_ONLY");
                 return fail(args,true,CHANGED);

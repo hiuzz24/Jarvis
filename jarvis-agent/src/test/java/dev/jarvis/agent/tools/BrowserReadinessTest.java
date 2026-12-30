@@ -38,11 +38,15 @@ class BrowserReadinessTest {
     }
 
     private JsonNode run(BrowserLinkGuard.Reader reader) throws Exception {
+        return run(old,reader);
+    }
+
+    private JsonNode run(Evidence source, BrowserLinkGuard.Reader reader) throws Exception {
         return BrowserLinkGuard.click(args, window,"2,7",active::get,(w,rid,on)->{
             assertSame(window,w);
             if (rid!=null) {
                 assertEquals(0,sends.get());
-                return old;
+                return source;
             }
             assertEquals(1,sends.get());
             reads.incrementAndGet();
@@ -269,5 +273,137 @@ class BrowserReadinessTest {
         assertEquals(0,output.exitCode());
         assertEquals(java.util.List.of("PROBE_INITIAL_BLANK","PROBE_NON_WEB","PROBE_NON_WEB",
                 "PROBE_INVALID_ADDRESS","PROBE_CREDENTIAL","WEB","WEB"),output.stdout().lines().toList());
+    }
+
+    private Evidence document(String address, String href) {
+        return BrowserLinkGuard.parseEvidence(WindowsTools.JSON.objectNode()
+                .put("documentAddress",address).put("host",PublicNavigation.host(address)).put("target",href));
+    }
+
+    private static final String FIRST = "https://www.example.org/catalog/";
+    private static final String NEXT = "https://www.example.org/references/";
+    private static final String FINAL = "https://reference.net/document";
+
+    @Test void anOutgoingDocumentIsNotProofThatASameHostLinkHasSettled() throws Exception {
+        var result=run(document(FIRST,NEXT),(w,r,on)->{
+            time.addAndGet(750_000_000L);
+            return document(reads.get() < 3 ? FIRST : FINAL,"");
+        });
+        assertEquals(1,sends.get());
+        assertEquals(3,reads.get());
+        var proof=result.path("linkTransition");
+        assertEquals("www.example.org",proof.path("from").asText());
+        assertEquals("www.example.org",proof.path("to").asText());
+        assertEquals("reference.net",proof.path("actual").asText());
+        assertEquals("HTTPS",proof.path("checked").asText());
+        assertTrue(ToolCatalog.validOutput(ToolCatalog.WINDOW_INPUT_ACTION,result));
+        assertFalse(result.toString().contains("catalog"));
+        assertFalse(result.toString().contains("references"));
+    }
+
+    @Test void sameHostDocumentChangeSettlesImmediatelyButDoesNotVerifyTheGoal() throws Exception {
+        var result=run(document(FIRST,NEXT),(w,r,on)->document(NEXT,""));
+        assertEquals(1,sends.get());
+        assertEquals(1,reads.get());
+        assertEquals(sent(),result);
+    }
+
+    @Test void changedQueryCountsButOnlyAFragmentOrDefaultPortDoesNot() throws Exception {
+        var current=document(FIRST+"?p=1",FIRST+"?p=2");
+        var result=run(current,(w,r,on)->{
+            time.addAndGet(550_000_000L);
+            return document(FIRST+(reads.get()==1 ? "?p=1#chapter" : "?p=2"),"");
+        });
+        assertEquals(2,reads.get());
+        assertEquals(1,sends.get());
+        assertEquals(sent(),result);
+        for (String same : new String[] {FIRST,FIRST+"#second","https://WWW.example.ORG:443/catalog/#third"}) {
+            reads.set(0);
+            sends.set(0);
+            assertEquals(sent(),run(document(FIRST,same),(w,r,on)->{
+                time.addAndGet(550_000_000L);
+                return document(FIRST,"");
+            }));
+            assertEquals(1,reads.get());
+            assertEquals(1,sends.get());
+        }
+    }
+
+    @Test void anOldDocumentAndALaterGapCannotExtendTheDeadlineOrRenewTheClick() throws Exception {
+        var result=run(document(FIRST,NEXT),(w,r,on)->{
+            time.addAndGet(reads.get()<3 ? 1_000_000_000L : 500_000_000L);
+            if (reads.get()==1) return document(FIRST,"");
+            if (reads.get()==2) return Evidence.loading();
+            assertFalse(on.getAsBoolean(),"An in-flight reread must expire at the initial deadline");
+            return document(FINAL,"");
+        });
+        assertEquals(3,reads.get());
+        assertEquals(1,sends.get());
+        assertEquals("UNKNOWN",result.path("status").asText());
+        assertEquals(BrowserLinkGuard.UNKNOWN,result.path("reason").asText());
+        assertFalse(result.has("linkTransition"));
+    }
+
+    @Test void unchangedSourceAtExpiryIsNotProofOfSuccess() throws Exception {
+        var result=run(document(FIRST,NEXT),(w,r,on)->{
+            time.addAndGet(1_250_000_000L);
+            return document(FIRST,"");
+        });
+        assertEquals(2,reads.get());
+        assertEquals(1,sends.get());
+        assertEquals(BrowserLinkGuard.UNKNOWN,result.path("reason").asText());
+        assertFalse(result.has("linkTransition"));
+    }
+
+    @Test void staleReadNeverBypassesSecurityOrPromotesMissingProof() throws Exception {
+        var warning=BrowserLinkGuard.parseEvidence(WindowsTools.JSON.objectNode()
+                .put("host","www.example.org").put("target","").put("documentAddress",FIRST)
+                .put("surfaceText","Your connection is not private"));
+        for (var unsafe: java.util.List.of(Map.entry(warning,"BROWSER_SECURITY_WARNING"),
+                Map.entry(document("https://example.net/document",""),"BROWSER_ALTERNATIVE_REQUIRED"),
+                Map.entry(document("https://reference.net/login",""),BrowserLinkGuard.CONFIRM),
+                Map.entry(document("https://reference.net/checkout",""),BrowserLinkGuard.CONFIRM),
+                Map.entry(ready,BrowserLinkGuard.UNKNOWN))) {
+            reads.set(0);
+            sends.set(0);
+            var result=run(document(FIRST,NEXT),(w,r,on)->{
+                time.addAndGet(600_000_000L);
+                return reads.get()==1 ? document(FIRST,"") : unsafe.getKey();
+            });
+            assertEquals(2,reads.get());
+            assertEquals(1,sends.get());
+            assertEquals(unsafe.getValue(),result.path("reason").asText());
+            assertFalse(result.has("linkTransition"));
+        }
+    }
+
+    @Test void restrictedLinkNeverGetsThePublicWaitOrPermissionToChangeHost() throws Exception {
+        args.put("link_policy","HOST_ONLY");
+        var result=run(document(FIRST,NEXT),(w,r,on)->document(FINAL,""));
+        assertEquals(1,reads.get());
+        assertEquals(1,sends.get());
+        assertEquals(BrowserLinkGuard.CHANGED,result.path("reason").asText());
+        assertFalse(result.has("linkTransition"));
+        reads.set(0);
+        sends.set(0);
+        assertEquals(sent(),run(document(FIRST,NEXT),(w,r,on)->{
+            time.addAndGet(500_000_000L);
+            return document(FIRST,"");
+        }));
+        assertEquals(1,reads.get());
+        assertEquals(1,sends.get());
+    }
+
+    @Test void stopWhileWaitingForDepartureCancelsEvenIfTheNewHostAppears() {
+        var failure=assertThrows(ToolFailure.class,()->run(document(FIRST,NEXT),(w,r,on)->{
+            time.addAndGet(600_000_000L);
+            if (reads.get()==1) return document(FIRST,"");
+            active.set(false);
+            assertFalse(on.getAsBoolean());
+            return document(FINAL,"");
+        }));
+        assertEquals(ToolProtocol.Error.CANCELLED,failure.code);
+        assertEquals(2,reads.get());
+        assertEquals(1,sends.get());
     }
 }

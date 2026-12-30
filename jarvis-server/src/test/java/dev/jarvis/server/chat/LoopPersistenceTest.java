@@ -1247,6 +1247,79 @@ import static org.mockito.Mockito.*;
         assertNotEquals(bound.path("permit_id"),later.path("permit_id"));
         loop.cancel(id);
     }
+
+    private UUID sameHostHyperlinkWithCheckedRedirect() throws Exception {
+        var id=requestLinkClick("Read the next public reference","PUBLIC_READING","DRIVE",true);
+        var request=current(id);
+        var args=history.get(OWNER,request).arguments();
+        assertTrue(loop.allows(request,OWNER,device,"window_input_action",args));
+        var receipt=documentClick();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)receipt.path("linkTransition"))
+                .put("to","www.python.org").put("actual","reference.net").put("checked","HTTPS");
+        receiveOutput(request,receipt);
+        loop.reconcile();
+        waitForLinkReadback(id);
+        assertFalse(loop.allows(request,OWNER,device,"window_input_action",args));
+        assertEquals(1L,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        return id;
+    }
+
+    @Test void originalHostLinkCanSettleAtADifferentCheckedPublicDocument() throws Exception {
+        var id=sameHostHyperlinkWithCheckedRedirect();
+        var arrival=webPage("reference.net","abcd4567890abcde")
+                .put("webSafety","HTTPS").put("pageHost","reference.net");
+        arrival.putObject("reactionTo").put("snapshotId","uia_0123456789abcdef").put("relation","FOREGROUND");
+        receiveOutput(current(id),arrival);
+        loop.reconcile();
+        var result=store.calls(id).getLast().result();
+        assertEquals("verified",result.path("status").asText(),result.path("code")::asText);
+        assertEquals(BrowserDestination.hostDigest("reference.net"),result.path("checkedWebHost").asText());
+        assertTrue(WebReadback.canAnswer("Read the next public reference",store.calls(id)));
+        loop.cancel(id);
+    }
+
+    @Test void redirectProofStillRejectsAFurtherUnboundDocument() throws Exception {
+        var id=sameHostHyperlinkWithCheckedRedirect();
+        var different=webPage("another.org","abcd4567890abcde").put("title","Unverified arrival")
+                .put("webSafety","HTTPS").put("pageHost","another.org");
+        // The document is public but is not bound to the preceding action.
+        different.putObject("reactionTo").put("snapshotId","uia_99994567890abcde").put("relation","FOREGROUND");
+        receiveOutput(current(id),different);
+        loop.reconcile();
+        var result=store.calls(id).getLast().result();
+        assertEquals(OwnerWebLaunch.REDIRECT,result.path("code").asText());
+        assertFalse(result.toString().contains("Unverified arrival"));
+        assertTrue(store.find(id).orElseThrow().terminal());
+    }
+
+
+    @Test void checkedPublicRedirectUsesTheLastHostOnlyWhenBoundToThisAction() throws Exception {
+        var id=sameHostHyperlinkWithCheckedRedirect();
+        var different=webPage("another.org","abcd4567890abcde").put("title","Public arrival")
+                .put("webSafety","HTTPS").put("pageHost","another.org");
+        different.putObject("reactionTo").put("snapshotId","uia_0123456789abcdef").put("relation","FOREGROUND");
+        receiveOutput(current(id),different);
+        loop.reconcile();
+        var result=store.calls(id).getLast().result();
+        assertEquals("verified",result.path("status").asText(),result.path("code")::asText);
+        assertEquals(BrowserDestination.hostDigest("another.org"),result.path("checkedWebHost").asText());
+        loop.cancel(id);
+    }
+
+    @Test void checkedRedirectCannotOverrideAWarningOnTheBoundFinalPage() throws Exception {
+        var id=sameHostHyperlinkWithCheckedRedirect();
+        var blocked=webPage("reference.net","abcd4567890abcde").put("title","Blocked surface")
+                .put("webSafety","WARNING");
+        blocked.remove("pageHostHash");
+        blocked.putObject("reactionTo").put("snapshotId","uia_0123456789abcdef").put("relation","FOREGROUND");
+        receiveOutput(current(id),blocked);
+        loop.reconcile();
+        var result=store.calls(id).getLast().result();
+        assertEquals(WebReadback.WARNING,result.path("code").asText());
+        assertFalse(result.toString().contains("Blocked surface"));
+        assertTrue(store.find(id).orElseThrow().terminal());
+    }
+
     @Test void newReadThatRedirectsElsewhereIsHiddenAndStops() throws Exception {
         UUID id=requestLinkClick("Read a public article","PUBLIC_READING");
         receiveOutput(current(id),documentClick());loop.reconcile();
