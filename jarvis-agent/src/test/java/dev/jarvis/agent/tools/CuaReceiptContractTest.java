@@ -2444,6 +2444,14 @@ class CuaReceiptContractTest {
         final List<JsonNode> clicks=new java.util.concurrent.CopyOnWriteArrayList<>();
         final java.util.concurrent.atomic.AtomicBoolean live=new java.util.concurrent.atomic.AtomicBoolean(true);
         final Map<String,String> args=new java.util.HashMap<>();
+        @FunctionalInterface interface Sample {
+            WindowsUiaInspector.Slider read(WindowCandidate window,String id,List<java.awt.Point> points,
+                                            java.util.function.BooleanSupplier active) throws Exception;
+        }
+        void measure(Sample source) {
+            backend.useRangeProbeForTest((w,id,points,active) ->
+                    SliderAction.Reading.of(source.read(w,id,points,active)));
+        }
         SliderBench() throws Exception { this(position(21,false)); }
         SliderBench(WindowsUiaInspector.Slider track) throws Exception {
             this.track=track;
@@ -2469,7 +2477,7 @@ class CuaReceiptContractTest {
         for (double value:new double[]{28,32,32.001,-1}) {
             var b=new SliderBench();
             var reads=new java.util.concurrent.atomic.AtomicInteger();
-            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+            b.measure((w,id,points,active) -> {
                 assertEquals("42,7",id);
                 if (reads.incrementAndGet()==1) {
                     assertTrue(b.clicks.isEmpty());
@@ -2501,7 +2509,7 @@ class CuaReceiptContractTest {
             if ("missing".equals(reason)) b.args.remove("range_target");
             if ("wrong".equals(reason)) b.args.put("range_target","seconds:2=25");
             if ("covered".equals(reason)) b.windows.hit=8;
-            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+            b.measure((w,id,points,active) -> {
                 if ("stop".equals(reason)) b.live.set(false);
                 if ("hidden".equals(reason)) return null;
                 if ("moved".equals(reason)) return new WindowsUiaInspector.Slider("Position",10,110,21,
@@ -2530,7 +2538,7 @@ class CuaReceiptContractTest {
             b.args.put("text","right");
             b.args.put("range_target","seconds:1=25");
             var samples=new java.util.concurrent.atomic.AtomicInteger();
-            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+            b.measure((w,id,points,active) -> {
                 assertEquals(b.track.runtimeId(),id);
                 if (samples.getAndIncrement()==0) {
                     assertFalse(b.sdk.calls.contains("press_key(pid)"));
@@ -2583,7 +2591,7 @@ class CuaReceiptContractTest {
         b.args.put("text","right");
         b.args.put("range_target","seconds:1=25");
         var sample=new java.util.concurrent.atomic.AtomicReference<>(b.track);
-        b.backend.useRangeProbeForTest((w,id,points,active) -> sample.get());
+        b.measure((w,id,points,active) -> sample.get());
         assertEquals("NO_EFFECT",b.send().at("/rangeReadback/state").textValue());
         b.args.remove("range_target");
         for (int i=0;i<5;i++) {
@@ -2620,7 +2628,7 @@ class CuaReceiptContractTest {
             b.args.put("action","hotkey");
             b.args.put("text",key);
             b.args.remove("range_target");
-            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+            b.measure((w,id,points,active) -> {
                 assertNotEquals("ctrl+f",key);
                 return null;
             });
@@ -2646,7 +2654,7 @@ class CuaReceiptContractTest {
             var photo=frame(pixels[0],pixels[1]);
             b.sdk.replies.put("get_window_state",a -> new ScriptedSdk.Reply(0,photo,""));
             b.args.put("range_target","seconds:1=130");
-            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+            b.measure((w,id,points,active) -> {
                 if (!points.isEmpty()) {
                     assertTrue(b.clicks.isEmpty());
                     assertEquals(new java.awt.Point(204,1060),points.getFirst());
@@ -2669,8 +2677,44 @@ class CuaReceiptContractTest {
         b.args.put("action","hotkey");
         b.args.put("text","right");
         b.args.put("range_target","seconds:1=50");
-        b.backend.useRangeProbeForTest((w,id,points,active) -> position(19,false));
+        b.measure((w,id,points,active) -> position(19,false));
         assertEquals("LONG_SEEK_REQUIRES_TRACK",b.send().path("reason").textValue());
         assertFalse(b.sdk.calls.contains("press_key(pid)"));
+    }
+
+    @Test void partialOverlayRefusesOnlyTheRequestedPointWithoutHidingTheReasonOrSendingInput() throws Exception {
+        for (String code:List.of("OCCLUDED","UNVERIFIED","MOVED","HIDDEN","", "OCCLUDED extra","PRIVATE")) {
+            var b=new SliderBench();
+            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+                assertEquals(List.of(new java.awt.Point(340,1060)),points);
+                return SliderAction.decode(new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(
+                        code.equals("PRIVATE") ? 0 : 3,code),true);
+            });
+            var result=b.send();
+            assertTrue(b.clicks.isEmpty(),code);
+            assertFalse(result.has("rangeReadback"));
+            assertTrue(ToolCatalog.validOutput("window_input_action",result),result::toString);
+            assertEquals("false",result.path("effectOccurred").asText());
+            assertEquals("OCCLUDED".equals(code),dev.jarvis.shared.protocol.WindowTransition.occluded(result),code);
+            if ("PRIVATE".equals(code)) assertEquals("PRIVATE",result.path("status").asText());
+            if (!code.equals("OCCLUDED")) assertFalse(result.toString().contains("OCCLUDED"));
+        }
+    }
+
+    @Test void unknownLandingAndReadbackNeverConsumeAnOcclusionHintAsEvidenceOfAControl() throws Exception {
+        for (int rc:List.of(0,2,3,5)) for (boolean requested:List.of(false,true)) {
+            var row=SliderAction.decode(
+                    new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(rc,"OCCLUDED"),requested);
+            assertNull(row.value());
+            assertEquals(rc==3 && requested,ElementClick.COVERED.equals(row.refusal()));
+        }
+        var b=new SliderBench();
+        b.backend.useRangeProbeForTest((w,id,points,active) -> points.isEmpty()
+                ? SliderAction.decode(new WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput(3,"OCCLUDED"),false)
+                : SliderAction.Reading.of(b.track));
+        var result=b.send();
+        assertEquals(1,b.clicks.size());
+        assertEquals("UNKNOWN",result.at("/rangeReadback/state").asText());
+        assertFalse(dev.jarvis.shared.protocol.WindowTransition.occluded(result));
     }
 }

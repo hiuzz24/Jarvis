@@ -326,9 +326,11 @@ public static class NexaUia3 {
     }
     // A RangeValue may outlive a hidden player. Do not even report its value without a fresh, visible hit.
     private static Dictionary<string,object> ReadRange(INexaUIAutomation uia, INexaUIAutomationElement root,
-            INexaUIAutomationElement el, HashSet<int> owners, long hwnd, string required) {
+            INexaUIAutomationElement el, HashSet<int> owners, long hwnd, string required, out string gap) {
+        gap="UNVERIFIED";
         if (el==null || !owners.Contains(IntProp(el,30002)) || !Flag(el,30010) || Flag(el,30019)
-                || Flag(el,30022) || !BoolProp(el,30033)) return null;
+                || !BoolProp(el,30033)) return null;
+        if (Flag(el,30022)) { gap="HIDDEN"; return null; }
         int kind=IntProp(el,30003);
         if (kind!=50015 && kind!=50016) return null;
         string rid=Rid(el);
@@ -337,7 +339,11 @@ public static class NexaUia3 {
         int x,y;
         string hit=NexaClickPoint.Pick(box,client,0,required,
             (px,py) => ElementHit(uia,el,owners,hwnd,px,py), () => null, out x, out y);
-        if (hit!="CENTER" && hit!="EXPOSED" && hit!="CONFIRMED") return null;
+        if (hit!="CENTER" && hit!="EXPOSED" && hit!="CONFIRMED") {
+            // A covered scalar point cannot be substituted with the nearest free point.
+            gap=hit;
+            return null;
+        }
         object lo,hi,v,ro;
         el.GetCurrentPropertyValueEx(30049,true,out lo);
         el.GetCurrentPropertyValueEx(30050,true,out hi);
@@ -356,8 +362,9 @@ public static class NexaUia3 {
         }
         if (!Object.Equals(Rid(el),rid) || Flag(el,30022) || Flag(el,30019) || !Flag(el,30010)
             || !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(box,PixelBox(el))
-            || !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(client,PixelBox(root))
-            || ElementHit(uia,el,owners,hwnd,x,y)!=true) return null;
+            || !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(client,PixelBox(root))) return null;
+        bool? last=ElementHit(uia,el,owners,hwnd,x,y);
+        if (last!=true) { gap=last.HasValue ? "OCCLUDED" : "UNVERIFIED"; return null; }
         return data;
     }
 
@@ -381,7 +388,8 @@ public static class NexaUia3 {
     private static void AddSlider(INexaUIAutomation uia, INexaUIAutomationElement root, INexaUIAutomationElement el,
             HashSet<int> owners,long hwnd, List<Dictionary<string,object>> readings) {
         try {
-            var row=ReadRange(uia,root,el,owners,hwnd,"");
+            string gap;
+            var row=ReadRange(uia,root,el,owners,hwnd,"",out gap);
             if (row!=null) readings.Add(row);
         } catch (COMException) { } catch (InvalidOperationException) { } catch (OverflowException) { }
     }
@@ -1017,8 +1025,16 @@ public static class NexaUia3 {
             if (action == "probe_slider") {
                 if (target==null || IntProp(target,30003)!=50015) return 3;
                 bool ad=PlayingAd(uia,root,all,owners,scan);
-                var row=ReadRange(uia,root,target,owners,hwnd,val);
-                if (row==null || !row.ContainsKey("runtimeId") || !Object.Equals(row["runtimeId"],targetRid)
+                string gap;
+                var row=ReadRange(uia,root,target,owners,hwnd,val,out gap);
+                if (row==null) {
+                    if (!ValidRoot(root,hwnd,ownerId) || !owners.Contains(IntProp(target,30002))
+                        || Rid(target)!=targetRid || !Flag(target,30010)) return 3;
+                    if (Flag(target,30019)) { Console.WriteLine("PRIVATE"); return 0; }
+                    Console.WriteLine(Flag(target,30022) ? "HIDDEN" : gap);
+                    return 3;
+                }
+                if (!row.ContainsKey("runtimeId") || !Object.Equals(row["runtimeId"],targetRid)
                     || !ValidRoot(root,hwnd,ownerId)) return 3;
                 if (ad) row["adPlaying"]=true;
                 if (pattern=="measure_key") {

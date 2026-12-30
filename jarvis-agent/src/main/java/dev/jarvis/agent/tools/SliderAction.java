@@ -1,12 +1,10 @@
 package dev.jarvis.agent.tools;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.agent.tools.WindowsUiaInspector.Slider;
 import dev.jarvis.agent.tools.WindowsUiaInspector.WindowCandidate;
 import dev.jarvis.shared.protocol.AgentProtocol;
 import dev.jarvis.shared.protocol.SliderTarget;
-import dev.jarvis.shared.protocol.ToolProtocol;
 
 import java.awt.Point;
 import java.util.List;
@@ -17,28 +15,55 @@ import java.util.stream.Collectors;
 final class SliderAction {
     private SliderAction() {}
 
-    interface Probe {
-        Slider read(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception;
+    /** Only a positive hit test on a required point can produce a covered-point refusal. */
+    record Reading(Slider value, String refusal) {
+        static Reading of(Slider value) {
+            return new Reading(value, null);
+        }
+        static Reading unavailable() {
+            return of(null);
+        }
     }
 
-    static Slider inspect(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception {
+    interface Probe {
+        Reading read(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception;
+    }
+
+    static Reading inspect(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception {
         return inspect(target,id,landing,active,"range");
     }
 
-    static Slider measureKey(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception {
+    static Reading measureKey(WindowCandidate target,String id,List<Point> landing,BooleanSupplier active) throws Exception {
         return inspect(target,id,landing,active,"measure_key");
     }
 
-    private static Slider inspect(WindowCandidate target,String id,List<Point> landing,
-                                  BooleanSupplier active,String pattern) throws Exception {
-        if (target==null || id==null || id.isBlank() || landing.size()>5) return null;
+    private static Reading inspect(WindowCandidate target,String id,List<Point> landing,
+                                   BooleanSupplier active,String pattern) throws Exception {
+        if (target==null || id==null || id.isBlank() || landing.size()>5) return Reading.unavailable();
         String points=landing.stream().map(p -> p.x+","+p.y).collect(Collectors.joining("|"));
         var result=WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(target,"probe_slider",id,
                 pattern,points,null,active,5);
         WindowsTools.check(active);
-        if ("PRIVATE".equals(result.stdout().strip())) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
-        if (result.exitCode()!=0 || result.stdout().isBlank()) return null;
-        return Slider.from(AgentProtocol.mapper().readTree(result.stdout()));
+        return decode(result,!landing.isEmpty());
+    }
+
+    static Reading decode(WindowsUiaInspector.PowerShellUiaBackend.ScriptOutput result,boolean landing) {
+        var body=result.stdout().strip();
+        if ("PRIVATE".equals(body)) return new Reading(null,"PASSWORD_FIELD_VISIBLE");
+        if (result.exitCode()!=0 || body.isEmpty()) {
+            var cause=switch(body) {
+                case "OCCLUDED", "HIDDEN", "MOVED", "NO_BOUNDS", "UNVERIFIED" -> body;
+                default -> "UNAVAILABLE";
+            };
+            System.out.println("NEXA range check="+cause);
+            return landing && result.exitCode()==3 && "OCCLUDED".equals(cause)
+                    ? new Reading(null,ElementClick.COVERED) : Reading.unavailable();
+        }
+        try {
+            return Reading.of(Slider.from(AgentProtocol.mapper().readTree(body)));
+        } catch (java.io.IOException malformed) {
+            return Reading.unavailable();
+        }
     }
 
     static boolean same(Slider before,Slider now) {

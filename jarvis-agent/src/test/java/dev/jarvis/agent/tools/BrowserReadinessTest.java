@@ -584,4 +584,35 @@ class BrowserReadinessTest {
         assertEquals(PublicNavigation.Verdict.BLOCK,BrowserLinkGuard.classifyProbe(true,0,
                 "{\"documentAddress\":\"https://user:pass@example.org/page\"}").state());
     }
+
+    @Test void oldHostWhileWaitingForFirstByteIsNotPositiveLoadingEvidence() throws Exception {
+        args.put("input_policy","ROUTINE");
+        String origin="http://www.example.org/start";
+        String to="http://read.example.org/article";
+        var result=run(document(origin,to),(w,r,on)->{
+            time.addAndGet(625_000_000L);
+            return document(origin,"");
+        });
+        assertEquals(4,reads.get());
+        assertEquals(1,sends.get());
+        assertEquals("UNKNOWN",result.path("status").asText());
+        assertEquals("unknown",result.path("effectOccurred").asText());
+        assertEquals(BrowserLinkGuard.UNKNOWN,result.path("reason").asText());
+        assertFalse(result.has("pendingLink"));
+        assertFalse(result.has("linkTransition"));
+    }
+
+    @Test void oldHostFirstThenActualDocumentCanStillSettleWithinInitialDeadline() throws Exception {
+        args.put("input_policy","ROUTINE");
+        String origin="http://www.example.org/start";
+        String to="http://read.example.org/article";
+        var result=run(document(origin,to),(w,r,on)->{
+            time.addAndGet(650_000_000L);
+            return document(reads.get()==1?origin:to,"");
+        });
+        assertEquals(2,reads.get());
+        assertEquals(1,sends.get());
+        assertEquals("read.example.org",result.at("/linkTransition/actual").asText());
+        assertFalse(result.has("pendingLink"));
+    }
 }

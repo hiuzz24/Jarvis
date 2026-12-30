@@ -41,7 +41,7 @@ final class BrowserLinkGuard {
     }
     @FunctionalInterface interface Click { JsonNode send() throws Exception; }
 
-    private enum ReadGap { LATE, EMPTY, NO_HOST, READ_ERROR }
+    private enum ReadGap { LATE, EMPTY, NO_HOST, READ_ERROR, PREVIOUS_HOST }
 
     private static void gap(ReadGap kind) {
         System.out.println("NEXA browser document read="+kind);
@@ -285,6 +285,9 @@ final class BrowserLinkGuard {
                 return waiting;
             }
         }
+        // A cross-host click can leave the previous document visible until the first
+        // response byte. This observation never grants another click or an extended wait.
+        if (follow && !budget.allowServerRead()) gap(ReadGap.PREVIOUS_HOST);
         return fail(args,true,UNKNOWN);
     }
 

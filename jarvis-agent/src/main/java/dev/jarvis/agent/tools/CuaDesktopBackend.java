@@ -1580,7 +1580,10 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             // A hit test can refuse without any click. Do not paint a press over a blocked target.
             ObjectNode covered=null;
             if (keyTrack!=null) {
-                rangeBefore=readRange(rec,keyTrack,null,entryActive,true);
+                var check=readRange(rec,keyTrack,null,entryActive,true);
+                if (check.refusal()!=null) return refusedFrame(ClickFrame.failed(check.refusal(),null),
+                        bindingId,snapshotId,ref,action,effectClass);
+                rangeBefore=check.value();
                 String gap=null;
                 if (!SliderAction.same(keyTrack,rangeBefore)) gap="SLIDER_HIDDEN_OR_CHANGED";
                 else if (rangeBefore.adPlaying() || keyTrack.adPlaying()) gap="AD_PLAYING";
@@ -1591,8 +1594,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 else if (trackGoal!=null && trackGoal.reached(rangeBefore.value())) gap="SLIDER_ALREADY_IN_TOLERANCE";
                 if (gap!=null) return refusedFrame(ClickFrame.failed(gap,null),bindingId,snapshotId,ref,action,effectClass);
             } else if (track!=null) {
-                rangeBefore=readRange(rec,track,selected,entryActive,false);
-                var gap=SliderAction.check(track,trackGoal,rangeBefore);
+                var check=readRange(rec,track,selected,entryActive,false);
+                rangeBefore=check.value();
+                var gap=check.refusal()!=null ? check.refusal() : SliderAction.check(track,trackGoal,rangeBefore);
                 if (gap!=null) return refusedFrame(ClickFrame.failed(gap,null),bindingId,snapshotId,ref,action,effectClass);
             } else {
                 covered=guardRefClick(rec,controlId,selected,args,entryActive,emission);
@@ -1712,32 +1716,35 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var receipt = wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
                 "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
         if (entry) receipt.put("typedStatus", "COMPLETE").put("submitStatus", "SENT");
-        if (keyTrack!=null) rangeKeys.record(receipt,rec,text,rangeBefore,readRange(rec,keyTrack,null,entryActive,true));
-        else if (track!=null) SliderAction.describe(receipt,rangeBefore,trackGoal,readRange(rec,track,null,entryActive,false));
+        if (keyTrack!=null) rangeKeys.record(receipt,rec,text,rangeBefore,readRange(rec,keyTrack,null,entryActive,true).value());
+        else if (track!=null) SliderAction.describe(receipt,rangeBefore,trackGoal,readRange(rec,track,null,entryActive,false).value());
         return receipt;
     }
 
-    private Slider readRange(WindowRecord rec,Slider expected,ClickFrame landing,BooleanSupplier active,boolean key)
+    private SliderAction.Reading readRange(WindowRecord rec, Slider expected, ClickFrame landing,
+                                           BooleanSupplier active, boolean key)
             throws InterruptedException {
-        if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return null;
+        if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return SliderAction.Reading.unavailable();
         var window=liveTarget(rec);
         if (window==null || !Objects.equals(window.exePath(),rec.app())
                 || !Objects.equals(window.title(),rec.title()) || PrivateSurfacePolicy.isPrivate(window.exePath(),window.title()))
-            return null;
+            return SliderAction.Reading.unavailable();
         var points=landing==null ? List.<Point>of() : landing.landing();
         try {
-            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return null;
+            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return SliderAction.Reading.unavailable();
             var sample=(key?keyProbe:rangeProbe).read(window,expected.runtimeId(),points,active);
-            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return null;
+            if (key && liveWindows.foregroundHwnd()!=rec.hwnd()) return SliderAction.Reading.unavailable();
             if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean() || !window.equals(liveTarget(rec))
                     || !liveWindows.windowBounds(window).filter(rec.nativeBounds()::equals).isPresent()
-                    || landing!=null && landing.liveBounds()!=null && !landing.liveBounds().equals(rec.nativeBounds())) return null;
-            for (var p:points) if (liveWindows.windowAtPoint(p.x,p.y)!=rec.hwnd()) return null;
-            return sample;
+                    || landing!=null && landing.liveBounds()!=null && !landing.liveBounds().equals(rec.nativeBounds()))
+                return SliderAction.Reading.unavailable();
+            for (var p:points) if (liveWindows.windowAtPoint(p.x,p.y)!=rec.hwnd())
+                return SliderAction.Reading.unavailable();
+            return sample!=null ? sample : SliderAction.Reading.unavailable();
         } catch (InterruptedException stop) {
             throw stop;
         } catch (Exception unreadable) {
-            return null; // Never substitute the cached value, even if the SDK accepted the input.
+            return SliderAction.Reading.unavailable(); // Never substitute the cached value, even if the SDK accepted the input.
         }
     }
 
