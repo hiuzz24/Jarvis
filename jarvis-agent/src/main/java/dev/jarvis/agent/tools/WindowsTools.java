@@ -198,6 +198,8 @@ final class WindowsTools implements AutoCloseable {
             }
             var action = operations.get(request.toolCode());
             if (action == null) throw new ToolFailure(Error.UNSUPPORTED_TOOL);
+            var taskWindows=webWindowKeys;
+            long observationEpoch=emergencyStop.physicalInputEpoch();
             var pending = pendingDocument.getAndSet(null);
             var output = action.run(request.arguments(), permitted);
             if (pending!=null && "uia_snapshot".equals(request.toolCode()) && DocumentReadback.missing(output)) {
@@ -246,6 +248,8 @@ final class WindowsTools implements AutoCloseable {
                     && "OK".equals(tree.path("status").asText()) && permitted.getAsBoolean() && sessionActive.getAsBoolean()) {
                 var target=backend.observedWindow(tree.path("bindingId").asText(),tree.path("snapshotId").asText());
                 corrections.annotate(tree,target,backend::observedEditorId,emergencyStop.physicalInputEpoch());
+                if (currentExecutionTask!=null && taskWindows==webWindowKeys && observationEpoch==emergencyStop.physicalInputEpoch())
+                    taskWindows.annotate(tree,target,observationEpoch);
             }
             return new Result(id, new Output(output), null);
         } catch (UnconfirmedRelease failure) {
@@ -579,6 +583,7 @@ final class WindowsTools implements AutoCloseable {
     private volatile DraftAppend lastDraft;
     private volatile EditorReadback lastEditor;
     private volatile EntryCorrections corrections=new EntryCorrections();
+    private volatile WebWindowKeys webWindowKeys=new WebWindowKeys();
     private volatile ScrollReadback lastScroll;
     private final InterruptedInput interruptedInput=new InterruptedInput();
     private InterruptedInput.Readback resumingInput;
@@ -605,6 +610,7 @@ final class WindowsTools implements AutoCloseable {
             lastInput=resumingInput==null ? null : resumingInput.window();
             lastDraft=resumingInput==null ? null : resumingInput.draft();
             corrections=new EntryCorrections();
+            webWindowKeys=new WebWindowKeys();
             currentExecutionTask = next;
             boolean wasLimited = existingWindow != null;
             existingWindow = ExistingWindowScope.start(task, existingWindow, uia.reactionSource());
@@ -681,6 +687,7 @@ final class WindowsTools implements AutoCloseable {
     @Override public void close() {
         interruptedInput.clear();
         corrections=new EntryCorrections();
+        webWindowKeys=new WebWindowKeys();
         resumingInput=null;
         lastInput=null;
         lastRefusal=null;

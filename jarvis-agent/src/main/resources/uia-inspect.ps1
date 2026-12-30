@@ -215,11 +215,38 @@ public static class NexaUia3 {
         return null;
     }
 
+    // Diagnostics only. Prove ancestry of this exact button, never infer it from the label or coordinates.
+    private static string ButtonScope(INexaUIAutomation uia, INexaUIAutomationElement root,
+            INexaUIAutomationElement target, HashSet<int> owners) {
+        try {
+            if (IntProp(target,30003)!=50000) return null;
+            INexaTreeWalker tree;
+            uia.get_RawViewWalker(out tree);
+            bool document=false;
+            INexaUIAutomationElement node=target;
+            for (int depth=0;depth<32;depth++) {
+                INexaUIAutomationElement parent;
+                tree.GetParentElement(node,out parent);
+                if (parent==null || !owners.Contains(IntProp(parent,30002))) return null;
+                bool same;
+                uia.CompareElements(parent,root,out same);
+                if (same) return document ? "DOCUMENT" : "BROWSER";
+                int kind=IntProp(parent,30003);
+                if (kind<=0) return null;
+                if (kind==50030) document=true;
+                node=parent;
+            }
+        } catch (COMException) { }
+        return null;
+    }
+
     private static int ClickProbe(INexaUIAutomation uia, INexaUIAutomationElement root,
             INexaUIAutomationElement target, HashSet<int> owners, long hwnd, int ownerId,
             string targetRid, string pattern, string required, JavaScriptSerializer json) {
         if (target == null || !owners.Contains(IntProp(target,30002)) || !Flag(target,30010)) return 3;
         if (Flag(target,30019)) { Console.WriteLine("PRIVATE"); return 0; }
+        string buttonScope=pattern=="inset" || !String.IsNullOrEmpty(required)
+            ? ButtonScope(uia,root,target,owners) : null;
         int[] box = PixelBox(target), client = PixelBox(root);
         int x=0, y=0;
         string status = Flag(target,30022) ? "OCCLUDED" : NexaClickPoint.Pick(box,client,
@@ -239,7 +266,7 @@ public static class NexaUia3 {
             }
         }
         if (status!="CENTER" && status!="EXPOSED" && status!="CONFIRMED") x = y = 0;
-        Console.WriteLine(json.Serialize(new { hit=status, x=x, y=y, box=box, client=client }));
+        Console.WriteLine(json.Serialize(new { hit=status, x=x, y=y, box=box, client=client, buttonScope=buttonScope }));
         return 0;
     }
 

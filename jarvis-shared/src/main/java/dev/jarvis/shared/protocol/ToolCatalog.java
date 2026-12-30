@@ -876,7 +876,7 @@ public final class ToolCatalog {
         if ("uia_snapshot".equals(code)) {
             if (!Set.of("OK", "AMBIGUOUS", "NOT_FOUND", "UNAVAILABLE", "PAIRED_BROWSER", "PRIVATE", "UAC_SECURE_DESKTOP").contains(status)) return false;
             var required = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated");
-            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts","pageHostHash","localCitation","sliders","reactionTo","webSafety","pageHost");
+            var allowed = Set.of("status", "bindingId", "snapshotId", "app", "title", "refs", "candidates", "truncated", "reason", "surfaceRole","offset","nextOffset","consequence","focus","foreground","texts","pageHostHash","localCitation","sliders","reactionTo","webSafety","pageHost","webWindowKey");
             if (output.has("reactionTo")) {
                 var proof=output.path("reactionTo");
                 var fields=Set.of("snapshotId","relation");
@@ -926,6 +926,8 @@ public final class ToolCatalog {
                             || !validSafeLabel(name.asText(),60) || !validSliderRange(reading)) return false;
                 }
             }
+            if (output.has("webWindowKey") && (!output.path("webWindowKey").asText().matches("ww_[0-9a-f]{32}")
+                    || !Set.of("HTTP","HTTPS").contains(output.path("webSafety").asText()))) return false;
             if(output.has("webSafety") || output.has("pageHost")) {
                 if (!"OK".equals(status))return false;
                 try {
@@ -1096,7 +1098,10 @@ public final class ToolCatalog {
             if (!output.get("reason").isTextual() || !REASON_CODE.matcher(output.get("reason").asText()).matches()) return false;
         }
         var required = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification");
-        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState","interruption","entryDifference");
+        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition","transition","targetState","interruption","entryDifference","buttonScope");
+        if (output.has("buttonScope") && (!"click".equals(output.path("action").textValue())
+                || !Set.of("VERIFIED","SENT_UNVERIFIED").contains(status)
+                || !Set.of("DOCUMENT","BROWSER").contains(output.path("buttonScope").asText()))) return false;
         if (!WindowTransition.consistent(output)) return false;
         if (output.has("linkTransition")) {
             JsonNode link = output.path("linkTransition");

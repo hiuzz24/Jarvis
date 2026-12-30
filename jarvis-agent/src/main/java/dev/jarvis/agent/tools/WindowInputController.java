@@ -234,7 +234,7 @@ final class WindowInputController {
 
     JsonNode execute(Map<String, String> args, BooleanSupplier permit) throws Exception {
         var emission=new InputEmission();
-        var out=executeChecked(args,permit,emission);
+        var out=emission.decorateClick(executeChecked(args,permit,emission));
         if (dev.jarvis.shared.protocol.WindowTransition.withheldEntry(out) && permit.getAsBoolean() && !arbiter.isStopped()) return out;
         if (emission.mayHaveTyped() && !out.has("interruption") && "UNKNOWN".equals(out.path("status").asText()))
             return emission.interrupted(out,args.getOrDefault("text",""));
@@ -497,6 +497,7 @@ final class WindowInputController {
                     return result(status,bindingId,snapshotId,ref,action,effectClass,"false","NONE",picked.reason());
                 }
                 targetPoint=picked.point();
+                if ("button".equals(control.kind())) emission.buttonScope(picked.buttonScope());
                 ElementClick.log("NATIVE",picked.alternate() ? "EXPOSED" : "CENTER");
                 obscured=targetPoint==null ? Optional.empty() : findObscuredAt(window,targetPoint.x,targetPoint.y);
             }

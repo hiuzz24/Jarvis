@@ -38,6 +38,11 @@ class ElementClickTest {
         assertEquals(new Point(-119,27),selected.point());
         assertNull(ElementClick.parse(edited,null,List.of(selected.point())).point());
         edited.put("hit","CONFIRMED");
+        for (var scope:List.of("BROWSER","DOCUMENT","unsafe label")) {
+            var proof=ElementClick.parse(edited.put("buttonScope",scope),null,List.of(selected.point()));
+            assertEquals(scope.equals("unsafe label") ? null : scope,proof.buttonScope());
+            assertEquals(selected.point(),proof.point());
+        }
         assertEquals(selected.point(),ElementClick.parse(edited,null,List.of(selected.point())).point());
         assertNull(ElementClick.parse(edited,null,List.of(new Point(-118,27))).point());
         assertNull(ElementClick.parse(edited,null,List.of(selected.point(),new Point(0,27))).point());

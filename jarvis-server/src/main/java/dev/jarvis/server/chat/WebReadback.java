@@ -224,6 +224,8 @@ final class WebReadback {
             case "ALTERNATIVE": return ALTERNATIVE;
             case "LEAVE": return LEAVE;
         }
+        var returning=BrowserReturn.pending(calls);
+        if (returning.active()) return returning.verify(owner,calls,read,result);
         var wait=addressWait(calls);
         if (!wait.permits(read.code(),read.arguments())) return OwnerWebLaunch.LINK_DENIED;
         if (wait.pending() && (!"verified".equals(result.path("status").textValue())
@@ -233,9 +235,10 @@ final class WebReadback {
         if (!readable(data) || !"verified".equals(result.path("status").asText())) return issue;
         String actual=data.path("pageHost").asText();
         boolean hard=locked(owner);
-        if (issue!=null && (!OwnerWebLaunch.REDIRECT.equals(issue) || hard))return issue;
+        if (issue!=null && !OwnerWebLaunch.REDIRECT.equals(issue))return issue;
         var action=OwnerWebLaunch.precedingAction(calls,read);
         String previous=null, destination=null;
+        BrowserReturn.Control control=null;
         boolean verifiedChange=false, queryPage=false;
         if(action!=null && "browser_open_in".equals(action.code())) {
             destination=PublicNavigation.host(action.arguments().path("url").asText());
@@ -244,6 +247,7 @@ final class WebReadback {
             JsonNode before=OwnerWebLaunch.boundWindow(action,calls);
             if(before!=null) {
                 previous=before.path("pageHost").textValue();
+                control=BrowserReturn.control(action,before);
                 String token=OwnerWebLaunch.submittedToken(action.arguments());
                 destination=token!=null ? PublicNavigation.host(token.contains("://")?token:"https://"+token) : null;
                 boolean query="type_and_submit".equals(action.arguments().path("action").asText())
@@ -254,16 +258,17 @@ final class WebReadback {
                 verifiedChange=(entry || link) && NativeFeedback.provesWindow(action,data)
                         && before.path("app").equals(data.path("app"));
                 queryPage=query && verifiedChange;
-                if(hard && previous!=null && !BrowserLinkPolicy.sameHost(previous,actual)) return OwnerWebLaunch.REDIRECT;
             }
         }
         boolean changed=issue!=null || previous!=null && !BrowserLinkPolicy.sameHost(previous,actual);
         String outcome=null;
-        if(changed && (!verifiedChange || hard)) outcome=OwnerWebLaunch.REDIRECT;
-        if(PublicNavigation.lookalike(previous,actual) || PublicNavigation.lookalike(destination,actual)) outcome=ALTERNATIVE;
+        if (PublicNavigation.lookalike(previous,actual) || PublicNavigation.lookalike(destination,actual)) outcome=ALTERNATIVE;
+        else if (changed && (!verifiedChange || hard)) outcome=BrowserReturn.changed(owner,calls,action,read,result);
         org.slf4j.LoggerFactory.getLogger(WebReadback.class).info(
-                "NEXA web oldHost={} targetHost={} actualHost={} verdict={} reason={}", previous,destination,actual,
-                outcome==null?"CHECKED":"STOP",outcome==null?data.path("webSafety").asText():outcome);
+                "NEXA web oldHost={} targetHost={} actualHost={} verdict={} reason={} kind={} scope={}", previous,destination,actual,
+                outcome==null?"CHECKED":BrowserReturn.ONLY.equals(outcome)?"BACK_ONLY":"STOP",
+                outcome==null?data.path("webSafety").asText():outcome,
+                control==null?"OTHER":control.kind(), control==null?"UNKNOWN":control.scope());
         if (outcome!=null)return outcome;
         result.put("checkedWebHost",data.path("pageHostHash").asText());
         if(queryPage)result.put("queryPage",true);

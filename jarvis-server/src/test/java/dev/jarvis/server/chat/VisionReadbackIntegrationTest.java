@@ -387,4 +387,176 @@ class VisionReadbackIntegrationTest extends VisionIntegrationSupport {
         assertFalse(loop.projection(OWNER,conversation).goalVerified());
         loop.cancel(run);
     }
+
+    private static final String BROWSER_SESSION="ww_"+"7".repeat(32);
+    private static final String TRUSTED="example.org", UNTRUSTED="sample.net";
+    private ObjectNode publicView(int id,String host,String kind) {
+        var page=uiaSnap("win_%016x".formatted(id),"uia_%016x".formatted(id),kind,"Open","u6")
+                .put("pageHost",host).put("pageHostHash",dev.jarvis.shared.protocol.BrowserDestination.hostDigest(host))
+                .put("webSafety","HTTPS").put("webWindowKey",BROWSER_SESSION).put("focus","MATCHED");
+        if (id>1) page.putObject("reactionTo").put("snapshotId","uia_%016x".formatted(id-1)).put("relation","FOREGROUND");
+        return page;
+    }
+
+    private ObjectNode onPage(ObjectNode page) {
+        return clickArgs(page.path("bindingId").textValue(),page.path("snapshotId").textValue(),"u6");
+    }
+
+    private void browserAction(UUID id,String name,ObjectNode args,ObjectNode landed,String scope) throws Exception {
+        UUID req=proposeOne(id,name,args);
+        runDispatcherTick();
+        var delivered=history.get(OWNER,req).arguments();
+        assertTrue(loop.allows(req,OWNER,device,"window_input_action",delivered));
+        var ack=clickSentUnverified(delivered).put("action",args.path("action").textValue())
+                .put("targetState","TRACKED").put("transition","UNKNOWN");
+        if (scope!=null) ack.put("buttonScope",scope);
+        if ("type_and_submit".equals(args.path("action").textValue()))
+            ack.put("typedStatus","COMPLETE").put("submitStatus","SENT");
+        answer(req,ack);
+        var after=awaitAutoRead(id);
+        runDispatcherTick();
+        answer(after,landed);
+    }
+
+    @Test void checkedButtonReturnsToEarlierVerifiedHostWithoutAnExactUrlMatch() throws Exception {
+        var first=publicView(1,TRUSTED,"edit");
+        ((ObjectNode)first.at("/refs/0")).put("f",true).put("inDocument",true).putArray("p").add("value");
+        var run=observedRun(first);
+        var second=publicView(2,UNTRUSTED,"button");
+        browserAction(run,"query",onPage(first).put("action","type_and_submit").put("text","reference work"),second,null);
+        assertTrue(store.calls(run).getLast().result().hasNonNull("checkedWebHost"));
+        var restored=publicView(3,TRUSTED,"button").put("title","Another article on the same host");
+        browserAction(run,"browserBack",onPage(second),restored,"BROWSER");
+        var trail=store.calls(run);
+        assertFalse(store.find(run).orElseThrow().terminal());
+        assertTrue(NativeFeedback.verifiedRead(trail.getLast()));
+        assertFalse(BrowserReturn.pending(trail).active());
+        assertEquals(first.get("pageHostHash"),trail.getLast().result().path("checkedWebHost"));
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        loop.cancel(run);
+    }
+
+    private UUID unknownPage() throws Exception {
+        var first=publicView(1,TRUSTED,"button");
+        var id=observedRun(first);
+        var hidden=publicView(2,UNTRUSTED,"button").put("title","omitted heading");
+        hidden.putArray("texts").add("omitted body");
+        ((ObjectNode)hidden.at("/refs/0")).put("n","omitted control");
+        browserAction(id,"jumpByButton",onPage(first),hidden,"DOCUMENT");
+        assertFalse(store.find(id).orElseThrow().terminal());
+        var gate=BrowserReturn.pending(store.calls(id));
+        assertTrue(gate.active());
+        assertFalse(gate.screen().result().has("checkedWebHost"));
+        assertFalse(gate.screen().result().toString().contains("omitted"));
+        var state=loop.projection(OWNER,conversation);
+        assertEquals(BrowserReturn.ONLY,state.reasonCode());
+        assertEquals(BrowserReturn.NOTICE,state.summary());
+        assertFalse(state.goalVerified());
+        String stored=store.messages(id).stream().map(NativeMessage::content).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.joining());
+        for (String hiddenData:List.of("omitted",UNTRUSTED,hidden.path("pageHostHash").textValue()))
+            assertFalse(stored.contains(hiddenData));
+        return id;
+    }
+
+    private UUID oneBack(UUID id) throws Exception {
+        var gate=BrowserReturn.pending(store.calls(id));
+        var args=gate.action();
+        var call=new NativeToolCall("returnToSite","window_input_action",args.toString(),args,null);
+        var offered=new java.util.concurrent.atomic.AtomicReference<java.util.Set<String>>();
+        var received=new java.util.concurrent.atomic.AtomicReference<String>();
+        when(provider.requestNative(anyList(),anySet())).thenAnswer(invocation -> {
+            offered.set(invocation.getArgument(1));
+            // NativeMessage.toString() is intentionally redacted. Inspect only the synthetic messages.
+            List<NativeMessage> outbound=invocation.getArgument(0);
+            received.set(outbound.stream().map(NativeMessage::content).filter(java.util.Objects::nonNull)
+                    .collect(java.util.stream.Collectors.joining()));
+            return new NativeReply("Return",List.of(call),new AiProvider.Usage(5,5),"tool_calls");
+        });
+        loop.process(id);
+        assertEquals(java.util.Set.of("window_input_action"),offered.get());
+        assertTrue(received.get().contains("backOnly"));
+        assertTrue(received.get().contains(args.path("snapshot_id").textValue()));
+        assertFalse(received.get().contains("omitted"));
+        assertFalse(received.get().contains(UNTRUSTED));
+        UUID req=currentReq(id);
+        var issued=(ObjectNode)history.get(OWNER,req).arguments();
+        assertEquals(dev.jarvis.shared.protocol.BrowserDestination.hostDigest(UNTRUSTED),issued.path("expected_host_hash").textValue());
+        assertEquals("ROUTINE",issued.path("input_policy").textValue());
+        assertTrue(loop.allows(req,OWNER,device,"window_input_action",issued));
+        assertFalse(loop.allows(req,OWNER,device,"window_input_action",issued.deepCopy().put("text","enter")));
+        assertFalse(loop.allows(req,OWNER,device,"window_input_action",issued.deepCopy().put("ref","u2")));
+        assertFalse(loop.allows(req,OWNER,device,"window_vision_read",issued));
+        runDispatcherTick();
+        answer(req,clickSentUnverified(issued).put("action","hotkey").put("targetState","TRACKED").put("transition","UNKNOWN"));
+        assertFalse(loop.allows(req,OWNER,device,"window_input_action",issued));
+        var check=awaitAutoRead(id);
+        runDispatcherTick();
+        assertEquals(2,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        return check;
+    }
+
+    @Test void unknownHostHidesPageThenAcceptsOnlyOneBackAndVerifiesItsFreshReceipt() throws Exception {
+        UUID run=unknownPage();
+        var read=oneBack(run);
+        answer(read,publicView(3,TRUSTED,"button"));
+        var trail=store.calls(run);
+        assertFalse(store.find(run).orElseThrow().terminal());
+        assertFalse(BrowserReturn.pending(trail).active());
+        assertTrue(trail.getLast().result().path("backVerified").asBoolean());
+        assertEquals(dev.jarvis.shared.protocol.BrowserDestination.hostDigest(TRUSTED),
+                trail.getLast().result().path("checkedWebHost").textValue());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+        loop.cancel(run);
+    }
+
+    @Test void failedBackCannotBeRepeatedOrLeakTheSecondUnknownPage() throws Exception {
+        var run=unknownPage();
+        var read=oneBack(run);
+        var failed=publicView(3,UNTRUSTED,"button").put("title","omitted second page");
+        answer(read,failed);
+        loop.reconcile();
+        assertTrue(store.find(run).orElseThrow().terminal());
+        assertEquals(BrowserReturn.FAILED,store.calls(run).getLast().result().path("code").asText());
+        assertEquals(2,store.calls(run).stream().filter(c->"window_input_action".equals(c.code())).count());
+        assertTrue(store.messages(run).stream().map(NativeMessage::content).filter(java.util.Objects::nonNull)
+                .noneMatch(body->body.contains("omitted")));
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+    }
+
+    @Test void injectedTypeOnUnknownHostNeverDispatches() throws Exception {
+        var id=unknownPage();
+        var args=BrowserReturn.pending(store.calls(id)).action().put("action","type").put("text","unsafe");
+        replyChain(args);
+        loop.process(id);
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertEquals(1,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+    }
+
+    @Test void unknownHostRejectsVisionAndDoesNotOfferTheUnverifiedPage() throws Exception {
+        var id=unknownPage();
+        var args=dev.jarvis.shared.protocol.AgentProtocol.mapper().createObjectNode().put("app","reader");
+        var call=new NativeToolCall("seeBlockedTab","window_vision_read",args.toString(),args,null);
+        when(provider.requestNative(anyList(),anySet())).thenReturn(
+                new NativeReply("See",List.of(call),new AiProvider.Usage(5,5),"tool_calls"));
+        loop.process(id);
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertFalse(store.calls(id).stream().anyMatch(c->"window_vision_read".equals(c.code())));
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+    }
+
+    @Test void interruptedWhileRestrictedCannotReleaseAPreviousPermitOrPublishThePage() throws Exception {
+        var id=unknownPage();
+        var args=BrowserReturn.pending(store.calls(id)).action();
+        var req=proposeOne(id,"goBack",args);
+        var issued=history.get(OWNER,req).arguments();
+        assertTrue(loop.allows(req,OWNER,device,"window_input_action",issued));
+        loop.cancel(id);
+        assertFalse(loop.allows(req,OWNER,device,"window_input_action",issued));
+        runDispatcherTick();
+        assertTrue(dispatched(req).isEmpty());
+        assertTrue(store.messages(id).stream().map(NativeMessage::content).filter(java.util.Objects::nonNull)
+                .noneMatch(s->s.contains("omitted") || s.contains(UNTRUSTED)));
+    }
 }

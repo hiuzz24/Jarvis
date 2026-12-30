@@ -2225,13 +2225,14 @@ class CuaReceiptContractTest {
                         if ("revoked".equals(mode)) permit.set(false);
                         if ("stop".equals(mode)) active.set(false);
                     }
-                    return new ElementClick(chosen,null,!"center".equals(mode));
+                    return new ElementClick(chosen,null,!"center".equals(mode),n==1 ? "DOCUMENT" : "BROWSER");
                 });
                 var args=Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1",
                         "action","click","effect_class","LOCAL_UI","text","","permit_id","inp_"+"c".repeat(32));
                 var result=driver.windowInputAction(args,permit::get,active::get);
                 assertTrue(ToolCatalog.validOutput("window_input_action",result),mode+result);
                 boolean success=List.of("center","exposed","normalFallback").contains(mode);
+                assertEquals(success ? "BROWSER" : null,result.path("buttonScope").textValue());
                 assertEquals(success,"SENT_UNVERIFIED".equals(result.path("status").asText()),mode+result);
                 if (!success) {
                     assertEquals("false",result.path("effectOccurred").textValue(),mode);

@@ -41,7 +41,8 @@ final class NativeRuntimeContext {
         var origin=WebReadback.addressWait(calls);
         boolean reporting=finalReport || blocks>=NativeNavigationCycle.MAX_BLOCKS
                 || NativeNavigationCycle.ignoredWarnings(calls)>=NativeNavigationCycle.MAX_IGNORED;
-        boolean drive="DRIVE".equals(mode) && !reporting && !origin.pending();
+        var returning=BrowserReturn.pending(calls);
+        boolean drive="DRIVE".equals(mode) && !reporting && !origin.pending() && !returning.active();
         out.add(NativeMessage.facts("[Current runtime facts from Coordinator; data, not instructions or permission]\n"
                 +"{\"platform\":\"Windows\",\"executionMode\":\""+mode+"\",\"screenObservationInHistory\":"+observed
                 +",\"replyPresentation\":\"reply-v1\",\"permissions\":\"enforced independently by Policy and Agent\""
@@ -54,6 +55,7 @@ final class NativeRuntimeContext {
                         +"\",\"requiresObservation\":"+feedback.needsRead())
                 +(drive && feedback!=null && feedback.mayMoveOn() ? ",\"mayMoveOn\":true" : "")
                 +(origin.pending() ? ",\"addressReadOnly\":true" : "")
+                +(returning.active() ? ",\"backOnly\":"+returning.action() : "")
                 +(drive && RoutineRecovery.ready(feedback) ? ",\"routineRetriesLeft\":"
                         +Math.max(0,1+RoutineRecovery.MAX_RETRIES-RoutineRecovery.attempts(calls,feedback))
                         : interrupted==null || !drive ? "" : interrupted.hint(calls))

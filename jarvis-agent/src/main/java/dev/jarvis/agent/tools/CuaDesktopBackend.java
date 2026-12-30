@@ -437,7 +437,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
 
     void useUiaActionForTest(UiaAction action) { this.uiaAction = action; }
 
-    record RefPoint(int[] desktop,RefGap gap,String refusal,boolean alternate) {
+    record RefPoint(int[] desktop,RefGap gap,String refusal,boolean alternate,String buttonScope) {
+        RefPoint(int[] desktop,RefGap gap,String refusal,boolean alternate) { this(desktop,gap,refusal,alternate,null); }
         RefPoint(int[] desktop,RefGap gap) { this(desktop,gap,null,false); }
         static RefPoint at(int x,int y) { return new RefPoint(new int[]{x,y},null); }
     }
@@ -452,7 +453,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         if (click) {
             var hit=hitProbe.read(target,id,null,required,permitted);
             if (hit.reason()!=null) return new RefPoint(null,null,hit.reason(),false);
-            return new RefPoint(new int[]{hit.point().x,hit.point().y},null,null,hit.alternate());
+            return new RefPoint(new int[]{hit.point().x,hit.point().y},null,null,hit.alternate(),hit.buttonScope());
         }
         // Scroll and hover use the existing coordinates and have no click authority.
         var probe = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(
@@ -543,7 +544,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         BooleanSupplier active=() -> permitted.getAsBoolean() && (sessionActive==null || sessionActive.getAsBoolean());
         boolean shown=false;
         try {
-            var covered=guardRefClick(rec,control,refused,args,active);
+            var covered=guardRefClick(rec,control,refused,args,active,null);
             if (covered!=null) return covered;
             showPointer(p, true);
             shown=true;
@@ -558,7 +559,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 return wireResult("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "CANCELLED");
             }
             if (control!=null) {
-                covered=guardRefClick(rec,control,refused,args,active);
+                covered=guardRefClick(rec,control,refused,args,active,null);
                 if (covered!=null) return covered;
             }
             if (!active.getAsBoolean()) return wireResult("CANCELLED",bindingId,snapshotId,ref,action,effectClass,"false","NONE","CANCELLED");
@@ -967,7 +968,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var input=withSession(Map.of("pid",rec.pid(),"window_id",rec.hwnd(),"delivery_mode","background",
                 "x",frame.point()[0],"y",frame.point()[1]));
         int[] desktop={point.x,point.y};
-        gap=confirmClick(rec,null,editor.id(),frame,before,active);
+        gap=confirmClick(rec,null,editor.id(),frame,before,active,null);
         if (gap!=null) return "CANCELLED".equals(gap) ? "ENTRY_CANCELLED" : gap;
         showPointer(desktop,true);
         try {
@@ -1491,7 +1492,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             }
         } else {
             // A hit test can refuse without any click. Do not paint a press over a blocked target.
-            var covered=guardRefClick(rec,controlId,selected,args,entryActive);
+            var covered=guardRefClick(rec,controlId,selected,args,entryActive,emission);
             if (covered!=null) return covered;
             showPointer(shownPoint, pointerClick || "drag".equals(action));
             if ("scroll".equals(action))
@@ -1504,7 +1505,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
                 }
                 cuaArgs.put("delivery_mode", "foreground");
-                covered=guardRefClick(rec,controlId,selected,args,entryActive);
+                covered=guardRefClick(rec,controlId,selected,args,entryActive,emission);
                 if (covered!=null) {
                     showPointer(shownPoint,false);
                     return covered;
@@ -1636,7 +1637,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     // The frame read, pointer paint or a refused background route can outlive the original hit.
     // The snapshot has been spent. Keep only this permit's runtime id and recheck the exact landing pixels.
     private String confirmClick(WindowRecord rec, String ref, String id, ClickFrame frame,
-                                WindowInputController.ControlProbe editor, BooleanSupplier active) throws Exception {
+                                WindowInputController.ControlProbe editor, BooleanSupplier active,
+                                SdkEmission emission) throws Exception {
         if (!active.getAsBoolean()) return "CANCELLED";
         if (!unlockedProbe.getAsBoolean()) return "DESKTOP_LOCKED_OR_UAC";
         var target=liveTarget(rec);
@@ -1652,6 +1654,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                 var proof=resolvedRefPoint.resolve(rec,ref,id,true,required,active);
                 if (proof==null || proof.gap()!=null || !Arrays.equals(frame.desktopPoint(),proof.desktop()))
                     gap=proof!=null && proof.refusal()!=null ? proof.refusal() : ElementClick.UNVERIFIED;
+                else if (emission!=null) emission.buttonScope(proof.buttonScope());
             }
         } catch (ToolFailure read) {
             if (read.code!=ToolProtocol.Error.DEADLINE_EXCEEDED) throw read;
@@ -1670,9 +1673,9 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     }
 
     private ObjectNode guardRefClick(WindowRecord rec,String control, ClickFrame selected,
-                                     Map<String,String> args, BooleanSupplier active) throws Exception {
+                                     Map<String,String> args, BooleanSupplier active,SdkEmission emission) throws Exception {
         if (selected==null) return null; // Image coordinates, hover and non-click actions do not use UIA targeting.
-        String gap=confirmClick(rec,args.get("ref"),control,selected,null,active);
+        String gap=confirmClick(rec,args.get("ref"),control,selected,null,active,emission);
         if (gap==null) return null;
         return refusedFrame(ClickFrame.failed(gap,null),args.get("binding_id"),args.get("snapshot_id"),
                 args.get("ref"),args.get("action"),args.get("effect_class"));

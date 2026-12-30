@@ -118,8 +118,15 @@ public record CoordinatorProjection(
                 && !fencePending
                 && !stopFailed;
         String summary = chatRow != null && chatRow.reply() != null ? chatRow.reply() : "";
+        boolean returning=canStop && !canResume && !approvalPending && !fencePending && !stopFailed
+                && !run.stop() && BrowserReturn.pending(calls).active();
+        if (returning) {
+            reason=BrowserReturn.ONLY;
+            summary=BrowserReturn.NOTICE;
+        }
         String outcome = outcome(run, calls, goal);
-        String shownLabel = "EXECUTING".equals(projected) && actionLabel != null && !actionLabel.isBlank()
+        String shownLabel = returning && "EXECUTING".equals(projected) ? "Quay lại miền đã xác minh"
+                : "EXECUTING".equals(projected) && actionLabel != null && !actionLabel.isBlank()
                 ? actionLabel : null;
         return new CoordinatorProjection(
                 SCHEMA_VERSION,

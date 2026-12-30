@@ -12,6 +12,17 @@ final class InputEmission {
     private int confirmed;
     private boolean uncertain;
     private Edge down=Edge.NO, up=Edge.NO;
+    private String buttonScope;
+
+    void buttonScope(String scope) { buttonScope=scope; }
+
+    JsonNode decorateClick(JsonNode result) {
+        if (result instanceof ObjectNode out && "click".equals(out.path("action").textValue())
+                && ("BROWSER".equals(buttonScope) || "DOCUMENT".equals(buttonScope))
+                && ("VERIFIED".equals(out.path("status").textValue()) || "SENT_UNVERIFIED".equals(out.path("status").textValue())))
+            out.put("buttonScope",buttonScope);
+        return result;
+    }
 
     void type(String text, WindowInputController.InputSender sender, BooleanSupplier allowed) {
         // Treat CRLF as one input. Never split a surrogate pair.

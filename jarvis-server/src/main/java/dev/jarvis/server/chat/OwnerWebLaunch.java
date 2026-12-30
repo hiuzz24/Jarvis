@@ -235,7 +235,11 @@ final class OwnerWebLaunch {
 
     static String clickHost(List<LoopStore.Call> calls, LoopStore.Call call, JsonNode observed) {
         // A later observation must never rebind an earlier permit on reconciliation.
-        String pinned = expectedHost(calls.stream().filter(c -> c.ordinal() < call.ordinal()).toList(),observed);
+        var earlier=calls.stream().filter(c -> c.ordinal() < call.ordinal()).toList();
+        var returning=BrowserReturn.pending(earlier);
+        if (returning.active())
+            return returning.permits(call.id(),call.code(),call.arguments()) ? returning.pin(observed) : null;
+        String pinned = expectedHost(earlier,observed);
         if (pinned != null || !webClick(call.arguments(),observed)) return pinned;
         return observed.path("pageHostHash").textValue();
     }

@@ -93,11 +93,12 @@ final class SdkEmission {
         }
     }
 
+    void buttonScope(String scope) { emission.buttonScope(scope); }
     boolean started() { return started; }
     boolean fullyTyped(String text) { return completed>0 && completed==InputEmission.characters(text); }
 
     JsonNode finish(JsonNode result,String text,boolean active) {
-        if (!started || result==null) return result;
+        if (!started || result==null) return emission.decorateClick(result);
         String status=result.path("status").asText();
         // The SDK drained and all characters were accepted. A local value mismatch is
         // not a cancelled SDK write. An actual cancellation still takes the interruption path.

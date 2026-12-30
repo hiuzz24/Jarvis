@@ -264,7 +264,7 @@ import java.util.*;
             }
         }
         // A G4 self-check observation has no model tool_call, so it gets no tool message either.
-        if(changed==1&&!MultiStepPlan.isCheckId(c.id()))append(id,"tool",result.toString(),null,c.id());
+        if(changed==1&&!MultiStepPlan.isCheckId(c.id()))append(id,"tool",BrowserReturn.history(result).toString(),null,c.id());
     }
     boolean rebind(UUID id,String callId,JsonNode arguments,String fingerprint) {
         return jdbc.sql("UPDATE loop_calls SET arguments=CAST(? AS jsonb),fingerprint=? WHERE request_id=? AND tool_call_id=? AND state='PENDING' AND tool_request_id IS NULL")

@@ -15,7 +15,8 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 /** A hit test is evidence about this control now. It is never an input or a permit. */
-record ElementClick(Point point, String reason, boolean alternate) {
+record ElementClick(Point point, String reason, boolean alternate, String buttonScope) {
+    ElementClick(Point point,String reason,boolean alternate) { this(point,reason,alternate,null); }
     static final String COVERED = dev.jarvis.shared.protocol.WindowTransition.OCCLUDED;
     static final String UNVERIFIED = "UIA_REF_POINT_UNVERIFIED";
 
@@ -68,7 +69,9 @@ record ElementClick(Point point, String reason, boolean alternate) {
             var region=new Bounds(p.x-radius,p.y-radius,2*radius+1,2*radius+1);
             if (!VisionMapping.contains(box,region) || !VisionMapping.contains(client,region)) return refused(UNVERIFIED);
         }
-        return new ElementClick(selected,null,"EXPOSED".equals(status));
+        String scope=reply.path("buttonScope").asText("");
+        return new ElementClick(selected,null,"EXPOSED".equals(status),
+                "DOCUMENT".equals(scope) || "BROWSER".equals(scope) ? scope : null);
     }
 
     private static Bounds bounds(JsonNode v) {

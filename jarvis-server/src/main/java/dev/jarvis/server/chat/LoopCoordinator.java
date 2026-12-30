@@ -711,6 +711,16 @@ import java.util.*;
         // Do not offer an alternate route to the page (especially vision) while its origin is unknown.
         if (WebReadback.addressWait(runCalls).pending())
             offered=offered.contains("uia_snapshot") ? Set.of("uia_snapshot") : Set.of();
+        var returning=BrowserReturn.pending(runCalls);
+        if (returning.active()) {
+            if (returning.attempt()!=null || !offered.contains(ToolCatalog.WINDOW_INPUT_ACTION)
+                    || !offered.contains("uia_snapshot") || !LoopStore.fitsToolBudget(runCalls.size(),2)
+                    || executionModes==null || !"DRIVE".equals(executionModes.get(r.owner()))) {
+                terminal(r,"FAILED",BrowserReturn.FAILED);
+                return null;
+            }
+            offered=Set.of(ToolCatalog.WINDOW_INPUT_ACTION);
+        }
         if (!offered.equals(r.tools())) {
             // Validate full relationships and sensitive content locally before projecting.
             // The actual provider request receives *only* the reduced list of tools.
@@ -779,6 +789,12 @@ import java.util.*;
             LOG.info("NEXA presentation rewrite validated run={} tools=0", r.id());
         }
         var batch=new ArrayList<>(reply.toolCalls());
+        var returnGate=BrowserReturn.pending(loops.calls(r.id()));
+        if (returnGate.active() && (batch.size()!=1 || returnGate.attempt()!=null
+                || !returnGate.permits(batch.getFirst().id(),batch.getFirst().name(),batch.getFirst().arguments()))) {
+            terminal(r,"FAILED",BrowserReturn.FAILED);
+            return;
+        }
         if(reply.content()!=null&&sensitive(reply.content())) {
             terminal(r,"FAILED","SENSITIVE_CONTENT");
             return;
@@ -1314,7 +1330,13 @@ import java.util.*;
             return;
         }
         var c=active.get();
+        var returnGate=BrowserReturn.pending(calls);
         if (c.request()==null) {
+            if (!returnGate.permits(c.id(),c.code(),c.arguments()) || returnGate.active()
+                    && (executionModes==null || !"DRIVE".equals(executionModes.get(r.owner())))) {
+                stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),BrowserReturn.FAILED);
+                return;
+            }
             var wait=WebReadback.addressWait(calls);
             if (!wait.permits(c.code(),c.arguments())) {
                 stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.UNREADABLE);
@@ -1480,6 +1502,11 @@ import java.util.*;
                     return;
                 }
                 var inputTier = dev.jarvis.shared.protocol.WindowInputSafety.classify(observed, c.arguments());
+                if (returnGate.active() && (returnGate.pin(observed)==null
+                        || inputTier!=dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE)) {
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),BrowserReturn.FAILED);
+                    return;
+                }
                 String continuation=MultiStepPlan.previousSnapshot(calls,c);
                 if (continuation!=null && (inputTier!=dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE
                         || recovery.appendAfter()!=null)) {
@@ -1587,8 +1614,19 @@ import java.util.*;
                 handoffToUser(r,c,envelope("waiting_user",issue,false,false),"WAITING_USER");
                 return;
             }
+            if (BrowserReturn.ONLY.equals(issue)) {
+                // This receipt contains no page body, label, link, title or image. Cancel any G4 tail.
+                loops.finish(id,c,result);
+                chains.remove(id);
+                for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
+                    loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
+                queue(loops.find(id).orElseThrow());
+                var row=chats.find(id).orElseThrow();
+                chats.taskSummary(id,row.conversation(),BrowserReturn.NOTICE);
+                return;
+            }
             var origin=WebReadback.addressWait(calls);
-            if (WebReadback.LEAVE.equals(issue) && origin.pending()) {
+            if (WebReadback.LEAVE.equals(issue) && (origin.pending() || returnGate.active())) {
                 stopBatch(r,c,envelope("failed",issue,false,false),issue);
                 return;
             }
@@ -1717,11 +1755,25 @@ import java.util.*;
                 latencyMetrics.recordDispatch(r.id(), execMs);
             }
         }
+        if (returnGate.active() && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
+            // Even a locally VERIFIED hotkey says nothing about the restored origin. Only one automatic read is legal.
+            if (!returnGate.permits(c.id(),c.code(),c.arguments()) || !"DRIVE".equals(v.arguments().path("execution_mode").textValue())
+                    || !("SENT_UNVERIFIED".equals(result.path("code").textValue())
+                    || "verified".equals(result.path("status").textValue()) && "VERIFIED".equals(result.at("/data/status").textValue()))) {
+                stopBatch(r,c,result,BrowserReturn.FAILED);
+                return;
+            }
+            loops.finish(id,c,result);
+            if (lookAgain(r,c,calls)) advance(id);
+            else terminal(loops.find(id).orElseThrow(),"FAILED",BrowserReturn.FAILED);
+            return;
+        }
         boolean addressSubmit = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
                 && (OwnerWebLaunch.submittedToken(c.arguments()) != null
                 || "type_and_submit".equals(c.arguments().path("action").asText()) && v.arguments().hasNonNull("expected_host_hash"));
         boolean webLink = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
-                && ("click".equals(c.arguments().path("action").asText()) && v.arguments().hasNonNull("expected_host_hash"));
+                && v.arguments().hasNonNull("expected_host_hash")
+                && ("click".equals(c.arguments().path("action").asText()) || BrowserReturn.back(c.arguments()));
         // Cua acknowledges delivery, not the effect. A pending chain uses its own
         // fresh readback. Only a proven EXPECTED reaction can issue the next permit.
         var pendingChain=chains.get(id);
@@ -2216,6 +2268,7 @@ import java.util.*;
         if (WebReadback.SOURCE_MISSING.equals(code)) return "Chưa xác minh được thông tin từ nguồn bạn chỉ định.";
         if (WebReadback.LEAVE.equals(code)) return "Trang yêu cầu thao tác đáng ngờ. NEXA đã dừng tương tác.";
         if (OwnerWebLaunch.LINK_DENIED.equals(code)) return "Không xác minh được liên kết trong phạm vi cho phép. NEXA đã dừng.";
+        if (BrowserReturn.FAILED.equals(code)) return "Đã sang miền chưa xác minh. Không xác nhận được việc quay lại nên NEXA đã dừng.";
         if (OwnerWebLaunch.REDIRECT.equals(code)) return "Đích đã đổi ngoài phạm vi được xác minh. NEXA đã dừng.";
         if (OwnerWebLaunch.UNREADABLE.equals(code)) return "Chưa đọc được tên miền ở cửa sổ vừa mở. NEXA đã dừng.";
         if ("APPLICATION_NOT_RESOLVED".equals(code))
@@ -3102,6 +3155,10 @@ import java.util.*;
         if(!loops.ownsTarget(r,target(device,code))||r.terminal()||r.stop()||!r.owner().equals(owner)||!Objects.equals(r.device(),device)||!OffsetDateTime.now().isBefore(r.deadline())||!consents.valid(r.id()))return false;
         var calls = loops.calls(r.id());
         if (!WebReadback.addressWait(calls).permits(code,args)) return false;
+        var returning=BrowserReturn.pending(calls);
+        if (returning.active() && (executionModes==null || !"DRIVE".equals(executionModes.get(owner))
+                || calls.stream().noneMatch(c->request.equals(c.request())
+                    && returning.permits(c.id(),code,c.arguments())))) return false;
         var ownerCommand = chats.find(r.id()).map(ChatStore.Row::input);
         var feedback=NativeFeedback.latest(calls);
         if (!RoutineRecovery.permits(feedback,code,ExistingWindowIntent.limited(r,ownerCommand.orElse("")))
