@@ -35,29 +35,59 @@ function Test-ObservedMode([string]$expected,[bool]$hasChrome,[bool]$hasPrivateI
     if($expected -ceq 'private'){return $hasPrivateIndicator}
     return $expected -ceq 'regular' -and -not $hasPrivateIndicator
 }
-function Get-TestBrowser {
+function Get-ObservedBrowserProcess {
     if($env:NEXA_BENCH_BROWSER -notin 'brave','msedge'){throw 'UNEXPECTED_BROWSER'}
     $pr=Get-Process -Id ([int]$env:WEB_TEST_PID) -ErrorAction Stop
     if($pr.ProcessName -ne $env:NEXA_BENCH_BROWSER -or $pr.StartTime.ToFileTimeUtc().ToString() -ne $env:WEB_TEST_TIME -or
        $pr.Path -ne $env:WEB_TEST_EXE){throw 'BROWSER_IDENTITY_CHANGED'}
-    $wins=@($A::RootElement.FindAll('Children',(Is $A::ProcessIdProperty ([int]$pr.Id))) | Where-Object {
+    $pr
+}
+function Get-VisibleBrowserWindows($pr) {
+    $A::RootElement.FindAll('Children',(Is $A::ProcessIdProperty ([int]$pr.Id))) | Where-Object {
         -not $_.Current.IsOffscreen -and $_.Current.NativeWindowHandle -and $_.Current.ControlType -eq $CT::Window
-    })
+    }
+}
+function Get-BrowserRootByHandle([long]$expected) {
+    $A::FromHandle([IntPtr]$expected)
+}
+function Assert-BrowserRoot($window) {
+    if(-not $window){throw 'BROWSER_WINDOW_MISSING'}
+    $state=$window.Current
+    if([long]$state.NativeWindowHandle -ne [long]$env:WEB_TEST_HWND){throw 'BROWSER_HANDLE_CHANGED'}
+    if($state.ProcessId -ne [int]$env:WEB_TEST_PID){throw 'BROWSER_IDENTITY_CHANGED'}
+    if($state.IsOffscreen -or $state.ControlType -ne $CT::Window){throw 'BROWSER_WINDOW_MISSING'}
+    if(-not $state.IsEnabled){throw 'BROWSER_WINDOW_DISABLED'}
+    Assert-Laptop $state.BoundingRectangle
+}
+function Get-ObservedBrowserRoot {
+    $pr=Get-ObservedBrowserProcess
+    $wins=@(Get-VisibleBrowserWindows $pr)
+    if($wins.Count -eq 0 -and $Case -ceq 'Web' -and $script:observingSubmittedGoal -and
+       $script:verifiedHwnd -and $script:verifiedHwnd -eq [long]$env:WEB_TEST_HWND){
+        # A single empty enumeration is inconclusive. The pinned UIA root is a cross-check,
+        # never a replacement for a fresh, unique full enumeration or a scored sample.
+        if(Test-Path -LiteralPath "$L/runtime/stop.request"){throw 'TRIAL_STOPPED'}
+        Write-Observation @{event='BROWSER_ENUM_EMPTY'}
+        if($pr.MainWindowHandle.ToInt64() -ne $script:verifiedHwnd){throw 'BROWSER_WINDOW_MISSING'}
+        Assert-BrowserRoot (Get-BrowserRootByHandle $script:verifiedHwnd)
+        $pr=Get-ObservedBrowserProcess
+        $wins=@(Get-VisibleBrowserWindows $pr)
+        if(Test-Path -LiteralPath "$L/runtime/stop.request"){throw 'TRIAL_STOPPED'}
+    }
     if($wins.Count -eq 0){throw 'BROWSER_WINDOW_MISSING'}
     if($wins.Count -gt 1){throw 'BROWSER_WINDOW_AMBIGUOUS'}
-    if([long]$wins[0].Current.NativeWindowHandle -ne [long]$env:WEB_TEST_HWND){
-        throw 'BROWSER_HANDLE_CHANGED'
-    }
-    $window=$wins[0]
-    if(-not $window.Current.IsEnabled){throw 'BROWSER_WINDOW_DISABLED'}
-    Assert-Laptop $window.Current.BoundingRectangle
+    Assert-BrowserRoot $wins[0]
+    $wins[0]
+}
+function Get-TestBrowser {
+    $window=Get-ObservedBrowserRoot
     # Positive launch proof is required in both modes. Web content is never profile evidence.
     $hasChrome=$false
     $privateIndicator=$false
     $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
     foreach ($b in $window.FindAll('Descendants',(Is $A::ControlTypeProperty $CT::Button))) {
         if($b.Current.IsOffscreen){continue}
-        $indicator=Test-PrivateIndicator $pr.ProcessName $b.Current.ClassName $b.Current.Name
+        $indicator=Test-PrivateIndicator $env:NEXA_BENCH_BROWSER $b.Current.ClassName $b.Current.Name
         if($hasChrome -and -not $indicator){continue}
         $node=$b
         for($i=0;$i -lt 20 -and $node;$i++){
@@ -403,6 +433,7 @@ try {
     Write-Observation @{event='BEFORE';sample=$before}
     $script:verifiedHwnd=$before[0].hwnd
     Submit-OrbGoal
+    $script:observingSubmittedGoal=$true
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $last=''
     $sequence=0

@@ -167,5 +167,95 @@ Verify
                 self.assertEqual(done.returncode,0,done.stderr[:350])
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell contract")
+    def test_empty_enumeration_requires_fresh_unique_root_and_exact_handle(self):
+        source = read(HERE / "web-observe.ps1")
+        logic = source[source.index("function Get-ObservedBrowserProcess"):source.index("function Get-TestBrowser {")]
+        # Replace only the OS reads. No UIA lookup, desktop bootstrap, window or input.
+        tests = logic + r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationTypes
+$CT=[Windows.Automation.ControlType]
+$L='memory'
+$env:NEXA_BENCH_BROWSER='brave'
+$env:WEB_TEST_PID='321'
+$env:WEB_TEST_HWND='42'
+$env:WEB_TEST_EXE='synthetic'
+$t=[DateTime]::UtcNow
+$env:WEB_TEST_TIME=$t.ToFileTimeUtc().ToString()
+function Get-Process([int]$Id,[string]$ErrorAction) {
+    $script:checks++
+    $h=if($scenario -eq 'wrongMain'){71}else{42}
+    $epoch=if($scenario -eq 'reused' -and $script:checks -gt 1){$t.AddSeconds(1)}else{$t}
+    [pscustomobject]@{Id=$Id;ProcessName='brave';Path='synthetic';StartTime=$epoch;MainWindowHandle=[IntPtr]$h}
+}
+function New-Root([string]$problem) {
+    $s=[pscustomobject]@{NativeWindowHandle=42;ProcessId=321;ControlType=$CT::Window;IsOffscreen=$false;IsEnabled=$true;BoundingRectangle=11}
+    switch ($problem) {
+        'pid' {$s.ProcessId=222}
+        'hwnd' {$s.NativeWindowHandle=100}
+        'disabled' {$s.IsEnabled=$false}
+        'offscreen' {$s.IsOffscreen=$true}
+        'outside' {$s.BoundingRectangle=99}
+        'wrongType' {$s.ControlType=$CT::Document}
+    }
+    [pscustomobject]@{Current=$s}
+}
+function Assert-Laptop($r) {if($r -ne 11){throw 'OUTSIDE_LAPTOP'}}
+function Get-BrowserRootByHandle([long]$expected) {
+    $script:direct++
+    if($expected -ne 42){throw 'UNBOUND'}
+    New-Root $scenario
+}
+function Get-VisibleBrowserWindows($pr) {
+    $script:reads++
+    if($scenario -eq 'single'){New-Root '';return}
+    if($scenario -eq 'ambiguous'){New-Root '';New-Root 'hwnd';return}
+    if($script:reads -lt 2 -or $scenario -eq 'stillMissing'){return}
+    if($scenario -eq 'swapped'){New-Root 'hwnd';return}
+    if($scenario -eq 'twoAfter'){New-Root 'hwnd'}
+    New-Root ''
+}
+function Test-Path($LiteralPath) {return $scenario -eq 'stop' -or ($scenario -eq 'lateStop' -and $script:reads -gt 1)}
+function Write-Observation($event) {
+    if($event.Count -ne 1 -or $event.event -ne 'BROWSER_ENUM_EMPTY'){throw 'UNSAFE_DIAGNOSTIC'}
+    $script:records++
+}
+function Check([string]$scenario,[string]$failure,[int]$count,[int]$needDirect) {
+    $Case=if($scenario -eq 'probe'){'CheckRegular'}else{'Web'}
+    $script:verifiedHwnd=42
+    $script:observingSubmittedGoal=($scenario -ne 'before')
+    $script:reads=$script:checks=$script:records=$script:direct=0
+    $errorCode=''
+    try { $roots=@(Get-ObservedBrowserRoot) }catch{$errorCode=$_.Exception.Message}
+    if($failure -cne $errorCode){throw "$scenario wanted $failure got $errorCode"}
+    if(-not $failure -and ($roots.Count -ne 1 -or $roots[0].Current.NativeWindowHandle -ne 42)){throw 'BAD_RESULT'}
+    if($script:reads -ne $count -or $script:direct -ne $needDirect){throw "wrong reads $scenario"}
+    if($script:reads -eq 2 -and ($script:records -ne 1 -or $script:checks -ne 2)){throw 'MISSING_RECHECK'}
+}
+Check single '' 1 0
+Check intermittent '' 2 1
+Check ambiguous BROWSER_WINDOW_AMBIGUOUS 1 0
+Check stillMissing BROWSER_WINDOW_MISSING 2 1
+Check before BROWSER_WINDOW_MISSING 1 0
+Check probe BROWSER_WINDOW_MISSING 1 0
+Check wrongMain BROWSER_WINDOW_MISSING 1 0
+Check reused BROWSER_IDENTITY_CHANGED 1 1
+Check pid BROWSER_IDENTITY_CHANGED 1 1
+Check hwnd BROWSER_HANDLE_CHANGED 1 1
+Check disabled BROWSER_WINDOW_DISABLED 1 1
+Check offscreen BROWSER_WINDOW_MISSING 1 1
+Check wrongType BROWSER_WINDOW_MISSING 1 1
+Check outside OUTSIDE_LAPTOP 1 1
+Check swapped BROWSER_HANDLE_CHANGED 2 1
+Check twoAfter BROWSER_WINDOW_AMBIGUOUS 2 1
+Check stop TRIAL_STOPPED 1 0
+Check lateStop TRIAL_STOPPED 2 1
+"""
+        result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",tests],
+                                capture_output=True,stdin=subprocess.DEVNULL,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr[:450])
+
+
 if __name__ == "__main__":
     unittest.main()
