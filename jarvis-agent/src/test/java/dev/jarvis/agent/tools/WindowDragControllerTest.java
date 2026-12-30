@@ -18,7 +18,7 @@ class WindowDragControllerTest {
   public boolean releasePointer(){releaseHeldInputs();return releaseSucceeds;}
   public void movePointer(int x,int y){moves++;cursor=new Point(x,y);}public void pressLeft(){downs++;}public void releaseHeldInputs(){releases++;if(changed&&moves==17)start=new Bounds(500,300,100,50);}
   public void sleepMillis(long ms){sleeps++;onStep.run();}
-  com.fasterxml.jackson.databind.JsonNode run()throws Exception{return new WindowDragController(this,this,this,this,arbiter).execute("win_1111222233334444","uia_1111222233334444","u1","u2","LOCAL_UI",window,resolve("win","uia","u1").control(),control(start,"u1"),()->authorized,arbiter.physicalInputEpoch(),5000,new Point(0,0));}
+  com.fasterxml.jackson.databind.JsonNode run()throws Exception{return new WindowDragController(this,this,this,this,arbiter).execute("win_1111222233334444","uia_1111222233334444","u1","u2","LOCAL_UI",window,resolve("win","uia","u1").control(),control(start,"u1"),()->authorized,InputBaseline.read(arbiter,this,arbiter.physicalInputEpoch()));}
  }
  @Test void boundedNativeGestureHasOnePressOneReleaseAndReadback()throws Exception{var f=new Fixture();var out=f.run();assertEquals("VERIFIED",out.path("status").asText());assertEquals(17,f.moves);assertEquals(1,f.downs);assertEquals(1,f.releases);assertEquals(new Point(550,325),f.cursor);}
  @Test void stopDuringHoldReleasesAndNeverMovesAgain()throws Exception{var f=new Fixture();f.onStep=()->{if(f.sleeps==2)f.authorized=false;};var out=f.run();assertEquals("UNKNOWN",out.path("status").asText());assertEquals(3,f.moves);assertEquals(1,f.releases);}
@@ -42,5 +42,18 @@ class WindowDragControllerTest {
    assertEquals("YES",out.at("/interruption/buttonReleased").asText());
    assertTrue(dev.jarvis.shared.protocol.ToolCatalog.validOutput("window_input_action",out));
   }
+ }
+
+ @Test void passiveMotionDoesNotPressAtAnUnverifiedDragStart() throws Exception {
+  var f=new Fixture(){
+   @Override public void movePointer(int x,int y){
+    super.movePointer(x,y);
+    cursor=new Point(x+40,y);
+    arbiter.onMouseEvent(EmergencyStopArbiter.MouseKind.MOVE,x+40,y,0,false,5000);
+   }
+  };
+  f.run();
+  assertEquals(0,f.downs);
+  assertFalse(f.arbiter.isStopped());
  }
 }

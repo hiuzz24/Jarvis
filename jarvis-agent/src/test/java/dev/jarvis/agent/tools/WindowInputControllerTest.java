@@ -63,6 +63,7 @@ class WindowInputControllerTest {
         boolean ownerInputDuringSettle = false;
         boolean ownerInputDuringReadback = false;
         boolean moveCursorBeforeDispatch = false;
+        EmergencyStopArbiter.MouseKind observedPointer;
         boolean advanceInputTickBeforeDispatch = false;
         boolean changeForegroundBeforeDispatch = false;
         String controlKind = "button";
@@ -136,6 +137,10 @@ class WindowInputControllerTest {
                     int call = inspectCalls.incrementAndGet();
                     if (call == 1) {
                         if (moveCursorBeforeDispatch) cursor = new Point(cursor.x + 25, cursor.y);
+                        if (observedPointer != null) {
+                            lastInputTick += 16;
+                            arbiter.onMouseEvent(observedPointer, cursor.x, cursor.y, 0, false, lastInputTick);
+                        }
                         if (advanceInputTickBeforeDispatch) lastInputTick += 50;
                         if (changeForegroundBeforeDispatch) foregroundHwnd = 99_999L;
                     }
@@ -179,7 +184,7 @@ class WindowInputControllerTest {
             };
 
             return new WindowInputController(resolver, probe, sender, millis -> {
-                if (ownerInputDuringSettle) arbiter.onMouseEvent(EmergencyStopArbiter.MouseKind.WHEEL, 100, 100, 0, false, 20000);
+                if (ownerInputDuringSettle) arbiter.onMouseEvent(EmergencyStopArbiter.MouseKind.BUTTON_DOWN, 100, 100, 0, false, 20000);
             }, () -> {}, arbiter);
         }
 
@@ -548,7 +553,7 @@ class WindowInputControllerTest {
         assertEquals("false", focusOut.path("effectOccurred").asText());
         assertTrue(focusFx.sentEvents.isEmpty());
 
-        // User moved mouse during preflight -> USER_INTERVENED, never fights user
+        // Unattributed displacement without matching hook evidence still blocks dispatch.
         var userMouseFx = new FakeCounterFixture();
         userMouseFx.moveCursorBeforeDispatch = true;
         var userMouseOut = userMouseFx.controller().execute(userMouseFx.args("click", "LOCAL_UI", "", PERMIT_1), () -> true);
@@ -760,7 +765,7 @@ class WindowInputControllerTest {
                 switch(change) {
                     case "otherEditor" -> fx.exact=false;
                     case "otherWindow" -> fx.foregroundHwnd=999;
-                    case "owner" -> fx.arbiter.onMouseEvent(EmergencyStopArbiter.MouseKind.WHEEL,100,100,0,false,20000);
+                    case "owner" -> fx.arbiter.onMouseEvent(EmergencyStopArbiter.MouseKind.BUTTON_DOWN,100,100,0,false,20000);
                     case "stop" -> {
                         fx.arbiter.onKeyEvent(27,true,0,false,20000);
                         fx.arbiter.onKeyEvent(27,false,0,false,20030);
@@ -876,6 +881,27 @@ class WindowInputControllerTest {
             var out=fx.controller().execute(fx.args("click","LOCAL_UI","",PERMIT_1),permit::get);
             assertEquals("false",out.path("effectOccurred").asText(),change);
             assertTrue(fx.sentEvents.isEmpty(),change);
+        }
+    }
+
+    @Test void onlyHookConfirmedMotionExplainsTheNewWindowsInputTick() throws Exception {
+        for (String event : List.of("move", "wheel", "press", "unexplained")) {
+            var fx = new FakeCounterFixture();
+            fx.moveCursorBeforeDispatch = !"wheel".equals(event);
+            fx.observedPointer = switch (event) {
+                case "press" -> EmergencyStopArbiter.MouseKind.BUTTON_DOWN;
+                case "wheel" -> EmergencyStopArbiter.MouseKind.WHEEL;
+                default -> EmergencyStopArbiter.MouseKind.MOVE;
+            };
+            fx.advanceInputTickBeforeDispatch = "unexplained".equals(event);
+            var out = fx.controller().execute(fx.args("click","LOCAL_UI","",PERMIT_1), () -> true);
+            if ("move".equals(event) || "wheel".equals(event)) {
+                assertEquals(1,fx.sentEvents.size(),event + out.path("status").asText());
+                assertFalse(fx.arbiter.isStopped());
+            } else {
+                assertTrue(fx.sentEvents.isEmpty(),event);
+                assertEquals("USER_INTERVENED",out.path("status").asText());
+            }
         }
     }
 }

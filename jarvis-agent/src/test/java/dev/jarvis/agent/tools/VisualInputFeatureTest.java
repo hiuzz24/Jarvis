@@ -6,15 +6,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class VisualInputFeatureTest {
  static final class Fixture {
   WindowCandidate a=new WindowCandidate(10,20,30,"C:/Apps/Canvas.exe","Canvas",true,false,false,false,false),z=new WindowCandidate(11,21,31,"C:/Apps/Other.exe","Other",true,false,true,true,false);
-  Map<Long,WindowCandidate>windows=new HashMap<>();Map<Long,Bounds>boxes=new HashMap<>();List<String>events=new ArrayList<>();boolean focus=true,password=false,ownerOnMove=false;AtomicBoolean allowed=new AtomicBoolean(true);EmergencyStopArbiter arbiter=new EmergencyStopArbiter();WindowsUiaInspector uia;WindowInputController input;String bid,sid;
+  Map<Long,WindowCandidate>windows=new HashMap<>();Map<Long,Bounds>boxes=new HashMap<>();List<String>events=new ArrayList<>();Point cursor=new Point();boolean displaced,focus=true,password=false,ownerOnMove=false;AtomicBoolean allowed=new AtomicBoolean(true);EmergencyStopArbiter arbiter=new EmergencyStopArbiter();WindowsUiaInspector uia;WindowInputController input;String bid,sid;
   Fixture()throws Exception{
    windows.put(10L,a);windows.put(11L,z);boxes.put(10L,new Bounds(0,0,100,100));boxes.put(11L,new Bounds(100,0,100,100));
    WindowSource source=new WindowSource(){public List<WindowCandidate>listTopLevelWindows(){return List.copyOf(windows.values());}public Optional<WindowCandidate>findWindow(long h){return Optional.ofNullable(windows.get(h));}public long foregroundHwnd(){return 10;}public long windowAtPoint(int x,int y){return x<100?10:11;}public Optional<Bounds>windowBounds(WindowCandidate w){return Optional.ofNullable(boxes.get(w.hwnd()));}};
    UiaBackend backend=new UiaBackend(){public SnapshotResult readSnapshot(WindowCandidate w,BooleanSupplier p){throw new AssertionError("UIA must not be required");}public InvokeState invoke(WindowCandidate w,String r,String p,BooleanSupplier b){throw new AssertionError("No UIA mutation");}};
    uia=new WindowsUiaInspector(source,backend,()->true,List::of,Clock.systemUTC(),999);var bounds=new Bounds(0,0,200,100);var mapping=new VisionMapping(new VisionMapping.Display("d",bounds,96),bounds,200,100,1,bounds,200,100,bounds);var binding=uia.bindVisual(a,mapping,true);bid=binding.path("bindingId").asText();sid=binding.path("snapshotId").asText();
    TargetResolver resolver=new TargetResolver(){public ResolveResult resolve(String b,String s,String r){throw new AssertionError("No UIA ref required");}public void invalidate(String b){uia.invalidateBinding(b);}public Optional<VisualTarget>visualTarget(String b,String s,int x,int y){return uia.visualTarget(b,s,x,y);}};
-   SurfaceProbe probe=new SurfaceProbe(){public boolean desktopUnlocked(){return true;}public long foregroundHwnd(){return 10;}public Point cursorPos(){return new Point(0,0);}public long lastInputTickMs(){return 0;}public long windowAtPoint(int x,int y){return x<100?10:11;}public Optional<ControlProbe>inspectControl(WindowCandidate w,String r,BooleanSupplier b){throw new AssertionError("No UIA control");}public Optional<Bounds>windowGeometry(WindowCandidate w){return source.windowBounds(w);}public boolean textFocusConfirmed(WindowCandidate w){return focus;}public boolean passwordSurface(WindowCandidate w,BooleanSupplier p){return password;}};
-   InputSender sender=new InputSender(){public void clickAt(int x,int y){events.add("click");}public void rightClickAt(int x,int y){events.add("right");}public void typeUnicode(String t){events.add(t);}public void sendHotkey(String k){events.add(k);}public void scrollAt(int x,int y,String d){events.add(d);}public void movePointer(int x,int y){events.add("move");if(ownerOnMove)arbiter.onKeyEvent(65,true,0,false,System.currentTimeMillis());}public void pressLeft(){events.add("down");}public boolean releasePointer(){events.add("up");return true;}public void releaseHeldInputs(){events.add("release");}};
+   SurfaceProbe probe=new SurfaceProbe(){public boolean desktopUnlocked(){return true;}public long foregroundHwnd(){return 10;}public Point cursorPos(){return cursor;}public long lastInputTickMs(){return 0;}public long windowAtPoint(int x,int y){return x<100?10:11;}public Optional<ControlProbe>inspectControl(WindowCandidate w,String r,BooleanSupplier b){throw new AssertionError("No UIA control");}public Optional<Bounds>windowGeometry(WindowCandidate w){return source.windowBounds(w);}public boolean textFocusConfirmed(WindowCandidate w){return focus;}public boolean passwordSurface(WindowCandidate w,BooleanSupplier p){return password;}};
+   InputSender sender=new InputSender(){public void clickAt(int x,int y){events.add("click");}public void rightClickAt(int x,int y){events.add("right");}public void typeUnicode(String t){events.add(t);}public void sendHotkey(String k){events.add(k);}public void scrollAt(int x,int y,String d){events.add(d);}public void movePointer(int x,int y){events.add("move");cursor=new Point(x+(displaced?10:0),y);if(ownerOnMove)arbiter.onKeyEvent(65,true,0,false,System.currentTimeMillis());}public void pressLeft(){events.add("down");}public boolean releasePointer(){events.add("up");return true;}public void releaseHeldInputs(){events.add("release");}};
    input=new WindowInputController(resolver,probe,sender,millis->{},()->{},arbiter);
   }
   Map<String,String>args(String action,String text){return new HashMap<>(Map.of("binding_id",bid,"snapshot_id",sid,"ref","u1","action",action,"effect_class","LOCAL_UI","text",text,"x","10","y","10","permit_id","inp_11111111111111111111111111111111"));}
@@ -74,7 +74,8 @@ class VisualInputFeatureTest {
         final Point original = new Point(931,220);
         final List<String> events = new ArrayList<>();
         final AtomicLong epoch = new AtomicLong();
-        final HoverPointer pointer = new HoverPointer(this,epoch::get,()->this.active);
+        final AtomicLong motion = new AtomicLong();
+        final HoverPointer pointer = new HoverPointer(this,epoch::get,motion::get,()->this.active);
         final ArrayList<Point> destinations = new ArrayList<>();
         boolean front=true, visible, clear=true, held, permit=true, active=true;
         Point cursor=original;
@@ -303,5 +304,39 @@ class VisualInputFeatureTest {
         p.visible=true;
         assertEquals("HOVER_CONTROL_ALREADY_VISIBLE",p.attempt(3));
         assertTrue(p.destinations.isEmpty());
+    }
+
+    @Test void passiveMotionNeverCancelsTheRunOrReclaimsTheOwnersPointer() {
+        for (String when : List.of("between","before","during","parked")) {
+            var p = new MotionPort();
+            p.miss();
+            if ("between".equals(when)) p.motion.incrementAndGet();
+            if ("before".equals(when)) p.beforeWindows = p.motion::incrementAndGet;
+            p.afterWindows = () -> {
+                p.visible = true;
+                if ("during".equals(when)) p.motion.incrementAndGet();
+            };
+            String reason = p.attempt(2);
+            assertNotEquals("CANCELLED",reason);
+            assertNotEquals("HOVER_INTERRUPTED",reason);
+            if ("parked".equals(when)) {
+                assertTrue(p.pointer.parked());
+                p.motion.incrementAndGet(); // Owner moved away and back to the same point.
+            }
+            p.pointer.restore(p.target,()->true);
+            assertEquals(List.of("between","before").contains(when) ? List.of() : List.of(p.point),p.destinations,when);
+            assertFalse(p.pointer.parked());
+        }
+    }
+
+    @Test void visualDragWillNotPressTheButtonIfTheCursorWasDisplaced() throws Exception {
+        var f = new Fixture();
+        f.displaced = true;
+        var args = f.args("drag","");
+        args.put("x2","150");
+        args.put("y2","10");
+        f.input.execute(args, f.allowed::get);
+        assertTrue(f.events.contains("move"));
+        assertFalse(f.events.contains("down"));
     }
 }

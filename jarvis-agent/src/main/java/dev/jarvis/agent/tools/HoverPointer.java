@@ -28,18 +28,19 @@ final class HoverPointer {
     @FunctionalInterface interface Check { boolean valid() throws Exception; }
 
     private record Target(long hwnd, int pid, long start, RevealTarget goal) {}
-    private record Attempt(int count, long epoch, String snapshot, String page, boolean stillHidden) {}
-    private record Parked(WindowCandidate window, Point from, Point to, long epoch, long revision) {}
+    private record Attempt(int count, long epoch, long pointer, String snapshot, String page, boolean stillHidden) {}
+    private record Parked(WindowCandidate window, Point from, Point to, long epoch, long pointer, long revision) {}
     private final Object flight = new Object();
     private final AtomicLong revision = new AtomicLong();
     private final Map<Target,Attempt> attempts = new HashMap<>();
     private final Port port;
-    private final LongSupplier physicalEpoch;
+    private final LongSupplier physicalEpoch, pointerEpoch;
     private final BooleanSupplier running;
     private Parked parked;
     private volatile Consumer<NativePointerOverlay.Event> observer;
 
-    HoverPointer(Port port, LongSupplier physicalEpoch, BooleanSupplier running) {
+    HoverPointer(Port port, LongSupplier physicalEpoch, LongSupplier pointerEpoch, BooleanSupplier running) {
+        this.pointerEpoch = pointerEpoch;
         this.port = port;
         this.physicalEpoch = physicalEpoch;
         this.running = running;
@@ -83,7 +84,7 @@ final class HoverPointer {
         var snapshot = args.get("snapshot_id");
         String page = args.getOrDefault("expected_host_hash","");
         var key = new Target(window.hwnd(), window.pid(), window.processStartEpochMs(), goal);
-        long epoch = physicalEpoch.getAsLong(), rev = revision.get();
+        long epoch = physicalEpoch.getAsLong(), pointer = pointerEpoch.getAsLong(), rev = revision.get();
         BooleanSupplier active = () -> rev == revision.get() && !Thread.currentThread().isInterrupted()
                 && running.getAsBoolean() && allowed.getAsBoolean() && physicalEpoch.getAsLong() == epoch;
         BooleanSupplier clear = () -> active.getAsBoolean() && matches.getAsBoolean() && port.released() && port.clear(window,point)
@@ -111,17 +112,20 @@ final class HoverPointer {
                 Attempt prior = attempts.get(key);
                 if (prior != null && (prior.count >= 2 || prior.snapshot.equals(snapshot)))
                     return refused(args,"HOVER_LIMIT_CHANGE_METHOD");
-                if (prior != null && (!prior.stillHidden || prior.epoch != epoch || !prior.page.equals(page)))
+                if (prior != null && (!prior.stillHidden || prior.epoch != epoch || prior.pointer != pointer
+                        || !prior.page.equals(page)))
                     return refused(args,"HOVER_CHANGE_METHOD");
                 fallback = prior != null;
                 count = fallback ? 2 : 1;
                 Point start = port.cursor();
                 if (start == null || parked != null) return refused(args,"HOVER_CURSOR_UNAVAILABLE");
-                attempts.put(key,new Attempt(count,epoch,snapshot,page,false));
+                attempts.put(key,new Attempt(count,epoch,pointer,snapshot,page,false));
                 if (fallback) {
-                    motion = port.systemMove(point,clear);
-                    if (motion == Motion.DELIVERED && active.getAsBoolean())
-                        parked = new Parked(window,start,new Point(point),epoch,rev);
+                    // Passive input does not cancel the job. It does veto borrowing
+                    // or restoring the real pointer, even if it moved away and back.
+                    motion = port.systemMove(point, () -> clear.getAsBoolean() && pointerEpoch.getAsLong() == pointer);
+                    if (motion == Motion.DELIVERED && active.getAsBoolean() && pointerEpoch.getAsLong() == pointer)
+                        parked = new Parked(window,start,new Point(point),epoch,pointer,rev);
                 } else {
                     motion = port.virtualMove(window,point,clear);
                 }
@@ -139,7 +143,7 @@ final class HoverPointer {
                 if (!active.getAsBoolean()) return interrupted(args, dispatched);
                 if (!clear.getAsBoolean()) after = Visibility.UNREADABLE;
                 if (after == Visibility.HIDDEN && !fallback)
-                    attempts.put(key,new Attempt(count,epoch,snapshot,page,true));
+                    attempts.put(key,new Attempt(count,epoch,pointer,snapshot,page,true));
                 keep = after == Visibility.VISIBLE && motion == Motion.DELIVERED;
             }
             String result = keep ? "REVEALED" : after == Visibility.HIDDEN
@@ -178,7 +182,8 @@ final class HoverPointer {
             BooleanSupplier live = () -> p.revision == revision.get() && !Thread.currentThread().isInterrupted()
                     && running.getAsBoolean() && allowed.getAsBoolean() && physicalEpoch.getAsLong() == p.epoch
                     && port.released() && port.clear(used,p.to) && p.to.equals(port.cursor())
-                    && physicalEpoch.getAsLong() == p.epoch && p.revision == revision.get();
+                    && physicalEpoch.getAsLong() == p.epoch && p.revision == revision.get()
+                    && pointerEpoch.getAsLong() == p.pointer;
             try {
                 if (live.getAsBoolean() && !p.from.equals(p.to)) port.systemMove(p.from,live);
             } catch (RuntimeException | LinkageError ignored) {

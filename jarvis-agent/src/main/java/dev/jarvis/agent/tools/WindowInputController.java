@@ -305,8 +305,7 @@ final class WindowInputController {
         final boolean needsEditor = args.containsKey("editor_guard");
         // One physical input epoch spans the probes, focus click and typing permit.
         final long editorEpoch=arbiter.physicalInputEpoch();
-        long initialInputTick = probe.lastInputTickMs();
-        Point initialCursor = probe.cursorPos();
+        var baseline = InputBaseline.read(arbiter, probe, editorEpoch);
 
         Optional<ControlProbe> preOpt = probe.inspectControl(window, control.runtimeId(), permit);
         if (preOpt.isEmpty()) {
@@ -334,13 +333,13 @@ final class WindowInputController {
             if (!probe.approvalHostForeground()) {
                 return result("FOCUS_CHANGED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "FOREGROUND_CHANGED");
             }
-            if (!permit.getAsBoolean() || !probe.desktopUnlocked() || userIntervened(initialInputTick, initialCursor)) {
+            if (!permit.getAsBoolean() || !probe.desktopUnlocked() || baseline.intervened(arbiter, probe)) {
                 return result("CANCELLED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "FOCUS_RETURN_CANCELLED");
             }
             long physicalEpoch = arbiter.physicalInputEpoch();
             if (arbiter.isStopped()) return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OWNER_YIELD");
             boolean focusReturned;
-            if (!beginDispatch(needsEditor,initialCursor,editorEpoch))
+            if (!beginDispatch(needsEditor,baseline.cursor(),editorEpoch))
                 return new EditorFocus.Result(null,"ENTRY_CANCELLED",false).receipt(args);
             try {
                 focusReturned = probe.returnApprovedFocus(window, permit);
@@ -365,14 +364,13 @@ final class WindowInputController {
             pre = afterFocus.get();
             // UIA focus may inject OS input. Rebase only after hardware input and
             // emergency-stop checks above, then keep the ordinary final gates.
-            initialInputTick = probe.lastInputTickMs();
-            initialCursor = probe.cursorPos();
+            baseline = InputBaseline.read(arbiter, probe, editorEpoch);
         }
 
         final boolean inDocument = args.getOrDefault("editor_guard","").endsWith("DOCUMENT");
         if (needsEditor) {
-            Point cursor=initialCursor;
-            long tick=initialInputTick;
+            Point cursor=baseline.cursor();
+            var editorBaseline=baseline;
             boolean[] clicked={false};
             BooleanSupplier active=() -> permit.getAsBoolean() && !arbiter.isStopped()
                     && editorEpoch==arbiter.physicalInputEpoch() && !Thread.currentThread().isInterrupted();
@@ -380,7 +378,7 @@ final class WindowInputController {
                 if (!probe.desktopUnlocked()) return "DESKTOP_LOCKED_OR_UAC";
                 if (probe.foregroundHwnd()!=window.hwnd()
                         || !sameEditable(control,resolver.resolve(bindingId,snapshotId,ref))) return "EDITOR_WINDOW_CHANGED";
-                if (!clicked[0] && userIntervened(tick,cursor)) return "OWNER_YIELD";
+                if (!clicked[0] && editorBaseline.intervened(arbiter, probe)) return "OWNER_YIELD";
                 return active.getAsBoolean() ? null : "ENTRY_CANCELLED";
             };
             var focus=EditorFocus.prepare(args,control.kind(),active,check,
@@ -412,8 +410,7 @@ final class WindowInputController {
                 return focus.receipt(args);
             }
             pre=focus.control();
-            initialInputTick=probe.lastInputTickMs();
-            initialCursor=probe.cursorPos();
+            baseline = InputBaseline.read(arbiter, probe, editorEpoch);
             if (!active.getAsBoolean()) return new EditorFocus.Result(null,"ENTRY_CANCELLED",clicked[0]).receipt(args);
         }
         if (requiresForeground && !pre.focused()) {
@@ -437,7 +434,7 @@ final class WindowInputController {
                 if (arbiter.isStopped()) {
                     return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OWNER_YIELD");
                 }
-                if (userIntervened(initialInputTick, initialCursor)) {
+                if (baseline.intervened(arbiter, probe)) {
                     resolver.invalidate(bindingId);
                     return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "USER_INPUT_DETECTED");
                 }
@@ -450,7 +447,7 @@ final class WindowInputController {
                 }
                 long physicalEpoch = arbiter.physicalInputEpoch();
                 ActivationOutcome activation;
-                arbiter.beginSession(ExecutionMode.DRIVE, initialCursor);
+                arbiter.beginSession(ExecutionMode.DRIVE, baseline.cursor());
                 arbiter.beginInjection();
                 try {
                     activation = probe.activateBoundWindow(window, permit);
@@ -489,8 +486,7 @@ final class WindowInputController {
                         return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "OWNER_INPUT_DURING_ACTIVATION");
                     }
                     pre = afterAct.get();
-                    initialInputTick = probe.lastInputTickMs();
-                    initialCursor = probe.cursorPos();
+                    baseline = InputBaseline.read(arbiter, probe, editorEpoch);
                     targetPoint = safeTargetPoint(pre.physicalBox(), pre.clientBox());
                     obscured = targetPoint == null ? Optional.empty() : findObscuredAt(window, targetPoint.x, targetPoint.y);
                 }
@@ -549,18 +545,18 @@ final class WindowInputController {
             return result(st, bindingId, snapshotId, ref, action, effectClass, "false", "NONE",
                     arbiter.lastDecision() == EmergencyStopArbiter.Decision.OWNER_YIELD ? "OWNER_YIELD" : "EMERGENCY_STOP");
         }
-        if (userIntervened(initialInputTick, initialCursor)) {
+        if (baseline.intervened(arbiter, probe)) {
             resolver.invalidate(bindingId);
             return result("USER_INTERVENED", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "USER_INPUT_DETECTED");
         }
 
         // Single-shot dispatch. Never retry once input emission begins; tag all events as NEXA-injected
         // and always release held keys/buttons on exception or stop.
-        final long dispatchOwnerEpoch = needsEditor ? editorEpoch : arbiter.physicalInputEpoch();
+        final long dispatchOwnerEpoch = editorEpoch;
         final long beforeDispatchForeground=probe.foregroundHwnd();
         final String sourceRoleAtDispatch=resolver.shellRole(window);
         if ("drag".equals(action)) {
-            return new WindowDragController(resolver,probe,sender,sleeper,arbiter).execute(bindingId,snapshotId,ref,text,effectClass,window,control,pre,permit,dispatchOwnerEpoch,initialInputTick,initialCursor);
+            return new WindowDragController(resolver,probe,sender,sleeper,arbiter).execute(bindingId,snapshotId,ref,text,effectClass,window,control,pre,permit,baseline);
         }
         if ("type_and_submit".equals(action)) {
             if (!sameEditable(control, recheck)) return result("STALE_TARGET", bindingId, snapshotId, ref, action,
@@ -572,13 +568,13 @@ final class WindowInputController {
             showBesideEditor(pre);
             return executeTypeAndSubmit(
                     bindingId, snapshotId, ref, action, effectClass, text,
-                    window, control, permit, dispatchOwnerEpoch, initialCursor, needsEditor, inDocument, emission, EntryVerification.routine(args));
+                    window, control, permit, dispatchOwnerEpoch, baseline.cursor(), needsEditor, inDocument, emission, EntryVerification.routine(args));
         }
         if (elementClick && findObscuredAt(window,targetPoint.x,targetPoint.y).isPresent()) {
             resolver.invalidate(bindingId);
             return result("STALE_TARGET",bindingId,snapshotId,ref,action,effectClass,"false","NONE",ElementClick.COVERED);
         }
-        if (!beginDispatch(needsEditor,initialCursor,dispatchOwnerEpoch))
+        if (!beginDispatch(needsEditor,baseline.cursor(),dispatchOwnerEpoch))
             return new EditorFocus.Result(null,"ENTRY_CANCELLED",true).receipt(args);
         try {
             switch (action) {
@@ -1028,14 +1024,21 @@ final class WindowInputController {
         return Optional.empty();
     }
 
-    private boolean userIntervened(long initialTick, Point initialCursor) {
-        if (probe.lastInputTickMs() != initialTick) return true;
-        Point nowCursor = probe.cursorPos();
-        if (initialCursor == null || nowCursor == null) return false;
-        long dx = (long) nowCursor.x - initialCursor.x;
-        long dy = (long) nowCursor.y - initialCursor.y;
-        return dx * dx + dy * dy > (long) CURSOR_INTERVENTION_PX * CURSOR_INTERVENTION_PX;
+    record InputBaseline(long ownerEpoch, long pointerEpoch, long tick, Point cursor) {
+        static InputBaseline read(EmergencyStopArbiter guard, SurfaceProbe probe, long ownerEpoch) {
+            return new InputBaseline(ownerEpoch, guard.pointerInputEpoch(), probe.lastInputTickMs(), probe.cursorPos());
+        }
+
+        boolean intervened(EmergencyStopArbiter guard, SurfaceProbe probe) {
+            Point current = probe.cursorPos();
+            long latest = probe.lastInputTickMs();
+            if (guard.physicalInputEpoch() != ownerEpoch || guard.isStopped()) return true;
+            boolean displaced = cursor != null && current != null && cursor.distance(current) > CURSOR_INTERVENTION_PX;
+            // Unexplained OS input is still fail-closed if the hook is missing.
+            return (tick != latest || displaced) && !guard.passiveSince(pointerEpoch, ownerEpoch, latest);
+        }
     }
+
     private static boolean isEraseHotkey(String action, String text) { return "hotkey".equals(action) && text != null && Set.of("backspace", "delete").contains(text.strip().toLowerCase(Locale.ROOT)); }
 
     private static boolean stateVerified(String action, String text, ControlProbe pre, ControlProbe post) {

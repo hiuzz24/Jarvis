@@ -1572,7 +1572,7 @@ class CuaReceiptContractTest {
         assertEquals(3,clicks.get());
     }
 
-    @Test void productionDriveGuardStopsCuaAfterTheFirstChunkOnRealFlagEventsOnly() throws Exception {
+    @Test void productionDriveGuardYieldsOnOwnerPressOrKeyButNotOnMovementOrWheel() throws Exception {
         for (String source : List.of("MOVE","KEY","BUTTON","WHEEL","INJECTED","TOLERANCE")) {
             var guard = new EmergencyStopArbiter();
             var sdk = new ScriptedSdk();
@@ -1602,7 +1602,7 @@ class CuaReceiptContractTest {
                         "text","down","steps","12");
                 WindowsTools.guardedDrive(guard,()->new java.awt.Point(400,400),()->true,()->true,()->true,
                         (permitted,live)->backend.windowInputAction(args,permitted,live));
-                boolean owner = !List.of("TOLERANCE","INJECTED").contains(source);
+                boolean owner = List.of("KEY","BUTTON").contains(source);
                 assertEquals(owner?1:3,chunks.get(),source);
                 assertEquals(owner ? EmergencyStopArbiter.Decision.OWNER_YIELD : EmergencyStopArbiter.Decision.NONE,guard.lastDecision(),source);
                 assertTrue(guard.readyForNewTask());

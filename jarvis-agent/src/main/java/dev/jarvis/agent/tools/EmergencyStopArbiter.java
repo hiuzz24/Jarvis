@@ -32,6 +32,8 @@ final class EmergencyStopArbiter {
     private final long injectedGraceMs;
     private final int pointerTolerancePx;
     private final Object lock = new Object();
+    // Invalidates work on key/button activity. Motion and wheel observations
+    // must never reset a stop or invalidate a typing permit by themselves.
     private final java.util.concurrent.atomic.AtomicLong physicalEpoch = new java.util.concurrent.atomic.AtomicLong();
     long physicalInputEpoch() { return physicalEpoch.get(); }
 
@@ -73,7 +75,7 @@ final class EmergencyStopArbiter {
         }
     }
 
-    /** No reset here. In particular an Esc pair or a physical event racing GetCursorPos vetoes entry. */
+    /** No reset here. In particular an Esc pair or a physical press racing GetCursorPos vetoes entry. */
     boolean beginGuardedDrive(Point initialCursor, long physicalBeforeProbe) {
         synchronized (lock) {
             if (initialCursor == null || stopped || activeMode != null || activeInjections != 0 || guardedDrive
@@ -266,16 +268,44 @@ final class EmergencyStopArbiter {
         return decision;
     }
 
-    /**
-     * Pure mouse event classifier. Yields immediately in DRIVE mode when genuine Owner mouse
-     * button, scroll, or pointer motion exceeding tolerance is detected.
-     */
-    private final java.util.concurrent.atomic.AtomicLong injectedPointerEvents=new java.util.concurrent.atomic.AtomicLong(),physicalPointerEvents=new java.util.concurrent.atomic.AtomicLong();
-    java.util.Map<String,Long> pointerDiagnostics(){return java.util.Map.of("injected",injectedPointerEvents.get(),"physical",physicalPointerEvents.get());}
+    private final java.util.concurrent.atomic.AtomicLong injectedPointerEvents = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong physicalPointerEvents = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong scrollEpoch = new java.util.concurrent.atomic.AtomicLong();
+    private volatile long passiveHookTick = -1;
+
+    long pointerInputEpoch() { return physicalPointerEvents.get(); }
+    long scrollEpoch() { return scrollEpoch.get(); }
+
+    // Match GetLastInputInfo against the hook DWORD, never wall time or a
+    // proximity window. In particular a press followed by motion still wins.
+    boolean passiveSince(long pointerBefore, long pressesBefore, long tick) {
+        return pointerBefore != pointerInputEpoch() && passiveHookTick == tick
+                && pressesBefore == physicalInputEpoch() && !stopped;
+    }
+
+    java.util.Map<String,Long> pointerDiagnostics() {
+        return java.util.Map.of("injected", injectedPointerEvents.get(), "physical", pointerInputEpoch());
+    }
+
     Decision onMouseEvent(MouseKind kind, int x, int y, long extraInfo, boolean injectedFlag, long nowMs) {
-        if(injectedFlag)injectedPointerEvents.incrementAndGet();else physicalPointerEvents.incrementAndGet();
-        if (injectedFlag) recordInjectedEvent();
-        else physicalEpoch.incrementAndGet();
+        return onMouseEvent(kind,x,y,extraInfo,injectedFlag,nowMs,nowMs);
+    }
+
+    Decision onMouseEvent(MouseKind kind, int x, int y, long extraInfo, boolean injectedFlag,
+                          long nowMs, long hookTick) {
+        if (injectedFlag) {
+            injectedPointerEvents.incrementAndGet();
+            recordInjectedEvent();
+        } else {
+            if (kind == MouseKind.MOVE || kind == MouseKind.WHEEL) {
+                if (kind == MouseKind.WHEEL) scrollEpoch.incrementAndGet();
+                passiveHookTick = hookTick;
+                physicalPointerEvents.incrementAndGet();
+                return Decision.NONE;
+            }
+            physicalEpoch.incrementAndGet();
+            physicalPointerEvents.incrementAndGet();
+        }
         if (isOurs(extraInfo, injectedFlag, nowMs)) {
             return Decision.NONE;
         }
@@ -285,6 +315,7 @@ final class EmergencyStopArbiter {
             if (activeMode != ExecutionMode.DRIVE || stopped) {
                 return Decision.NONE;
             }
+            // Unattributed software injections still use the original interference checks.
             if (kind == MouseKind.BUTTON_DOWN || kind == MouseKind.WHEEL) {
                 stopped = true;
                 lastDecision = escalate(lastDecision, Decision.OWNER_YIELD);

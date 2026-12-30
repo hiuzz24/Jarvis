@@ -40,6 +40,9 @@ final class Win32InputGuard implements AutoCloseable {
     private static final int WM_MBUTTONDOWN = 0x0207;
     private static final int WM_MBUTTONUP = 0x0208;
     private static final int WM_MOUSEWHEEL = 0x020A;
+    private static final int WM_XBUTTONDOWN = 0x020B;
+    private static final int WM_XBUTTONUP = 0x020C;
+    private static final int WM_MOUSEHWHEEL = 0x020E;
     private static final int WM_QUIT = 0x0012;
     private static final int LLKHF_INJECTED = 0x00000010;
     private static final int LLMHF_INJECTED = 0x00000001;
@@ -78,6 +81,16 @@ final class Win32InputGuard implements AutoCloseable {
         this.emissions = emissions;
     }
 
+    static MouseKind mouseKind(int message) {
+        return switch (message) {
+            case WM_MOUSEMOVE -> MouseKind.MOVE;
+            case WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN -> MouseKind.BUTTON_DOWN;
+            case WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP -> MouseKind.BUTTON_UP;
+            case WM_MOUSEWHEEL, WM_MOUSEHWHEEL -> MouseKind.WHEEL;
+            default -> null;
+        };
+    }
+
     static java.awt.Point currentCursor() {
         POINT pt = new POINT();
         return User32.INSTANCE.GetCursorPos(pt) ? new java.awt.Point(pt.x,pt.y) : null;
@@ -109,13 +122,7 @@ final class Win32InputGuard implements AutoCloseable {
             };
             mouseProc = (int nCode, WPARAM wParam, MSLLHOOKSTRUCT info) -> {
                 if (nCode >= 0 && info != null) {
-                    MouseKind kind = switch (wParam.intValue()) {
-                        case WM_MOUSEMOVE -> MouseKind.MOVE;
-                        case WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN -> MouseKind.BUTTON_DOWN;
-                        case WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP -> MouseKind.BUTTON_UP;
-                        case WM_MOUSEWHEEL -> MouseKind.WHEEL;
-                        default -> null;
-                    };
+                    MouseKind kind = mouseKind(wParam.intValue());
                     if (kind != null) {
                         long extra = info.dwExtraInfo == null ? 0L : info.dwExtraInfo.longValue();
                         boolean injected = (info.flags & LLMHF_INJECTED) != 0;
@@ -123,7 +130,8 @@ final class Win32InputGuard implements AutoCloseable {
                         int y = info.pt == null ? 0 : info.pt.y;
                         if (injected && emissions!=null && (wParam.intValue()==WM_LBUTTONDOWN || wParam.intValue()==WM_LBUTTONUP))
                             emissions.left(wParam.intValue()==WM_LBUTTONDOWN);
-                        arbiter.onMouseEvent(kind, x, y, extra, injected, System.currentTimeMillis());
+                        arbiter.onMouseEvent(kind, x, y, extra, injected, System.currentTimeMillis(),
+                                Integer.toUnsignedLong(info.time));
                     }
                 }
                 return User32.INSTANCE.CallNextHookEx(mouseHook, nCode, wParam,

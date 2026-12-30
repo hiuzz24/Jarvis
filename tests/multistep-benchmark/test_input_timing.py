@@ -2,7 +2,100 @@
 import json
 import unittest
 
-from input_timing import InterruptionTiming, tick_delta
+from collections import Counter
+import ctypes
+from pathlib import Path
+from types import SimpleNamespace
+from input_timing import InterruptionTiming, OwnerInput, tick_delta
+
+
+class OwnerInputTest(unittest.TestCase):
+    def test_startup_move_vertical_and_horizontal_scroll_are_not_takeovers(self):
+        state = OwnerInput()
+        self.assertTrue(state.can_restore())
+        for tick, message in enumerate([0x0200, 0x020A, 0x020E], start=101):
+            self.assertFalse(state.record(False, message, tick))
+            self.assertTrue(state.explains(tick))
+            self.assertFalse(state.stop)
+            self.assertFalse(state.can_restore())
+        self.assertFalse(state.explains(104))  # unaccounted GetLastInputInfo
+        self.assertTrue(state.explains(102))   # another move arrived while pumping
+
+    def test_press_and_keyboard_are_sticky_and_take_precedence_even_in_same_tick(self):
+        for keyboard, message in [(True, 0x100), (True, 0x101), (False, 0x201),
+                                  (False, 0x204), (False, 0x207), (False, 0x20B),
+                                  (False, 0x202), (False, 0x999)]:
+            state = OwnerInput()
+            self.assertFalse(state.record(False, 0x200, 23))
+            self.assertTrue(state.record(keyboard, message, 23))
+            self.assertFalse(state.record(False, 0x20A, 23))
+            self.assertTrue(state.stop)
+            self.assertFalse(state.explains(23))
+            self.assertFalse(state.can_restore())
+
+    def test_no_old_or_cross_wrap_tick_and_no_restore_after_passive_input(self):
+        state = OwnerInput()
+        self.assertFalse(state.explains(0))
+        state.record(False, 0x200, 0xFFFFFFFF)
+        state.record(False, 0x200, 0)
+        self.assertTrue(state.explains(0))
+        for tick in range(1, 501):
+            state.record(False, 0x200, tick)
+        self.assertFalse(state.explains(0))
+        self.assertFalse(state.can_restore())
+        self.assertFalse(state.stop)
+
+
+class GuardCallbackTest(unittest.TestCase):
+    """Exercise the real callback over in-memory Win32 records, never register a hook."""
+
+    @staticmethod
+    def guard():
+        state = dict(c=ctypes, hook=lambda f: f, events=0, ours=0,
+                     owner=OwnerInput(), timing=InterruptionTiming(), counts=Counter(),
+                     u=SimpleNamespace(CallNextHookEx=lambda *ignored: 42))
+        code = Path(__file__).with_name("orb_guard.py").read_text(encoding="utf-8-sig")
+        exec(code[code.index("def notice("):code.index("hooks=[")],state)
+        return state
+
+    @staticmethod
+    def deliver(state, message, tick, *, keyboard=False, injected=False):
+        record = ctypes.create_string_buffer(32)
+        offset = 8 if keyboard else 12
+        ctypes.c_uint32.from_buffer(record, offset).value = (16 if keyboard else 1) if injected else 0
+        ctypes.c_uint32.from_buffer(record, offset+4).value = tick
+        if injected:
+            ctypes.c_uint64.from_buffer(record,16 if keyboard else 24).value = 0x4e455841
+        callback = state["keyboard" if keyboard else "mouse"]
+        assert callback(0,message,ctypes.addressof(record)) == 42
+
+    def test_replay_two_motion_signals_from_i04_then_both_wheels_and_click(self):
+        state = self.guard()
+        state["timing"].raw(False,True,101)
+        for tick, code in enumerate([0x200,0x200,0x20A,0x20E],start=100):
+            self.deliver(state,code,tick)
+            self.assertTrue(state["owner"].explains(tick))
+        self.assertEqual(dict(movement=2,wheel=2),dict(state["counts"]))
+        self.assertEqual({},state["timing"].report())
+        self.assertFalse(state["owner"].stop)
+        self.assertFalse(state["owner"].can_restore())
+        self.deliver(state,0x204,155)
+        self.deliver(state,0x200,156)
+        self.assertTrue(state["owner"].stop)
+        self.assertEqual("pointer",state["timing"].report()["firstSignal"])
+        self.assertNotIn("pointer_raw_handle",state["timing"].report()["nearestDeltaMs"])
+
+    def test_injected_events_are_not_owner_activity_and_physical_key_always_wins(self):
+        state = self.guard()
+        self.deliver(state,0x201,500,injected=True)
+        self.deliver(state,0x100,501,keyboard=True,injected=True)
+        self.assertEqual((2,2),(state["events"],state["ours"]))
+        self.assertTrue(state["owner"].can_restore())
+        self.assertFalse(state["owner"].explains(501))
+        self.deliver(state,0x100,502,keyboard=True)
+        self.deliver(state,0x200,502)
+        self.assertTrue(state["owner"].stop)
+        self.assertEqual("keyboard",state["timing"].report()["firstSignal"])
 
 
 class TimingTest(unittest.TestCase):

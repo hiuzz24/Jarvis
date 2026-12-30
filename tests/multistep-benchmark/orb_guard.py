@@ -1,4 +1,4 @@
-"""Stop on any non-injected hook signal. Its source is not inferred from timing."""
+"""Yield on physical presses or keys. Do not reclaim a moved pointer."""
 import ctypes as c,ctypes.wintypes as w,sys,pathlib,time,datetime,json,os
 u=c.WinDLL('user32',use_last_error=True)
 u.SetThreadDpiAwarenessContext(c.c_void_p(-4))
@@ -14,7 +14,7 @@ u.CreateWindowExW.argtypes=[w.DWORD,w.LPCWSTR,w.LPCWSTR,w.DWORD,c.c_int,c.c_int,
 sink=u.CreateWindowExW(0,'STATIC','',0,0,0,0,0,w.HWND(-3),None,None,None)
 if not sink or not u.RegisterRawInputDevices((Reg*2)(Reg(1,2,256,sink),Reg(1,6,256,sink)),2,c.sizeof(Reg)):raise c.WinError(c.get_last_error())
 from collections import Counter
-from input_timing import InterruptionTiming
+from input_timing import InterruptionTiming, OwnerInput
 timing=InterruptionTiming()
 counts=Counter()
 def header(data,tick):
@@ -26,7 +26,7 @@ def header(data,tick):
         if head.type in (0,1):timing.raw(head.type==1,bool(head.device),tick)
         counts[k]+=1
 
-events=0; ours=0; owner=False
+events=0; ours=0; owner=OwnerInput()
 hook=c.WINFUNCTYPE(c.c_ssize_t,c.c_int,w.WPARAM,w.LPARAM)
 u.CallNextHookEx.restype=c.c_ssize_t
 u.CallNextHookEx.argtypes=[w.HHOOK,c.c_int,w.WPARAM,w.LPARAM]
@@ -38,9 +38,12 @@ def notice(mask,offset,tag):
         global events,ours,owner
         if n==0:
             if not c.c_uint32.from_address(ptr+offset).value & mask:
-                owner=True
-                timing.hook(mask==16,False,False,c.c_uint32.from_address(ptr+offset+4).value)
-                counts["key_signal" if mask==16 else ("movement" if code==512 else "pointer_signal")]+=1
+                tick=c.c_uint32.from_address(ptr+offset+4).value
+                if owner.record(mask==16,code,tick):
+                    timing.hook(mask==16,False,False,tick)
+                    counts["key_signal" if mask==16 else "pointer_signal"]+=1
+                else:
+                    counts["movement" if code==0x0200 else "wheel"]+=1
             else:
                 events+=1
                 tagged=c.c_uint64.from_address(ptr+tag).value==0x4e455841
@@ -55,7 +58,7 @@ msg=w.MSG()
 def active():
     while u.PeekMessageW(c.byref(msg),None,0,0,1):
         if msg.message==255:header(msg.lParam,msg.time)
-    return owner
+    return owner.stop
 p=w.POINT()
 assert u.GetCursorPos(c.byref(p))
 d=pathlib.Path(sys.argv[1]).resolve(); assert d.parent.parent==pathlib.Path('D:/jarvis/.local/duet-20261225/1135-fixes') and d.name=='live'
@@ -85,7 +88,7 @@ def wait_for_quiet():
             since=time.monotonic()
             start=val
             events=ours=0
-            owner=False
+            owner=OwnerInput()
             counts.clear()
             timing=InterruptionTiming()
         if time.monotonic()-since>=3:
@@ -126,9 +129,15 @@ try:
         if phase=='startup':
             if driver.exists():
                 phase='orb'
-            elif last()!=stamp:
-                interrupt('NOT_SCORED_STARTUP_INPUT')
-                break
+            else:
+                current=last()
+                if current!=stamp:
+                    # Drain queued hooks as well. A concurrent press cannot be
+                    # masked by a later move or by the same DWORD time stamp.
+                    if active() or not owner.explains(current):
+                        interrupt('NOT_SCORED_STARTUP_INPUT')
+                        break
+                    stamp=current
         if time.time()>=until:
             interrupt('QUIET_INTERVAL_EXPIRED')
             break
@@ -137,8 +146,8 @@ try:
             next_check=time.monotonic()+.25
         time.sleep(.006)
     if active():interrupt('NOT_SCORED_INPUT_SIGNAL')
-    # No cursor restoration after a takeover or desktop change.
-    if not flag.exists() and phase=='orb' and done.exists() and bound_display(arm,os.environ)==panel and not active():
+    # No cursor restoration after passive motion, scrolling, a takeover or a desktop change.
+    if not flag.exists() and phase=='orb' and done.exists() and bound_display(arm,os.environ)==panel and not active() and owner.can_restore():
         restored=bool(u.SetCursorPos(p.x,p.y))
 except BaseException:
     interrupt('GUARD_UNAVAILABLE')

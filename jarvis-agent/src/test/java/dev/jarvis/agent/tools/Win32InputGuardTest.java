@@ -45,4 +45,15 @@ class Win32InputGuardTest {
             assertFalse(arbiter.isStopped());
         }
     }
+
+    @Test void allStandardAndSideButtonPressesYieldAndBothWheelAxesStayPassive() {
+        for (int msg : new int[]{0x201,0x204,0x207,0x20B})
+            assertEquals(EmergencyStopArbiter.MouseKind.BUTTON_DOWN,Win32InputGuard.mouseKind(msg));
+        for (int msg : new int[]{0x202,0x205,0x208,0x20C})
+            assertEquals(EmergencyStopArbiter.MouseKind.BUTTON_UP,Win32InputGuard.mouseKind(msg));
+        for (int msg : new int[]{0x20A,0x20E})
+            assertEquals(EmergencyStopArbiter.MouseKind.WHEEL,Win32InputGuard.mouseKind(msg));
+        assertEquals(EmergencyStopArbiter.MouseKind.MOVE,Win32InputGuard.mouseKind(0x200));
+        assertNull(Win32InputGuard.mouseKind(0));
+    }
 }

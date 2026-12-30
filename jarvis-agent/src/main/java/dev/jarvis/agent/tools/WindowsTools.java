@@ -32,12 +32,13 @@ final class WindowsTools implements AutoCloseable {
     private final WindowsUiaInspector uia = new WindowsUiaInspector(tabs::connectedBrowsers);
     private final ScreenAnnotator annotator = new ScreenAnnotator(uia);
     private final EmergencyStopArbiter emergencyStop = new EmergencyStopArbiter();
+    private final PointerViews pointerViews = new PointerViews(emergencyStop);
     private final WindowInputController windowInput = new WindowInputController(uia, annotator::clear, emergencyStop);
     private final NexaCursorController cursorController = new NexaCursorController(uia, annotator, windowInput);
     private final WindowsVisionCapture vision = new WindowsVisionCapture(tabs::connectedBrowsers, uia);
     private final DesktopControlBackend backend = selectBackend();
     private final HoverPointer reveal = new HoverPointer(new Win32Hover(uia.reactionSource()),
-            emergencyStop::physicalInputEpoch, () -> inputGuardActive() && !emergencyStop.isStopped());
+            emergencyStop::physicalInputEpoch, emergencyStop::pointerInputEpoch, () -> inputGuardActive() && !emergencyStop.isStopped());
     private final Win32InputGuard inputGuard;
     private volatile java.util.Map<Long,Long> nativeProcessScope;
     void restrictNativeProcesses(java.util.Map<Long,Long> identities){
@@ -160,7 +161,10 @@ final class WindowsTools implements AutoCloseable {
                 if(!pointerOverlay.hideForCaptureAndAwait())throw new ToolFailure(Error.NATIVE_ERROR);
                 try {
                     boolean allowForegroundRecovery = "DRIVE".equalsIgnoreCase(a.getOrDefault("execution_mode", ""));
-                    return backend.windowVisionRead(a.get("app"),a.get("payload_ref"),Integer.parseInt(a.getOrDefault("observe_ms","0")),allowForegroundRecovery,permit);
+                    long view = emergencyStop.scrollEpoch();
+                    var frame = backend.windowVisionRead(a.get("app"),a.get("payload_ref"),Integer.parseInt(a.getOrDefault("observe_ms","0")),allowForegroundRecovery,permit);
+                    pointerViews.capture(frame,view);
+                    return frame;
                 } finally {
                     pointerOverlay.resumeAfterCapture();
                 }
@@ -342,6 +346,8 @@ final class WindowsTools implements AutoCloseable {
                 // Normal backend checks are still mandatory. A failed witness provides no authority.
             }
         }
+        if ("DRIVE".equals(mode) && !pointerViews.current(args))
+            return observeRefusal(before,args,PointerViews.stale(args),inputEpoch,null,permitted,sessionActive);
         String source=args.get("chain_from");
         BooleanSupplier allowed=permitted;
         if (source!=null) {
@@ -413,7 +419,8 @@ final class WindowsTools implements AutoCloseable {
         final BooleanSupplier actionPermit=allowed;
         BooleanSupplier authorized=hover ? () -> actionPermit.getAsBoolean() && !emergencyStop.isStopped()
                 && emergencyStop.physicalInputEpoch()==inputEpoch : allowed;
-        var result=sendDesktopAction(args,mode,authorized,sessionActive,scroll);
+        var result=sendDesktopAction(args,mode,"DRIVE".equals(mode) ? pointerViews.untilDispatch(args,authorized) : authorized,
+                sessionActive,scroll);
         if (!hover && "DRIVE".equals(mode) && reveal.parked()
                 && java.util.Set.of("SENT_UNVERIFIED","VERIFIED").contains(result.path("status").asText())) {
             var used=before==null ? null : uia.reactionSource().findWindow(before.handle()).orElse(null);

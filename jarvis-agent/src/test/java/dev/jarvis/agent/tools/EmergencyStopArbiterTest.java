@@ -72,12 +72,17 @@ class EmergencyStopArbiterTest {
         assertEquals(Decision.NONE, arbiter.onMouseEvent(MouseKind.MOVE, 520, 520, 0L, true, 1400L));
         assertFalse(arbiter.isStopped());
 
-        // Real Owner mouse movement <= 8px jitter is tolerated
+        // A real move is passive at every distance, including across monitors.
+        long initialEpoch = arbiter.physicalInputEpoch();
         assertEquals(Decision.NONE, arbiter.onMouseEvent(MouseKind.MOVE, 205, 204, 0L, false, 1600L));
         assertFalse(arbiter.isStopped());
 
-        // Real Owner mouse movement > 8px yields immediately!
-        assertEquals(Decision.OWNER_YIELD, arbiter.onMouseEvent(MouseKind.MOVE, 240, 200, 0L, false, 1650L));
+        assertEquals(Decision.NONE, arbiter.onMouseEvent(MouseKind.MOVE, -2400, 1200, 0L, false, 1650L));
+        assertEquals(Decision.NONE, arbiter.onMouseEvent(MouseKind.WHEEL, -2400, 1200, 0L, false, 1660L));
+        assertEquals(initialEpoch, arbiter.physicalInputEpoch());
+        assertFalse(arbiter.isStopped());
+        assertEquals(Decision.OWNER_YIELD, arbiter.onMouseEvent(MouseKind.BUTTON_DOWN, -2400, 1200, 0L, false, 1670L));
+        assertNotEquals(initialEpoch, arbiter.physicalInputEpoch());
         assertTrue(arbiter.isStopped());
         assertEquals(Decision.OWNER_YIELD, arbiter.lastDecision());
     }
@@ -155,7 +160,7 @@ class EmergencyStopArbiterTest {
         var anchor = new Point(200,300);
         long beforeCursor = guard.physicalInputEpoch();
         assertFalse(guard.beginGuardedDrive(null,beforeCursor));
-        guard.onMouseEvent(MouseKind.MOVE,200,301,0L,false,5);
+        guard.onMouseEvent(MouseKind.BUTTON_DOWN,200,301,0L,false,5);
         assertFalse(guard.beginGuardedDrive(anchor,beforeCursor));
         assertTrue(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
         assertFalse(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
@@ -164,7 +169,7 @@ class EmergencyStopArbiterTest {
         assertEquals(Decision.NONE,guard.onMouseEvent(MouseKind.MOVE,208,300,0L,false,7));
         assertEquals(Decision.NONE,guard.onMouseEvent(MouseKind.MOVE,500,800,0L,true,8));
         assertEquals(Decision.NONE,guard.onKeyEvent(65,true,0L,true,9));
-        assertEquals(Decision.OWNER_YIELD,guard.onMouseEvent(MouseKind.MOVE,209,300,0L,false,10));
+        assertEquals(Decision.OWNER_YIELD,guard.onMouseEvent(MouseKind.BUTTON_DOWN,209,300,0L,false,10));
         assertTrue(guard.endGuardedDrive());
         assertTrue(guard.isStopped());
         assertFalse(guard.beginGuardedDrive(anchor,guard.physicalInputEpoch()));
@@ -207,7 +212,7 @@ class EmergencyStopArbiterTest {
         var failure=assertThrows(ToolFailure.class,() -> WindowsTools.guardedDrive(guard,Point::new,()->true,()->true,()->true,
                 (permit,live)-> {
                     assertTrue(permit.getAsBoolean());
-                    guard.onMouseEvent(MouseKind.WHEEL,0,0,0L,false,1000);
+                    guard.onMouseEvent(MouseKind.BUTTON_DOWN,0,0,0L,false,1000);
                     assertFalse(permit.getAsBoolean());
                     assertFalse(live.getAsBoolean());
                     return null;
@@ -221,5 +226,42 @@ class EmergencyStopArbiterTest {
         assertEquals(Decision.NONE,clean.onKeyEvent(65,true,0L,false,1001));
         assertThrows(ToolFailure.class,() -> WindowsTools.guardedDrive(clean,Point::new,()->false,()->true,()->true,
                 (permit,live)-> { throw new AssertionError("hook missing"); }));
+    }
+
+    @Test void ownerPressWinsEvenInsideAnInjectionAndIsNotClearedByLaterMotion() {
+        var guard = new EmergencyStopArbiter();
+        long epoch = guard.physicalInputEpoch();
+        guard.onMouseEvent(MouseKind.MOVE,101,200,0,false,1);
+        guard.onMouseEvent(MouseKind.WHEEL,101,200,0,false,2);
+        assertTrue(guard.beginGuardedDrive(new Point(101,200),epoch));
+        assertEquals(Decision.NONE,guard.onMouseEvent(MouseKind.MOVE,-1000,300,0,false,3));
+        assertEquals(Decision.NONE,guard.onMouseEvent(MouseKind.WHEEL,-1000,300,0,false,4));
+        assertEquals(Decision.OWNER_YIELD,guard.onMouseEvent(MouseKind.BUTTON_DOWN,-1000,300,0,false,5));
+        guard.onMouseEvent(MouseKind.MOVE,0,0,0,false,6);
+        guard.onMouseEvent(MouseKind.WHEEL,0,0,0,false,7);
+        assertTrue(guard.isStopped());
+        assertEquals(Decision.OWNER_YIELD,guard.lastDecision());
+        assertTrue(guard.endGuardedDrive());
+    }
+
+    @Test void passiveHookEvidenceIsExactFreshAndCannotClearAClick() {
+        var guard = new EmergencyStopArbiter();
+        long press = guard.physicalInputEpoch(), pointer = guard.pointerInputEpoch();
+        long view = guard.scrollEpoch();
+        guard.onMouseEvent(MouseKind.MOVE,-1500,30,0,false,3000,0xffff_ffffL);
+        assertTrue(guard.passiveSince(pointer,press,0xffff_ffffL));
+        assertFalse(guard.passiveSince(pointer,press,3000));
+        assertEquals(view,guard.scrollEpoch());
+        pointer = guard.pointerInputEpoch();
+        assertFalse(guard.passiveSince(pointer,press,0xffff_ffffL));
+        guard.onMouseEvent(MouseKind.WHEEL,-1500,30,0,false,3001,0);
+        assertTrue(guard.passiveSince(pointer,press,0));
+        assertNotEquals(view,guard.scrollEpoch());
+        guard.onMouseEvent(MouseKind.BUTTON_DOWN,0,0,0,false,3001,0);
+        guard.onMouseEvent(MouseKind.MOVE,0,0,0,false,3001,0);
+        assertFalse(guard.passiveSince(pointer,press,0));
+        long last = guard.pointerInputEpoch();
+        guard.onMouseEvent(MouseKind.MOVE,0,0,EmergencyStopArbiter.NEXA_INJECTED_TAG,true,3002,1);
+        assertEquals(last,guard.pointerInputEpoch());
     }
 }

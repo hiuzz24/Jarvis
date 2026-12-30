@@ -17,7 +17,9 @@ final class WindowDragController {
     private final Sleeper sleeper;
     private final EmergencyStopArbiter arbiter;
     WindowDragController(TargetResolver resolver,SurfaceProbe probe,InputSender sender,Sleeper sleeper,EmergencyStopArbiter arbiter){this.resolver=resolver;this.probe=probe;this.sender=sender;this.sleeper=sleeper;this.arbiter=arbiter;}
-    JsonNode execute(String binding,String snapshot,String source,String destination,String effect,WindowCandidate window,ResolvedControl from,ControlProbe sourceBefore,BooleanSupplier permit,long ownerEpoch,long initialTick,Point initialCursor)throws Exception{
+    JsonNode execute(String binding,String snapshot,String source,String destination,String effect,WindowCandidate window,ResolvedControl from,ControlProbe sourceBefore,BooleanSupplier permit,InputBaseline baseline)throws Exception{
+        long ownerEpoch=baseline.ownerEpoch();
+        Point initialCursor=baseline.cursor();
         if(destination==null||!destination.matches("u[1-9][0-9]?")||destination.equals(source))return result("STALE_TARGET",binding,snapshot,source,effect,false,"DRAG_DESTINATION_REQUIRED");
         var resolved=resolver.resolve(binding,snapshot,destination);
         if(!same(resolved,window))return result("STALE_TARGET",binding,snapshot,source,effect,false,"DRAG_DESTINATION_CHANGED");
@@ -40,8 +42,7 @@ final class WindowDragController {
                     result("TARGET_MISMATCH",binding,snapshot,source,effect,false,"TARGET_OBSCURED"),
                     obscuredEnd.get());
         }
-        Point cursor=probe.cursorPos();
-        if(arbiter.physicalInputEpoch()!=ownerEpoch||probe.lastInputTickMs()!=initialTick||initialCursor==null||cursor==null||initialCursor.distance(cursor)>8)return result("USER_INTERVENED",binding,snapshot,source,effect,false,"USER_INPUT_DETECTED");
+        if(initialCursor==null || probe.cursorPos()==null || baseline.intervened(arbiter,probe))return result("USER_INTERVENED",binding,snapshot,source,effect,false,"USER_INPUT_DETECTED");
         if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))return result("CANCELLED",binding,snapshot,source,effect,false,"DRAG_PRECONDITION_CHANGED");
         var gesture=new InputEmission();
         boolean emitted=false, released=false, interrupted=false;
@@ -49,6 +50,9 @@ final class WindowDragController {
         try{
             emitted=true;sender.movePointer(start.x,start.y);
             if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))throw new IllegalStateException("DRAG_INTERRUPTED");
+            // Motion alone is not a takeover. Never press at a displaced location.
+            if (!start.equals(probe.cursorPos()) || !clear(window,start))
+                throw new IllegalStateException("DRAG_START_DISPLACED");
             gesture.press(sender);
             for(int i=1;i<=16;i++){
                 if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))throw new IllegalStateException("DRAG_INTERRUPTED");
@@ -57,6 +61,8 @@ final class WindowDragController {
                 sender.movePointer(point.x,point.y);sleeper.sleepMillis(25);
             }
             if(!live(binding,snapshot,source,destination,window,geometry.get(),ownerEpoch,permit))throw new IllegalStateException("DRAG_INTERRUPTED");
+            if (!end.equals(probe.cursorPos()) || !clear(window,end))
+                throw new IllegalStateException("DRAG_END_DISPLACED");
             if(!gesture.release(sender)) throw new IllegalStateException("DRAG_RELEASE_UNCONFIRMED");
             released=true;
         } catch(RuntimeException | InterruptedException failure) {

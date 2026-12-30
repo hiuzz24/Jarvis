@@ -1,8 +1,7 @@
-"""Diagnostic timing for the web measurement driver, never an input filter.
+"""Classify physical hook messages separately from the timing diagnostics.
 
-The caller still stops at the first non-injected hook event. Keep relative
-timing only for that event. A nonzero raw input handle is not proof of who
-moved the mouse, and a precision touchpad may have a zero handle.
+Raw input handles are diagnostic only. A precision touchpad may have a
+zero handle. Never infer intent from proximity to an injected event.
 """
 
 from collections import deque
@@ -11,6 +10,30 @@ from collections import deque
 def tick_delta(tick, reference):
     """Signed millisecond distance across a Win32 DWORD wrap."""
     return ((tick - reference + 0x80000000) & 0xffffffff) - 0x80000000
+
+
+class OwnerInput:
+    """Owner policy for ordinary mouse motion, vertical and horizontal scroll."""
+
+    def __init__(self):
+        self.stop = False
+        # A second hook may arrive between GetLastInputInfo and pumping messages.
+        # Retain only exact recent ticks, never keys, button numbers or coordinates.
+        self._passive = deque(maxlen=64)
+
+    def record(self, keyboard, message, tick):
+        """Called for non-injected input only. Press, key and unknown signals win."""
+        if not keyboard and message in (0x0200, 0x020A, 0x020E):
+            self._passive.append(tick)
+            return False
+        self.stop = True
+        return True
+
+    def explains(self, tick):
+        return not self.stop and tick in self._passive
+
+    def can_restore(self):
+        return not self.stop and not self._passive
 
 
 class InterruptionTiming:

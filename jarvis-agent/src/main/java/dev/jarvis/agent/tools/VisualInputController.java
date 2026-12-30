@@ -55,9 +55,13 @@ final class VisualInputController {
      sender.typeTracked(text,typing,emission);
     }
     case "drag" -> {
-     sender.movePointer(point.x,point.y);check(live);emission.press(sender);
+     sender.movePointer(point.x,point.y);check(live);
+     if (!point.equals(probe.cursorPos())) throw new IllegalStateException("DRAG_START_DISPLACED");
+     emission.press(sender);
      for(int i=1;i<=32;i++){check(live);sender.movePointer(point.x+(last.point().x-point.x)*i/32,point.y+(last.point().y-point.y)*i/32);sleeper.sleepMillis(12);}
-     check(live);if(!emission.release(sender))throw new IllegalStateException("RELEASE_UNCONFIRMED");
+     check(live);
+     if (!last.point().equals(probe.cursorPos())) throw new IllegalStateException("DRAG_END_DISPLACED");
+     if(!emission.release(sender))throw new IllegalStateException("RELEASE_UNCONFIRMED");
     }
     default -> {sent=false;return out(args,"STALE_TARGET",false,"UNSUPPORTED_ACTION");}
    }
