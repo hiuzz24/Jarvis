@@ -35,11 +35,13 @@ class LoopCoordinatorTest {
                 when(h.provider.requestNative(anyList(), anySet()))
                         .thenThrow(new AiProvider.Failure("PROVIDER_RESPONSE_INVALID", cause));
                 h.coordinator.process(h.runId);
-                assertEquals("FAILED", h.runRef.get().state());
+                assertEquals("QUEUED",h.runRef.get().state());
+                assertEquals(1,NativeRecovery.history(h.runRef.get().repairs()).size());
+                assertTrue(h.toolViews.isEmpty());
                 assertTrue(h.calls.isEmpty());
                 verify(h.provider, times(1)).requestNative(anyList(), anySet());
                 var rows = sink.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
-                        .filter(s -> s.contains(h.runId.toString()) && s.contains("PROVIDER_RESPONSE_INVALID")).toList();
+                        .filter(s -> s.contains(h.runId.toString()) && s.contains("native model reply rejected")).toList();
                 assertEquals(1, rows.size());
                 String expected = cause == null || cause.toLowerCase(java.util.Locale.ROOT).contains("private_sample")
                         ? "OTHER_DIAGNOSTIC" : cause;
@@ -1002,8 +1004,9 @@ class LoopCoordinatorTest {
                 return new NativeReply(null,List.of(next),new AiProvider.Usage(1,1),"tool_calls");
             });
             h.coordinator.process(h.runId);
-            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),
-                    eq(replay ? "NATIVE_CALL_INVALID" : "NATIVE_OBSERVATION_REQUIRED"),any());
+            assertEquals("QUEUED",h.runRef.get().state());
+            assertEquals(replay?"NATIVE_CALL_ID":"NATIVE_OBSERVATION_REQUIRED",NativeRecovery.latest(h.runRef.get()).code());
+            verify(h.chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
             assertTrue(h.toolViews.isEmpty());
             assertEquals(2,h.calls.size());
             assertEquals("SENT_UNVERIFIED",h.calls.getLast().result().path("code").asText());
@@ -1718,7 +1721,8 @@ class LoopCoordinatorTest {
         when(h.usage.minuteIsFull(h.owner)).thenReturn(true, false);
         h.coordinator.process(h.runId);
         assertEquals(1, h.runRef.get().requests(), "wait without spending quota");
-        h.coordinator.process(h.runId);
+        assertFalse(NativeRecovery.due(h.runRef.get(),NativeRecovery.latest(h.runRef.get()).due()-1));
+        runWhenDue(h,h.coordinator);
         assertEquals("COMPLETED", h.runRef.get().state());
         assertEquals(2, h.runRef.get().requests());
         verify(h.usage,times(2)).reserve(any(),eq(DeepSeekCloudProvider.MODEL),anyInt());
@@ -1749,6 +1753,8 @@ class LoopCoordinatorTest {
             h.coordinator.process(h.runId);
             h.coordinator.process(h.runId);
             assertEquals("FAILED", h.runRef.get().state(), error);
+            verify(h.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_LOOP_BLOCKED"),any());
+            verify(h.chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
             assertEquals(2, h.runRef.get().requests());
             verify(h.provider,times(2)).requestNative(anyList(),anySet());
             assertTrue(h.calls.isEmpty() && h.toolViews.isEmpty());
@@ -1772,7 +1778,11 @@ class LoopCoordinatorTest {
             }
             next.process(h.runId);
             verify(h.provider,times(1)).requestNative(anyList(),anySet());
-            assertEquals("FAILED",h.runRef.get().state(),condition);
+            if ("restart".equals(condition)) {
+                assertEquals("QUEUED",h.runRef.get().state());
+                assertTrue(NativeRecovery.report(h.runRef.get()));
+                assertEquals("BRIEF_DRAFT_LOST",NativeRecovery.latest(h.runRef.get()).code());
+            } else assertEquals("FAILED",h.runRef.get().state(),condition);
             assertEquals(1,h.runRef.get().requests());
             assertTrue(h.calls.isEmpty() && h.toolViews.isEmpty());
         }
@@ -3864,5 +3874,432 @@ class LoopCoordinatorTest {
             assertEquals("still".equals(sample),NativeAdjustment.repeatedKey(path,again),sample);
             assertFalse(NativeAdjustment.repeatedKey(path,again.put("text","x")));
         }
+    }
+
+    private static void clockAt(LoopCoordinator loop,long millis) {
+        org.springframework.test.util.ReflectionTestUtils.setField(loop,"recoveryClock",
+                java.time.Clock.fixed(java.time.Instant.ofEpochMilli(millis),java.time.ZoneOffset.UTC));
+    }
+
+    private static void runWhenDue(FakeLoopHarness h,LoopCoordinator loop) throws Exception {
+        var event=NativeRecovery.latest(h.runRef.get());
+        if (event!=null && event.due()>0)clockAt(loop,event.due());
+        loop.process(h.runId);
+    }
+
+    private static LoopCoordinator restart(FakeLoopHarness h) {
+        return new LoopCoordinator(h.store,h.chats,h.consents,h.requests,h.history,
+                h.provider,h.usage,h.settings,h.json,h.tm,true);
+    }
+
+    private static JsonNode recoveryOf(List<NativeMessage> messages) throws Exception {
+        String facts=messages.getLast().content();
+        return AgentProtocol.mapper().readTree(facts.substring(facts.indexOf('{'))).required("recovery");
+    }
+
+    private static NativeReply answerOnly() {
+        return new NativeReply("Chưa có đủ bằng chứng.",List.of(),new AiProvider.Usage(8,3),"stop");
+    }
+
+    @Test void providerFailuresRequeueWithOnlyAStructuralExplanationAndRateBackoff() throws Exception {
+        for (var failure:List.of(new AiProvider.Failure("PROVIDER_RESPONSE_INVALID","CALLS_TYPE"),
+                new AiProvider.Failure("PROVIDER_RESPONSE_TRUNCATED","STREAM_EOF"),
+                new AiProvider.Failure("PROVIDER_RATE_LIMIT"),new AiProvider.Failure("PROVIDER_TIMEOUT"),
+                new AiProvider.Failure("PROVIDER_OVERLOADED"),new AiProvider.Failure("PROVIDER_UNAVAILABLE"))) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+            clockAt(h.coordinator,12000L);
+            when(h.provider.requestNative(anyList(),anySet())).thenThrow(failure).thenAnswer(i->{
+                var fact=recoveryOf(i.getArgument(0));
+                assertEquals("failed",fact.path("status").asText());
+                assertTrue(fact.path("retryable").asBoolean());
+                assertFalse(fact.path("effectOccurred").asBoolean(true));
+                assertFalse(fact.path("nextStep").asText().isBlank());
+                assertEquals(failure.diagnostic()!=null && failure.diagnostic().equals("CALLS_TYPE")
+                        ? "CALLS_TYPE":failure.code(),fact.path("code").asText());
+                return answerOnly();
+            });
+            h.coordinator.process(h.runId);
+            assertEquals("QUEUED",h.runRef.get().state());
+            var event=NativeRecovery.latest(h.runRef.get());
+            assertEquals(1,event.total());
+            if(!failure.code().startsWith("PROVIDER_RESPONSE")) {
+                assertEquals(14000,event.due());
+                clockAt(h.coordinator,13999);h.coordinator.process(h.runId);
+                verify(h.provider,times(1)).requestNative(anyList(),anySet());
+            }
+            runWhenDue(h,restart(h));
+            verify(h.provider,times(2)).requestNative(anyList(),anySet());
+            assertTrue(h.toolViews.isEmpty() && h.calls.isEmpty());
+        }
+    }
+
+    @Test void invalidMixedResponseHasNoExecutableSubsetAndSensitivityWins() throws Exception {
+        for(boolean secret:List.of(false,true)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+            var read=h.tc("look","uia_snapshot",json.createObjectNode().put("app","Editor"));
+            var press=h.tc("act","window_input_action",json.createObjectNode().put("action","type")
+                    .put("text",secret?"api_key=sk-1234567890abcdefghijklmnop":"synthetic"));
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,
+                    List.of(read,press),null,"tool_calls")).thenAnswer(i->{
+                var info=recoveryOf(i.getArgument(0));
+                assertEquals("ONE_ACTION_ONLY",info.path("code").asText());
+                assertTrue(info.path("nextStep").asText().contains("One action only"));
+                assertTrue(info.path("available").isArray());
+                return answerOnly();
+            });
+            h.coordinator.process(h.runId);
+            assertEquals(secret?"FAILED":"QUEUED",h.runRef.get().state());
+            h.coordinator.process(h.runId);
+            verify(h.provider,times(secret?1:2)).requestNative(anyList(),anySet());
+            assertTrue(h.calls.isEmpty()&&h.toolViews.isEmpty());
+            assertFalse(h.messages.toString().contains("synthetic"));
+        }
+    }
+
+    @Test void rejectedArgumentsBlockOnlyThatPathAndNewArgumentsCanBeSubmitted()throws Exception{
+        var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+        var malformed=json.createObjectNode().put("app",42);
+        var correct=json.createObjectNode().put("app","SyntheticSurface");
+        when(h.provider.requestNative(anyList(),anySet()))
+           .thenReturn(new NativeReply(null,List.of(h.tc("a","uia_snapshot",malformed)),null,"tool_calls"))
+           .thenAnswer(i->{
+               var info=recoveryOf(i.getArgument(0));
+               assertEquals("INVALID_ARGUMENTS",info.path("code").asText());
+               assertEquals("app",info.path("field").asText());
+               return new NativeReply(null,List.of(h.tc("b","uia_snapshot",malformed)),null,"tool_calls");
+           }).thenAnswer(i->{
+               var info=recoveryOf(i.getArgument(0));
+               assertEquals("LOOP_BLOCKED",info.path("code").asText());
+               assertEquals("INVALID_ARGUMENTS",info.path("cause").asText());
+               assertEquals("app",info.path("field").asText());
+               return new NativeReply(null,List.of(h.tc("c","uia_snapshot",correct)),null,"tool_calls");
+           });
+        h.coordinator.process(h.runId);h.coordinator.process(h.runId);
+        assertEquals("QUEUED",h.runRef.get().state());
+        assertTrue(h.toolViews.isEmpty());
+        restart(h).process(h.runId);
+        assertEquals(1,h.toolViews.size());
+        assertEquals("c",h.calls.getLast().id());
+    }
+
+    @Test void failedAndUnverifiedReadsRequeueWithoutRetryingSiblings() throws Exception {
+        for (var state:List.of(ToolState.FAILED,ToolState.UNCERTAIN,ToolState.SUCCEEDED)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+            var read=h.tc("read","uia_snapshot",json.createObjectNode().put("app","Editor"));
+            var rest=h.tc("next","uia_snapshot",json.createObjectNode().put("app","Other"));
+            when(h.provider.requestNative(anyList(),anySet()))
+               .thenReturn(new NativeReply(null,List.of(read,rest),null,"tool_calls")).thenAnswer(i->{
+                 var fact=recoveryOf(i.getArgument(0));
+                 assertEquals("failed",fact.path("status").asText());
+                 assertFalse(fact.path("effectOccurred").asBoolean(true));
+                 assertTrue(fact.path("retryable").asBoolean());
+                 assertFalse(fact.path("nextStep").asText().isBlank());
+                 return answerOnly();
+               });
+            h.coordinator.process(h.runId);
+            if(state==ToolState.SUCCEEDED)h.completeActiveTool(json.createObjectNode().put("status","OK"));
+            else setActive(h,state);
+            h.coordinator.reconcile();
+            assertEquals("QUEUED",h.runRef.get().state());
+            assertEquals("NOT_EXECUTED",h.calls.getLast().result().path("code").asText());
+            assertNull(h.calls.getLast().request());
+            assertFalse(h.calls.getFirst().result().has("data"));
+            h.coordinator.process(h.runId);
+            verify(h.provider,times(2)).requestNative(anyList(),anySet());
+            assertEquals(1,h.toolViews.size());
+        }
+    }
+
+    private static void setActive(FakeLoopHarness h,ToolState status) {
+        var active=h.calls.stream().filter(c->c.request()!=null && !"FINAL".equals(c.state())).findFirst().orElseThrow();
+        var p=h.toolViews.get(active.request());
+        var now=OffsetDateTime.now();
+        h.toolViews.put(p.id(),new ToolHistory.View(p.id(),p.deviceId(),p.deviceName(),p.toolCode(),p.arguments(),
+                p.riskLevel(),status,"EXECUTION_TIMEOUT",p.createdAt(),now,null,new ToolHistory.Execution(now,now,now,null),true,null));
+    }
+
+    @Test void reconcileDbFailureWaitsThenReadsTheSameRequestEvenAcrossRestart() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+        var read=h.tc("r","uia_snapshot",json.createObjectNode().put("app","SyntheticSurface"));
+        when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(read),null,"tool_calls"));
+        h.coordinator.process(h.runId);
+        var id=h.calls.getFirst().request();
+        setActive(h,ToolState.FAILED);
+        doThrow(new org.springframework.dao.TransientDataAccessResourceException("do-not-log"))
+                .doReturn(h.toolViews.get(id)).when(h.history).get(h.owner,id);
+        clockAt(h.coordinator,10_000);
+        h.coordinator.reconcile();
+        assertEquals("EXECUTING",h.runRef.get().state());
+        var wait=NativeRecovery.latest(h.runRef.get());
+        assertEquals(12000,wait.due());
+        assertEquals(NativeRecovery.Step.DB,wait.step());
+        assertFalse(wait.marker().contains("do-not-log"));
+        var next=restart(h);
+        clockAt(next,11999);next.reconcile();verify(h.history,times(1)).get(h.owner,id);
+        clockAt(next,12000);next.reconcile();
+        assertEquals("QUEUED",h.runRef.get().state());
+        assertEquals(id,h.calls.getFirst().request());
+        assertEquals(1,h.toolViews.size());
+        verify(h.provider,times(1)).requestNative(anyList(),anySet());
+    }
+
+    @Test void closedTerminalGateAcceptsOnlyMustStopAndEachReasonClosesTheRun() {
+        var gates=new HashSet<String>();
+        for(var method:LoopCoordinator.class.getDeclaredMethods()) {
+            if(!Set.of("abort","stopBatch","terminal","fail").contains(method.getName()))continue;
+            gates.add(method.getName());
+            assertTrue(Arrays.asList(method.getParameterTypes()).contains(MustStop.class),method.toGenericString());
+        }
+        assertEquals(Set.of("abort","stopBatch","terminal","fail"),gates);
+        for(var reason:MustStop.values()) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+            boolean done=reason==MustStop.COMPLETED;
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(h.coordinator,
+                    "terminal",h.runRef.get(),done?"COMPLETED":"FAILED",reason);
+            assertTrue(h.runRef.get().terminal(),reason.name());
+            assertEquals(done?null:reason.name(),reason.code());
+            assertTrue(h.runRef.get().repairs().isEmpty()&&h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void providerStopConditionsNeverBecomeRepairOrNewInput()throws Exception {
+        for(String code:List.of("PROVIDER_QUOTA","PROVIDER_AUTH","PROVIDER_CONFIG_INVALID",
+                "PROVIDER_CONTENT_FILTER","SENSITIVE_CONTENT","CLOUD_TOKEN_BUDGET","CLOUD_MODEL_BLOCKED_IN_CANDIDATE",
+                "CLOUD_CONSENT_REVOKED","NATIVE_INTERRUPTED","STREAM_CANCELLED","CONTEXT_LIMIT","NATIVE_CONTEXT_LIMIT")) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+            when(h.provider.requestNative(anyList(),anySet())).thenThrow(new AiProvider.Failure(code));
+            h.coordinator.process(h.runId);
+            assertEquals("FAILED",h.runRef.get().state(),code);
+            assertTrue(h.toolViews.isEmpty() && NativeRecovery.latest(h.runRef.get())==null,code);
+            restart(h).process(h.runId);
+            verify(h.provider,times(1)).requestNative(anyList(),anySet());
+        }
+    }
+
+    @Test void defaultForEveryRecoveryRouteIsNonterminalEvenForNewErrors() {
+        for(var site:NativeRecovery.Site.values()) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+            for(var step:NativeRecovery.Step.values()) {
+                if (step==NativeRecovery.Step.REPORT) continue;
+                var first=NativeRecovery.decide(h.runRef.get(),List.of(),site,"ANOTHER_FAILURE",step,
+                        "uia_snapshot",null,"$.password_would_be_private:type",1L);
+                assertFalse(first.report(),site+"/"+step);
+                if (site!=NativeRecovery.Site.DUPLICATE)assertFalse(first.blocked(),site+"/"+step);
+                assertEquals("",first.field());
+                assertEquals(first,NativeRecovery.Event.read(first.marker()));
+            }
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(h.coordinator,"recover",
+                    h.runRef.get(),null,site,"ANOTHER_FAILURE",NativeRecovery.Step.CHANGE);
+            assertEquals("QUEUED",h.runRef.get().state(),site.name());
+            assertEquals(1,NativeRecovery.latest(h.runRef.get()).total());
+            assertTrue(h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void onlyOneRetryForEmptyAndTwoForOtherInvalidResponsesThenOneNoToolReport()throws Exception {
+        for(String code:List.of("EMPTY_REPLY","TOO_MANY_CALLS","CALLS_FINISH_MISMATCH","CALLS_TYPE","CALL_INDEX")) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+            int limit=code.equals("EMPTY_REPLY")?2:3;
+            when(h.provider.requestNative(anyList(),anySet())).thenAnswer(i->{
+                List<NativeMessage> packet=i.getArgument(0);
+                int turn=h.runRef.get().requests();
+                assertEquals(turn>limit,packet.getLast().reportOnly(),code);
+                if(turn<=limit)throw new AiProvider.Failure("PROVIDER_RESPONSE_INVALID",code);
+                assertTrue(recoveryOf(packet).path("available").isEmpty());
+                return answerOnly();
+            });
+            for (int i=1;i<=limit;i++) {
+                restart(h).process(h.runId);
+                var e=NativeRecovery.latest(h.runRef.get());
+                assertEquals(i,e.total(),code);
+                assertEquals(i==limit,e.report(),code);
+                assertEquals("QUEUED",h.runRef.get().state());
+            }
+            restart(h).process(h.runId);
+            assertTrue(h.runRef.get().terminal());
+            restart(h).process(h.runId);
+            verify(h.provider,times(limit+1)).requestNative(anyList(),anySet());
+            assertTrue(h.calls.isEmpty()&&h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void threeStrikesBlockOnlyTheMethodAndTwelveYieldOneReportEvenAcrossRestart() throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot","window_input_action"));
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(i->{
+            int turn=h.runRef.get().requests();
+            List<NativeMessage> packet=i.getArgument(0);
+            if(turn==13) {
+                assertTrue(packet.getLast().reportOnly());
+                assertTrue(recoveryOf(packet).path("available").isEmpty());
+                return new NativeReply(null,List.of(h.tc("dishonest","uia_snapshot",
+                        json.createObjectNode().put("app","Desk"))),null,"tool_calls");
+            }
+            assertFalse(packet.getLast().reportOnly());
+            if(turn>3)assertEquals("LOOP_BLOCKED",recoveryOf(packet).path("code").asText());
+            return new NativeReply("paraphrase "+turn,List.of(
+                    h.tc("look"+turn,"uia_snapshot",json.createObjectNode().put("app","Desk")),
+                    h.tc("act"+turn,"window_input_action",json.createObjectNode().put("action","click"))),null,"tool_calls");
+        });
+        for (int turn=1;turn<=12;turn++) {
+            restart(h).process(h.runId);
+            var r=h.runRef.get();
+            assertEquals("QUEUED",r.state());
+            var last=NativeRecovery.latest(r);
+            assertEquals(turn,last.total());
+            assertEquals(turn,last.streak());
+            assertEquals(turn>=3,last.blocked());
+            assertEquals(turn==12,last.report());
+        }
+        restart(h).process(h.runId);
+        assertEquals("FAILED",h.runRef.get().state());
+        restart(h).process(h.runId);
+        verify(h.provider,times(13)).requestNative(anyList(),anySet());
+        assertEquals(12,NativeRecovery.history(h.runRef.get().repairs()).size());
+        assertTrue(h.toolViews.isEmpty() && h.calls.isEmpty());
+    }
+
+    @Test void stopDuringBackoffAlwaysWinsAndNoFurtherRequestIsSent()throws Exception{
+        var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+        when(h.provider.requestNative(anyList(),anySet())).thenThrow(new AiProvider.Failure("PROVIDER_RATE_LIMIT"));
+        h.coordinator.process(h.runId);
+        assertTrue(NativeRecovery.latest(h.runRef.get()).due()>0);
+        h.store.stop(h.runId);
+        var restored=restart(h);
+        restored.process(h.runId);
+        assertTrue(h.runRef.get().terminal());
+        runWhenDue(h,restored);
+        verify(h.provider,times(1)).requestNative(anyList(),anySet());
+        assertTrue(h.toolViews.isEmpty());
+    }
+
+    @Test void localMinuteLimitAndProvider429BackOffTwoFourEightWithoutEarlyModelCalls() throws Exception {
+        for(boolean local:List.of(true,false)) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+            if(local) {
+                when(h.usage.reserve(any(),anyString(),anyInt())).thenReturn("CLOUD_RATE_LIMIT","CLOUD_RATE_LIMIT","CLOUD_RATE_LIMIT",null);
+                when(h.provider.requestNative(anyList(),anySet())).thenReturn(answerOnly());
+            } else when(h.provider.requestNative(anyList(),anySet()))
+                    .thenThrow(new AiProvider.Failure("PROVIDER_RATE_LIMIT"),new AiProvider.Failure("PROVIDER_RATE_LIMIT"),
+                            new AiProvider.Failure("PROVIDER_RATE_LIMIT")).thenReturn(answerOnly());
+            long now=10100;
+            for(int i=0;i<3;i++) {
+                var current=restart(h);
+                clockAt(current,now);current.process(h.runId);
+                var event=NativeRecovery.latest(h.runRef.get());
+                now+=2000L<<i;
+                assertEquals(now,event.due());
+                assertFalse(event.report());
+                clockAt(current,now-1);current.process(h.runId);
+                verify(h.provider,times(local?0:i+1)).requestNative(anyList(),anySet());
+            }
+            runWhenDue(h,restart(h));
+            verify(h.provider,times(local?1:4)).requestNative(anyList(),anySet());
+            assertTrue(h.toolViews.isEmpty());
+        }
+    }
+
+    @Test void failedPersistenceOfModelResponseDoesNotAskTheProviderAgain()throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+        var one=new NativeReply(null,List.of(h.tc("single","uia_snapshot",
+                json.createObjectNode().put("app","Desk"))),new AiProvider.Usage(6,2),"tool_calls");
+        when(h.provider.requestNative(anyList(),anySet())).thenReturn(one);
+        doThrow(new org.springframework.dao.TransientDataAccessResourceException("synthetic"))
+                .doNothing().when(h.usage).record(eq(h.runId),any());
+        clockAt(h.coordinator,8000);
+        h.coordinator.process(h.runId);
+        assertEquals("THINKING",h.runRef.get().state());
+        assertEquals(10000,NativeRecovery.latest(h.runRef.get()).due());
+        clockAt(h.coordinator,9999);h.coordinator.reconcile();
+        assertTrue(h.toolViews.isEmpty());
+        clockAt(h.coordinator,10000);h.coordinator.reconcile();
+        assertEquals(1,h.toolViews.size());
+        verify(h.usage,times(2)).record(eq(h.runId),any());
+        verify(h.provider,times(1)).requestNative(anyList(),anySet());
+    }
+
+    @Test void failedReadMayBeRetriedButThirdFailureLocksOnlyTheSameObservation()throws Exception {
+        var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+        var args=json.createObjectNode().put("app","Editor");
+        when(h.provider.requestNative(anyList(),anySet())).thenAnswer(i->{
+            int attempt=h.runRef.get().requests();
+            return new NativeReply(null,List.of(h.tc("read"+attempt,"uia_snapshot",args.deepCopy())),null,"tool_calls");
+        });
+        for (int trial=1;trial<=3;trial++) {
+            var current=restart(h);
+            current.process(h.runId);
+            assertEquals(trial,h.toolViews.size());
+            setActive(h,ToolState.FAILED);
+            current.reconcile();
+            assertEquals(trial,NativeRecovery.latest(h.runRef.get()).streak());
+            assertEquals(trial==3,NativeRecovery.locked(h.runRef.get(),h.calls,"uia_snapshot",args));
+            assertFalse(NativeRecovery.locked(h.runRef.get(),h.calls,"uia_snapshot",args.deepCopy().put("offset",10)));
+        }
+        restart(h).process(h.runId);
+        assertEquals(3,h.toolViews.size());
+        assertEquals("QUEUED",h.runRef.get().state());
+        assertEquals("LOOP_BLOCKED",NativeRecovery.latest(h.runRef.get()).wire());
+    }
+
+    @Test void freshReadOfTheSameProvenEffectDoesNotResetASecondStreak() {
+        var path=submittedSearch();
+        assertEquals(-1,NativeNavigationCycle.progressAfter(path,-1));
+        path.add(anotherReading(path.getLast(),3));
+        ((ObjectNode)facts(path,3).at("/refs/1")).put("k","link").put("n","Thư mục – MƯA SAO băng");
+        checkReaction(path,"EXPECTED",false);
+        assertEquals(3,NativeNavigationCycle.progressAfter(path,2));
+        path.add(anotherReading(path.getLast(),4));
+        assertEquals(-1,NativeNavigationCycle.progressAfter(path,3));
+        assertEquals(3,NativeNavigationCycle.progressAfter(path,-1));
+    }
+
+    @Test void failedObservationCannotTurnAnExplicitDenialOrTargetChangeIntoARetry()throws Exception {
+        for(String error:List.of("ACCESS_DENIED","DEVICE_CHANGED","PERMIT_REPLAYED","USER_INPUT_DETECTED")) {
+            var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+            var read=h.tc("only","uia_snapshot",json.createObjectNode().put("app","Desk"));
+            when(h.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(read),null,"tool_calls"));
+            h.coordinator.process(h.runId);
+            var p=h.toolViews.get(h.calls.getFirst().request());
+            h.toolViews.put(p.id(),new ToolHistory.View(p.id(),p.deviceId(),p.deviceName(),p.toolCode(),p.arguments(),
+                    p.riskLevel(),ToolState.FAILED,error,p.createdAt(),OffsetDateTime.now(),null,null,true,null));
+            h.coordinator.reconcile();
+            assertEquals("FAILED",h.runRef.get().state(),error);
+            assertTrue(h.runRef.get().stop());
+            assertTrue(NativeRecovery.history(h.runRef.get().repairs()).isEmpty());
+            verify(h.provider,times(1)).requestNative(anyList(),anySet());
+        }
+    }
+
+    @Test void recoverableSourceCodesHaveNoFirstFailureTerminalPath() {
+        var groups=Map.of(
+                NativeRecovery.Step.READ,List.of("MEDIA_TARGET_MISMATCH","STALE_SURFACE","STALE_SNAPSHOT","STALE_UIA_SNAPSHOT",
+                        "NATIVE_OBSERVATION_REQUIRED","EXECUTION_FAILED","EXECUTION_UNKNOWN","RESULT_UNVERIFIED","RESULT_FILTERED"),
+                NativeRecovery.Step.LINK,List.of(WebReadback.DOCUMENT_REQUIRED,WebReadback.READ_ONLY,"BROWSER_LINK_ACTION_REQUIRED"),
+                NativeRecovery.Step.UIA,List.of("VISION_PAYLOAD_IO_FAILURE","VISION_PAYLOAD_EXPIRED","VISION_PAYLOAD_NOT_FOUND",
+                        "VISION_PAYLOAD_NOT_READY","PAYLOAD_CHANNEL_UNAVAILABLE","INVALID_IMAGE","VISION_PROVIDER_FAILED"),
+                NativeRecovery.Step.FORMAT,List.of("PROVIDER_RESPONSE_INVALID","PROVIDER_RESPONSE_TRUNCATED","EMPTY_REPLY",
+                        "TOO_MANY_CALLS","CALLS_FINISH_MISMATCH","CALLS_TYPE","CALL_INDEX","NATIVE_CALL_ID","NATIVE_TOOL_NOT_ALLOWED"),
+                NativeRecovery.Step.FINAL,List.of("SURFACE_POST_OBSERVATION_REQUIRED","NATIVE_CITATION_INVALID",
+                        "NATIVE_REPLY_BRIEF_REQUIRED","BROWSER_SOURCE_UNVERIFIED","CLAIM_REWRITE"),
+                NativeRecovery.Step.CHANGE,List.of("LOOP_BLOCKED","WINDOW_SCOPE_UNCHANGED","NATIVE_TOOL_UNAUTHORIZED","ANNOUNCEMENT_ONLY"),
+                NativeRecovery.Step.SINGLE,List.of("ONE_ACTION_ONLY"),
+                NativeRecovery.Step.ARGUMENT,List.of("INVALID_ARGUMENTS","NATIVE_ARGUMENTS_MISSING"),
+                NativeRecovery.Step.DB,List.of("NATIVE_DB_UNAVAILABLE","NATIVE_RECONCILE_FAILED","NATIVE_PROCESSING_FAILED"),
+                NativeRecovery.Step.LOCAL,List.of("INPUT_PERMIT_BIND_FAILED","VISION_PAYLOAD_BIND_FAILED","TARGET_BUSY"));
+        groups.forEach((step,codes)->{
+            for(String code:codes) {
+                assertNull(MustStop.provider(code),code);
+                assertNull(MustStop.receiptCode(code),code);
+                assertNull(MustStop.web(code),code);
+                var h=new FakeLoopHarness(Set.of("uia_snapshot"));
+                org.springframework.test.util.ReflectionTestUtils.invokeMethod(h.coordinator,"recover",
+                        h.runRef.get(),null,NativeRecovery.Site.WORKER,code,step);
+                assertEquals("QUEUED",h.runRef.get().state(),code);
+                var marker=NativeRecovery.latest(h.runRef.get());
+                assertEquals(code,marker.code());
+                assertFalse(marker.report());
+                assertEquals(1,marker.total());
+                assertTrue(h.calls.isEmpty()&&h.toolViews.isEmpty(),code);
+            }
+        });
     }
 }

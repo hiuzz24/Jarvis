@@ -5,9 +5,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.server.tools.*;
 import dev.jarvis.shared.protocol.ToolCatalog;
 import dev.jarvis.shared.protocol.PendingPublicLink;
+import dev.jarvis.server.chat.NativeRecovery.Site;
+import dev.jarvis.server.chat.NativeRecovery.Step;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -103,7 +107,7 @@ import java.util.*;
     LoopStore.Run steerActiveRunInTx(UUID activeRunId, UUID owner) {
         var r = locked(activeRunId);
         if (r == null || r.terminal() || !owner.equals(r.owner())) return null;
-        abort(r, "CANCELLED", "SUPERSEDED_BY_STEERING");
+        abort(r, "CANCELLED", MustStop.SUPERSEDED_BY_STEERING);
         return r;
     }
     private String managedReadUrl(List<NativeMessage> messages,String tab) {
@@ -314,15 +318,78 @@ import java.util.*;
     }
     void recover() {
         // An unanswered model request is not replayed after a crash. It may have been billed.
-        for(UUID id:loops.interrupted())fail(id,"NATIVE_MODEL_INTERRUPTED");
+        for(UUID id:loops.interrupted())fail(id,MustStop.NATIVE_MODEL_INTERRUPTED);
     }
+    // A transaction may fail after the provider returned. Retry the DB commit, not the
+    // model request. The raw response is transient. A process restart in THINKING still stops.
+    private record Deferred(long due,long revision,long epoch,Runnable transaction) {}
+    private final Map<UUID,Deferred> pendingCommits=new java.util.concurrent.ConcurrentHashMap<>();
+
     void reconcile() {
+        for (var entry:pendingCommits.entrySet()) {
+            UUID id=entry.getKey();
+            var pending=entry.getValue();
+            if (pending.due()<=recoveryClock.millis() && pendingCommits.remove(id,pending))
+                commitOnce(id,pending.revision(),pending.epoch(),pending.transaction());
+        }
         for(UUID id:loops.active())try {
             resolvePendingVision(id);
             tx.executeWithoutResult(s->advance(id));
+        } catch(RuntimeException ex) {
+            interruptedStep(id,ex,Site.RECONCILE);
         }
-        catch(RuntimeException ex) {
-            fail(id,"NATIVE_RECONCILE_FAILED");
+    }
+
+    void interruptedStep(UUID id,RuntimeException failure,Site site) {
+        tx.executeWithoutResult(s->{
+            var r=locked(id);
+            if (r==null || r.terminal() || !valid(r) || "WAITING_USER".equals(r.state()))return;
+            if (r.stop()) {abort(r,"FAILED",MustStop.NATIVE_EXECUTION_STOPPED);return;}
+            if (!due(r))return;
+            if (failure instanceof AiProvider.Failure model) {
+                modelFailure(r,model,site);
+                return;
+            }
+            // EXECUTING / WAITING_APPROVAL continue looking up the same ToolRequest id.
+            if ("THINKING".equals(r.state()) || "VALIDATING".equals(r.state())) {
+                recover(r,null,site,"NATIVE_PROCESSING_FAILED",Step.CLOUD);
+            } else {
+                String code="NATIVE_DB_UNAVAILABLE".equals(modelCallFailureCode(failure)) ?
+                        "NATIVE_DB_UNAVAILABLE" : site==Site.RECONCILE ? "NATIVE_RECONCILE_FAILED" : "NATIVE_PROCESSING_FAILED";
+                recover(r,null,site,code,Step.DB);
+            }
+        });
+    }
+
+    private void commitOnce(UUID id,long revision,long epoch,Runnable transaction) {
+        try {
+            tx.executeWithoutResult(s->transaction.run());
+        } catch (RuntimeException failedCommit) {
+            // A lost commit ACK is ambiguous. In a fresh transaction check revision and
+            // epoch, including Stop. If the row moved on there is nothing left to retry.
+            Deferred retry;
+            try {
+                retry=tx.execute(s->{
+                    var r=locked(id);
+                    if (r==null || r.terminal() || r.revision()!=revision || r.epoch()!=epoch
+                            || !valid(r) || "WAITING_USER".equals(r.state())) return null;
+                    if (failedCommit instanceof AiProvider.Failure model) {
+                        modelFailure(r,model,Site.WORKER);
+                        return null;
+                    }
+                    recover(r,null,Site.WORKER,modelCallFailureCode(failedCommit).equals("NATIVE_DB_UNAVAILABLE")
+                            ? "NATIVE_DB_UNAVAILABLE":"NATIVE_PROCESSING_FAILED",Step.DB);
+                    var current=loops.find(id).orElseThrow();
+                    if (current.terminal() || current.stop() || current.revision()!=revision || current.epoch()!=epoch) return null;
+                    var last=NativeRecovery.latest(current);
+                    return last!=null && last.step()==Step.DB && !last.report()
+                            ? new Deferred(last.due(),revision,epoch,transaction):null;
+                });
+            } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException unavailable) {
+                // DB itself is offline. Even writing a retry marker must wait. No dispatch here.
+                retry=new Deferred(recoveryClock.millis()+2000,revision,epoch,transaction);
+            }
+            if (retry!=null) pendingCommits.put(id,retry);
         }
     }
     static String modelCallFailureCode(RuntimeException ex) {
@@ -425,12 +492,15 @@ import java.util.*;
         if (payloads == null) return;
         PendingVisionWork work = tx.execute(s -> {
             var r = locked(id);
-            if (r == null || r.terminal() || !valid(r)) return null;
+            if (r == null || r.terminal() || !valid(r) || r.stop() || !due(r) || pendingCommits.containsKey(id)) return null;
             var active = loops.calls(id).stream().filter(c -> !c.state().equals("FINAL")).findFirst().orElse(null);
             if (active == null || active.request() == null || !"window_vision_read".equals(active.code())) return null;
             var v = history.get(r.owner(), active.request());
             if (!awaitingVision(v)) return null;
-            if (usage.minuteIsFull(r.owner())) return null; // the next tick asks again; the picture keeps its own expiry
+            if (usage.minuteIsFull(r.owner())) {
+                recover(r,active,Site.RESERVATION,"CLOUD_RATE_LIMIT",Step.QUOTA);
+                return null;
+            }
             var data = v.execution().output();
             String ref = data.path("payloadRef").asText();
             String question = active.arguments().path("question").asText();
@@ -439,20 +509,36 @@ import java.util.*;
                 stored = payloads.readForCloud(ref, r.owner(), r.device(), r.id(), active.id(), active.target(),
                         consents.valid(r.id()), true);
             } catch (LargePayloadStore.PayloadException ex) {
-                stopBatch(r, active, envelope("unknown", "VISION_PAYLOAD_" + ex.code().name(), false, false), "NATIVE_BATCH_STOPPED");
-                return null;
-            } finally {
+                String error="VISION_PAYLOAD_"+ex.code().name();
                 payloads.revoke(ref);
+                switch(ex.code()) {
+                    case IO_FAILURE, EXPIRED, NOT_FOUND, NOT_READY -> recover(r,active,Site.PAYLOAD,error,Step.UIA);
+                    case CLOUD_CONSENT_REQUIRED -> stopBatch(r,active,envelope("failed",error,false,false),MustStop.CLOUD_CONSENT_REVOKED);
+                    default -> stopBatch(r,active,envelope("unknown",error,false,false),MustStop.VISION_PAYLOAD_IDENTITY);
+                }
+                return null;
             }
             UUID receipt;
             try {
                 receipt = usage.reserveImage(r.owner(), ChatText.bytes(question));
             } catch (AiProvider.Failure ex) {
                 java.util.Arrays.fill(stored.bytes(), (byte) 0);
-                stopBatch(r, active, envelope("failed", ex.code(), false, false), ex.code());
+                if("CLOUD_RATE_LIMIT".equals(ex.code())) {
+                    recover(r,active,Site.RESERVATION,"CLOUD_RATE_LIMIT",Step.QUOTA);
+                } else {
+                    payloads.revoke(ref);
+                    var hard=MustStop.provider(ex.code());
+                    if (hard!=null)stopBatch(r,active,envelope("failed",ex.code(),false,false),hard);
+                    else recover(r,active,Site.RESERVATION,NativeRecovery.providerCode(ex.code(),null),Step.UIA);
+                }
                 return null;
+            } catch (RuntimeException db) {
+                Arrays.fill(stored.bytes(),(byte)0);
+                throw db;
             }
-            UUID execId = history.executionId(r.owner(), v.id()).orElse(null);
+            UUID execId;
+            try { execId=history.executionId(r.owner(),v.id()).orElse(null); }
+            catch (RuntimeException db) { Arrays.fill(stored.bytes(),(byte)0);throw db; }
             return new PendingVisionWork(r.id(), r.revision(), r.epoch(), active.id(),
                     data.path("app").asText(""), data.path("title").asText(""),
                     question, receipt, stored.bytes(), execId, data.deepCopy());
@@ -497,30 +583,30 @@ import java.util.*;
 
         final var finalDesc = description;
         final String finalErr = visionError;
-        tx.executeWithoutResult(s -> {
+        commitOnce(work.runId(),work.revision(),work.epoch(),()-> {
             var r = locked(work.runId());
             if (r == null || r.terminal() || r.revision() != work.revision() || r.epoch() != work.epoch() || !valid(r)) return;
             var active = loops.calls(r.id()).stream().filter(c -> c.id().equals(work.callId()) && !c.state().equals("FINAL")).findFirst().orElse(null);
             if (active == null) return;
-            if (finalErr != null && RECOVERABLE_VISION_FAILURES.contains(finalErr) && !r.stop()
-                    && r.requests() < MAX_MODEL_REQUESTS && OffsetDateTime.now().isBefore(r.deadline())) {
-                // The image was unusable but nothing was sent to the desktop: observe the same window again.
-                var retry = envelope("failed", finalErr, false, true);
-                retry.put("nextObservation", "uia_snapshot");
-                loops.finish(r.id(), active, retry);
-                for (var other : loops.calls(r.id()))
-                    if (!other.state().equals("FINAL")) loops.finish(r.id(), other, envelope("cancelled", "NOT_EXECUTED", false, false));
-                queue(loops.find(r.id()).orElseThrow());
+            if (finalErr!=null || finalDesc==null) {
+                String error=Objects.toString(finalErr,"VISION_FAILED");
+                var hard=MustStop.provider(error);
+                if (hard!=null) {
+                    payloads.revoke(work.observation().path("payloadRef").asText());
+                    stopBatch(r,active,envelope("failed",error,false,false),hard);
+                } else {
+                    // Re-enter through the complete reservation, same scope and original expiry.
+                    boolean transientRead=NativeRecovery.providerStep(error)==Step.CLOUD
+                            || "VISION_REVALIDATION_UNAVAILABLE".equals(error) || "CLOUD_RATE_LIMIT".equals(error);
+                    if (!transientRead)payloads.revoke(work.observation().path("payloadRef").asText());
+                    recover(r,active,Site.VISION,NativeRecovery.providerCode(error,null),transientRead?Step.VISION:Step.UIA);
+                }
                 return;
             }
-            if (finalErr != null || finalDesc == null) {
-                stopBatch(r, active, envelope("failed", Objects.toString(finalErr, "VISION_FAILED"), false, false),
-                        Objects.toString(finalErr, "VISION_FAILED"));
-                return;
-            }
+            payloads.revoke(work.observation().path("payloadRef").asText());
             usage.recordImage(work.receipt(), finalDesc.usage());
             if (sensitive(finalDesc.text())) {
-                stopBatch(r, active, envelope("unknown", "SENSITIVE_CONTENT", false, false), "SENSITIVE_CONTENT");
+                stopBatch(r, active, envelope("unknown", "SENSITIVE_CONTENT", false, false), MustStop.SENSITIVE_CONTENT);
                 return;
             }
             var out = envelope("verified", "AGENT_READBACK", false, false);
@@ -549,7 +635,7 @@ import java.util.*;
                     : provider.requestNative(work.messages(), work.tools());
         }
         catch(InterruptedException ex) {
-            fail(id,"NATIVE_INTERRUPTED");
+            fail(id,MustStop.NATIVE_INTERRUPTED);
             throw ex;
         }
         catch(AiProvider.Failure ex) {
@@ -560,17 +646,16 @@ import java.util.*;
                 LOG.warn("NEXA native model reply rejected run={} code={} cause={}",
                         id, ex.code(), FailureDetails.nativeCause(ex.diagnostic()));
             }
-            if (work.rewrite() || ex.draft() != null) {
-                long elapsed = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
-                tx.executeWithoutResult(s -> handlePresentationFailure(work, ex, elapsed));
-            } else if (!askAgain(id,ex.code())) fail(id,ex.code());
+            long elapsed = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+            commitOnce(id,work.revision(),work.epoch(),()->handlePresentationFailure(work,ex,elapsed));
             return;
         }
         catch(RuntimeException ex) {
             // 1135 Stop run e75d5531 ended NATIVE_PROVIDER_FAILED next to Hikari pool timeouts: a DB fault is not a model fault.
             String code=modelCallFailureCode(ex);
             LOG.warn("NEXA native model call failed run={} code={} cause={}",id,code,ex.getClass().getSimpleName());
-            fail(id,code);
+            commitOnce(id,work.revision(),work.epoch(),()->handlePresentationFailure(work,
+                    new AiProvider.Failure(code), Math.max(0L,(System.nanoTime()-startedNanos)/1_000_000L)));
             return;
         }
         long latencyMs = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
@@ -585,11 +670,11 @@ import java.util.*;
                 if(run!=null && !run.terminal() && !run.stop() && consents.valid(id)) try {
                     var bound=bindLaunch(run,call);
                     if(bound!=null)bindings.put(call.id(),bound);
-                } catch(InterruptedException e) { fail(id,"NATIVE_INTERRUPTED");throw e; }
+            } catch(InterruptedException e) { fail(id,MustStop.NATIVE_INTERRUPTED);throw e; }
                 catch(org.springframework.web.server.ResponseStatusException unavailable) { LOG.info("Installed app catalog unavailable"); }
             }
         }
-        tx.executeWithoutResult(s->complete(work,reply,latencyMs,bindings));
+        commitOnce(id,work.revision(),work.epoch(),()->complete(work,reply,latencyMs,bindings));
     }
     private static final Set<String> LAUNCHES=dev.jarvis.shared.protocol.DesktopInteractionPolicy.LAUNCHES;
     /** The exact installed program for a launch the model named; null when no single one matches. */
@@ -632,20 +717,21 @@ import java.util.*;
         if (work.rewrite() || draft == null || r.stop() || r.repairs().contains(BRIEF_REPAIR)
                 || !"REPLY_SENTENCE_LIMIT".equals(failure.diagnostic())
                 || !"PROVIDER_RESPONSE_INVALID".equals(failure.code())) {
-            abort(r, "FAILED", failure.code());
+            modelFailure(r,failure,Site.PROVIDER);
             return;
         }
         if (sensitive(draft.brief()) || sensitive(draft.details())) {
-            abort(r, "FAILED", "SENSITIVE_CONTENT");
+            abort(r, "FAILED", MustStop.SENSITIVE_CONTENT);
             return;
         }
         if (r.requests() >= MAX_MODEL_REQUESTS) {
-            abort(r, "FAILED", "NATIVE_REQUEST_LIMIT");
+            abort(r, "FAILED", MustStop.NATIVE_REQUEST_LIMIT);
             return;
         }
         loops.repair(r.id(), BRIEF_REPAIR);
-        queue(r);
+        recover(r,null,Site.PRESENTATION,"REPLY_SENTENCE_LIMIT",Step.BRIEF);
         var queued = loops.find(r.id()).orElseThrow();
+        if (queued.terminal() || NativeRecovery.finalOnly(queued)) return;
         pendingBriefs.put(r.id(), new PendingBrief(queued.revision(), queued.epoch(), draft));
         LOG.info("NEXA presentation rewrite queued run={} cause=REPLY_SENTENCE_LIMIT tools=0", r.id());
     }
@@ -656,23 +742,36 @@ import java.util.*;
         var r=locked(id);
         if(r==null||r.terminal()||!r.state().equals("QUEUED"))return null;
         if(!valid(r))return null;
-        // 1135 3722271: fast turns filled the minute and a run that was going well failed. It stays queued; Stop still works.
-        if(r.requests()>0&&usage.minuteIsFull(r.owner()))return null;
+        if (r.stop()) { abort(r,"FAILED",MustStop.NATIVE_EXECUTION_STOPPED);return null; }
+        if (!due(r))return null;
+        if (r.requests()>=MAX_MODEL_REQUESTS) { terminal(r,"FAILED",MustStop.NATIVE_REQUEST_LIMIT);return null; }
+        if (r.requests()>0 && usage.minuteIsFull(r.owner())) {
+            if (!NativeRecovery.report(r))recover(r,null,Site.RESERVATION,"CLOUD_RATE_LIMIT",Step.QUOTA);
+            return null;
+        }
         var row=chats.find(id).orElseThrow();
-        if (r.repairs().contains(BRIEF_REPAIR)) {
-            var pending = pendingBriefs.remove(id);
-            if (r.stop() || pending == null || pending.revision() != r.revision() || pending.epoch() != r.epoch()) {
-                abort(r, "FAILED", "PROVIDER_RESPONSE_INVALID");
+        if (r.repairs().contains(BRIEF_REPAIR) && !NativeRecovery.finalOnly(r)) {
+            var pending=pendingBriefs.get(id);
+            if (pending!=null && (pending.revision()!=r.revision() || pending.epoch()!=r.epoch())) {
+                abort(r,"FAILED",MustStop.NATIVE_SCOPE_CHANGED);
                 return null;
             }
-            return reserveWork(r, row, List.of(pending.draft().request(json)), Set.of(), OwnerDestinations.NONE, pending.draft());
+            if (pending==null) {
+                // A missing draft is not permission to plan again. Project only verified history.
+                pendingBriefs.remove(id);
+                recover(r,null,Site.PRESENTATION,"BRIEF_DRAFT_LOST",Step.REPORT);
+                return null;
+            }
+            var work=reserveWork(r,row,List.of(pending.draft().request(json)),Set.of(),OwnerDestinations.NONE,pending.draft());
+            if (work!=null)pendingBriefs.remove(id,pending);
+            return work;
         }
         var allMessages=loops.messages(id);
         var messages=Optional.ofNullable(loops.modelMessages(id,allMessages)).filter(view->!view.isEmpty()).orElse(allMessages);
         if(NativeRunContext.due(messages,limits.maxContextMessages(),limits.maxContextBytes(),json)) {
             var projected=NativeRunContext.compact(allMessages,loops.calls(id),r.historyEpoch()+1,json,limits);
             if(projected.size()>=limits.maxContextMessages() || ChatText.bytes(loops.write(projected))>limits.maxContextBytes()) {
-                terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;
+                terminal(r,"FAILED",MustStop.NATIVE_CONTEXT_LIMIT);return null;
             }
             loops.checkpointContext(id,allMessages.size(),projected);
             r=loops.find(id).orElseThrow();messages=projected;
@@ -694,7 +793,8 @@ import java.util.*;
             permittedReads.removeIf(tool -> !RoutineRecovery.permits(feedback,tool,windowOnly));
             offered=Set.copyOf(permittedReads);
         }
-        boolean finalReport=NativeNavigationCycle.readOnly(runCalls) || NativeNavigationCycle.lastTurn(runCalls,r.requests(),r.calls());
+        boolean finalReport=NativeRecovery.finalOnly(r) || NativeNavigationCycle.readOnly(runCalls)
+                || NativeNavigationCycle.lastTurn(runCalls,r.requests(),r.calls());
         // Keep read results in their original tool role, even on the final, no-tools
         // response. Removing their schema here would strip the very facts to report.
         if (finalReport || requiresReadback(r,runCalls)) {
@@ -717,7 +817,7 @@ import java.util.*;
             if (returning.attempt()!=null || !offered.contains(ToolCatalog.WINDOW_INPUT_ACTION)
                     || !offered.contains("uia_snapshot") || !LoopStore.fitsToolBudget(runCalls.size(),2)
                     || executionModes==null || !"DRIVE".equals(executionModes.get(r.owner()))) {
-                terminal(r,"FAILED",BrowserReturn.FAILED);
+                terminal(r,"FAILED",MustStop.BROWSER_RETURN_UNVERIFIED);
                 return null;
             }
             offered=Set.of(ToolCatalog.WINDOW_INPUT_ACTION);
@@ -733,25 +833,28 @@ import java.util.*;
         messages=NativeRuntimeContext.project(messages,executionModes==null?"BACKGROUND":executionModes.get(row.owner()),
                 runCalls.stream().anyMatch(c->Set.of("uia_snapshot","window_vision_read").contains(c.code())
                         && c.result()!=null && "verified".equals(c.result().path("status").asText())), cycle, windowOnly, NativeNavigationCycle.blocks(runCalls), feedback, runCalls,finalReport,destinations,interrupted(r));
+        messages=recoveryFacts(r,messages,offered,finalReport);
         return reserveWork(r, row, messages, offered, destinations, null);
     }
 
     private Work reserveWork(LoopStore.Run r, ChatStore.Row row, List<NativeMessage> messages, Set<String> tools,
                              OwnerDestinations destinations, ReplyPresentation.Draft draft) {
-        if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");return null;}
+        if(messages.size()>limits.maxContextMessages()){terminal(r,"FAILED",MustStop.NATIVE_CONTEXT_LIMIT);return null;}
         int bytes=ChatText.bytes(loops.write(messages));
         if(r.requests()>=MAX_MODEL_REQUESTS) {
-            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? NativeNavigationCycle.PARTIAL : "NATIVE_REQUEST_LIMIT");
+            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? MustStop.NATIVE_LOOP_BLOCKED : MustStop.NATIVE_REQUEST_LIMIT);
             return null;
         }
         if(bytes>limits.maxContextBytes()) {
-            terminal(r,"FAILED","NATIVE_CONTEXT_LIMIT");
+            terminal(r,"FAILED",MustStop.NATIVE_CONTEXT_LIMIT);
             return null;
         }
         // Reserve the same local quotas as legacy for every request, including repairs/final responses.
         String error=usage.reserve(row,DeepSeekCloudProvider.MODEL,ChatText.bytes(provider.buildNativeRequest(messages,tools).toString())+limits.maxOutputTokens());
         if(error!=null) {
-            terminal(r,"FAILED",error);
+            if ("CLOUD_RATE_LIMIT".equals(error)) {
+                if(!NativeRecovery.report(r))recover(r,null,Site.RESERVATION,error,Step.QUOTA);
+            } else modelFailure(r,new AiProvider.Failure(error),Site.RESERVATION);
             return null;
         }
         loops.reserve(r);
@@ -775,16 +878,22 @@ import java.util.*;
         chats.actualModel(r.id(),DeepSeekCloudProvider.MODEL);
         r=loops.transition(r,"VALIDATING");
         long valStart = System.nanoTime();
+        if (r.stop()) { terminal(r,"FAILED",MustStop.NATIVE_EXECUTION_STOPPED);return; }
+        if (sensitive(Objects.toString(reply.content(),"")) || sensitive(Objects.toString(reply.rawContent(),""))
+                || reply.toolCalls().stream().anyMatch(c -> sensitive(Objects.toString(c.argumentsRaw(),""))
+                || sensitive(Objects.toString(c.arguments(),"")))) {
+            terminal(r,"FAILED",MustStop.SENSITIVE_CONTENT);
+            return;
+        }
         if (work.rewrite()) {
-            if (r.stop() || !work.tools().isEmpty() || !r.repairs().contains(BRIEF_REPAIR)
-                    || !reply.toolCalls().isEmpty() || sensitive(Objects.toString(reply.content(), ""))) {
-                terminal(r, "FAILED", "PROVIDER_RESPONSE_INVALID");
+            if (!work.tools().isEmpty() || !r.repairs().contains(BRIEF_REPAIR) || !reply.toolCalls().isEmpty()) {
+                finishInvalid(r,"BRIEF_TOOLS_FORBIDDEN");
                 return;
             }
             try {
                 reply = work.draft().attachDetails(reply, json);
             } catch (AiProvider.Failure invalid) {
-                terminal(r, "FAILED", invalid.code());
+                modelFailure(r,invalid,Site.PRESENTATION);
                 return;
             }
             LOG.info("NEXA presentation rewrite validated run={} tools=0", r.id());
@@ -793,42 +902,48 @@ import java.util.*;
         var returnGate=BrowserReturn.pending(loops.calls(r.id()));
         if (returnGate.active() && (batch.size()!=1 || returnGate.attempt()!=null
                 || !returnGate.permits(batch.getFirst().id(),batch.getFirst().name(),batch.getFirst().arguments()))) {
-            terminal(r,"FAILED",BrowserReturn.FAILED);
+            terminal(r,"FAILED",MustStop.BROWSER_RETURN_UNVERIFIED);
             return;
         }
-        if(reply.content()!=null&&sensitive(reply.content())) {
-            terminal(r,"FAILED","SENSITIVE_CONTENT");
+        if (!batch.isEmpty() && r.repairs().contains("FINAL_REPLY_REWRITE")) {
+            terminal(r,"COMPLETED",MustStop.COMPLETED);
             return;
         }
-        if (!batch.isEmpty() && r.repairs().contains("FINAL_REPLY_REWRITE")) { terminal(r, r.stop() ? "FAILED" : "COMPLETED", r.stop() ? "NATIVE_BATCH_STOPPED" : null); return; }
-        if(batch.isEmpty() && surfaceNeedsObservation(loops.calls(r.id()))) { terminal(r,"FAILED","SURFACE_POST_OBSERVATION_REQUIRED");return; }
+        if (!batch.isEmpty() && NativeRecovery.finalOnly(r)) {
+            terminal(r,"FAILED",MustStop.NATIVE_LOOP_BLOCKED);
+            return;
+        }
+        if(batch.isEmpty() && surfaceNeedsObservation(loops.calls(r.id()))) {
+            finishInvalid(r,"SURFACE_POST_OBSERVATION_REQUIRED");
+            return;
+        }
         if(batch.isEmpty()) {
             String text=Objects.toString(reply.content(),"").strip();
-            if(text.isEmpty()||sensitive(text)) {
-                terminal(r,"FAILED","NATIVE_RESPONSE_INVALID");
+            if(text.isEmpty()) {
+                recover(r,null,Site.PROVIDER,"EMPTY_REPLY",Step.FORMAT);
                 return;
             }
             // Execution receipts remain authoritative. Never let free text assert an OS effect.
             var runCalls = loops.calls(r.id());
             if (!WebReadback.canAnswer(webConstraints(r,chats.find(r.id()).orElseThrow().input()),runCalls)) {
-                terminal(r,"FAILED",WebReadback.SOURCE_MISSING);
+                finishInvalid(r,WebReadback.SOURCE_MISSING);
                 return;
             }
             var citationCheck = WebSearchCitations.verify(text, runCalls);
             if(!citationCheck.valid()) {
-                terminal(r,"FAILED","NATIVE_CITATION_INVALID");
+                finishInvalid(r,"NATIVE_CITATION_INVALID");
                 return;
             }
             // A successful read can still leave the last input unresolved. This check
             // applies only to a voluntary final answer. It never restricts the next tool.
-            boolean limited=NativeNavigationCycle.readOnly(runCalls)
+            boolean limited=NativeNavigationCycle.readOnly(runCalls,r)
                     || NativeNavigationCycle.lastTurn(runCalls,r.requests()-1,r.calls());
             boolean blocked=!runCalls.isEmpty() && NativeNavigationCycle.blocked(runCalls.getLast());
             if (limited || (!r.stop() && unresolvedFinalEffect(r,runCalls,blocked))) {
                 String part = ChatText.unverifiedPartialAction(text)
                         ? null : WebSearchCitations.formatWithSources(text, citationCheck.citedSources());
                 if (part != null) part=LocalPageCitations.display(part,r.owner(),r.device(),runCalls,history);
-                String why=limited || blocked ? NativeNavigationCycle.PARTIAL : "NATIVE_RESULT_UNVERIFIED";
+                var why=limited || blocked ? MustStop.NATIVE_LOOP_BLOCKED : MustStop.NATIVE_RESULT_UNVERIFIED;
                 terminal(r,"FAILED",why,part!=null&&!sensitive(part)?part:null);
                 return;
             }
@@ -839,13 +954,13 @@ import java.util.*;
             if(r.resumedFromId()!=null && NativeGuidancePolicy.isHandoffCode(r.handoffReason())
                     && !hasFreshVerified
                     && (ChatText.claimsDeviceAction(text)||ChatText.promisesDeviceAction(text))) {
-                terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
+                finishInvalid(r,"NATIVE_OBSERVATION_REQUIRED");
                 return;
             }
             if (!r.stop() && runCalls.isEmpty() && (ChatText.announcesOnly(text) || ChatText.promisesDeviceAction(text))) {
                 // Nothing was done yet: saying it will be done is not a result. Ask once, then report the truth.
-                if (work.rewrite() || r.repairs().contains(ANNOUNCED_ONLY) || r.requests() >= MAX_MODEL_REQUESTS) {
-                    terminal(r, "FAILED", "NATIVE_RESULT_UNVERIFIED");
+                if (work.rewrite() || NativeRecovery.finalOnly(r) || r.repairs().contains(ANNOUNCED_ONLY) || r.requests() >= MAX_MODEL_REQUESTS) {
+                    terminal(r, "FAILED", MustStop.NATIVE_RESULT_UNVERIFIED);
                     return;
                 }
                 String goal = loops.messages(r.id()).stream().filter(m -> "user".equals(m.role())).map(NativeMessage::content)
@@ -853,15 +968,15 @@ import java.util.*;
                 loops.append(r.id(), "assistant", DRAFT_NOTE+"; nothing was done]\n" + text, null, null);
                 loops.append(r.id(), "user", NOTHING_DONE_NOTE+", so nothing has happened. Call the next tool now, or say plainly what prevents it. The request is still:\n" + goal, null, null);
                 loops.repair(r.id(), ANNOUNCED_ONLY);
-                queue(r);
+                recover(r,null,Site.FINAL,"ANNOUNCEMENT_ONLY",Step.CHANGE);
                 return;
             }
             // Opened windows need no second wording: the server already states exactly what was opened.
-            if (!work.rewrite() && !r.stop() && allResultsVerified && openedOnly(runCalls)==null && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
+            if (!work.rewrite() && !NativeRecovery.finalOnly(r) && !r.stop() && allResultsVerified && openedOnly(runCalls)==null && r.requests() < MAX_MODEL_REQUESTS && !r.repairs().contains("FINAL_REPLY_REWRITE") && (ChatText.claimsDeviceAction(text) || ChatText.promisesDeviceAction(text))) {
                 loops.append(r.id(), "assistant", DRAFT_NOTE+" for rewrite only; not evidence]\n" + text, null, null);
                 loops.append(r.id(), "user", REWRITE_NOTE+", preserving useful non-action information. Do not assert or promise device actions. Do not call tools; verified execution evidence will be appended by the server.", null, null);
                 loops.repair(r.id(), "FINAL_REPLY_REWRITE");
-                queue(r);
+                recover(r,null,Site.FINAL,"CLAIM_REWRITE",Step.FINAL);
                 return;
                 
             }
@@ -871,7 +986,7 @@ import java.util.*;
                 // successful observation after the last effect is the evidence the model judged from; without one the
                 // run still ends unverified. Any uncertain effect earlier is covered because the observation comes after it.
                 boolean evidenced=allResultsVerified||CoordinatorProjection.lastEffectObserved(runCalls);
-                terminal(r,r.stop()||!evidenced?"FAILED":"COMPLETED",r.stop()?"NATIVE_BATCH_STOPPED":evidenced?null:"NATIVE_RESULT_UNVERIFIED");
+                terminal(r,evidenced?"COMPLETED":"FAILED",evidenced?MustStop.COMPLETED:MustStop.NATIVE_RESULT_UNVERIFIED);
                 return;
             }
             var outcome = NativeGuidancePolicy.classifyContentReply(text, runCalls, r.clarificationCount());
@@ -882,11 +997,11 @@ import java.util.*;
             if (r.repairs().contains("FINAL_REPLY_REWRITE")) finalText = finalText + "\n\n" + summary(runCalls, null);
             finalText = LocalPageCitations.display(finalText, r.owner(), r.device(), runCalls, history);
             if(sensitive(finalText)) {
-                terminal(r,"FAILED","SENSITIVE_CONTENT");
+                terminal(r,"FAILED",MustStop.SENSITIVE_CONTENT);
                 return;
             }
             if(executionModes!=null && "GUIDE".equals(executionModes.get(r.owner())) && reply.brief()==null && text.codePointCount(0,text.length())>240) {
-                terminal(r,"FAILED","NATIVE_REPLY_BRIEF_REQUIRED");return;
+                finishInvalid(r,"NATIVE_REPLY_BRIEF_REQUIRED");return;
             }
             loops.append(r.id(),"assistant",reply.rawContent(),null,null);
             var row=chats.find(r.id()).orElseThrow();
@@ -901,6 +1016,7 @@ import java.util.*;
                     outcome.name(), stageStats.observationMs(), stageStats.modelMs(), stageStats.validationApprovalMs(),
                     stageStats.dispatchMs(), stageStats.verificationMs());
             runSummary(r.id(),outcome.name(),stageStats);
+            stopped(r.id(),MustStop.COMPLETED);
             switch(outcome) {
                 case COMPLETED_ACTION -> {
                     loops.transition(r,"COMPLETED",null,0);
@@ -932,12 +1048,8 @@ import java.util.*;
             }
             return;
         }
-        if(r.stop()) {
-            terminal(r,"FAILED","NATIVE_EXECUTION_STOPPED");
-            return;
-        }
         if(!LoopStore.fitsToolBudget(r.calls(),batch.size())) {
-            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? NativeNavigationCycle.PARTIAL : "NATIVE_CALL_LIMIT");
+            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? MustStop.NATIVE_LOOP_BLOCKED : MustStop.NATIVE_CALL_LIMIT);
             return;
         }
         chains.remove(r.id());
@@ -945,7 +1057,7 @@ import java.util.*;
         var old=loops.calls(r.id());
         if (NativeNavigationCycle.lastTurn(old,r.requests()-1,r.calls())
                 || NativeNavigationCycle.readOnly(old)) {
-            terminal(r,"FAILED",NativeNavigationCycle.PARTIAL);
+            terminal(r,"FAILED",MustStop.NATIVE_LOOP_BLOCKED);
             return;
         }
         // Reject consumed or reserved identifiers before considering a new action.
@@ -956,13 +1068,13 @@ import java.util.*;
             String id=call.id();
             if (id==null || !id.matches("[A-Za-z0-9_-]{1,160}") || MultiStepPlan.isCheckId(id)
                     || id.startsWith(LOOK_PREFIX) || !ids.add(id)) {
-                terminal(r,"FAILED","NATIVE_CALL_INVALID");
+                reject(r,call,Site.CALL_ID,"NATIVE_CALL_ID",Step.ARGUMENT);
                 return;
             }
         }
         var origin=WebReadback.addressWait(old);
         if (origin.pending() && batch.stream().anyMatch(call -> !origin.permits(call.name(),call.arguments()))) {
-            terminal(r,"FAILED",OwnerWebLaunch.UNREADABLE);
+            reject(r,batch.getFirst(),Site.ADDRESS,"ADDRESS_OBSERVATION_REQUIRED",Step.ADDRESS);
             return;
         }
         var feedback=NativeFeedback.latest(old);
@@ -974,12 +1086,12 @@ import java.util.*;
                     || r.windowDecision()==ExistingWindowIntent.Choice.KEEP || batch.size()!=1
                     || !ExistingWindowIntent.asks(batch.getFirst()) || batch.getFirst().validationError()!=null
                     || NativeToolSchema.validationError("uia_snapshot",batch.getFirst().arguments())!=null) {
-                terminal(r,"FAILED","WINDOW_SCOPE_UNCHANGED");
+                reject(r,batch.getFirst(),Site.WINDOW,"WINDOW_SCOPE_UNCHANGED",Step.CHANGE);
             } else askWindowChoice(r,chats.find(r.id()).orElseThrow());
             return;
         }
         if (feedback!=null && batch.stream().anyMatch(c->!RoutineRecovery.permits(feedback,c.name(),windowOnly))) {
-            terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
+            reject(r,batch.getFirst(),Site.READ_REQUIRED,"NATIVE_OBSERVATION_REQUIRED",Step.READ);
             return;
         }
         var readCycle=NativeReadCycle.find(old,feedback);
@@ -997,7 +1109,7 @@ import java.util.*;
                 LOG.info("NEXA multistep {} run={} steps={} reason={}",why==null?"accepted":"refused",r.id(),batch.size(),Objects.toString(why,"-"));
             }
             if(!MultiStepPlan.enabled()||why!=null&&r.repairs().contains(CHAIN_REFUSED)) {
-                terminal(r,"FAILED","NATIVE_CALL_INVALID");
+                reject(r,batch.getFirst(),Site.BATCH,"ONE_ACTION_ONLY",Step.SINGLE);
                 return;
             }
             // Nothing of a refused chain is ever sent. Once per run the model is told why and may send a single step.
@@ -1014,12 +1126,12 @@ import java.util.*;
         String anchor = windowOnly ? ExistingWindowIntent.anchor(old) : null;
         for(int index=0;index<batch.size();index++) {
             var c=batch.get(index);
-            if(c.arguments()==null||sensitive(c.arguments().toString())) {
-                terminal(r,"FAILED","NATIVE_CALL_INVALID");
+            if(c.arguments()==null || c.arguments().isNull()) {
+                reject(r,c,Site.ARGUMENTS,"NATIVE_ARGUMENTS_MISSING",Step.ARGUMENT);
                 return;
             }
             if (requiresReadback(r,old) && !RESUME_OBSERVATIONS.contains(c.name())) {
-                terminal(r,"FAILED","NATIVE_OBSERVATION_REQUIRED");
+                reject(r,c,Site.READ_REQUIRED,"NATIVE_OBSERVATION_REQUIRED",Step.READ);
                 return;
             }
             boolean granted=r.tools().contains(c.name());
@@ -1030,10 +1142,19 @@ import java.util.*;
                         r.id(), !granted ? "NOT_GRANTED" : !desktopTool ? "UNSUPPORTED" : "WINDOW_SCOPE",
                         dev.jarvis.shared.protocol.ToolProtocol.ACQUIRE_WINDOW.equals(anchor),
                         desktopTool ? c.name() : "other");
-                terminal(r,"FAILED","NATIVE_TOOL_UNAUTHORIZED");
+                reject(r,c,Site.TOOL,"NATIVE_TOOL_UNAUTHORIZED",Step.CHANGE);
                 return;
             }
-            String schemaErr=NativeToolSchema.validationError(c.name(),c.arguments());
+            var normalized=NativeToolSchema.normalize(c.name(),c.arguments());
+            String schemaErr=NativeToolSchema.validationError(c.name(),normalized);
+            if (!normalized.equals(c.arguments())) {
+                c=new NativeToolCall(c.id(),c.name(),normalized.toString(),normalized,schemaErr);
+                batch.set(index,c);
+            }
+            if (NativeRecovery.locked(r,old,c.name(),c.arguments())) {
+                reject(r,c,Site.DUPLICATE,NativeNavigationCycle.BLOCKED,Step.CHANGE);
+                return;
+            }
             // Keep the declaration in the original assistant message. Never send it to the
             // Agent, include it in permit arguments or let it change a repeated action fingerprint.
             if (NativeGoal.accepts(c.name()) && c.arguments().has(NativeGoal.FIELD)) {
@@ -1041,7 +1162,7 @@ import java.util.*;
                 c=new NativeToolCall(c.id(), c.name(), stripped.toString(), stripped, c.validationError());
                 batch.set(index,c);
             }
-            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())) {
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) && c.arguments().isObject()) {
                 String declaration=c.arguments().path(NativeAdjustment.FIELD).textValue();
                 var stripped=(ObjectNode)NativeAdjustment.deviceArgs(c.name(),c.arguments()).deepCopy();
                 if (schemaErr==null) schemaErr=NativeAdjustment.bindTrack(old,stripped,declaration);
@@ -1060,7 +1181,7 @@ import java.util.*;
                     && EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(),
                             c.arguments(), activeUiaData(old))) {
                 // Stop before publishing a request or issuing a permit, including a step in a proposed chain.
-                terminal(r,"FAILED",EditHistoryIntent.BLOCKED);
+                reject(r,c,Site.EDIT,EditHistoryIntent.BLOCKED,Step.CHANGE);
                 return;
             }
             if (schemaErr == null && ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())) {
@@ -1107,14 +1228,14 @@ import java.util.*;
             }
             String fp=fingerprint(c.name(),c.arguments(),r.device());
             if(!batchFingerprints.add(fp)) {
-                terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                proposalBlocked(r,c,schemaErr);
                 return;
             }
             // 1135 a96fae8 "mở notepad": two selectors of one blank Search window were read in turn for 40 requests.
             if(Set.of("uia_snapshot","window_vision_read").contains(c.name()) && !origin.pending() && sameBlankMethod(old,c.name(),c.arguments())) {
                 if(EMPTY_WINDOW_PATH.equals(old.getLast().result().path("path").asText()) || alreadyWarned(old,fp)) {
                     if(schemaErr==null) {blockedId=c.id();continue;}
-                    terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                proposalBlocked(r,c,schemaErr);
                     return;
                 }
                 if(invalid==null){invalid=c.id();invalidPath=EMPTY_WINDOW_PATH;repair=true;}
@@ -1125,7 +1246,7 @@ import java.util.*;
                 String notOpen = windowOnly ? "$.app:existing_window_only_ask_owner_or_report_missing_target" : NOT_OPEN_PATH;
                 if(old.stream().anyMatch(p->p.result()!=null&&notOpen.equals(p.result().path("path").asText()))) {
                     if(schemaErr==null) {blockedId=c.id();continue;}
-                    terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                proposalBlocked(r,c,schemaErr);
                     return;
                 }
                 if(invalid==null){invalid=c.id();invalidPath=notOpen;repair=true;}
@@ -1135,7 +1256,7 @@ import java.util.*;
             if(ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())&&timesTyped(old,c.arguments())>=4) {
                 if(old.stream().anyMatch(p->p.result()!=null&&REPEATED_TEXT_PATH.equals(p.result().path("path").asText()))) {
                     if(schemaErr==null) {blockedId=c.id();continue;}
-                    terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                proposalBlocked(r,c,schemaErr);
                     return;
                 }
                 if(invalid==null){invalid=c.id();invalidPath=REPEATED_TEXT_PATH;repair=true;}
@@ -1148,6 +1269,10 @@ import java.util.*;
                     || InterruptedRecovery.decision(interrupted(r),old,c.arguments()).verdict()==RoutineRecovery.Verdict.BLOCK)) blockedId=c.id();
             boolean repeatedRead=!origin.pending() && schemaErr==null && readCycle!=null && readCycle.wouldRepeat(old,c.name(),c.arguments());
             if (repeatedRead && blockedId==null) blockedId=c.id();
+            if (schemaErr!=null && r.repairs().contains(fp)) {
+                proposalBlocked(r,c,schemaErr);
+                return;
+            }
             if(blockedId==null && !repeatedRead && isNoProgressDuplicate(old,c.name(),fp)) {
                 // 1135 c950e2c Edge run 96ad2cbb: the model asked again for the observation it had just received.
                 // Warn once. Further identical reads block this method, not all input.
@@ -1160,7 +1285,7 @@ import java.util.*;
                     blockedId=c.id();
                     continue;
                 }
-                terminal(r,"FAILED","NATIVE_NO_PROGRESS");
+                proposalBlocked(r,c,schemaErr);
                 return;
             }
 
@@ -1188,7 +1313,7 @@ import java.util.*;
                 repair=true;
             }
             else if("surface_pointer".equals(c.name()) && !surfaceMatches(old,c.arguments())) {
-                invalid=c.id();invalidPath="$.snapshot_id:stale_surface";repair=false;
+                invalid=c.id();invalidPath="$.snapshot_id:stale_surface";repair=true;
             }
             else {
                 String denied=requests.validateProposal(r.owner(),r.device(),c.name(),c.arguments());
@@ -1211,50 +1336,41 @@ import java.util.*;
         int ordinal=old.stream().mapToInt(LoopStore.Call::ordinal).max().orElse(-1)+1;
         for(var c:batch){loops.add(r.id(),c,ordinal,fingerprint(c.name(),c.arguments(),r.device()),target(r.device(),c.name()));ordinal+=chain?2:1;}
         if (blockedId!=null && invalid==null) {
-            int blocked=NativeNavigationCycle.blocks(old);
+            var saved=loops.find(r.id()).orElseThrow();
+            var all=loops.calls(r.id());
+            String rejectedId=blockedId;
+            var item=all.stream().filter(c->c.id().equals(rejectedId)).findFirst().orElseThrow();
+            int blocked=NativeNavigationCycle.including(old,item);
             int rejected=NativeNavigationCycle.ignoredWarnings(old)+1;
-            for (var item:loops.calls(r.id())) if ("PENDING".equals(item.state())) {
-                if (!item.id().equals(blockedId)) {
-                    loops.finish(r.id(),item,envelope("cancelled","NOT_EXECUTED",false,false));
-                    continue;
-                }
-                blocked=NativeNavigationCycle.including(old,item);
-                var result=envelope("failed",NativeNavigationCycle.BLOCKED,false,false);
-                result.put("blockedAttempts",blocked).put("blockedWithoutProgress",rejected);
-                result.put("nextStep",blocked>=NativeNavigationCycle.MAX_BLOCKS || rejected>=NativeNavigationCycle.MAX_IGNORED
-                        ? "Report the verified part and what is missing. The goal is incomplete. No more tools."
-                        : "Nothing was dispatched. Only this repeated path is blocked. Try another permitted method or a verified routine retry.");
-                if (blocked<NativeNavigationCycle.MAX_BLOCKS && rejected<NativeNavigationCycle.MAX_IGNORED
-                        && NativeAdjustment.repeatedKey(old,item.arguments()))
-                    result.put("keyEffect","NO_EFFECT").put("nextStep",NativeAdjustment.ALTERNATIVE);
-                loops.finish(r.id(),item,result);
-            }
+            var result=envelope("failed",NativeNavigationCycle.BLOCKED,false,false);
+            result.put("blockedAttempts",blocked).put("blockedWithoutProgress",rejected);
+            result.put("nextStep",blocked>=NativeNavigationCycle.MAX_BLOCKS || rejected>=NativeNavigationCycle.MAX_IGNORED
+                    ? "Report the verified part and what is missing. The goal is incomplete. No more tools."
+                    : "Nothing was dispatched. Only this repeated path is blocked. Try another permitted method or a verified routine retry.");
+            if (blocked<NativeNavigationCycle.MAX_BLOCKS && rejected<NativeNavigationCycle.MAX_IGNORED
+                    && NativeAdjustment.repeatedKey(old,item.arguments()))
+                result.put("keyEffect","NO_EFFECT").put("nextStep",NativeAdjustment.ALTERNATIVE);
             LOG.info("NEXA navigation run={} code=LOOP_BLOCKED count={} effectOccurred=false rejectedWithoutProgress={}",r.id(),blocked,rejected);
-            queue(loops.find(r.id()).orElseThrow());
+            recover(saved,item,null,Site.NAVIGATION,Step.CHANGE,result);
             return;
         }
         if(chain&&invalid==null)chains.put(r.id(),new Chain(batch.stream().map(NativeToolCall::id).toList(),activeUiaData(old)));
         r=loops.find(r.id()).orElseThrow();
         if(invalid!=null) {
-            NativeToolCall offending=null;
-            for(var item:batch)if(item.id().equals(invalid))offending=item;
-            String fp=fingerprint(offending.name(),offending.arguments(),r.device());
-            boolean retry=repair&&r.requests()<MAX_MODEL_REQUESTS;
-            for(var c:loops.calls(r.id()))if(c.state().equals("PENDING")) {
-                var result=envelope(c.id().equals(invalid)?"failed":"cancelled",c.id().equals(invalid)&&(chainRefused==null||!repair)?(repair?"INVALID_ARGUMENTS":"PERMISSION_DENIED"):"NOT_EXECUTED",false,retry&&c.id().equals(invalid));
-                if(repair&&c.id().equals(invalid)) {
-                    result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
-                    repairHint(result,invalidPath,old,c.arguments());
-                    if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()))
-                        NativeToolSchema.inputRepair(result,invalidPath,c.arguments());
-                }
-                loops.finish(r.id(),c,result);
+            String invalidId=invalid;
+            var offender=loops.calls(r.id()).stream().filter(c->c.id().equals(invalidId)).findFirst().orElseThrow();
+            if (!repair || r.requests()>=MAX_MODEL_REQUESTS) {
+                stopBatch(r,offender,envelope("failed",repair?"INVALID_ARGUMENTS":"PERMISSION_DENIED",false,false),
+                        repair?MustStop.NATIVE_REQUEST_LIMIT:MustStop.NATIVE_PERMISSION_DENIED);
+                return;
             }
-            if(retry) {
-                loops.repair(r.id(),fp);
-                queue(r);
-            }
-            else terminal(r,"FAILED",repair?"NATIVE_REPAIR_LIMIT":"NATIVE_PERMISSION_DENIED");
+            var result=envelope("failed",chainRefused==null?"INVALID_ARGUMENTS":"NOT_EXECUTED",false,true);
+            result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
+            repairHint(result,invalidPath,old,offender.arguments());
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(offender.code()))
+                NativeToolSchema.inputRepair(result,invalidPath,offender.arguments());
+            loops.repair(r.id(),offender.fingerprint());
+            recover(r,offender,null,Site.ARGUMENTS,Step.ARGUMENT,result);
             return;
         }
         latencyMetrics.recordValidationApproval(r.id(), Math.max(0L, (System.nanoTime() - valStart) / 1_000_000L));
@@ -1335,7 +1451,10 @@ import java.util.*;
     }
     void advance(UUID id) {
         var r=locked(id);
-        if(r==null||r.terminal()||!valid(r))return;
+        if(r==null||r.terminal()||!valid(r)||"WAITING_USER".equals(r.state()))return;
+        if (r.stop()) {abort(r,"FAILED",MustStop.NATIVE_EXECUTION_STOPPED);return;}
+        if(!due(r) || pendingCommits.containsKey(id))return;
+        if (!Set.of("EXECUTING","WAITING_APPROVAL").contains(r.state()))return;
         var calls=loops.calls(id);
         var active=calls.stream().filter(c->!c.state().equals("FINAL")).findFirst();
         if(active.isEmpty()) {
@@ -1347,12 +1466,12 @@ import java.util.*;
         if (c.request()==null) {
             if (!returnGate.permits(c.id(),c.code(),c.arguments()) || returnGate.active()
                     && (executionModes==null || !"DRIVE".equals(executionModes.get(r.owner())))) {
-                stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),BrowserReturn.FAILED);
+                stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),MustStop.BROWSER_RETURN_UNVERIFIED);
                 return;
             }
             var wait=WebReadback.addressWait(calls);
             if (!wait.permits(c.code(),c.arguments())) {
-                stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.UNREADABLE);
+                recover(r,c,Site.ADDRESS,"ADDRESS_OBSERVATION_REQUIRED",Step.ADDRESS);
                 return;
             }
             if (wait.pending()) {
@@ -1361,7 +1480,7 @@ import java.util.*;
                 var age=wait.lastUnreadable()==null ? Optional.<Long>empty()
                         : loops.addressReadAgeMillis(id,wait.lastUnreadable());
                 if (r.stop() || age.isEmpty()) {
-                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.UNREADABLE);
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),MustStop.BROWSER_DOMAIN_UNVERIFIED);
                     return;
                 }
                 if (age.get()<wait.minimumMillis())return;
@@ -1435,12 +1554,12 @@ import java.util.*;
             if ("browser_media".equals(c.code())) {
                 var snap=latestVerifiedSnapshot(calls);
                 if(snap==null||!mediaTarget(snap.observation(),c.arguments())) {
-                    stopBatch(r,c,envelope("denied","MEDIA_TARGET_MISMATCH",false,false));return;
+                    recover(r,c,Site.TARGET,"MEDIA_TARGET_MISMATCH",Step.READ);return;
                 }
             }
             String error=requests.validateProposal(r.owner(),r.device(),c.code(),c.arguments());
             if(error!=null) {
-                stopBatch(r,c,envelope("denied","PERMISSION_DENIED",false,false));
+                stopBatch(r,c,envelope("denied","PERMISSION_DENIED",false,false),MustStop.NATIVE_PERMISSION_DENIED);
                 return;
             }
             if(r.device()!=null && requests.hasPendingUncertainOnDevice(r.device())) {
@@ -1450,11 +1569,11 @@ import java.util.*;
                 return;
             }
             if(!loops.acquireTarget(r,c.target())) {
-                stopBatch(r,c,envelope("denied","TARGET_BUSY",false,false));
+                recover(r,c,Site.TARGET,"TARGET_BUSY",Step.LOCAL);
                 return;
             }
             if("surface_pointer".equals(c.code()) && !surfaceMatches(calls,c.arguments())) {
-                stopBatch(r,c,envelope("failed","STALE_SURFACE",false,false));return;
+                recover(r,c,Site.TARGET,"STALE_SURFACE",Step.READ);return;
             }
             JsonNode proposeArgs = c.arguments();
             var slow=DelayedLinkRead.source(calls,c);
@@ -1464,32 +1583,32 @@ import java.util.*;
                         || c.arguments().size()!=1 || !r.tools().contains("uia_snapshot")
                         || executionModes==null || !"DRIVE".equals(executionModes.get(r.owner()))
                         || !consents.valid(id)) {
-                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.LINK_DENIED);
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),MustStop.BROWSER_LINK_OUT_OF_SCOPE);
                     return;
                 }
                 proposeArgs=((ObjectNode)c.arguments().deepCopy()).put(PendingPublicLink.BIND,key);
                 if (!DelayedLinkRead.matches(slow,calls,c,proposeArgs)
                         || ToolCatalog.arguments(c.code(),proposeArgs)==null) {
-                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),OwnerWebLaunch.LINK_DENIED);
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),MustStop.BROWSER_LINK_OUT_OF_SCOPE);
                     return;
                 }
             }
             if("surface_pointer".equals(c.code())) {
-                if(permits==null||executionModes==null||!"DRIVE".equals(executionModes.get(r.owner()))){stopBatch(r,c,envelope("failed","SURFACE_DRIVE_AUTHORIZATION_REQUIRED",false,false));return;}
+                if(permits==null||executionModes==null||!"DRIVE".equals(executionModes.get(r.owner()))){stopBatch(r,c,envelope("failed","SURFACE_DRIVE_AUTHORIZATION_REQUIRED",false,false),MustStop.SURFACE_DRIVE_AUTHORIZATION_REQUIRED);return;}
                 var issued=permits.issue(r.owner(),r.device(),r.id(),c.id(),c.target(),c.arguments().path("surface_id").asText(),c.arguments().path("snapshot_id").asText(),c.arguments().path("ref").asText()+">"+c.arguments().path("target_ref").asText(),c.arguments().path("action").asText(),"LOCAL_UI",r.epoch(),r.deadline().toInstant());
                 proposeArgs=((ObjectNode)c.arguments().deepCopy()).put("permit_id",issued.permitId()).put("execution_mode","DRIVE");
                 if(!permits.bindPayload(issued.permitId(),proposeArgs)){
                     permits.consume(issued.permitId());
-                    stopBatch(r,c,envelope("failed","INPUT_PERMIT_BIND_FAILED",false,false));
+                    recover(r,c,Site.PERMIT,"INPUT_PERMIT_BIND_FAILED",Step.LOCAL);
                     return;
                 }
             } else if ("window_vision_read".equals(c.code())) {
                 if (payloads == null) {
-                    stopBatch(r, c, envelope("failed", "PAYLOAD_CHANNEL_UNAVAILABLE", false, false));
+                    recover(r,c,Site.PAYLOAD,"PAYLOAD_CHANNEL_UNAVAILABLE",Step.UIA);
                     return;
                 }
                 if (!consents.valid(r.id())) {
-                    abort(r, "FAILED", "CLOUD_CONSENT_REVOKED");
+                    abort(r, "FAILED", MustStop.CLOUD_CONSENT_REVOKED);
                     return;
                 }
                 var alloc = payloads.allocate(r.owner(), r.device(), r.id(), c.id(), c.target(),
@@ -1499,42 +1618,45 @@ import java.util.*;
                 proposeArgs = ((ObjectNode) c.arguments().deepCopy()).put("payload_ref", alloc.ref()).put("execution_mode", mode);
                 if (!payloads.authorizeVisionRead(alloc.ref(), r.owner(), r.device(), r.id(), c.id(), c.target(), proposeArgs)) {
                     payloads.revoke(alloc.ref());
-                    stopBatch(r, c, envelope("failed", "VISION_PAYLOAD_BIND_FAILED", false, false));
+                    recover(r,c,Site.PAYLOAD,"VISION_PAYLOAD_BIND_FAILED",Step.LOCAL);
                     return;
                 }
             } else if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())) {
                 if (permits == null) {
-                    stopBatch(r, c, envelope("failed", "INPUT_PERMIT_UNAVAILABLE", false, false));
+                    stopBatch(r, c, envelope("failed", "INPUT_PERMIT_UNAVAILABLE", false, false),MustStop.INPUT_PERMIT_UNAVAILABLE);
                     return;
                 }
                 var observed = boundObservation(calls, c);
                 if (EditHistoryIntent.unrequested(chats.find(r.id()).orElseThrow().input(), c.arguments(), observed)) {
-                    stopBatch(r, c, envelope("failed", EditHistoryIntent.BLOCKED, false, false), EditHistoryIntent.BLOCKED);
+                    recover(r,c,Site.EDIT,EditHistoryIntent.BLOCKED,Step.CHANGE);
                     return;
                 }
                 String ownerText=chats.find(r.id()).orElseThrow().input();
                 String effectIssue=ExplicitEffect.refusal(ownerText,observed,c.arguments());
                 if(effectIssue!=null) {
-                    stopBatch(r,c,envelope("denied",effectIssue,false,false),effectIssue);
+                    stopBatch(r,c,envelope("denied",effectIssue,false,false),ExplicitEffect.NOT_REQUESTED.equals(effectIssue)
+                            ? MustStop.OWNER_EFFECT_NOT_REQUESTED:MustStop.PROTECTED_INPUT_BLOCKED);
                     return;
                 }
                 String webScope=webConstraints(r,ownerText);
                 String navigationIssue=WebReadback.gate(webScope,c.arguments(),observed);
                 if(navigationIssue!=null) {
-                    stopBatch(r,c,envelope("denied",navigationIssue,false,false),navigationIssue);
+                    var hard=MustStop.web(navigationIssue);
+                    if (hard==null) recover(r,c,Site.WEB,navigationIssue,Step.LINK);
+                    else stopBatch(r,c,envelope("denied",navigationIssue,false,false),hard);
                     return;
                 }
                 int dispatchOrdinal=c.ordinal();
                 var recovery=InterruptedRecovery.decision(interrupted(r),
                         calls.stream().filter(prior -> prior.ordinal()<dispatchOrdinal).toList(),c.arguments());
                 if (recovery.verdict()==RoutineRecovery.Verdict.BLOCK) {
-                    stopBatch(r,c,envelope("failed",NativeNavigationCycle.BLOCKED,false,false),NativeNavigationCycle.PARTIAL);
+                    recover(r,c,Site.HISTORY,NativeNavigationCycle.BLOCKED,Step.CHANGE);
                     return;
                 }
                 var inputTier = dev.jarvis.shared.protocol.WindowInputSafety.classify(observed, c.arguments());
                 if (returnGate.active() && (returnGate.pin(observed)==null
                         || inputTier!=dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE)) {
-                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),BrowserReturn.FAILED);
+                    stopBatch(r,c,envelope("cancelled","NOT_EXECUTED",false,false),MustStop.BROWSER_RETURN_UNVERIFIED);
                     return;
                 }
                 String continuation=MultiStepPlan.previousSnapshot(calls,c);
@@ -1551,7 +1673,7 @@ import java.util.*;
                     if (Set.of("PRIVATE", "UAC_SECURE_DESKTOP").contains(blockedStatus)) {
                         handoffToUser(r, c, envelope("waiting_user", blockedStatus, false, false), blockedStatus);
                     } else {
-                        stopBatch(r, c, envelope("denied", "ACTION_BLOCKED", false, false));
+                        stopBatch(r, c, envelope("denied", "ACTION_BLOCKED", false, false),MustStop.ACTION_BLOCKED);
                     }
                     return;
                 }
@@ -1584,7 +1706,7 @@ import java.util.*;
                 if (editor!=null) copy.put("editor_guard",editor);
                 if (!permits.bindPayload(issued.permitId(), copy)) {
                     permits.consume(issued.permitId());
-                    stopBatch(r, c, envelope("failed", "INPUT_PERMIT_BIND_FAILED", false, false));
+                    recover(r,c,Site.PERMIT,"INPUT_PERMIT_BIND_FAILED",Step.LOCAL);
                     return;
                 }
                 if (inputTier == dev.jarvis.shared.protocol.WindowInputSafety.Tier.ROUTINE) {
@@ -1594,7 +1716,7 @@ import java.util.*;
             }
             var p=requests.propose(r.owner(),UUID.nameUUIDFromBytes((id+":"+c.id()).getBytes(java.nio.charset.StandardCharsets.UTF_8)),r.device(),c.code(),proposeArgs,ToolRequests.TrustSource.AI_AUTO,"browser_read_page".equals(c.code())?managedReadUrl(loops.messages(r.id()),c.arguments().path("tabId").asText()):null);
             if(p.request()==null) {
-                stopBatch(r,c,envelope("denied","POLICY_DENIED",false,false));
+                stopBatch(r,c,envelope("denied","POLICY_DENIED",false,false),MustStop.POLICY_DENIED);
                 return;
             }
             var v=p.request();
@@ -1612,7 +1734,7 @@ import java.util.*;
         }
         if(!Objects.equals(v.deviceId(),r.device())||!c.code().equals(v.toolCode())||!sameCallArguments(calls,c,v.arguments(),webConstraints(r,chats.find(id).map(ChatStore.Row::input).orElse(null)),interrupted(r))) {
             requests.cancelRunStep(r.owner(),c.request());
-            stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false));
+            stopBatch(r,c,envelope("unknown","TARGET_CHANGED",null,false),MustStop.TARGET_CHANGED);
             return;
         }
         if(Set.of(ToolState.QUEUED,ToolState.RUNNING,ToolState.PENDING_APPROVAL).contains(v.status())) {
@@ -1625,6 +1747,11 @@ import java.util.*;
         if(awaitingVision(v))return;
         long verifyStart = System.nanoTime();
         JsonNode result=result(r.owner(),v,latestVerifiedSnapshot(calls));
+        // Denial, revocation and device changes have priority over any document/read retry.
+        if (!"waiting_user".equals(result.path("status").textValue())) {
+            var hard=MustStop.receipt(result);
+            if(hard!=null) {stopBatch(r,c,result,hard);return;}
+        }
         if (LAUNCHES.contains(c.code()) && result instanceof ObjectNode launch) {
             var previous=NativeFeedback.latest(calls);
             if (previous!=null && previous.transition()==dev.jarvis.shared.protocol.WindowTransition.WINDOW_GONE
@@ -1657,7 +1784,7 @@ import java.util.*;
             }
             var origin=WebReadback.addressWait(calls);
             if (WebReadback.LEAVE.equals(issue) && (origin.pending() || returnGate.active())) {
-                stopBatch(r,c,envelope("failed",issue,false,false),issue);
+                stopBatch(r,c,envelope("failed",issue,false,false),MustStop.BROWSER_LEAVE_PAGE);
                 return;
             }
             if(WebReadback.LEAVE.equals(issue)) {
@@ -1679,39 +1806,29 @@ import java.util.*;
                 boolean automatic=DelayedLinkRead.source(calls,c)!=null;
                 if (!automatic) retry.put("nextStep","Retry uia_snapshot on the same app selector. No other tool until the address is verified.");
                 retry.put("addressRetriesLeft",WebReadback.AddressWait.RETRIES-origin.failures());
-                loops.finish(id,c,retry);
-                chains.remove(id);
-                for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
-                    loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
-                if (automatic) {
-                    if (scheduleRead(r,c,loops.calls(id),origin.selector())) advance(id);
-                    else terminal(loops.find(id).orElseThrow(),"FAILED",OwnerWebLaunch.UNREADABLE);
-                } else queue(loops.find(id).orElseThrow());
+                recover(r,c,null,automatic ? Site.DOCUMENT : Site.ADDRESS,Step.ADDRESS,retry);
                 return;
             }
             if (issue != null) {
                 // Do not expose a redirected document or its controls to the model.
-                stopBatch(r, c, envelope("failed", issue, false, false), issue);
+                var hard=MustStop.web(issue);
+                if (hard==null) recover(r,c,Site.WEB,issue,Step.READ);
+                else stopBatch(r,c,envelope("failed",issue,false,false),hard);
                 return;
             }
         }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result.path("data").has(PendingPublicLink.FIELD)) {
             if (!DelayedLinkRead.authorized(webConstraints(r,chats.find(id).orElseThrow().input()),
                     calls,c,v.arguments(),result)) {
-                stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
+                stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),MustStop.BROWSER_DOMAIN_UNVERIFIED);
                 return;
             }
             ((ObjectNode)result).put("goalVerified",false);
-            loops.finish(id,c,result);
-            chains.remove(id);
-            for (var rest:loops.calls(id)) if (!"FINAL".equals(rest.state()))
-                loops.finish(id,rest,envelope("cancelled","NOT_EXECUTED",false,false));
-            if (lookAgain(r,c,calls)) advance(id);
-            else terminal(loops.find(id).orElseThrow(),"FAILED",OwnerWebLaunch.UNREADABLE);
+            recover(r,c,null,Site.DOCUMENT,Step.ADDRESS,(ObjectNode)result);
             return;
         }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && !OwnerWebLaunch.projectLinkEvidence(result,v.arguments())) {
-            stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),OwnerWebLaunch.UNREADABLE);
+            stopBatch(r,c,envelope("unknown",OwnerWebLaunch.UNREADABLE,null,false),MustStop.BROWSER_DOMAIN_UNVERIFIED);
             return;
         }
         if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && result instanceof ObjectNode receipt
@@ -1781,23 +1898,17 @@ import java.util.*;
             handoffToUser(r,c,envelope("waiting_user",OwnerWebLaunch.LINK_ASK,false,false),"WAITING_USER");
             return;
         }
-        if(WebReadback.ALTERNATIVE.equals(inputIssue) && "false".equals(result.at("/data/effectOccurred").asText())) {
-            var rejected=envelope("failed",inputIssue,false,false);
-            rejected.put("nextStep","Choose a different safe observed link. If none is available ask the Owner.");
-            loops.finish(id,c,rejected);
-            chains.remove(id);
-            for(var remaining:loops.calls(id))if(!remaining.state().equals("FINAL"))
-                loops.finish(id,remaining,envelope("cancelled","NOT_EXECUTED",false,false));
-            queue(loops.find(id).orElseThrow());
-            return;
-        }
-        if(Set.of(WebReadback.WARNING,WebReadback.LEAVE,WebReadback.READ_ONLY,WebReadback.ALTERNATIVE).contains(inputIssue)) {
-            stopBatch(r,c,result,inputIssue);
-            return;
-        }
-        if (OwnerWebLaunch.LINK_DENIED.equals(inputIssue)
-                || OwnerWebLaunch.REDIRECT.equals(inputIssue) || OwnerWebLaunch.UNREADABLE.equals(inputIssue)) {
-            stopBatch(r, c, result, inputIssue);
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) && (MustStop.web(inputIssue)!=null
+                || WebReadback.READ_ONLY.equals(inputIssue) || WebReadback.DOCUMENT_REQUIRED.equals(inputIssue))) {
+            boolean refused="false".equals(result.at("/data/effectOccurred").asText())
+                    && !Set.of("VERIFIED","SENT_UNVERIFIED").contains(result.at("/data/status").asText());
+            boolean hardScope=WebReadback.locked(webConstraints(r,chats.find(id).orElseThrow().input()));
+            var hard=MustStop.web(inputIssue);
+            if (refused && !hardScope && !returnGate.active()
+                    && (OwnerWebLaunch.LINK_DENIED.equals(inputIssue) || WebReadback.READ_ONLY.equals(inputIssue)
+                    || WebReadback.DOCUMENT_REQUIRED.equals(inputIssue))) {
+                recover(r,c,Site.WEB,inputIssue,Step.LINK);
+            } else stopBatch(r,c,result,hard!=null?hard:MustStop.BROWSER_LINK_OUT_OF_SCOPE);
             return;
         }
         long verifyMs = Math.max(0L, (System.nanoTime() - verifyStart) / 1_000_000L);
@@ -1815,12 +1926,12 @@ import java.util.*;
             if (!returnGate.permits(c.id(),c.code(),c.arguments()) || !"DRIVE".equals(v.arguments().path("execution_mode").textValue())
                     || !("SENT_UNVERIFIED".equals(result.path("code").textValue())
                     || "verified".equals(result.path("status").textValue()) && "VERIFIED".equals(result.at("/data/status").textValue()))) {
-                stopBatch(r,c,result,BrowserReturn.FAILED);
+                stopBatch(r,c,result,MustStop.BROWSER_RETURN_UNVERIFIED);
                 return;
             }
             loops.finish(id,c,result);
             if (lookAgain(r,c,calls)) advance(id);
-            else terminal(loops.find(id).orElseThrow(),"FAILED",BrowserReturn.FAILED);
+            else terminal(loops.find(id).orElseThrow(),"FAILED",MustStop.BROWSER_RETURN_UNVERIFIED);
             return;
         }
         boolean addressSubmit = ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code())
@@ -1853,7 +1964,7 @@ import java.util.*;
             for(var other:loops.calls(id))if(!other.state().equals("FINAL"))loops.finish(id,other,envelope("cancelled","NOT_EXECUTED",false,false));
             if(lookAgain(r,c,calls)){advance(id);return;}
             if (addressSubmit || webLink || "browser_open_in".equals(c.code())) {
-                terminal(loops.find(id).orElseThrow(), "FAILED", OwnerWebLaunch.UNREADABLE);
+                terminal(loops.find(id).orElseThrow(), "FAILED",MustStop.BROWSER_DOMAIN_UNVERIFIED);
                 return;
             }
             queue(loops.find(id).orElseThrow());return;
@@ -1870,27 +1981,7 @@ import java.util.*;
                 advance(id);
                 return;
             }
-            if (result.path("retryable").asBoolean(false)
-                    && "failed".equals(result.path("status").asText())
-                    && result.path("effectOccurred").isBoolean() && !result.path("effectOccurred").asBoolean()
-                    && !r.stop()
-                    && r.requests() < MAX_MODEL_REQUESTS
-                    && OffsetDateTime.now().isBefore(r.deadline())
-                    && (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()) || "uia_invoke".equals(c.code())
-                        || "window_vision_read".equals(c.code()) || LAUNCHES.contains(c.code()))) {
-                loops.finish(id, c, result);
-                for (var other : loops.calls(id)) {
-                    if (!other.state().equals("FINAL")) {
-                        loops.finish(id, other, envelope("cancelled", "NOT_EXECUTED", false, false));
-                    }
-                }
-                queue(loops.find(id).orElseThrow());
-                return;
-            }
-            String resultCode = result.path("code").asText("NATIVE_BATCH_STOPPED");
-            String termCode = ("SENT_UNVERIFIED".equals(resultCode) || "UNKNOWN".equals(resultCode))
-                    ? resultCode : "NATIVE_BATCH_STOPPED";
-            stopBatch(r,c,result,termCode);
+            afterFailure(r,c,result);
             return;
         }
         loops.finish(id,c,result);
@@ -1913,21 +2004,14 @@ import java.util.*;
     }
     // Only before dispatch. Never retry an operation with uncertain effects.
     private void staleBeforeDispatch(LoopStore.Run r,LoopStore.Call current,String reason) {
-        if(current.request()!=null || r.requests()>=MAX_MODEL_REQUESTS) {
-            stopBatch(r,current,envelope("failed",reason,false,false),"NATIVE_BATCH_STOPPED");
-            return;
-        }
-        if(sameRefusals(loops.calls(r.id()),current,reason)>=2) {
-            stopBatch(r,current,envelope("failed",reason,false,false),"NATIVE_NO_PROGRESS");
+        if (current.request()!=null) {
+            stopBatch(r,current,envelope("unknown",reason,null,false),MustStop.TARGET_CHANGED);
             return;
         }
         var result=envelope("failed",reason,false,true);
         result.put("nextObservation",reason.equals("STALE_SNAPSHOT")?"browser_snapshot":"uia_snapshot");
-        loops.finish(r.id(),current,result);
-        for(var other:loops.calls(r.id())) if(!other.state().equals("FINAL"))
-            loops.finish(r.id(),other,envelope("cancelled","NOT_EXECUTED",false,false));
         loops.repair(r.id(),fingerprint(current.code(),current.arguments(),r.device()));
-        queue(loops.find(r.id()).orElseThrow());
+        recover(r,current,null,Site.TARGET,Step.READ,result);
     }
     /** One line per run for the G4 two-mode benchmark: model requests, tool calls and hidden checks. */
     private void runSummary(UUID id,String state,LoopLatencyMetrics.Snapshot stage) {
@@ -1944,7 +2028,7 @@ import java.util.*;
         lookAfter.remove(r.id());
         LOG.info("NEXA multistep diverged run={} step={} reason={}",r.id(),step.id(),reason);
         if(r.requests()>=MAX_MODEL_REQUESTS) {
-            stopBatch(r,step,envelope("failed","MULTISTEP_DIVERGED",false,false),"NATIVE_BATCH_STOPPED");
+            stopBatch(r,step,envelope("failed","MULTISTEP_DIVERGED",false,false),MustStop.MULTISTEP_DIVERGED);
             return;
         }
         var result=envelope("failed","MULTISTEP_DIVERGED",false,true);
@@ -1967,10 +2051,7 @@ import java.util.*;
         }
         return null;
     }
-    private void stopBatch(LoopStore.Run r,LoopStore.Call current,JsonNode result) {
-        stopBatch(r,current,result,"NATIVE_BATCH_STOPPED");
-    }
-    private void stopBatch(LoopStore.Run r,LoopStore.Call current,JsonNode result,String terminalCode) {
+    private void stopBatch(LoopStore.Run r,LoopStore.Call current,JsonNode result,MustStop terminalCode) {
         loops.finish(r.id(),current,result);
         for(var c:loops.calls(r.id()))if(!c.state().equals("FINAL"))loops.finish(r.id(),c,envelope("cancelled","NOT_EXECUTED",false,false));
         loops.stop(r.id());
@@ -2019,7 +2100,7 @@ import java.util.*;
     }
     private void queue(LoopStore.Run r) {
         if(r.requests()>=MAX_MODEL_REQUESTS) {
-            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? NativeNavigationCycle.PARTIAL : "NATIVE_REQUEST_LIMIT");
+            terminal(r,"FAILED",NativeNavigationCycle.blocks(loops.calls(r.id()))>0 ? MustStop.NATIVE_LOOP_BLOCKED : MustStop.NATIVE_REQUEST_LIMIT);
             return;
         }
         loops.transition(r,"QUEUED");
@@ -2035,20 +2116,20 @@ import java.util.*;
     private boolean valid(LoopStore.Run r) {
         if(r.terminal())return false;
         if(!NativePrompt.VERSION.equals(r.promptVersion())||!NativeToolSchema.VERSION.equals(r.schemaVersion())) {
-            abort(r,"FAILED","NATIVE_VERSION_CHANGED");
+            abort(r,"FAILED",MustStop.NATIVE_VERSION_CHANGED);
             return false;
         }
         if(!OffsetDateTime.now().isBefore(r.deadline())) {
-            abort(r,"EXPIRED","NATIVE_DEADLINE");
+            abort(r,"EXPIRED",MustStop.NATIVE_DEADLINE);
             return false;
         }
         if(!consents.valid(r.id())) {
-            abort(r,"FAILED","CLOUD_CONSENT_REVOKED");
+            abort(r,"FAILED",MustStop.CLOUD_CONSENT_REVOKED);
             return false;
         }
         var row=chats.find(r.id()).orElseThrow();
         if(!r.owner().equals(row.owner())||!Objects.equals(r.device(),row.device())||row.status()==ChatStore.State.CANCELLED) {
-            abort(r,"CANCELLED","NATIVE_SCOPE_CHANGED");
+            abort(r,"CANCELLED",MustStop.NATIVE_SCOPE_CHANGED);
             return false;
         }
         return true;
@@ -2060,7 +2141,7 @@ import java.util.*;
     }
 
     private boolean requiresReadback(LoopStore.Run r, List<LoopStore.Call> calls) {
-        if (RoutineRecovery.launchNeedsObservation(calls)) return true;
+        if (RoutineRecovery.launchNeedsObservation(calls) || NativeRecovery.needsRead(calls)) return true;
         var previous=interrupted(r);
         if (previous!=null && !previous.hasRead(calls)) return true;
         if (r.resumedFromId() == null || !NativeGuidancePolicy.isHandoffCode(r.handoffReason())) return false;
@@ -2136,26 +2217,9 @@ import java.util.*;
     void cancel(UUID id) {
         var r=locked(id);
         if(r==null||r.terminal())return;
-        abort(r,"CANCELLED","CANCELLED");
+        abort(r,"CANCELLED",MustStop.CANCELLED);
     }
-    private static final Set<String> MODEL_DID_NOT_ANSWER=Set.of("PROVIDER_TIMEOUT","PROVIDER_OVERLOADED","PROVIDER_UNAVAILABLE");
-    private static final int MAX_UNANSWERED=2;
-    private final Map<UUID,Integer> unanswered=new java.util.concurrent.ConcurrentHashMap<>();
-    /**
-     * A question the model never answered chose no action, so asking again cannot repeat one on the desktop
-     * (1135 4c751aa: Notepad was open and read, then one slow reply failed the run). Each try spends quota.
-     */
-    private boolean askAgain(UUID id,String code) {
-        return Boolean.TRUE.equals(tx.execute(s-> {
-            var r=locked(id);
-            if(!MODEL_DID_NOT_ANSWER.contains(code)||r==null||r.terminal()||r.stop()||!"THINKING".equals(r.state())||!valid(r)
-                    ||unanswered.merge(id,1,Integer::sum)>MAX_UNANSWERED)return false;
-            LOG.warn("NEXA native model did not answer run={} code={} attempt={}",id,code,unanswered.get(id));
-            queue(r);
-            return true;
-        }));
-    }
-    void fail(UUID id,String code) {
+    void fail(UUID id,MustStop code) {
         tx.executeWithoutResult(s-> {
             var r=locked(id);
             // A late provider interruption must not turn a committed pause into failure.
@@ -2163,8 +2227,8 @@ import java.util.*;
                 abort(r,"FAILED",code);
         });
     }
-    private void abort(LoopStore.Run r,String state,String code) {
-        haltSteps(r,code,true);
+    private void abort(LoopStore.Run r,String state,MustStop code) {
+        haltSteps(r,code.code(),true);
         terminal(r,state,code);
     }
     private void haltSteps(LoopStore.Run r,String code,boolean clearOverlay) {
@@ -2190,13 +2254,13 @@ import java.util.*;
     private void clearInFlight(LoopStore.Run r) {
         chains.remove(r.id());
         lookAfter.remove(r.id());
-        unanswered.remove(r.id());
+        pendingCommits.remove(r.id());
         pendingBriefs.remove(r.id());
         cancelObservationLeases(r);
     }
 
     private boolean unresolvedFinalEffect(LoopStore.Run run, List<LoopStore.Call> calls, boolean blocked) {
-        if (WebReadback.addressWait(calls).pending()) return true;
+        if (WebReadback.addressWait(calls).pending() || NativeRecovery.needsRead(calls)) return true;
         var pending=NativeFeedback.latest(calls);
         if (pending==null || !pending.needsRead()) return false;
         if (blocked) return true;
@@ -2213,10 +2277,12 @@ import java.util.*;
                 ? loops.firstGoal(run.id(),calls.getFirst().id()) : null;
     }
 
-    private void terminal(LoopStore.Run r,String state,String code) {
-        terminal(r,state,code,null);
+    private void terminal(LoopStore.Run r,String state,MustStop reason) {
+        terminal(r,state,reason,null);
     }
-    private void terminal(LoopStore.Run r,String state,String code,String partialReply) {
+    private void terminal(LoopStore.Run r,String state,MustStop reason,String partialReply) {
+        stopped(r.id(),reason);
+        String code=reason.code();
         clearInFlight(r);
         if(state.equals("CANCELLED"))loops.cancel(r);
         else if(state.equals("COMPLETED"))loops.transition(r,"COMPLETED",null,0);
@@ -2725,6 +2791,8 @@ import java.util.*;
             }
             return envelope("failed", v.errorCode(), false, false);
         }
+        if (v.status()==ToolState.FAILED && MustStop.receiptCode(v.errorCode())!=null)
+            return envelope("failed",v.errorCode(),v.execution()!=null&&v.execution().dispatchedAt()!=null?null:false,false);
         return switch(v.status()) {
             case DENIED -> envelope("denied","APPROVAL_DENIED",false,false);
             case CANCELLED -> envelope("cancelled","EXECUTION_CANCELLED",v.execution()!=null&&v.execution().dispatchedAt()!=null?null:false,false);
@@ -3144,6 +3212,10 @@ import java.util.*;
             }
         }
         if (lastIdx < 0) return false;
+        // A failed observation has no snapshot to reuse. Bounded retry and cycle checks still apply.
+        var last=old.get(lastIdx);
+        if (OBSERVATIONS.contains(code) && last.request()!=null && last.result().path("retryable").asBoolean()
+                && "failed".equals(last.result().path("status").asText()) && !"window_vision_read".equals(code))return false;
         if(Set.of("uia_snapshot","window_vision_read").contains(code)) {
             // A window that a click just opened can take a moment to appear: one identical re-read after
             // NOT_FOUND/AMBIGUOUS/UNAVAILABLE is allowed; a third identical read is no progress (1135 Edge run 5f2a72c0).
@@ -3257,5 +3329,149 @@ import java.util.*;
             }
             return true;
         });
+    }
+
+    // Delays are persisted in repair_fingerprints. A scheduled tick rechecks cancellation
+    // and deadline before considering a retry. No thread sleeps under a database lock.
+    private java.time.Clock recoveryClock=java.time.Clock.systemUTC();
+    private boolean due(LoopStore.Run r) { return NativeRecovery.due(r,recoveryClock.millis()); }
+
+    private void reject(LoopStore.Run r,NativeToolCall proposal,Site site,String code,Step step) {
+        recover(r,null,proposal,site,step,envelope("failed",code,false,true));
+    }
+    private void recover(LoopStore.Run r,LoopStore.Call current,Site site,String code,Step step) {
+        recover(r,current,null,site,step,envelope("failed",code,false,true));
+    }
+
+    /** The single recovery boundary. Called in the run transaction under the owner lock.
+     * No proposal is dispatched here. Only unissued or already linked work may wait in place. */
+    private void recover(LoopStore.Run r,LoopStore.Call current,NativeToolCall proposal,Site site,Step step,ObjectNode detail) {
+        if (r.terminal() || !valid(r) || "WAITING_USER".equals(r.state()))return;
+        if (r.stop() || Thread.currentThread().isInterrupted()) {
+            abort(r,"FAILED",MustStop.NATIVE_EXECUTION_STOPPED);
+            return;
+        }
+        if (r.requests()>=MAX_MODEL_REQUESTS) {
+            abort(r,"FAILED",MustStop.NATIVE_REQUEST_LIMIT);
+            return;
+        }
+        var calls=loops.calls(r.id());
+        if (NativeRecovery.spentFinal(r) || NativeRecovery.history(r.repairs()).size()>=NativeRecovery.MAX_TOTAL
+                || ("VALIDATING".equals(r.state()) || "THINKING".equals(r.state()))
+                && (NativeNavigationCycle.readOnly(calls) || NativeNavigationCycle.lastTurn(calls,r.requests()-1,r.calls()))) {
+            abort(r,"FAILED",MustStop.NATIVE_LOOP_BLOCKED);
+            return;
+        }
+        String tool=current!=null ? current.code() : proposal!=null ? proposal.name() : site.name();
+        JsonNode args=current!=null ? current.arguments() : proposal!=null ? proposal.arguments() : null;
+        boolean loadingClick=site==Site.DOCUMENT && current!=null && ToolCatalog.WINDOW_INPUT_ACTION.equals(current.code());
+        String code=loadingClick ? "PUBLIC_LINK_LOADING" : detail.path("code").asText("");
+        if (!code.matches("[A-Z][A-Z0-9_]{0,63}")) code="STEP_UNAVAILABLE";
+        var event=NativeRecovery.decide(r,calls,site,code,step,tool,args,detail.path("path").textValue(),recoveryClock.millis());
+        loops.repair(r.id(),event.marker());
+        afterCommit(()->LOG.info("NEXA recover run={} code={} site={} streak={} total={} next={} blocked={} reportOnly={}",
+                r.id(),event.code(),event.site(),event.streak(),event.total(),event.step(),event.blocked(),event.report()));
+
+        // Preserve the exact pending step. If already committed, only its receipt may be polled.
+        boolean sameStep=step==Step.LOCAL || step==Step.DB || step==Step.VISION || step==Step.QUOTA;
+        if(sameStep && !event.report())return;
+        if (sameStep) {
+            haltSteps(r,"RECOVERY_EXHAUSTED",false);
+        } else if (current!=null) {
+            // Preserve the original tracked receipt: a public click was sent exactly once.
+            // Only the linked observation may be scheduled, never a substitute click.
+            if (step==Step.UNCERTAIN) {
+                detail.put("status","unknown").put("effectOccurred","unknown").put("uncertainDispatch",true);
+            } else if(!loadingClick) detail.put("status","failed").put("effectOccurred",false);
+            var receipt=loadingClick ? detail : event.receipt(detail);
+            // Even a rejected batch needs exactly one answer per recorded tool id, in order.
+            for(var sibling:calls) if(!"FINAL".equals(sibling.state())) {
+                if(sibling.id().equals(current.id())) loops.finish(r.id(),sibling,receipt);
+                else {
+                    if (sibling.request()!=null) throw new IllegalStateException("unexpected concurrent dispatch");
+                    loops.finish(r.id(),sibling,envelope("cancelled","NOT_EXECUTED",false,false));
+                }
+            }
+        }
+        chains.remove(r.id());
+        lookAfter.remove(r.id());
+        if (site==Site.DOCUMENT && current!=null && !event.report()) {
+            boolean scheduled=loadingClick ? lookAgain(r,current,calls)
+                    : scheduleRead(r,current,loops.calls(r.id()),WebReadback.addressWait(calls).selector());
+            if(scheduled)advance(r.id());
+            else terminal(loops.find(r.id()).orElseThrow(),"FAILED",MustStop.BROWSER_DOMAIN_UNVERIFIED);
+            return;
+        }
+        queue(loops.find(r.id()).orElseThrow());
+    }
+
+    private List<NativeMessage> recoveryFacts(LoopStore.Run r,List<NativeMessage> packet,Set<String> offered,
+                                              boolean reportOnly) {
+        var event=NativeRecovery.latest(r);
+        if (event==null || event.request()!=r.requests() || packet.isEmpty()
+                || event.site()==Site.DOCUMENT && !event.report()
+                || event.step().delayed() && !event.report() && event.step()!=Step.CLOUD) return packet;
+        boolean unknown=event.step()==Step.UNCERTAIN || "PUBLIC_LINK_LOADING".equals(event.code());
+        var fact=event.receipt(envelope(unknown?"unknown":"failed",event.code(),unknown?null:Boolean.FALSE,true));
+        fact.set("available",json.valueToTree(reportOnly ? Set.of() : new TreeSet<>(offered)));
+        if (reportOnly && event.step()!=Step.FINAL)fact.put("nextStep",Step.REPORT.hint);
+        // Add facts to the existing runtime packet, never fabricate Owner text or an assistant/tool pair.
+        var out=new ArrayList<>(packet);
+        var last=out.removeLast();
+        String content=last.content();
+        if (content==null || !content.endsWith("}"))throw new IllegalStateException("missing runtime facts");
+        out.add(NativeMessage.facts(content.substring(0,content.length()-1)+",\"recovery\":"+fact+"}",reportOnly || last.reportOnly()));
+        return List.copyOf(out);
+    }
+
+    private static final Set<String> OBSERVATIONS = Set.of("uia_snapshot","window_vision_read","surface_snapshot",
+            "system_info","browser_snapshot","web_search","get_system_metrics","get_disk_information",
+            "get_battery_information","get_system_volume","network_info","media_now_playing","list_open_windows",
+            "list_allowed_roots","find_files","read_text_file","file_preview","browser_read_page");
+
+    private void afterFailure(LoopStore.Run r,LoopStore.Call call,JsonNode result) {
+        boolean read=OBSERVATIONS.contains(call.code());
+        boolean noEffect=result.path("effectOccurred").isBoolean() && !result.path("effectOccurred").asBoolean();
+        var detail=(ObjectNode)result.deepCopy();
+        if (!detail.path("code").isTextual()) detail.put("code","EXECUTION_FAILED");
+        Step step=read ? "window_vision_read".equals(call.code())? Step.UIA:Step.READ
+                : noEffect ? Step.CHANGE : Step.UNCERTAIN;
+        recover(r,call,null,read?Site.OBSERVATION:Site.RECEIPT,step,detail);
+    }
+
+    private void modelFailure(LoopStore.Run r,AiProvider.Failure failure,Site site) {
+        var hard=MustStop.provider(failure.code());
+        if (hard!=null) { abort(r,"FAILED",hard);return; }
+        String code=NativeRecovery.providerCode(failure.code(),failure.diagnostic());
+        Step step=NativeRecovery.providerStep(code);
+        if (step==Step.DB || step==Step.QUOTA) step=Step.CLOUD; // provider already attempted, cannot remain THINKING
+        if(code.startsWith("REPLY_"))step=Step.FINAL;
+        recover(r,null,site,code,step);
+    }
+
+    private void proposalBlocked(LoopStore.Run r,NativeToolCall call,String path) {
+        var failure=envelope("failed","INVALID_ARGUMENTS",false,true);
+        failure.put("path",Objects.toString(path,"$:identical_rejected_arguments"));
+        recover(r,null,call,Site.DUPLICATE,Step.ARGUMENT,failure);
+    }
+
+    private void finishInvalid(LoopStore.Run r,String reason) {
+        recover(r,null,Site.FINAL,reason,Step.FINAL);
+    }
+
+    // A rolled-back receipt must never add a phantom recovery or a second stop to telemetry.
+    private static void afterCommit(Runnable publish) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()
+                || !TransactionSynchronizationManager.isActualTransactionActive()) {publish.run();return;}
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { publish.run(); }
+        });
+    }
+    private static void stopped(UUID id,MustStop reason) {
+        String site=StackWalker.getInstance().walk(frames->frames
+            .filter(f->f.getClassName().equals(LoopCoordinator.class.getName()))
+            .filter(f->!Set.of("stopped","terminal","abort","fail","stopBatch").contains(f.getMethodName()))
+            .findFirst().map(f->f.getMethodName()+":"+f.getLineNumber()).orElse("LoopCoordinator"));
+        afterCommit(()->LOG.info("NEXA stop run={} reason={} site={}",id,reason,site));
     }
 }

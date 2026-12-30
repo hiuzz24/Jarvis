@@ -88,7 +88,9 @@ final class GenericMigratedContracts {
   verify(s.chats,atLeastOnce()).state(any(),eq(ChatStore.State.WAITING_TOOL),any(),any());
   var bad=scenario();propose(bad,"invalid","uia_snapshot",bad.json.createObjectNode().put("app","SyntheticSurface"));
   bad.finishActive(ToolState.SUCCEEDED,bad.json.createObjectNode().put("status","OK"));bad.coordinator.reconcile();
-  assertEquals("FAILED",bad.runRef.get().state());assertEquals("RESULT_UNVERIFIED",bad.calls.getLast().result().path("code").asText());
+  assertEquals("QUEUED",bad.runRef.get().state());
+  assertEquals("RESULT_UNVERIFIED",bad.calls.getLast().result().path("code").asText());
+  assertFalse(bad.calls.getLast().result().has("data"));assertEquals(1,bad.toolViews.size());
  }
  static void guidedHelp()throws Exception{
   var s=scenario();answer(s,"Hướng dẫn tổng quát:\n1. Mở phần cài đặt phù hợp.\n2. Kiểm tra lựa chọn trước khi đổi.");
@@ -114,8 +116,9 @@ final class GenericMigratedContracts {
    resumed.runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),r.requests(),r.calls(),r.deadline(),
       r.tools(),r.repairs(),r.stop(),r.promptVersion(),r.schemaVersion(),status,0,UUID.randomUUID()));
    answer(resumed,"Đã hoàn tất đăng nhập.");
-   assertEquals("FAILED",resumed.runRef.get().state());
-   verify(resumed.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_OBSERVATION_REQUIRED"),any());
+   assertNoPrematureAnswer(resumed,"NATIVE_OBSERVATION_REQUIRED");
+   answer(resumed,"Đã hoàn tất đăng nhập.");
+   assertEquals("FAILED",resumed.runRef.get().state());assertTrue(resumed.toolViews.isEmpty());
    var fresh=scenario();var f=fresh.runRef.get();
    fresh.runRef.set(new LoopStore.Run(f.id(),f.owner(),f.device(),f.state(),f.revision(),f.epoch(),f.requests(),f.calls(),f.deadline(),
       f.tools(),f.repairs(),f.stop(),f.promptVersion(),f.schemaVersion(),status,0,s.runId));
@@ -144,8 +147,9 @@ final class GenericMigratedContracts {
  static void observedFactsNeverFabricated()throws Exception{
   var s=scenario();read(s,"facts","Thời gian hoạt động: 2 giờ 21 phút");completed(s,"Cửa sổ đang hiển thị thời gian hoạt động 2 giờ 21 phút.");
   var absent=scenario();read(absent,"facts","Không có dữ liệu thời gian hoạt động");
-  answer(absent,"");assertEquals("FAILED",absent.runRef.get().state());
-  verify(absent.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_RESPONSE_INVALID"),any());
+  answer(absent,"");assertNoPrematureAnswer(absent,"EMPTY_REPLY");
+  answer(absent,"");assertTrue(NativeRecovery.report(absent.runRef.get()));
+  assertEquals(1,absent.toolViews.size());
  }
  static void verifiedClick()throws Exception{
   var s=scenario();read(s,"observe","Control");input(s,"click","click");applied(s,"click");read(s,"after","Giá trị 7");
@@ -160,7 +164,8 @@ final class GenericMigratedContracts {
  static void permissionsDeniedAndFailure()throws Exception{
   for(var state:List.of(ToolState.DENIED,ToolState.FAILED)){
    var s=scenario();propose(s,"read","uia_snapshot",s.json.createObjectNode().put("app","SyntheticSurface"));
-   s.finishActive(state,null);s.coordinator.reconcile();assertEquals("FAILED",s.runRef.get().state());
+   s.finishActive(state,null);s.coordinator.reconcile();
+   assertEquals(state==ToolState.DENIED?"FAILED":"QUEUED",s.runRef.get().state());
    assertNotEquals("verified",s.calls.getFirst().result().path("status").asText());assertEquals(1,s.toolViews.size());
    verify(s.provider,times(1)).requestNative(anyList(),anySet());
   }
@@ -208,15 +213,20 @@ final class GenericMigratedContracts {
  static void citationForgery()throws Exception{
   for(String text:List.of("Theo [S9], tính năng đã ra mắt.","Xem https://evil.example.org/fabricated.")){
    var s=scenario();savedSources(s,false);read(s,"visible");
+   answer(s,text);assertNoPrematureAnswer(s,"NATIVE_CITATION_INVALID");
    answer(s,text);assertEquals("FAILED",s.runRef.get().state());
-   verify(s.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_CITATION_INVALID"),any());
+   verify(s.chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
+   verify(s.chats,never()).controlReply(any(),contains(text));
   }
  }
  static void citationEmpty()throws Exception{
   var s=scenario();savedSources(s,true);read(s,"visible","Không có nguồn đã lưu");
   completed(s,"Chưa có nguồn đã xác minh để trích dẫn.");
   var forged=scenario();savedSources(forged,true);read(forged,"visible");
-  answer(forged,"Thông tin này có trong [S1].");assertEquals("FAILED",forged.runRef.get().state());
+  String text="Thông tin này có trong [S1].";
+  answer(forged,text);assertNoPrematureAnswer(forged,"NATIVE_CITATION_INVALID");
+  answer(forged,text);assertEquals("FAILED",forged.runRef.get().state());
+  verify(forged.chats,never()).controlReply(any(),contains(text));
  }
  static void conflictsAndOversize()throws Exception{
   var s=scenario();savedSources(s,false);read(s,"visible");
@@ -224,7 +234,14 @@ final class GenericMigratedContracts {
   var huge=scenario();propose(huge,"large","uia_snapshot",huge.json.createObjectNode().put("app","SyntheticSurface"));
   var out=snapshot(huge,"OK");out.put("title","x".repeat(ToolCatalog.MAX_UIA_SNAPSHOT_BYTES+1));
   huge.finishActive(ToolState.SUCCEEDED,out);huge.coordinator.reconcile();
-  assertEquals("FAILED",huge.runRef.get().state());assertEquals("RESULT_FILTERED",huge.calls.getLast().result().path("code").asText());
+  assertEquals("QUEUED",huge.runRef.get().state());assertEquals("RESULT_FILTERED",huge.calls.getLast().result().path("code").asText());
+  assertFalse(huge.calls.getLast().result().has("data"));
+ }
+ static void assertNoPrematureAnswer(Phase11RealPathVerificationTest.Scenario s,String code){
+  assertEquals("QUEUED",s.runRef.get().state());
+  assertEquals(code,NativeRecovery.latest(s.runRef.get()).code());
+  verify(s.chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
+  verify(s.chats,never()).controlReply(any(),any());
  }
  private GenericMigratedContracts(){}
 }

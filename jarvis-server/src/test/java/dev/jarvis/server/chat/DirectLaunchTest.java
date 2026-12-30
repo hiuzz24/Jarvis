@@ -110,7 +110,9 @@ class DirectLaunchTest {
   model("browser_open_in","url","https://www.example.org/","browser","default","site_name","www.example.org","site_kind","UNKNOWN");
   assertTrue(s.calls.isEmpty());
   verifyNoInteractions(catalog);
-  assertTrue(s.runRef.get().terminal());
+  assertEquals("QUEUED",s.runRef.get().state());
+  assertEquals("NATIVE_TOOL_UNAUTHORIZED",NativeRecovery.latest(s.runRef.get()).code());
+  assertTrue(s.toolViews.isEmpty());
  }
  private void openNamedSite()throws Exception {
   command("Mở YouTube");
@@ -138,6 +140,8 @@ class DirectLaunchTest {
     .when(s.provider).requestNative(anyList(),anySet());
   s.coordinator.process(s.runId);
   assertEquals("QUEUED",s.runRef.get().state());assertEquals(1,s.runRef.get().requests());
+  org.springframework.test.util.ReflectionTestUtils.setField(s.coordinator,"recoveryClock",java.time.Clock.fixed(
+    java.time.Instant.ofEpochMilli(NativeRecovery.latest(s.runRef.get()).due()),java.time.ZoneOffset.UTC));
   clearInvocations(s.provider);
   openNamedSite();
   assertLooksAgainAt("msedge");
@@ -301,7 +305,9 @@ class DirectLaunchTest {
   for(var tool:List.of("open_application","browser_open_in","window_input_action","window_vision_read"))
    assertFalse(wait.permits(tool,args),tool);
   model("uia_snapshot","app","Other");
-  assertEquals("FAILED",s.runRef.get().state());
+  assertEquals("QUEUED",s.runRef.get().state());
+  assertTrue(WebReadback.addressWait(s.calls).pending());
+  assertEquals("ADDRESS_OBSERVATION_REQUIRED",NativeRecovery.latest(s.runRef.get()).code());
   assertEquals(2,s.toolViews.size());
  }
 

@@ -93,7 +93,7 @@ class AiWorker {
             }
         } catch (InterruptedException cancelled) {
             Thread.interrupted();
-            if(loop!=null&&loop.handles(id))loop.fail(id,"NATIVE_INTERRUPTED");
+            if(loop!=null&&loop.handles(id))loop.fail(id,MustStop.NATIVE_INTERRUPTED);
             else turns.fail(id, "PROCESSING_INTERRUPTED");
         } catch (AiProvider.Failure failure) {
             String diagnostic = failure.diagnostic();
@@ -103,11 +103,11 @@ class AiWorker {
                 diagnostic = "<redacted>";
             // Use the launcher's persisted diagnostic-event prefix; never persist provider text.
             LOG.info("Semantic turn {} validation code={} diagnostic={}", id, failure.code(), diagnostic);
-            if(loop!=null&&loop.handles(id))loop.fail(id,failure.code());
+            if(loop!=null&&loop.handles(id))loop.interruptedStep(id,failure,NativeRecovery.Site.WORKER);
             else turns.fail(id, failure.code(), failure.diagnostic());
         } catch (RuntimeException failure) {
             LOG.warn("AI turn {} could not complete", id);
-            if(loop!=null&&loop.handles(id))loop.fail(id,"NATIVE_PROCESSING_FAILED");
+            if(loop!=null&&loop.handles(id))loop.interruptedStep(id,failure,NativeRecovery.Site.WORKER);
             else turns.fail(id, "AI_PROCESSING_FAILED");
         } finally {
             synchronized (this) {

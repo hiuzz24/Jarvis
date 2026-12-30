@@ -18,7 +18,7 @@ class AiUsage {
         return reserve(row.owner(),row.id(),UUID.randomUUID(),model,tokens);
     }
 
-    @org.springframework.transaction.annotation.Transactional
+    @org.springframework.transaction.annotation.Transactional(noRollbackFor=AiProvider.Failure.class)
     public UUID reserveImage(UUID owner,int questionBytes) {
         jdbc.sql("SELECT id FROM users WHERE id=? FOR UPDATE").param(owner).query(UUID.class).single();
         UUID receipt=UUID.randomUUID();

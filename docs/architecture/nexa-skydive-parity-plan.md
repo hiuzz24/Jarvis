@@ -542,6 +542,8 @@ Test: đổi lệnh ở chín thời điểm mà `SteeringOverlapConcurrencyTest
 
 #### B1. Xếp loại kết quả sau mỗi thao tác (chức năng 5, 10)
 
+Ngày 30/12/2026, Owner duyệt đợt gộp A và E trên 1135 · CHỈ CÓ MÃ. Chỉ kết thúc theo MustStop, giữ bàn giao và chốt an toàn. Lỗi chưa gửi hoặc chỉ đọc trả lý do và cách khác trong phạm vi. Tác động chưa rõ chỉ cho quan sát, không tự phát lại. Bộ đếm bền qua khởi động lại, không đặt lại do đổi chữ hay đọc lại cùng kết quả. Tối đa 12 lần phục hồi, khóa cách sai sau ba lần, câu rỗng hỏi lại một lần, sai dạng khác tối đa hai lần. Đến trần chỉ báo phần xác minh được, không công cụ. Xem FIXES mục 143.
+
 **Đợt gộp B, 30/12/2026 · CHỈ CÓ MÃ.** Sau một cú bấm liên kết công khai đã có DOCUMENT_PENDING, lần đọc trễ, rỗng, thiếu miền hoặc lỗi kỹ thuật chỉ xin đọc mới. Không nhận miền hay nội dung từ lần trễ. UIA bận trừ vào ba lần đọc 2, 4, 8 giây. Giữ nguyên quyền, kiểm trang, HWND, PID, thời điểm mở, epoch, giới hạn nhiệm vụ và chỉ một cú bấm.
 
 

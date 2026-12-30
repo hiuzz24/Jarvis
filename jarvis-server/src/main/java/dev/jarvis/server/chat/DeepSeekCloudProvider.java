@@ -105,8 +105,8 @@ class DeepSeekCloudProvider {
   body.putObject("thinking").put("type","disabled");
   body.putObject("response_format").put("type","json_object");
   var tools=NativeToolSchema.tools(authorizedTools);
-  if(!tools.isEmpty())body.set("tools",tools);
   boolean reportOnly=history.getLast()!=null && history.getLast().reportOnly();
+  if(!tools.isEmpty()&&!reportOnly)body.set("tools",tools);
   body.put("tool_choice",tools.isEmpty()||reportOnly?"none":"auto");
   var messages=body.putArray("messages");messages.addObject().put("role","system").put("content",NativePrompt.SYSTEM);
   var pending=new LinkedHashSet<String>();var seen=new HashSet<String>();int bytes=0;
@@ -152,7 +152,7 @@ class DeepSeekCloudProvider {
    if(!blockCloudModel)reserveTestRequest();
    pending=http.sendAsync(req,info->new BoundedBody());var response=pending.get(limits.requestTimeoutSeconds(),TimeUnit.SECONDS);
    if(response.statusCode()!=200)throw new AiProvider.Failure(switch(response.statusCode()){case 401,403->"PROVIDER_AUTH";case 402->"PROVIDER_QUOTA";case 429->"PROVIDER_RATE_LIMIT";case 500,502,503->"PROVIDER_OVERLOADED";default->"PROVIDER_REQUEST_REJECTED";});
-   return parseNativeResponse(response.body(),authorizedTools);
+   return parseNativeResponse(response.body(),history.getLast().reportOnly()?Set.of():authorizedTools);
   }catch(InterruptedException e){if(pending!=null)pending.cancel(true);throw e;}
   catch(TimeoutException e){if(pending!=null)pending.cancel(true);throw new AiProvider.Failure("PROVIDER_TIMEOUT");}
   catch(ExecutionException e){throw new AiProvider.Failure("PROVIDER_UNAVAILABLE");}
@@ -185,7 +185,7 @@ class DeepSeekCloudProvider {
        case 500,502,503->"PROVIDER_OVERLOADED"; default->"PROVIDER_REQUEST_REJECTED";
    });
    try (var lines = response.body()) {
-    return parseNativeStream(lines, authorizedTools, keepStreaming == null ? () -> true : keepStreaming);
+    return parseNativeStream(lines, history.getLast().reportOnly()?Set.of():authorizedTools, keepStreaming == null ? () -> true : keepStreaming);
    }
   } catch (InterruptedException e) { if (pending != null) pending.cancel(true); throw e; }
   catch (TimeoutException e) { if (pending != null) pending.cancel(true); throw new AiProvider.Failure("PROVIDER_TIMEOUT"); }
@@ -199,6 +199,7 @@ class DeepSeekCloudProvider {
   var indexToId = new LinkedHashMap<Integer, String>();
   var indexToName = new LinkedHashMap<Integer, String>();
   var indexToArgs = new LinkedHashMap<Integer, StringBuilder>();
+  var indices = new LinkedHashSet<Integer>();
   String finishReason = null;
   AiProvider.Usage usage = null;
   boolean sawDone = false;
@@ -244,8 +245,10 @@ class DeepSeekCloudProvider {
    if (!choices.isArray() || choices.isEmpty()) continue;
    if (choices.size() != 1) throw nativeFailure("CHOICES_SHAPE");
    var choice = choices.get(0);
+   if (finishReason != null) throw nativeFailure("CALLS_FINISH_MISMATCH");
    if (choice.hasNonNull("finish_reason")) {
     finishReason = choice.path("finish_reason").asText();
+    if ("content_filter".equals(finishReason)) throw new AiProvider.Failure("PROVIDER_CONTENT_FILTER");
    }
    var delta = choice.path("delta");
    if (!delta.isObject()) continue;
@@ -259,14 +262,17 @@ class DeepSeekCloudProvider {
     if (contentBuf.length() > 16000) throw nativeFailure("NATIVE_CONTENT");
    }
    var tcArray = delta.path("tool_calls");
+   if (delta.hasNonNull("tool_calls") && !tcArray.isArray()) throw nativeFailure("CALLS_TYPE");
    if (tcArray.isArray()) {
     for (var tc : tcArray) {
-     int idx = tc.path("index").asInt(-1);
-     if (idx < 0 || idx >= 8) throw nativeFailure("NATIVE_CALLS_SHAPE");
-     if (tc.hasNonNull("id") && tc.get("id").isTextual()) {
+     checkFunctionTypes(tc);
+     int idx = callIndex(tc.path("index"));
+     if (idx > indices.size()) throw nativeFailure("CALL_INDEX");
+     if (indices.add(idx) && indices.size() > 8) throw nativeFailure("TOO_MANY_CALLS");
+     if (tc.hasNonNull("id")) {
       String id = tc.get("id").textValue();
       if (!validNativeId(id)) throw nativeFailure("NATIVE_CALL_ID");
-      indexToId.put(idx, id);
+      if (indexToId.putIfAbsent(idx, id)!=null) throw nativeFailure("NATIVE_CALL_ID");
      }
      var fn = tc.path("function");
      if (fn.isObject()) {
@@ -286,20 +292,21 @@ class DeepSeekCloudProvider {
     }
    }
   }
+  // Reject confidential data before interpreting stream structure or retrying a bad reply.
+  checkSensitive(contentBuf.toString());
+  for (var fragment:indexToArgs.values()) checkSensitiveArguments(fragment.toString());
   if (!sawDone) throw new AiProvider.Failure("PROVIDER_RESPONSE_TRUNCATED", "STREAM_EOF");
   if (!sawModel) throw nativeFailure("NATIVE_ENVELOPE");
   if ("length".equals(finishReason)) throw new AiProvider.Failure("PROVIDER_RESPONSE_TRUNCATED", "FINISH_LENGTH");
   if (finishReason == null || !Set.of("stop", "tool_calls").contains(finishReason)) throw nativeFailure("FINISH_REASON");
 
   String content = contentBuf.isEmpty() ? null : contentBuf.toString();
-  if (content != null && (settings.containsKey(content) || ChatText.containsCredential(content))) {
-   throw new AiProvider.Failure("SENSITIVE_CONTENT");
-  }
   var result = new ArrayList<NativeToolCall>();
   var ids = new HashSet<String>();
-  for (var entry : indexToId.entrySet()) {
-   int idx = entry.getKey();
-   String id = entry.getValue();
+  if (!indices.equals(indexToId.keySet()) || !indices.equals(indexToName.keySet())
+      || !indices.equals(indexToArgs.keySet())) throw nativeFailure("CALL_INDEX");
+  for (int idx : indices) {
+   String id = indexToId.get(idx);
    String name = indexToName.get(idx);
    String raw = indexToArgs.containsKey(idx) ? indexToArgs.get(idx).toString() : "";
    if (!validNativeId(id) || !ids.add(id)) throw nativeFailure("NATIVE_CALL_ID");
@@ -311,24 +318,57 @@ class DeepSeekCloudProvider {
    JsonNode arguments;
    try { arguments = json.readTree(raw); } catch (IOException invalid) { throw nativeFailure("NATIVE_ARGUMENTS_JSON"); }
    if (arguments == null) throw nativeFailure("NATIVE_ARGUMENTS_JSON");
-   if (settings.containsKey(raw) || ChatText.containsCredential(raw)
-       || settings.containsKey(arguments.toString()) || ChatText.containsCredential(arguments.toString())) {
-    throw new AiProvider.Failure("SENSITIVE_CONTENT");
-   }
-   result.add(new NativeToolCall(id, name, raw, arguments, NativeToolSchema.validationError(name, arguments)));
+   checkSensitive(arguments.toString());
+   result.add(nativeCall(id,name,raw,arguments));
   }
-  if (result.size() > 8 || (!result.isEmpty() && !"tool_calls".equals(finishReason))
-      || (result.isEmpty() && (!"stop".equals(finishReason) || content == null || content.isBlank()))) {
-   throw nativeFailure("NATIVE_CALLS_SHAPE");
-  }
+  checkCalls(result.size(),finishReason,content);
   return presentedReply(content,result,usage,finishReason);
  }
+ private static int callIndex(JsonNode index) {
+  if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue()<0) throw nativeFailure("CALL_INDEX");
+  return index.intValue();
+ }
+ private static void checkFunctionTypes(JsonNode call) {
+  var fn=call.path("function");
+  if (!call.isObject() || call.hasNonNull("type") && !"function".equals(call.path("type").textValue())
+     || call.hasNonNull("id") && !call.get("id").isTextual() || call.hasNonNull("function") && !fn.isObject()
+     || fn.hasNonNull("name") && !fn.get("name").isTextual() || fn.hasNonNull("arguments") && !fn.get("arguments").isTextual())
+   throw nativeFailure("CALLS_TYPE");
+ }
+ private static void checkCalls(int count,String finish,String content) {
+  if (count>8) throw nativeFailure("TOO_MANY_CALLS");
+  if ((count>0)!= "tool_calls".equals(finish)) throw nativeFailure("CALLS_FINISH_MISMATCH");
+  if (count==0 && (content==null || content.isBlank())) throw nativeFailure("EMPTY_REPLY");
+ }
+ private void checkSensitive(String material) {
+  if (material!=null && (settings.containsKey(material)||ChatText.containsCredential(material)))
+   throw new AiProvider.Failure("SENSITIVE_CONTENT");
+ }
+ private void checkSensitiveArguments(String raw) {
+  checkSensitive(raw);
+  if (raw==null || raw.length()>16000 || !raw.contains("\\"))return;
+  try {
+   var decoded=json.readTree(raw);
+   if (decoded!=null) checkSensitive(decoded.toString());
+  } catch(IOException invalid) { /* Structural validation reports malformed JSON. */ }
+ }
+ private static NativeToolCall nativeCall(String id,String name,String raw,JsonNode arguments) {
+  var canonical=NativeToolSchema.normalize(name,arguments);
+  return new NativeToolCall(id,name,canonical==arguments?raw:canonical.toString(),canonical,
+          NativeToolSchema.validationError(name,canonical));
+ }
+
  NativeReply parseNativeResponse(byte[] response,Set<String> authorizedTools){
   try{
    var root=json.readTree(response);
    if(root==null || root.hasNonNull("error") || !acceptsModel(root.path("model").asText()))throw nativeFailure("NATIVE_ENVELOPE");
    var choices=root.path("choices");if(!choices.isArray()||choices.size()!=1)throw nativeFailure("CHOICES_SHAPE");
    var choice=choices.get(0);String finish=choice.path("finish_reason").asText();
+   if (finish.equals("content_filter")) throw new AiProvider.Failure("PROVIDER_CONTENT_FILTER");
+   var candidate=choice.path("message");
+   checkSensitive(candidate.path("content").textValue());
+   for (var supplied:candidate.path("tool_calls"))
+    checkSensitiveArguments(supplied.at("/function/arguments").textValue());
    if(finish.equals("length"))throw new AiProvider.Failure("PROVIDER_RESPONSE_TRUNCATED","FINISH_LENGTH");
    if(!Set.of("stop","tool_calls").contains(finish))throw nativeFailure("FINISH_REASON");
    var message=choice.path("message");
@@ -337,10 +377,12 @@ class DeepSeekCloudProvider {
    String content=null;
    if(message.hasNonNull("content")){if(!message.get("content").isTextual())throw nativeFailure("NATIVE_CONTENT");content=message.get("content").textValue();if(content.length()>16000)throw nativeFailure("NATIVE_CONTENT");}
    var calls=message.path("tool_calls");
-   if(!calls.isMissingNode() && !calls.isNull() && !calls.isArray())throw nativeFailure("NATIVE_CALLS_SHAPE");
-   if(calls.size()>8 || !calls.isEmpty() && !finish.equals("tool_calls") || calls.isEmpty() && (!finish.equals("stop") || content==null || content.isBlank()))throw nativeFailure("NATIVE_CALLS_SHAPE");
+   if(message.hasNonNull("tool_calls") && !calls.isArray())throw nativeFailure("CALLS_TYPE");
+   checkCalls(calls.size(),finish,content);
    var result=new ArrayList<NativeToolCall>();var ids=new HashSet<String>();
    for(var call:calls){
+    checkFunctionTypes(call);
+    if(call.has("index") && callIndex(call.path("index"))!=result.size())throw nativeFailure("CALL_INDEX");
     String id=call.path("id").textValue();var function=call.path("function");String name=function.path("name").textValue();
     if(!validNativeId(id) || !ids.add(id))throw nativeFailure("NATIVE_CALL_ID");
     if(!"function".equals(call.path("type").asText()) || name==null || !authorizedTools.contains(name) || !NativeToolSchema.PILOT.contains(name))throw nativeFailure("NATIVE_TOOL_NOT_ALLOWED");
@@ -350,9 +392,8 @@ class DeepSeekCloudProvider {
     try{arguments=json.readTree(raw);}catch(IOException invalid){throw nativeFailure("NATIVE_ARGUMENTS_JSON");}
     if(arguments==null)throw nativeFailure("NATIVE_ARGUMENTS_JSON");
     if(settings.containsKey(raw)||ChatText.containsCredential(raw)||settings.containsKey(arguments.toString())||ChatText.containsCredential(arguments.toString()))throw new AiProvider.Failure("SENSITIVE_CONTENT");
-    result.add(new NativeToolCall(id,name,raw,arguments,NativeToolSchema.validationError(name,arguments)));
+    result.add(nativeCall(id,name,raw,arguments));
    }
-   if(content!=null && (settings.containsKey(content)||ChatText.containsCredential(content)))throw new AiProvider.Failure("SENSITIVE_CONTENT");
    var usage=root.path("usage");Integer input=cacheTokens(usage.get("prompt_tokens")),output=cacheTokens(usage.get("completion_tokens"));
    var count=input==null || output==null?null:new AiProvider.Usage(input,output,cacheTokens(usage.get("prompt_cache_hit_tokens")),cacheTokens(usage.get("prompt_cache_miss_tokens")));
    return presentedReply(content,result,count,finish);

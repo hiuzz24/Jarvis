@@ -92,6 +92,15 @@ class Phase11RealPathVerificationTest {
                         r.promptVersion(), r.schemaVersion(), r.handoffReason(), r.clarificationCount(), r.resumedFromId()));
                 return null;
             }).when(store).reserve(any());
+            doAnswer(inv->{
+                var r=runRef.get();
+                var repairs=new java.util.HashSet<>(r.repairs());
+                repairs.add(inv.<String>getArgument(1));
+                runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),
+                        r.requests(),r.calls(),r.deadline(),r.tools(),repairs,r.stop(),r.promptVersion(),r.schemaVersion(),
+                        r.handoffReason(),r.clarificationCount(),r.resumedFromId(),r.historyEpoch()));
+                return null;
+            }).when(store).repair(eq(runId),anyString());
             when(store.transition(any(), anyString())).thenAnswer(inv -> {
                 var r = runRef.get();
                 var next = new LoopStore.Run(r.id(), r.owner(), r.device(), inv.getArgument(1), r.revision() + 1, r.epoch(),
@@ -229,7 +238,8 @@ class Phase11RealPathVerificationTest {
 
     @Test void unsolicitedUndoStopsBeforeAnyInputRequest() throws Exception {
         var s = proposeHistoryKey("Gõ mã kiểm thử vào tài liệu", "ctrl+z");
-        assertEquals("FAILED",s.runRef.get().state());
+        assertEquals("QUEUED",s.runRef.get().state());
+        assertEquals(EditHistoryIntent.BLOCKED,NativeRecovery.latest(s.runRef.get()).code());
         assertEquals(1,s.toolViews.size(),"only the read may be dispatched");
         assertEquals("uia_snapshot",s.calls.getFirst().code());
     }
@@ -368,8 +378,18 @@ class Phase11RealPathVerificationTest {
                 .put("effectOccurred", "unknown").put("verification", "NONE").put("reason", "DISPATCH_INTERRUPTED");
         s.finishActive(ToolState.SUCCEEDED, unkOut);
         s.coordinator.reconcile();
-        assertEquals("FAILED", s.runRef.get().state());
-        assertTrue(s.runRef.get().stop());
+        assertEquals("QUEUED",s.runRef.get().state());
+        assertTrue(NativeRecovery.needsRead(s.calls));
         assertEquals("unknown", s.calls.getLast().result().path("effectOccurred").asText());
+        int sent=s.toolViews.size();
+        doAnswer(i->{
+            Set<String> offered=i.getArgument(1);
+            assertFalse(offered.contains(ToolCatalog.WINDOW_INPUT_ACTION));
+            assertTrue(offered.contains("uia_snapshot"));
+            return new NativeReply(null,List.of(s.tc("new_unknown",ToolCatalog.WINDOW_INPUT_ACTION,unknownArgs)),null,"tool_calls");
+        }).when(s.provider).requestNative(anyList(),anySet());
+        s.coordinator.process(s.runId);
+        assertEquals(sent,s.toolViews.size());
+        assertTrue(NativeRecovery.needsRead(s.calls));
     }
 }

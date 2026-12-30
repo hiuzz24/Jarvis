@@ -140,9 +140,14 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
         UUID idPerm = run();
         replyVision("vis_perm", "DESKTOP_SHELL", "Check search");
         loop.process(idPerm);
-        assertEquals("FAILED", store.find(idPerm).orElseThrow().state());
+        var denied=store.find(idPerm).orElseThrow();
+        assertEquals("QUEUED",denied.state());
+        assertEquals("NATIVE_TOOL_UNAUTHORIZED",NativeRecovery.latest(denied).code());
+        assertFalse(denied.tools().contains("window_vision_read"));
+        verify(provider,never()).describeImage(anyString(),any());
         assertEquals(0, jdbc.sql("SELECT count(*) FROM tool_requests r JOIN tools t ON t.id=r.tool_id WHERE r.device_id=? AND t.code='window_vision_read' AND r.id<>?")
                 .params(device, reqConsent).query(Integer.class).single());
+        loop.cancel(idPerm);
         record("PERMISSION_DENIED | dispatch=0 approval=0 cloudSend=0");
 
         // Re-enable permission, disable ai_auto_approve -> stays PENDING_APPROVAL
@@ -337,9 +342,10 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
             replyChain(clickArgs(bid, sid, "u1"), clickArgs(bid, sid, "u2"));
             loop.process(id);
             var run = store.find(id).orElseThrow();
-            assertTrue(run.terminal());
+            assertEquals("QUEUED",run.state());
+            assertEquals("ONE_ACTION_ONLY",NativeRecovery.latest(run).code());
             assertEquals(1, store.calls(id).size(), "no chain step is stored when the flag is off");
-            record("G4_FLAG_OFF batch2=NATIVE_CALL_INVALID");
+            record("G4_FLAG_OFF batch2=ONE_ACTION_ONLY dispatch=0");
         } finally {
             MultiStepPlan.overrideForTest(null);
         }
@@ -444,8 +450,11 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
             assertEquals("QUEUED", store.find(id).orElseThrow().state(), "the model may send one step instead");
             replyChain(clickArgs(bid, sid, "u3"), clickArgs(bid, sid, "u2"));
             loop.process(id);
-            assertTrue(store.find(id).orElseThrow().terminal(), "a second refused chain fails closed");
-            record("G4_REFUSED ambiguous_ref dispatch=0 second=NATIVE_CALL_INVALID");
+            var rejected=store.find(id).orElseThrow();
+            assertEquals("QUEUED",rejected.state());
+            assertEquals("NATIVE_CALL_ID",NativeRecovery.latest(rejected).code());
+            assertEquals(0,store.calls(id).stream().filter(c->c.code().equals("window_input_action") && c.request()!=null).count());
+            record("G4_REFUSED ambiguous_ref dispatch=0 second="+NativeRecovery.latest(rejected).code());
         } finally {
             MultiStepPlan.overrideForTest(null);
         }

@@ -167,7 +167,10 @@ class EmergencyStopRaceTest {
         var coordinator = new LoopCoordinator(store, chats, consents, requests, history, provider, usage, settings, json, tm, true);
         coordinator.process(runId);
 
-        assertEquals("FAILED", runRef.get().state());
-        verify(chats).state(any(), eq(ChatStore.State.FAILED), eq("NATIVE_OBSERVATION_REQUIRED"), any());
+        assertEquals("QUEUED",runRef.get().state());
+        verify(store).repair(eq(runId),argThat(marker->"NATIVE_OBSERVATION_REQUIRED".equals(NativeRecovery.Event.read(marker).code())));
+        verify(chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
+        verify(chats,never()).controlReply(any(),contains("Tôi đã mở"));
+        verifyNoInteractions(requests);
     }
 }

@@ -14,8 +14,9 @@ class GenericDesktopBoundaryTest {
   s.runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),r.requests(),r.calls(),r.deadline(),Set.of(code),r.repairs(),r.stop(),r.promptVersion(),r.schemaVersion()));
   when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(s.tc("retired",code,s.json.createObjectNode())),null,"tool_calls"));
   s.coordinator.process(s.runId);
-  assertEquals("FAILED",s.runRef.get().state());assertTrue(s.calls.isEmpty());assertTrue(s.toolViews.isEmpty());
-  verify(s.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_TOOL_UNAUTHORIZED"),nullable(UUID.class));
+  assertEquals("QUEUED",s.runRef.get().state());assertTrue(s.calls.isEmpty());assertTrue(s.toolViews.isEmpty());
+  assertEquals("NATIVE_TOOL_UNAUTHORIZED",NativeRecovery.latest(s.runRef.get()).code());
+  assertTrue(NativeToolSchema.tools(Set.of(code)).isEmpty());
  }
  @Test void everyRetiredAppShortcutIsRejectedBeforeAnyToolRequestEvenInPersistedRuns()throws Exception {
   for(var code:NativeToolSchema.PILOT)if(!DesktopInteractionPolicy.allows(code))legacyRejected(code);
@@ -31,7 +32,8 @@ class GenericDesktopBoundaryTest {
    when(s.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply(null,List.of(
            s.tc("unauthorized","uia_snapshot",args)),null,"tool_calls"));
    s.coordinator.process(s.runId);
-   verify(s.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_TOOL_UNAUTHORIZED"),nullable(UUID.class));
+   assertEquals("QUEUED",s.runRef.get().state());
+   assertEquals("NATIVE_TOOL_UNAUTHORIZED",NativeRecovery.latest(s.runRef.get()).code());
    assertTrue(s.calls.isEmpty());
    assertTrue(s.toolViews.isEmpty());
   }
@@ -52,8 +54,13 @@ class GenericDesktopBoundaryTest {
   var resumed=new Phase11RealPathVerificationTest.Scenario();var r=resumed.runRef.get();
   resumed.runRef.set(new LoopStore.Run(r.id(),r.owner(),r.device(),r.state(),r.revision(),r.epoch(),r.requests(),r.calls(),r.deadline(),r.tools(),r.repairs(),r.stop(),r.promptVersion(),r.schemaVersion(),"PRIVATE",0,UUID.randomUUID()));
   when(resumed.provider.requestNative(anyList(),anySet())).thenReturn(new NativeReply("Đã hoàn tất đăng nhập trên ứng dụng.",List.of(),null,"stop"));
-  resumed.coordinator.process(resumed.runId);assertEquals("FAILED",resumed.runRef.get().state());
-  verify(resumed.chats).state(any(),eq(ChatStore.State.FAILED),eq("NATIVE_OBSERVATION_REQUIRED"),nullable(UUID.class));
+   resumed.coordinator.process(resumed.runId);
+   assertEquals("QUEUED",resumed.runRef.get().state());
+   assertEquals("NATIVE_OBSERVATION_REQUIRED",NativeRecovery.latest(resumed.runRef.get()).code());
+   resumed.coordinator.process(resumed.runId);
+   assertEquals("FAILED",resumed.runRef.get().state());
+   verify(resumed.chats,never()).state(any(),eq(ChatStore.State.SUCCEEDED),any(),any());
+   verify(resumed.chats,never()).controlReply(any(),contains("Đã hoàn tất đăng nhập"));
  }
  @Test void genericPrivateAndUacCancelTheRemainingBatchAndResumeCannotAssumeSuccess()throws Exception {privateAndUacHandoff();}
  static void denialStopsGenericBatch()throws Exception{

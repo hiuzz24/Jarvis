@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.89",NativePrompt.VERSION);
+        assertEquals("native-v1.90",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("Never click noBounds=true."));
         for (String source : List.of(NativePrompt.SYSTEM,NativeToolSchema.function("window_input_action").toString())) {
             assertEquals(1,source.split("backOnly",-1).length-1);
@@ -418,7 +418,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.74",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.75",NativeToolSchema.VERSION);
         var motion=NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/text/description").asText();
         for (String phrase : List.of("virtual miss","hidden control","slider:name","button:name","foreground","UIA or keys"))
@@ -586,6 +586,7 @@ class NativeProviderTest {
             var packet=NativeRuntimeContext.project(history,"DRIVE",true,null,false,cap?1:3,null,List.of(),cap);
             for(var body:List.of(provider.buildNativeRequest(packet,readers),provider.buildNativeStreamRequest(packet,readers))) {
                 assertEquals("none",body.path("tool_choice").textValue());
+                assertFalse(body.has("tools"));
                 assertEquals("tool",body.at("/messages/3/role").textValue());
                 assertEquals(data,body.at("/messages/3/content").textValue());
                 assertFalse(body.toString().contains("reportOnly"));
@@ -665,7 +666,7 @@ class NativeProviderTest {
         }
         assertEquals("$.text:required",NativeToolSchema.validationError("window_input_action",keyProposal().without("text")));
         assertNull(NativeToolSchema.validationError("window_input_action",keyProposal().put("action","click").put("text","")));
-        assertEquals("$.text:type",NativeToolSchema.validationError("window_input_action",keyProposal().put("action","click").putNull("text")));
+        assertNull(NativeToolSchema.validationError("window_input_action",keyProposal().put("action","click").putNull("text")));
         verifyNoInteractions(http);
     }
 
@@ -741,5 +742,89 @@ class NativeProviderTest {
         assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("offset",5)));
         assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("citation_for","secret")));
         assertNull(dev.jarvis.shared.protocol.ToolCatalog.arguments("uia_snapshot",request.deepCopy().put("read_after_link","other")));
+    }
+
+    @Test void malformedCallsHaveTheSameSafeCauseForJsonAndSse() {
+        for (String code:List.of("EMPTY_REPLY","TOO_MANY_CALLS","CALLS_FINISH_MISMATCH","CALLS_TYPE","CALL_INDEX")) {
+            var packet=call(null,"uia_snapshot","{}");
+            var choice=(ObjectNode)packet.at("/choices/0");
+            var message=(ObjectNode)choice.path("message");
+            var calls=(ArrayNode)message.path("tool_calls");
+            ((ObjectNode)calls.get(0)).put("index",0);
+            switch(code) {
+                case "EMPTY_REPLY" -> { calls.removeAll(); choice.put("finish_reason","stop"); message.put("content","  "); }
+                case "TOO_MANY_CALLS" -> {
+                    for(int i=1;i<=8;i++) calls.add(((ObjectNode)calls.get(0)).deepCopy().put("index",i).put("id","c"+i));
+                }
+                case "CALLS_FINISH_MISMATCH" -> choice.put("finish_reason","stop");
+                case "CALLS_TYPE" -> message.put("tool_calls","do-not-log");
+                case "CALL_INDEX" -> ((ObjectNode)calls.get(0)).put("index",1);
+            }
+            var e=assertThrows(AiProvider.Failure.class,()->parse(packet),code);
+            assertEquals(code,FailureDetails.nativeCause(e.diagnostic()));
+            choice.set("delta",choice.remove("message"));
+            e=assertThrows(AiProvider.Failure.class,()->provider.parseNativeStream(
+                    java.util.stream.Stream.of("data: "+packet,"data: [DONE]"),allowed,()->true),code);
+            assertEquals(code,FailureDetails.nativeCause(e.diagnostic()));
+            assertFalse(e.toString().contains("do-not-log"));
+        }
+    }
+
+    @Test void incompleteOrReorderedStreamCannotSmuggleASubsetOfCalls() {
+        for (String tail:List.of("{\"index\":false}","{\"index\":\"0\"}","{\"index\":0.5}",
+                "{\"index\":-1}","{\"index\":1,\"function\":{\"arguments\":\"{}\"}}",
+                "{\"index\":0,\"id\":\"other\"}","{\"index\":0,\"function\":{\"arguments\":123}}")) {
+            var packet=call(null,"uia_snapshot","{}");
+            var choice=(ObjectNode)packet.at("/choices/0");
+            choice.set("delta",choice.remove("message"));
+            var calls=(ArrayNode)choice.at("/delta/tool_calls");
+            ((ObjectNode)calls.get(0)).put("index",0);
+            try { calls.add(json.readTree(tail)); } catch(Exception invalid) { throw new AssertionError(invalid); }
+            var e=assertThrows(AiProvider.Failure.class,()->provider.parseNativeStream(
+                    java.util.stream.Stream.of("data: "+packet,"data: [DONE]"),allowed,()->true));
+            assertTrue(Set.of("CALL_INDEX","CALLS_TYPE","NATIVE_CALL_ID").contains(e.diagnostic()),e::diagnostic);
+        }
+    }
+
+    @Test void onlyExplicitNullTextOnThreePointerActionsIsCanonicalizedForDispatchAndReplay() throws Exception {
+        for(String action:List.of("click","double_click","right_click","type","type_and_submit","hotkey","scroll")) {
+            var original=keyProposal().put("action",action).putNull("text");
+            var reply=parse(call(null,"window_input_action",original.toString()));
+            var proposal=reply.toolCalls().getFirst();
+            if(Set.of("click","double_click","right_click").contains(action)) {
+                assertNull(NativeToolSchema.validationError("window_input_action",original));
+                assertNull(proposal.validationError());
+                assertEquals("",proposal.arguments().path("text").textValue());
+                assertEquals(proposal.arguments(),json.readTree(proposal.argumentsRaw()));
+                assertTrue(original.path("text").isNull());
+                original.remove("text");
+                assertEquals("$.text:required", NativeToolSchema.validationError("window_input_action",original));
+            } else {
+                assertEquals("$.text:type",proposal.validationError(),action);
+                assertTrue(proposal.arguments().path("text").isNull());
+            }
+        }
+    }
+
+    @Test void unsafeResponseAndProviderFilterWinOverFormatRecoveryInBothTransports() {
+        for(boolean filtered:List.of(false,true)) {
+            var packet=call(null,"shell",filtered?"{}":"{\"action\":\"\\u0066ixture_native_key_not_real\"}");
+            var choice=(ObjectNode)packet.at("/choices/0");
+            choice.put("finish_reason",filtered?"content_filter":"stop");
+            ((ObjectNode)choice.at("/message/tool_calls/0")).put("index",0);
+            String expected=filtered?"PROVIDER_CONTENT_FILTER":"SENSITIVE_CONTENT";
+            assertEquals(expected,assertThrows(AiProvider.Failure.class,()->parse(packet)).code());
+            choice.set("delta",choice.remove("message"));
+            assertEquals(expected,assertThrows(AiProvider.Failure.class,()->provider.parseNativeStream(
+                    java.util.stream.Stream.of("data: "+packet,"data: [DONE]"),allowed,()->true)).code());
+        }
+    }
+
+    @Test void reportFactsSuppressAllWireToolsEvenWithReadHistory() {
+        var body=provider.buildNativeRequest(List.of(NativeMessage.user("status"),
+                NativeMessage.facts("{}",true)),Set.of("uia_snapshot","window_input_action"));
+        assertFalse(body.has("tools"));
+        assertEquals("none",body.path("tool_choice").textValue());
+        assertEquals("disabled",body.at("/thinking/type").textValue());
     }
 }

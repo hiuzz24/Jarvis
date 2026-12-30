@@ -45,6 +45,12 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
         @Override public String toString() { return "Method[redacted]"; }
     }
 
+    static String methodKey(List<LoopStore.Call> calls,String tool,JsonNode args) {
+        var m=method(calls,new LoopStore.Call("",Integer.MAX_VALUE,tool,args,"","","",null,null));
+        // No raw method data is logged or persisted.
+        return FailureDetails.fingerprint(String.join("\0",m.kind(),m.operation(),m.subject(),m.direction()));
+    }
+
     private static Method method(List<LoopStore.Call> calls,LoopStore.Call step) {
         var args=step.arguments();
         if (!ToolCatalog.WINDOW_INPUT_ACTION.equals(step.code())) {
@@ -85,18 +91,39 @@ record NativeNavigationCycle(Kind kind, int firstOrdinal, int repeatOrdinal, int
         for(int i=0;i<calls.size();i++) {
             var c=calls.get(i);
             if(blocked(c)) { methods.add(method(calls,c));continue; }
-            if (methods.isEmpty() || !"uia_snapshot".equals(c.code()) || !NativeFeedback.verifiedRead(c))continue;
-            var history=calls.subList(0,i+1);
-            var feedback=NativeFeedback.latest(history);
-            // A new ID, a click receipt, a changed URL on a loop, or the model claiming
-            // progress cannot reset the count. Require an actual checked reaction.
-            if(feedback!=null && feedback.after()==c && !feedback.needsRead()
-                    && feedback.transition()==dev.jarvis.shared.protocol.WindowTransition.EXPECTED
-                    && NativeFeedback.provesWindow(feedback.action(),c.result().path("data"))
-                    && feedback.before()!=null && !sameVisibleState(feedback.before().result().path("data"),c.result().path("data"))
-                    && detect(history)==null) methods.clear();
+            if (!methods.isEmpty() && provedProgress(calls,i)) methods.clear();
         }
         return methods;
+    }
+
+    // A new id, a reread, a receipt without a changed screen, a cycle and prose are not progress.
+    private static boolean provedProgress(List<LoopStore.Call> calls,int i) {
+        var c=calls.get(i);
+        if (!"uia_snapshot".equals(c.code()) || !NativeFeedback.verifiedRead(c)) return false;
+        var history=calls.subList(0,i+1);
+        var feedback=NativeFeedback.latest(history);
+        return feedback!=null && feedback.after()==c && !feedback.needsRead()
+                && feedback.transition()==dev.jarvis.shared.protocol.WindowTransition.EXPECTED
+                && NativeFeedback.provesWindow(feedback.action(),c.result().path("data"))
+                && feedback.before()!=null && !sameVisibleState(feedback.before().result().path("data"),c.result().path("data"))
+                && detect(history)==null;
+    }
+
+    static int progressAfter(List<LoopStore.Call> calls,int watermark) {
+        for (int i=calls.size()-1;i>=0 && calls.get(i).ordinal()>watermark;i--) {
+            if (!provedProgress(calls,i)) continue;
+            var proof=NativeFeedback.latest(calls.subList(0,i+1));
+            // A new tree of an already proven result must not refresh the retry allowance.
+            int first=i;
+            for(int j=i-1;j>=0 && calls.get(j).ordinal()>proof.action().ordinal();j--)
+                if (provedProgress(calls,j))first=j;
+            return calls.get(first).ordinal()>watermark ? calls.get(first).ordinal():-1;
+        }
+        return -1;
+    }
+
+    static boolean readOnly(List<LoopStore.Call> calls,LoopStore.Run run) {
+        return NativeRecovery.report(run) || readOnly(calls);
     }
 
     static int blocks(List<LoopStore.Call> calls) { return stalled(calls).size(); }

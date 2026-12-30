@@ -142,7 +142,12 @@ import static org.mockito.Mockito.*;
         UUID id=run("Only use the existing reader window.");
         reply(call("escape","DESKTOP_SHELL"));loop.process(id);
         assertTrue(store.calls(id).isEmpty());
-        assertTrue(store.find(id).orElseThrow().terminal());
+        var blocked=store.find(id).orElseThrow();
+        assertEquals("QUEUED",blocked.state());
+        assertEquals("NATIVE_TOOL_UNAUTHORIZED",NativeRecovery.latest(blocked).code());
+        assertEquals(ToolProtocol.ACQUIRE_WINDOW,ExistingWindowIntent.anchor(store.calls(id)));
+        assertEquals(0,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
+        loop.cancel(id);
     }
 
     private UUID run() { return run("Synthetic request"); }
@@ -423,7 +428,12 @@ import static org.mockito.Mockito.*;
         loop.recover();
         loop.reconcile();
         loop.reconcile();
-        assertEquals("unknown",store.calls(id).get(0).result().path("status").asText());
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        var refused=store.calls(id).getFirst().result();
+        assertEquals("failed",refused.path("status").asText());
+        assertEquals("EXECUTION_UNKNOWN",refused.path("code").asText());
+        assertFalse(refused.path("effectOccurred").asBoolean(true));
+        assertEquals("UNCERTAIN",history.get(OWNER,request).status().name());
         assertNull(store.calls(id).get(1).request());
         assertEquals(1,jdbc.sql("SELECT count(*) FROM tool_requests WHERE owner_id=? AND device_id=?").params(OWNER,device).query(Integer.class).single());
     }
@@ -445,7 +455,9 @@ import static org.mockito.Mockito.*;
         UUID id=run();
         reply(call("a","uptime"),call("b","uptime"));
         loop.process(id);
-        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        var rejected=store.find(id).orElseThrow();
+        assertEquals("QUEUED",rejected.state());
+        assertEquals("LOOP_BLOCKED",NativeRecovery.latest(rejected).wire());
         assertEquals(0,store.calls(id).size());
         assertEquals(0,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
     }
@@ -691,16 +703,38 @@ import static org.mockito.Mockito.*;
 
     @Test void aModelThatDoesNotAnswerIsAskedAgainTwiceAndNothingIsSentToTheDesktop()throws Exception {
         var silent=new AiProvider.Failure("PROVIDER_TIMEOUT");
-        doThrow(silent).doReturn(new NativeReply("Thông tin đã sẵn sàng.",List.of(),new AiProvider.Usage(10,5),"stop"))
-                .doThrow(silent,silent,silent).doThrow(new AiProvider.Failure("PROVIDER_AUTH")).when(provider).requestNative(anyList(),anySet());
+        var answer=new NativeReply("Thông tin đã sẵn sàng.",List.of(),new AiProvider.Usage(10,5),"stop");
+        doThrow(silent).doReturn(answer).doThrow(silent,silent,silent)
+                .doAnswer(i->{
+                    List<NativeMessage> messages=i.getArgument(0);
+                    assertTrue(messages.getLast().reportOnly());
+                    return new NativeReply("Chưa có dữ liệu.",List.of(),new AiProvider.Usage(10,5),"stop");
+                }).doThrow(new AiProvider.Failure("PROVIDER_AUTH")).when(provider).requestNative(anyList(),anySet());
+        var restored=new LoopCoordinator(new LoopStore(jdbc,json),chats,consents,requests,history,provider,usage,settings,json,tm,true);
         UUID id=run();loop.process(id);assertEquals("QUEUED",store.find(id).orElseThrow().state());
-        loop.process(id);assertEquals("COMPLETED",store.find(id).orElseThrow().state());
-        UUID dead=run();loop.process(dead);loop.process(dead);assertEquals("QUEUED",store.find(dead).orElseThrow().state());
-        loop.process(dead);assertEquals("FAILED",store.find(dead).orElseThrow().state());
-        assertEquals("PROVIDER_TIMEOUT",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(dead).query(String.class).single());
+        moveToDue(restored,id);restored.process(id);assertEquals("COMPLETED",store.find(id).orElseThrow().state());
+        UUID dead=run();loop.process(dead);
+        for(int count=1;count<=2;count++) {
+            var row=store.find(dead).orElseThrow();
+            assertEquals("QUEUED",row.state());
+            assertEquals(count,NativeRecovery.latest(row).total());
+            assertEquals(count,NativeRecovery.latest(row).streak());
+            moveToDue(restored,dead);
+            restored.process(dead);
+        }
+        assertTrue(NativeRecovery.report(store.find(dead).orElseThrow()));
+        restored.process(dead);
+        assertEquals("FAILED",store.find(dead).orElseThrow().state());
+        assertEquals("NATIVE_LOOP_BLOCKED",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(dead).query(String.class).single());
         assertTrue(store.calls(dead).isEmpty());
         UUID refused=run();loop.process(refused);assertEquals("FAILED",store.find(refused).orElseThrow().state());
-        verify(provider,times(6)).requestNative(anyList(),anySet());
+        assertEquals("PROVIDER_AUTH",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(refused).query(String.class).single());
+        verify(provider,times(7)).requestNative(anyList(),anySet());
+    }
+    private void moveToDue(LoopCoordinator instance,UUID id) {
+        var retry=NativeRecovery.latest(store.find(id).orElseThrow());
+        ReflectionTestUtils.setField(instance,"recoveryClock",java.time.Clock.fixed(
+                java.time.Instant.ofEpochMilli(retry.due()),java.time.ZoneOffset.UTC));
     }
     @Test void aFullMinuteDelaysARunningTaskAndStopStillWorks()throws Exception {
         UUID id=run();reply(call("first","uptime"));loop.process(id);verified(current(id));loop.reconcile();
@@ -741,10 +775,11 @@ import static org.mockito.Mockito.*;
         assertEquals(3,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
         loop.reconcile();
         loop.process(id); // Same consumed action is rejected, not dispatched a second time.
-        assertEquals("FAILED",store.find(id).orElseThrow().state());
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
         assertEquals("unknown",store.calls(id).get(1).result().path("status").asText());
         assertEquals("SENT_UNVERIFIED",store.calls(id).get(1).result().path("code").asText());
-        assertEquals("NATIVE_CALL_INVALID",jdbc.sql("SELECT error_code FROM ai_requests WHERE id=?").param(id).query(String.class).single());
+        assertEquals("NATIVE_CALL_ID",NativeRecovery.latest(store.find(id).orElseThrow()).code());
+        assertEquals(1,store.calls(id).stream().filter(c->"window_input_action".equals(c.code()) && c.request()!=null).count());
         assertEquals(3,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
         verify(provider,times(3)).requestNative(anyList(),anySet());
     }
@@ -1636,6 +1671,10 @@ import static org.mockito.Mockito.*;
         assertEquals("uia_snapshot",calls.getLast().code());
         assertNull(calls.getLast().request());
         assertEquals(1,WebReadback.addressWait(calls).failures());
+        var retry=NativeRecovery.latest(store.find(id).orElseThrow());
+        assertEquals(NativeRecovery.Site.DOCUMENT,retry.site());
+        assertEquals("PUBLIC_LINK_LOADING",retry.code());
+        assertEquals(1,retry.total());
         assertTrue(store.addressReadAgeMillis(id,click).isPresent());
         assertFalse(store.addressReadAgeMillis(UUID.randomUUID(),click).isPresent());
         assertFalse(loop.allows(click,OWNER,device,"window_input_action",payload));
@@ -1773,6 +1812,9 @@ import static org.mockito.Mockito.*;
             loop.reconcile();
         }
         assertEquals(5,store.calls(id).size());
+        var documentHistory=NativeRecovery.history(store.find(id).orElseThrow().repairs());
+        assertEquals(List.of("PUBLIC_LINK_LOADING",OwnerWebLaunch.UNREADABLE,OwnerWebLaunch.UNREADABLE),
+                documentHistory.stream().map(NativeRecovery.Event::code).toList());
         assertTrue(store.find(id).orElseThrow().terminal());
         assertEquals(OwnerWebLaunch.UNREADABLE,store.calls(id).getLast().result().path("code").asText());
         verify(provider,times(2)).requestNative(anyList(),anySet());
@@ -1787,5 +1829,54 @@ import static org.mockito.Mockito.*;
         assertEquals(WebReadback.ALTERNATIVE,store.calls(id).getLast().result().path("code").textValue());
         assertTrue(store.messages(id).stream().noneMatch(m -> String.valueOf(m.content()).contains("NEVER_FORWARD")));
         verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
+
+    @Test void unknownInputAndFailedReceiptCommitRetryOnlyTheReceiptAcrossRestart() throws Exception {
+        UUID id=run();
+        observeInputFixture(id,"draft-editor");
+        reply(toolCall("probe","window_input_action",inputArgs("type","synthetic")));
+        loop.process(id);
+        UUID request=current(id);
+        var unknown=json.createObjectNode().put("status","UNKNOWN").put("bindingId","win_0123456789abcdef")
+                .put("snapshotId","uia_0123456789abcdef").put("ref","u1").put("action","type")
+                .put("effectClass","LOCAL_UI").put("effectOccurred","unknown").put("verification","NONE");
+        receiveOutput(request,unknown);
+        var failOnce=spy(new LoopStore(jdbc,json));
+        doThrow(new org.springframework.dao.TransientDataAccessResourceException("temporary"))
+                .doCallRealMethod().when(failOnce).finish(eq(id),any(),any());
+        var broken=new LoopCoordinator(failOnce,chats,consents,requests,history,provider,usage,settings,json,tm,true);
+        broken.executionModeRegistry(app.getBean(ExecutionModeRegistry.class));
+        broken.permitRegistry(app.getBean(InputPermitRegistry.class));
+        broken.reconcile();
+        var pending=store.find(id).orElseThrow();
+        assertEquals("EXECUTING",pending.state());
+        assertEquals(request,current(id));
+        assertEquals(NativeRecovery.Step.DB,NativeRecovery.latest(pending).step());
+        assertEquals(1,NativeRecovery.latest(pending).total());
+        var restored=new LoopCoordinator(new LoopStore(jdbc,json),chats,consents,requests,history,provider,usage,settings,json,tm,true);
+        restored.executionModeRegistry(app.getBean(ExecutionModeRegistry.class));
+        restored.permitRegistry(app.getBean(InputPermitRegistry.class));
+        moveToDue(restored,id);
+        restored.recover();
+        restored.reconcile();
+        var fresh=store.find(id).orElseThrow();
+        assertEquals("QUEUED",fresh.state());
+        assertEquals(2,NativeRecovery.latest(fresh).total());
+        assertEquals(NativeRecovery.Step.UNCERTAIN,NativeRecovery.latest(fresh).step());
+        assertTrue(NativeRecovery.needsRead(store.calls(id)));
+        assertEquals("unknown",store.calls(id).getLast().result().path("effectOccurred").asText());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+        when(provider.requestNative(anyList(),anySet())).thenAnswer(inv->{
+            Set<String> offered=inv.getArgument(1);
+            assertFalse(offered.contains("window_input_action"));
+            assertTrue(offered.contains("uia_snapshot"));
+            return new NativeReply("",List.of(toolCall("again","window_input_action",inputArgs("type","synthetic"))),
+                    new AiProvider.Usage(10,1),"tool_calls");
+        });
+        restored.process(id);
+        restored.reconcile();
+        assertTrue(NativeRecovery.needsRead(store.calls(id)));
+        assertEquals(1,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())&&c.request()!=null).count());
+        assertEquals(2,jdbc.sql("SELECT count(*) FROM tool_requests WHERE device_id=?").param(device).query(Integer.class).single());
     }
 }

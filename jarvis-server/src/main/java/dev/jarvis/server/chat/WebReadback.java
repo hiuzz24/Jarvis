@@ -157,7 +157,7 @@ final class WebReadback {
                     && args.path("ref").asText("-").equals(ref.path("r").asText()) && observed.has("pageHostHash")
                     && !Set.of("click","scroll","hover").contains(action)
                     && !("hotkey".equals(action)&& !PublicNavigation.enter(action,text)))
-                return OwnerWebLaunch.LINK_DENIED;
+                return "BROWSER_LINK_ACTION_REQUIRED";
         }
         if (!locked(owner) || !PublicNavigation.enter(action,text))return null;
         if (observed==null || !observed.hasNonNull("pageHostHash")) return DOCUMENT_REQUIRED;

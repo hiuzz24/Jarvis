@@ -263,7 +263,7 @@ class SteeringOverlapConcurrencyTest {
         assertEquals("WAITING_USER",store.find(old).orElseThrow().state());
         assertTrue(store.find(old).orElseThrow().stop());
         assertEquals(paused.revision(),turns.pause(OWNER,old,deviceA).revision());
-        loop.fail(old, "NATIVE_INTERRUPTED");
+        loop.fail(old, MustStop.NATIVE_INTERRUPTED);
         assertEquals("WAITING_USER",store.find(old).orElseThrow().state());
         UUID key = UUID.randomUUID();
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
@@ -805,7 +805,10 @@ class SteeringOverlapConcurrencyTest {
         assertTrue(DesktopInteractionPolicy.WINDOW_TOOLS.containsAll(scope.tools()));
         replyUia("repeated",ExistingWindowIntent.ASK);
         loop.process(next);
-        assertEquals("FAILED",store.find(next).orElseThrow().state());
+        var refused=store.find(next).orElseThrow();
+        assertEquals("QUEUED",refused.state());
+        assertEquals(ExistingWindowIntent.Choice.KEEP,refused.windowDecision());
+        assertEquals("WINDOW_SCOPE_UNCHANGED",NativeRecovery.latest(refused).code());
         assertTrue(store.calls(next).isEmpty());
         assertEquals("win_0123456789abcdef",store.find(next).orElseThrow().windowAnchor());
     }

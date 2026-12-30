@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.74";
+    static final String VERSION = "native-tools-v1.75";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -272,7 +272,17 @@ final class NativeToolSchema {
         if (node.has("items")) assertStrict(node.get("items"));
         if (node.has("anyOf")) node.get("anyOf").forEach(NativeToolSchema::assertStrict);
     }
+    /** Explicit null for unused pointer text is the only wire coercion. Never mutate history. */
+    static JsonNode normalize(String name, JsonNode args) {
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(name) && args instanceof ObjectNode obj
+                && obj.path("text").isNull()
+                && Set.of("click","double_click","right_click").contains(obj.path("action").asText("")))
+            return obj.deepCopy().put("text","");
+        return args;
+    }
+
     static String validationError(String name, JsonNode args) {
+        args=normalize(name,args);
         if (!PILOT.contains(name)) return "$:unknown_tool";
         var properties = function(name).at("/function/parameters/properties");
         if (!args.isObject()) return "$:object_required";
