@@ -1749,4 +1749,43 @@ import static org.mockito.Mockito.*;
         assertTrue(store.find(id).orElseThrow().terminal());
         verify(provider,times(2)).requestNative(anyList(),anySet());
     }
+
+    @Test void busyUiaOnBoundRereadUsesOnlyRemainingDelaysAndChecksTheFinalHostAnew() throws Exception {
+        var id=startLoadingLink();
+        receiveOutput(dueRead(id,loop,2000),loadingAgain().put("reason","UIA_UNAVAILABLE_USE_VISION"));
+        loop.reconcile();
+        assertTrue(WebReadback.addressWait(store.calls(id)).pending());
+        receiveOutput(dueRead(id,loop,4000),delayedPage("reference.net"));
+        loop.reconcile();
+        var done=store.calls(id);
+        assertEquals("verified",done.getLast().result().path("status").asText());
+        assertEquals(BrowserDestination.hostDigest("reference.net"),done.getLast().result().path("checkedWebHost").textValue());
+        assertEquals(1,done.stream().filter(c->"window_input_action".equals(c.code()) && c.request()!=null).count());
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+        loop.cancel(id);
+    }
+
+    @Test void busyAllThreeTimesNeverReleasesPageOrReclicks() throws Exception {
+        var id=startLoadingLink();
+        for(long ms:List.of(2000L,4000L,8000L)) {
+            receiveOutput(dueRead(id,loop,ms),loadingAgain().put("reason","UIA_UNAVAILABLE_USE_VISION"));
+            loop.reconcile();
+        }
+        assertEquals(5,store.calls(id).size());
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertEquals(OwnerWebLaunch.UNREADABLE,store.calls(id).getLast().result().path("code").asText());
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
+
+    @Test void lookalikeOnDelayedPageIsNeverReleasedEvenWithAValidWindowBinding() throws Exception {
+        var id=startLoadingLink();
+        var lookalike=delayedPage("example.net").put("title","NEVER_FORWARD");
+        receiveOutput(dueRead(id,loop,2000),lookalike);
+        loop.reconcile();
+        assertTrue(store.find(id).orElseThrow().terminal());
+        assertEquals(WebReadback.ALTERNATIVE,store.calls(id).getLast().result().path("code").textValue());
+        assertTrue(store.messages(id).stream().noneMatch(m -> String.valueOf(m.content()).contains("NEVER_FORWARD")));
+        verify(provider,times(2)).requestNative(anyList(),anySet());
+    }
 }

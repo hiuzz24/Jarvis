@@ -227,4 +227,17 @@ class WebReadbackTest {
             assertFalse(WebReadback.addressWait(p).pending(),code);
         }
     }
+
+    @org.junit.jupiter.api.Test void onlyDataFreeTransientObservationsCanSpendTheNextBoundAddressDelay() {
+        var value=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("status","UNAVAILABLE")
+                .put("bindingId","").put("snapshotId","").put("app","").put("title","").put("truncated",false);
+        value.putArray("refs"); value.putArray("candidates");
+        for(String gap:java.util.List.of("DOCUMENT_PENDING","UIA_UNAVAILABLE_USE_VISION","UIA_BUSY","DEADLINE_EXCEEDED"))
+            org.junit.jupiter.api.Assertions.assertTrue(DelayedLinkRead.busy(value.put("reason",gap)));
+        for(String danger:java.util.List.of("ACCESS_DENIED","CANCELLED","PRIVATE","STALE","WINDOW_CHANGED","ELEVATED_WINDOW"))
+            org.junit.jupiter.api.Assertions.assertFalse(DelayedLinkRead.busy(value.put("reason",danger)));
+        value.put("reason","DOCUMENT_PENDING");
+        for (String key:java.util.List.of("webSafety","pageHost","reactionTo","texts","sliders"))
+            org.junit.jupiter.api.Assertions.assertFalse(DelayedLinkRead.busy(value.deepCopy().put(key,"unexpected")));
+    }
 }

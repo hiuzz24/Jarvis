@@ -436,9 +436,12 @@ final class WindowsUiaInspector {
         try{raw=backend.readSnapshotPage(target,offset,pageSize,permit);}
         catch(Exception unavailable){
             if(unavailable instanceof InterruptedException){Thread.currentThread().interrupt();throw unavailable;}
-            if(unavailable instanceof ToolFailure failure&&failure.code==Error.CANCELLED)throw unavailable;
+            if(unavailable instanceof ToolFailure failure&&(failure.code==Error.CANCELLED
+                    || failure.code==Error.ACCESS_DENIED))throw unavailable;
+            if(outgoing!=null && !PendingDocumentRead.temporary(unavailable))throw unavailable;
             WindowsTools.check(permit);
             if(!unlocked.getAsBoolean())return snapshotError("UAC_SECURE_DESKTOP",appLabel,titleLabel,"DESKTOP_LOCKED_OR_UAC");
+            if(outgoing!=null)return PendingDocumentRead.unavailable();
             return snapshotError("UNAVAILABLE",appLabel,titleLabel,"UIA_UNAVAILABLE_USE_VISION");
         }
         if (raw == null || raw.state() == SnapshotState.STALE) {

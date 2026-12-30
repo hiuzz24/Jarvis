@@ -93,8 +93,9 @@ final class DelayedLinkRead {
                 || !"uia_snapshot".equals(read.code()) || read.request()==null
                 || !read.arguments().path("app").asText("-").equals(LoopCoordinator.actedOn(click,calls)))
             return OwnerWebLaunch.LINK_DENIED;
-        if ("UNAVAILABLE".equals(now.path("status").textValue())
-                && "DOCUMENT_PENDING".equals(now.path("reason").textValue())) return OwnerWebLaunch.UNREADABLE;
+        // The request's pending-link token and exact selector have already been matched.
+        // Missing data consumes one of the SAME three reads. It is not a new address or authorization.
+        if (busy(now)) return OwnerWebLaunch.UNREADABLE;
         var checked=new LoopStore.Call(read.id(),read.ordinal(),read.code(),read.arguments(),read.fingerprint(),
                 read.target(),"FINAL",read.request(),result);
         if (!NativeFeedback.verifiedRead(checked) || !NativeFeedback.freshId(calls,checked)
@@ -114,5 +115,18 @@ final class DelayedLinkRead {
         org.slf4j.LoggerFactory.getLogger(DelayedLinkRead.class).info(
                 "NEXA link ready oldHost={} targetHost={} actualHost={} verdict=CHECKED",prior,to,actual);
         return null;
+    }
+
+    static boolean busy(JsonNode view) {
+        if (!"UNAVAILABLE".equals(view.path("status").textValue()) || !view.path("bindingId").asText().isEmpty()
+                || !view.path("snapshotId").asText().isEmpty() || !view.path("refs").isEmpty()
+                || !view.path("candidates").isEmpty() || view.has("webSafety") || view.has("pageHost")
+                || view.has("pageHostHash") || view.has("reactionTo") || view.has("texts") || view.has("sliders"))
+            return false;
+        return switch (view.path("reason").asText("")) {
+            case "DOCUMENT_PENDING","UIA_UNAVAILABLE_USE_VISION","UIA_BUSY","DEADLINE_EXCEEDED",
+                 "NATIVE_ERROR","CONTENT_NOT_READY","BROWSER_UNAVAILABLE" -> true;
+            default -> false;
+        };
     }
 }

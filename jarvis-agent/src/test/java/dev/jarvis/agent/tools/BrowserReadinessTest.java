@@ -497,4 +497,91 @@ class BrowserReadinessTest {
             assertEquals(page==same || page==null,PendingDocumentRead.awaiting(key,view));
         }
     }
+
+    @Test void sixDocumentGapsThenALateEmptyHostlessOrFailedReadAllDeferExactlyOneClick() throws Exception {
+        args.put("input_policy","ROUTINE");
+        for (String finalRead:java.util.List.of("late","empty","noHost","noKey","broken","timeout")) {
+            reads.set(0); sends.set(0); time.set(0);
+            var result=run(knownOrigin(),(w,r,on)->{
+                if (reads.get()<=6) {
+                    time.addAndGet(600_000_000L);
+                    return Evidence.loading();
+                }
+                return switch(finalRead) {
+                    case "late" -> { time.set(5_010_000_000L); yield document(FINAL,""); }
+                    case "empty" -> null;
+                    case "noHost" -> new Evidence("",true,"");
+                    case "noKey" -> ready;
+                    case "timeout" -> throw new ToolFailure(ToolProtocol.Error.DEADLINE_EXCEEDED);
+                    default -> throw new java.io.IOException("not for logging");
+                };
+            });
+            assertEquals(7,reads.get(),finalRead);
+            assertEquals(1,sends.get(),finalRead);
+            assertTrue(dev.jarvis.shared.protocol.PendingPublicLink.valid(result),finalRead+result);
+            assertTrue(ToolCatalog.validOutput("window_input_action",result));
+            assertFalse(result.has("linkTransition"));
+            assertFalse(result.toString().contains("reference.net"));
+        }
+    }
+
+    @Test void gapAndDeadlineNeverOverrideAWarningPrivateControlUnsafeDestinationOrOutgoingPage() throws Exception {
+        args.put("input_policy","ROUTINE");
+        var warning=new Evidence(null,false,"",false,"",false,PublicNavigation.Verdict.WARNING);
+        for (var answer:java.util.List.of(warning, new Evidence(null,false,null),
+                document("https://www.example.org/first",""),
+                new Evidence(null,false,"",false,"",false,PublicNavigation.Verdict.BLOCK),
+                document("https://example.net/details",""),document("https://reference.net/login",""))) {
+            reads.set(0); sends.set(0); time.set(0);
+            var result=run(knownOrigin(),(w,r,on)->{
+                if (reads.get()==1) return Evidence.loading();
+                time.set(5_010_000_000L);
+                return answer;
+            });
+            assertEquals(1,sends.get());
+            assertFalse(result.has("pendingLink"));
+            assertFalse(result.has("linkTransition"));
+        }
+        for (var code:java.util.List.of(ToolProtocol.Error.CANCELLED,ToolProtocol.Error.ACCESS_DENIED,
+                ToolProtocol.Error.BROWSER_IDENTITY_CHANGED)) {
+            reads.set(0); sends.set(0); time.set(0);
+            var failure=assertThrows(ToolFailure.class,()->run(knownOrigin(),(w,r,on)->{
+                if (reads.get()==1) return Evidence.loading();
+                throw new ToolFailure(code);
+            }));
+            assertEquals(code,failure.code);
+            assertEquals(1,sends.get());
+        }
+    }
+
+    @Test void boundSnapshotTurnsOnlyTransientReadFailureIntoEmptyUnavailableData() throws Exception {
+        for (Exception ex:java.util.List.of(new java.io.IOException("private bytes"),
+                new ToolFailure(ToolProtocol.Error.NATIVE_ERROR), new ToolFailure(ToolProtocol.Error.DEADLINE_EXCEEDED))) {
+            var empty=PendingDocumentRead.read(active::get,()->{throw ex;});
+            assertEquals("UNAVAILABLE",empty.path("status").asText());
+            assertEquals("UIA_UNAVAILABLE_USE_VISION",empty.path("reason").asText());
+            assertTrue(ToolCatalog.validOutput("uia_snapshot",empty));
+            assertFalse(empty.toString().contains("private"));
+        }
+        for (var error:java.util.List.of(ToolProtocol.Error.ACCESS_DENIED,ToolProtocol.Error.CANCELLED,
+                ToolProtocol.Error.BROWSER_IDENTITY_CHANGED, ToolProtocol.Error.STOP_UNQUIESCED)) {
+            assertEquals(error,assertThrows(ToolFailure.class,()->PendingDocumentRead.read(active::get,
+                    ()->{throw new ToolFailure(error);})).code);
+        }
+        assertThrows(SecurityException.class,()->PendingDocumentRead.read(active::get,()->{throw new SecurityException();}));
+        assertThrows(ToolFailure.class,()->PendingDocumentRead.read(active::get,
+                ()->{active.set(false);throw new java.io.IOException();}));
+    }
+
+    @Test void documentProbeNeverConfusesABlankWithCredentialsOrALostRoot() throws Exception {
+        assertNull(BrowserLinkGuard.classifyProbe(true,3,"PROBE_INITIAL_BLANK"));
+        for (var issue:java.util.List.of("PROBE_CREDENTIAL","PROBE_NON_WEB","PROBE_INVALID_ADDRESS"))
+            assertEquals(PublicNavigation.Verdict.BLOCK,BrowserLinkGuard.classifyProbe(true,3,issue).state());
+        for (var issue:java.util.List.of("PROBE_ROOT","PROBE_ROOT_CHANGED","PROBE_SURFACE_CHANGED","PROBE_ADDRESS_CHANGED"))
+            assertThrows(ToolFailure.class,()->BrowserLinkGuard.classifyProbe(true,3,issue));
+        assertEquals(PublicNavigation.Verdict.WARNING,BrowserLinkGuard.classifyProbe(true,0,
+                "{\"surfaceText\":\"Your connection is not private\"}").state());
+        assertEquals(PublicNavigation.Verdict.BLOCK,BrowserLinkGuard.classifyProbe(true,0,
+                "{\"documentAddress\":\"https://user:pass@example.org/page\"}").state());
+    }
 }

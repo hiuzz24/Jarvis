@@ -542,6 +542,9 @@ Test: đổi lệnh ở chín thời điểm mà `SteeringOverlapConcurrencyTest
 
 #### B1. Xếp loại kết quả sau mỗi thao tác (chức năng 5, 10)
 
+**Đợt gộp B, 30/12/2026 · CHỈ CÓ MÃ.** Sau một cú bấm liên kết công khai đã có DOCUMENT_PENDING, lần đọc trễ, rỗng, thiếu miền hoặc lỗi kỹ thuật chỉ xin đọc mới. Không nhận miền hay nội dung từ lần trễ. UIA bận trừ vào ba lần đọc 2, 4, 8 giây. Giữ nguyên quyền, kiểm trang, HWND, PID, thời điểm mở, epoch, giới hạn nhiệm vụ và chỉ một cú bấm.
+
+
 - A (Owner duyệt 29/12/2026). Nếu thao tác ROUTINE đã gửi nhưng kết quả còn UNKNOWN, hoặc biên nhận xác nhận chưa gửi, sau một cây UIA mới chứng minh đúng cửa sổ ở trước thì được đề xuất bước khác. Cấm lặp lại tác dụng chưa rõ, không coi là đã xong. Bước mới phải qua đủ chốt đích, hệ quả, quyền và permit. Cửa sổ nền, khác ứng dụng, mất đích hay bị ngắt vẫn khóa. Điều này khác thử lại cùng việc theo N3.
 - C (Owner duyệt 29/12/2026). Chỉ khi đọc UIA trả BROWSER_DOMAIN_UNVERIFIED mới cho đọc lại cùng cửa sổ tối đa ba lần, không tiết lộ trang và không cho thao tác trong lúc chờ. Ba lần đọc lại cách lúc nhận xong kết quả chưa rõ liền trước ít nhất 2, 4 và 8 giây, bao gồm thời gian xử lý đã qua. Giữ nguyên hạn tác vụ, kiểm Dừng và quyền trong lúc chờ. Không gửi lại Enter hay gọi model để đợi. Lần thứ tư chưa đọc được thì dừng. Không thử lại cảnh báo bảo mật hay sai miền. Chỉ một thao tác thực sự gửi đi mới tính lại từ đầu.
 

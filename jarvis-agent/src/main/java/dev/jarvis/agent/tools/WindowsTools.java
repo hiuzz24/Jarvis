@@ -520,9 +520,14 @@ final class WindowsTools implements AutoCloseable {
                         if (source!=null) outgoing.set(source.documentKey());
                         return source;
                     }
-                    if (inspected==null || !documentBound(inspected)) return null;
-                    var observed=BrowserLinkGuard.probe(window,null,active);
-                    return documentBound(inspected) ? observed : null;
+                    if (inspected==null || !documentBound(inspected)) throw new ToolFailure(Error.ACCESS_DENIED);
+                    try {
+                        return BrowserLinkGuard.probe(window,null,active);
+                    } finally {
+                        // A changed window or task cannot leave behind a delayed-read capability.
+                        if (!documentBound(inspected) || task==null || !task.equals(currentExecutionTask)
+                                || keys!=webWindowKeys) throw new ToolFailure(Error.ACCESS_DENIED);
+                    }
                 }, () -> backend.windowInputAction(args,permitted,sessionActive));
         if (PendingPublicLink.valid(receipt) && inspected!=null && keys==webWindowKeys
                 && task!=null && task.equals(currentExecutionTask) && documentBound(inspected)
@@ -542,9 +547,7 @@ final class WindowsTools implements AutoCloseable {
         if (!bound.getAsBoolean() || !pending.claim(currentExecutionTask,token,target,windows.foregroundHwnd(),
                 emergencyStop.physicalInputEpoch())) throw new ToolFailure(Error.ACCESS_DENIED);
         // Read only this HWND; an app name alone could resolve to a different browser/profile.
-        var snapshot=backend.readAfterLink(target,pending.outgoing,bound);
-        if (!bound.getAsBoolean()) throw new ToolFailure(Error.ACCESS_DENIED);
-        return snapshot;
+        return PendingDocumentRead.read(bound,() -> backend.readAfterLink(target,pending.outgoing,bound));
     }
 
     private boolean documentBound(DocumentReadback pending) {

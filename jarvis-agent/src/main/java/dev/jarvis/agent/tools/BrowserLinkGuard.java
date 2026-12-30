@@ -8,6 +8,7 @@ import dev.jarvis.shared.protocol.BrowserLinkPolicy;
 import dev.jarvis.shared.protocol.PendingPublicLink;
 import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.PublicNavigation;
+import dev.jarvis.shared.protocol.ToolProtocol;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +41,12 @@ final class BrowserLinkGuard {
     }
     @FunctionalInterface interface Click { JsonNode send() throws Exception; }
 
+    private enum ReadGap { LATE, EMPTY, NO_HOST, READ_ERROR }
+
+    private static void gap(ReadGap kind) {
+        System.out.println("NEXA browser document read="+kind);
+    }
+
     /** Only log categories emitted by our helper. Its stdout can also contain private UI data. */
     static String documentFault(int exitCode, String stdout) {
         if (exitCode != 3 || stdout == null) return "UNCLASSIFIED";
@@ -53,19 +60,42 @@ final class BrowserLinkGuard {
 
     static Evidence probe(WindowCandidate window, String runtime, BooleanSupplier active) throws Exception {
         WindowsTools.check(active);
-        if (!sameProcess(window)) return null;
+        if (!sameProcess(window)) throw new ToolFailure(ToolProtocol.Error.BROWSER_IDENTITY_CHANGED);
         var output = WindowsUiaInspector.PowerShellUiaBackend.runUiaScript(window,
                 runtime == null ? "probe_document" : "probe_link", runtime, null, null, null, active, 4);
         WindowsTools.check(active);
-        if (output.exitCode() != 0 || !sameProcess(window) || output.stdout().isBlank()) {
-            System.out.println("NEXA browser probe phase=" + (runtime == null ? "document" : "link")
-                    + " exitCode=" + output.exitCode() + " empty=" + output.stdout().isBlank()
-                    + (runtime == null ? " reason=" + documentFault(output.exitCode(), output.stdout()) : ""));
-            return null;
+        if (!sameProcess(window)) throw new ToolFailure(ToolProtocol.Error.BROWSER_IDENTITY_CHANGED);
+        return classifyProbe(runtime==null,output.exitCode(),output.stdout());
+    }
+
+    static Evidence classifyProbe(boolean document,int exit,String raw) throws Exception {
+        if (exit!=0) {
+            if (!document) return null;
+            String issue=documentFault(exit,raw);
+            return switch (issue) {
+                case "PROBE_INITIAL_BLANK","PROBE_MISSING","PROBE_OFFSCREEN" -> null;
+                case "PROBE_EXCEPTION","PROBE_DPI" -> throw new ToolFailure(ToolProtocol.Error.NATIVE_ERROR);
+                case "PROBE_CREDENTIAL","PROBE_INVALID_ADDRESS","PROBE_NON_WEB","PROBE_NOT_READ_ONLY" ->
+                        new Evidence(null,false,"",false,"",false,PublicNavigation.Verdict.BLOCK);
+                default -> throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+            };
         }
-        if (runtime == null && "DOCUMENT_PENDING".equals(output.stdout())) return Evidence.loading();
-        if ("PRIVATE".equals(output.stdout())) return new Evidence(null, false, null);
-        return parseEvidence(dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(output.stdout()));
+        if (raw==null || raw.isBlank()) return null;
+        if (document && "DOCUMENT_PENDING".equals(raw)) return Evidence.loading();
+        if ("PRIVATE".equals(raw)) return new Evidence(null, false, null);
+        var data=dev.jarvis.shared.protocol.AgentProtocol.mapper().readTree(raw);
+        if (document && data!=null) {
+            String address=data.path("documentAddress").asText("");
+            var state=PublicNavigation.document(address,data.path("surfaceText").asText(""));
+            // Denial takes precedence over missing metadata and the deadline.
+            if (!state.readable() && (!address.isBlank() || state!=PublicNavigation.Verdict.BLOCK))
+                return new Evidence(null,false,"",false,"",false,state);
+            if (data.path("host").asText("").isBlank() || address.isBlank())
+                return new Evidence("",false,"");
+        }
+        var evidence=parseEvidence(data);
+        if (document && evidence==null) throw new ToolFailure(ToolProtocol.Error.ACCESS_DENIED);
+        return evidence;
     }
 
     static Evidence parseEvidence(JsonNode json) {
@@ -161,7 +191,7 @@ final class BrowserLinkGuard {
         var budget = new DocumentReadback.Budget(clock);
         BooleanSupplier readPermit = active;
         String actual = null;
-        boolean loading=false;
+        boolean sawPending=false;
         do {
             WindowsTools.check(active);
             Evidence after;
@@ -172,13 +202,17 @@ final class BrowserLinkGuard {
                 throw interrupted;
             } catch (Exception unavailable) {
                 WindowsTools.check(active);
-                after = null;
+                if (!PendingDocumentRead.temporary(unavailable)) throw unavailable;
+                boolean late=unavailable instanceof ToolFailure t && t.code==ToolProtocol.Error.DEADLINE_EXCEEDED
+                        || unavailable instanceof java.util.concurrent.TimeoutException;
+                gap(late?ReadGap.LATE:ReadGap.READ_ERROR);
+                break;
             }
             WindowsTools.check(active);
             // An explicit gap is distinct from a positive read of the old document.
             // Recheck every surface before deciding to wait. Never issue the click again.
-            loading=Evidence.loading().equals(after);
-            if (loading) {
+            if (Evidence.loading().equals(after)) {
+                sawPending=true;
                 if (!budget.waitForDocument(active)) break;
                 audit(oldHost,target,null,"DOCUMENT_PENDING");
                 continue;
@@ -187,10 +221,10 @@ final class BrowserLinkGuard {
                 audit(oldHost,target,after.host(),denied(after.state()));
                 return fail(args,true,denied(after.state()));
             }
-            if (after == null || after.host() == null || after.pending() || !budget.available()) {
-                audit(oldHost,target,null,"UNREADABLE");
-                return fail(args,true,UNKNOWN);
-            }
+            if (after==null) { gap(ReadGap.EMPTY); break; }
+            if (after.pending() || after.host()==null && after.target()==null)
+                return fail(args,true,after.pending()?UNKNOWN:"PRIVATE_SURFACE");
+            if (after.host()==null || after.host().isBlank()) { gap(ReadGap.NO_HOST); break; }
             actual = BrowserLinkPolicy.publicHost(after.host());
             if (actual==null || !BrowserLinkPolicy.permittedPair(target,actual)
                     || !BrowserLinkPolicy.permittedPair(oldHost,actual)) {
@@ -199,12 +233,15 @@ final class BrowserLinkGuard {
             }
             boolean changed=!BrowserLinkPolicy.sameHost(oldHost,actual);
             if (!changed && expectDocument && after.documentKey()==null) {
-                audit(oldHost,target,actual,"UNREADABLE");
-                return fail(args,true,UNKNOWN);
+                gap(ReadGap.NO_HOST);
+                break;
             }
             if (!changed && (follow || expectDocument && before.documentKey().equals(after.documentKey()))) {
+                // We have positively identified the outgoing document. Never turn it into
+                // a delayed-read capability, even if the next sample is a loading gap.
+                budget.limitToInitialRead();
+                if (sawPending || !budget.available()) break;
                 if (!follow) {
-                    budget.limitToInitialRead();
                     if (!budget.available()) break;
                     readPermit=() -> active.getAsBoolean() && budget.available();
                     audit(oldHost,target,actual,"OUTGOING_DOCUMENT");
@@ -217,6 +254,11 @@ final class BrowserLinkGuard {
                 audit(oldHost,target,actual,"HOST_ONLY");
                 return fail(args,true,CHANGED);
             }
+            if (!budget.available()) {
+                // A late result can veto the transition but never authorize it.
+                gap(ReadGap.LATE);
+                break;
+            }
             WindowsTools.check(active);
             boolean redirected=!BrowserLinkPolicy.sameHost(target,actual);
             audit(oldHost,target,actual,redirected ? "REDIRECT_CHECKED" : changed ? "MATCH":"KEEP_HOST");
@@ -227,7 +269,7 @@ final class BrowserLinkGuard {
             return verified;
         } while (budget.available());
         WindowsTools.check(active);
-        if (loading && budget.allowServerRead() && (follow || expectDocument)
+        if (sawPending && budget.allowServerRead() && (follow || expectDocument)
                 && before.documentKey()!=null && BrowserLinkPolicy.publicScope(scope)
                 && "DRIVE".equals(args.get("execution_mode")) && "ROUTINE".equals(args.get("input_policy"))
                 && "PUBLIC_READING".equals(args.get("link_kind")) && "LOCAL_UI".equals(args.get("effect_class"))
@@ -243,7 +285,6 @@ final class BrowserLinkGuard {
                 return waiting;
             }
         }
-        audit(oldHost,target,actual,"UNVERIFIED");
         return fail(args,true,UNKNOWN);
     }
 
