@@ -74,7 +74,7 @@ record ElementClick(Point point, String reason, boolean alternate, String button
                 "DOCUMENT".equals(scope) || "BROWSER".equals(scope) ? scope : null);
     }
 
-    private static Bounds bounds(JsonNode v) {
+    static Bounds bounds(JsonNode v) {
         if (!v.isArray() || v.size()!=4) return null;
         for (var n:v) if (!n.isInt()) return null;
         var b=new Bounds(v.get(0).intValue(),v.get(1).intValue(),v.get(2).intValue(),v.get(3).intValue());

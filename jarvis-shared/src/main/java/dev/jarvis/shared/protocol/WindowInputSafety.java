@@ -268,6 +268,15 @@ public final class WindowInputSafety {
             for (var ref : refs) {
                 if (targetRef.equals(ref.path("r").asText(""))) {
                     refFound = true;
+                    if (args.has(SliderTarget.FIELD)) {
+                        var target=SliderTarget.parse(args.path(SliderTarget.FIELD).textValue());
+                        if (target==null || !"slider".equals(ref.path("k").textValue())
+                                || !"click".equals(args.path("action").textValue())) return Tier.OBSERVATION_REQUIRED;
+                        var track=snapshot.path("sliders").path(target.index()-1);
+                        if (track.path("adPlaying").asBoolean() || !target.matches(track,targetRef))
+                            return Tier.OBSERVATION_REQUIRED;
+                    } else if ("slider".equals(ref.path("k").textValue())
+                            && !Set.of("hotkey","hover").contains(args.path("action").asText())) return Tier.OBSERVATION_REQUIRED;
                     if (ref.path("private").asBoolean(false) || ref.path("password").asBoolean(false)) {
                         return Tier.BLOCKED;
                     }

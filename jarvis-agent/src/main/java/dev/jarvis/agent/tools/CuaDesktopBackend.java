@@ -9,6 +9,8 @@ import dev.jarvis.agent.tools.WindowLayout.Bounds;
 import dev.jarvis.agent.voice.WindowsDesktop;
 import dev.jarvis.shared.protocol.LargePayloadProtocol;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.SliderTarget;
+import dev.jarvis.agent.tools.WindowsUiaInspector.Slider;
 import dev.jarvis.shared.protocol.ToolProtocol;
 import dev.jarvis.shared.protocol.WindowInputSafety;
 
@@ -72,7 +74,15 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             String cuaSnapshotId,
             Instant capturedAt,
             List<String> validRefs,
-            Bounds nativeBounds) {
+            Bounds nativeBounds,
+            List<Slider> sliders) {
+        WindowRecord(long hwnd,long pid,long processStartEpochMs,String app,String title,Bounds windowBounds,
+                     double scaleFactor,int imageWidth,int imageHeight,int sdkWidth,int sdkHeight,String bindingId,
+                     String snapshotId,String coordinateSpace,String cuaSnapshotId,Instant capturedAt,List<String> validRefs,
+                     Bounds nativeBounds) {
+            this(hwnd,pid,processStartEpochMs,app,title,windowBounds,scaleFactor,imageWidth,imageHeight,sdkWidth,
+                    sdkHeight,bindingId,snapshotId,coordinateSpace,cuaSnapshotId,capturedAt,validRefs,nativeBounds,List.of());
+        }
         WindowRecord(long hwnd,long pid,long processStartEpochMs,String app,String title,Bounds windowBounds,
                      double scaleFactor,int imageWidth,int imageHeight,int sdkWidth,int sdkHeight,String bindingId,
                      String snapshotId,String coordinateSpace,String cuaSnapshotId,Instant capturedAt,List<String> validRefs) {
@@ -84,6 +94,8 @@ final class CuaDesktopBackend implements DesktopControlBackend {
     private final CuaSdkTransport transport;
     private WindowsUiaInspector.WindowSource liveWindows;
     private HoverPointer hoverPointer;
+    private SliderAction.Probe rangeProbe=SliderAction::inspect;
+    void useRangeProbeForTest(SliderAction.Probe probe) { rangeProbe=probe; }
     void hoverPointer(HoverPointer pointer) { this.hoverPointer = pointer; }
     private final WindowsUiaInspector.PowerShellUiaBackend liveUia = new WindowsUiaInspector.PowerShellUiaBackend();
     private final Map<WindowRecord, Map<String, String>> controlTargets = new ConcurrentHashMap<>();
@@ -396,7 +408,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         }
         var record = new WindowRecord(target.hwnd(), target.pid(), target.processStartEpochMs(),
                 target.exePath(), target.title(), bounds, 1.0, bounds.width(), bounds.height(), bounds.width(), bounds.height(), bid, sid,
-                "UIA_REF", "", Instant.now(), List.copyOf(runtimeIds.keySet()));
+                "UIA_REF", "", Instant.now(), List.copyOf(runtimeIds.keySet()),bounds,snapshot.sliders());
         observations.put(obsKey(bid, sid), record);
         editableTargets.put(record, Map.copyOf(edits));
         controlTargets.put(record, Map.copyOf(runtimeIds));
@@ -1245,6 +1257,21 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             return wireResult("STALE_TARGET", bindingId, snapshotId, ref, action, effectClass, "false", "NONE", "TARGET_IDENTITY_CHANGED");
         }
 
+        String controlId=controlTargets.getOrDefault(rec,Map.of()).get(ref);
+        var trackGoal=SliderTarget.parse(args.get(SliderTarget.FIELD));
+        Slider track=trackGoal==null || trackGoal.index()>rec.sliders().size() ? null : rec.sliders().get(trackGoal.index()-1);
+        boolean onTrack=rec.sliders().stream().anyMatch(s -> s.track() && s.runtimeId().equals(controlId));
+        if (args.containsKey(SliderTarget.FIELD)) {
+            if (!"click".equals(action) || !"UIA_REF".equals(rec.coordinateSpace())
+                    || track==null || !track.track() || !track.runtimeId().equals(controlId)
+                    || !rec.validRefs().contains(ref) || args.containsKey("x") || args.containsKey("y")
+                    || args.containsKey("link_kind") || args.containsKey("chain_from")
+                    || SliderAction.point(track,trackGoal)==null)
+                return wireResult("STALE_TARGET",bindingId,snapshotId,ref,action,effectClass,"false","NONE",
+                        track!=null && track.adPlaying() ? "AD_PLAYING" : "SLIDER_REF_OR_TARGET_INVALID");
+        } else if (onTrack && !"hotkey".equals(action) && !"hover".equals(action)) {
+            return wireResult("STALE_TARGET",bindingId,snapshotId,ref,action,effectClass,"false","NONE","SLIDER_TARGET_REQUIRED");
+        }
         // A person's click activates the window it lands on. The SDK click did not move keyboard focus in 1135
         // (Stop run e75d5531: two snapshots after a click on the editor showed no focused control), so a click on an
         // ordinary app window activates the bound window first, exactly as a hotkey already does. Shell surfaces
@@ -1252,7 +1279,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         // two rejected attempts, a picture and a click (1135 09c29674). The focused editable is still verified below.
         boolean pointerClick = Set.of("click", "double_click", "right_click").contains(action);
         boolean typing = "type".equals(action) || "type_and_submit".equals(action);
-        if (liveWindows != null && ("hotkey".equals(action) || pointerClick || typing) && liveWindows.foregroundHwnd() != rec.hwnd()) {
+        if (liveWindows != null && ("hotkey".equals(action) || pointerClick && track==null || typing) && liveWindows.foregroundHwnd() != rec.hwnd()) {
             var live = liveWindows.findWindow(rec.hwnd()).orElse(null);
             boolean shell = live != null && (liveWindows.desktopShellRole(live) != WindowsUiaInspector.ShellRole.NONE
                     || liveWindows.desktopShellIdentity(live) != WindowsUiaInspector.ShellRole.NONE);
@@ -1346,8 +1373,7 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         int[] shownPoint = null;
         int[] dragEnd = null;
         ClickFrame selected=null;
-        String controlId=controlTargets.getOrDefault(rec,Map.of()).get(ref);
-
+        Slider rangeBefore=null;
         switch (action) {
             case "click", "double_click", "right_click", "hover" -> {
                 int[] mapped;
@@ -1355,6 +1381,13 @@ final class CuaDesktopBackend implements DesktopControlBackend {
                     if (pointerClick) System.out.println("NEXA click source=IMAGE_PIXELS hit=UNCHANGED");
                     mapped = mapToSdkPixels(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
                     shownPoint = mapImagePointToDesktop(rec, Integer.parseInt(args.get("x")), Integer.parseInt(args.get("y")));
+                } else if (track!=null) {
+                    int[] desktop=SliderAction.point(track,trackGoal);
+                    var frame=prepareCuaClickFrame(rec,desktop,entryActive).at(desktop);
+                    if (frame.point()==null) return refusedFrame(frame,bindingId,snapshotId,ref,action,effectClass);
+                    selected=frame;
+                    mapped=frame.point();
+                    shownPoint=desktop;
                 } else {
                     // Only the public-link path has already re-read the link under its signed policy.
                     boolean publicLink="click".equals(action) && "PUBLIC_READING".equals(args.get("link_kind"))
@@ -1543,13 +1576,20 @@ final class CuaDesktopBackend implements DesktopControlBackend {
             }
         } else {
             // A hit test can refuse without any click. Do not paint a press over a blocked target.
-            var covered=guardRefClick(rec,controlId,selected,args,entryActive,emission);
-            if (covered!=null) return covered;
+            ObjectNode covered=null;
+            if (track!=null) {
+                rangeBefore=readRange(rec,track,selected,entryActive);
+                var gap=SliderAction.check(track,trackGoal,rangeBefore);
+                if (gap!=null) return refusedFrame(ClickFrame.failed(gap,null),bindingId,snapshotId,ref,action,effectClass);
+            } else {
+                covered=guardRefClick(rec,controlId,selected,args,entryActive,emission);
+                if (covered!=null) return covered;
+            }
             showPointer(shownPoint, pointerClick || "drag".equals(action));
             if ("scroll".equals(action))
                 System.out.println("NEXA scroll phase=BEGIN route=SDK_WHEEL utc=" + Instant.now());
             res = emission.invoke(transport,cuaTool,withSession(cuaArgs),entryActive);
-            if (pointerClick && backgroundUnavailable(res) && permitted.getAsBoolean()
+            if (pointerClick && track==null && backgroundUnavailable(res) && permitted.getAsBoolean()
                     && (sessionActive == null || sessionActive.getAsBoolean())) {
                 if (windowOnly && liveTarget(rec) == null) {
                     showPointer(shownPoint, false);
@@ -1659,7 +1699,30 @@ final class CuaDesktopBackend implements DesktopControlBackend {
         var receipt = wireResult("SENT_UNVERIFIED", bindingId, snapshotId, ref, action, effectClass,
                 "unknown", "UNVERIFIED", "CUA_ACCEPTED_NEEDS_OBSERVATION");
         if (entry) receipt.put("typedStatus", "COMPLETE").put("submitStatus", "SENT");
+        if (track!=null) SliderAction.describe(receipt,rangeBefore,trackGoal,readRange(rec,track,null,entryActive));
         return receipt;
+    }
+
+    private Slider readRange(WindowRecord rec,Slider expected,ClickFrame landing,BooleanSupplier active)
+            throws InterruptedException {
+        if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean()) return null;
+        var window=liveTarget(rec);
+        if (window==null || !Objects.equals(window.exePath(),rec.app())
+                || !Objects.equals(window.title(),rec.title()) || PrivateSurfacePolicy.isPrivate(window.exePath(),window.title()))
+            return null;
+        var points=landing==null ? List.<Point>of() : landing.landing();
+        try {
+            var sample=rangeProbe.read(window,expected.runtimeId(),points,active);
+            if (!active.getAsBoolean() || !unlockedProbe.getAsBoolean() || !window.equals(liveTarget(rec))
+                    || !liveWindows.windowBounds(window).filter(rec.nativeBounds()::equals).isPresent()
+                    || landing!=null && landing.liveBounds()!=null && !landing.liveBounds().equals(rec.nativeBounds())) return null;
+            for (var p:points) if (liveWindows.windowAtPoint(p.x,p.y)!=rec.hwnd()) return null;
+            return sample;
+        } catch (InterruptedException stop) {
+            throw stop;
+        } catch (Exception unreadable) {
+            return null; // Never substitute the cached value, even if the SDK accepted the input.
+        }
     }
 
     /**

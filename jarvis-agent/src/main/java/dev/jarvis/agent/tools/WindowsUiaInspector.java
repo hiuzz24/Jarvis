@@ -77,7 +77,7 @@ final class WindowsUiaInspector {
             Map.entry("task manager", Set.of("taskmgr")));
 
     private static final Set<String> ALLOWED_KINDS = Set.of(
-            "button", "tab", "checkbox", "menuitem", "listitem", "treeitem", "radio", "link", "edit", "combo", "document");
+            "button", "tab", "checkbox", "menuitem", "listitem", "treeitem", "radio", "link", "edit", "combo", "document", "slider");
     private static final Set<String> ALLOWED_PATTERNS = Set.of("invoke", "select", "toggle", "value", "scroll");
 
     record WindowCandidate(
@@ -118,7 +118,25 @@ final class WindowsUiaInspector {
         @Override public String toString() { return "[local citation]"; }
     }
 
-    record Slider(String name, double min, double max, double value) {
+    record Slider(String name, double min, double max, double value,
+                  String runtimeId, String orientation, WindowLayout.Bounds box, boolean adPlaying) {
+        Slider(String name,double min,double max,double value) {
+            this(name,min,max,value,null,null,null,false);
+        }
+        boolean track() { return runtimeId!=null && orientation!=null && box!=null; }
+
+        static Slider from(JsonNode row) {
+            if (!ToolCatalog.validSliderRange(row)) return null;
+            String label=ToolCatalog.shortPrivateLabel(row.path("name").asText(""));
+            String id=row.path("runtimeId").textValue();
+            String axis=row.path("orientation").asText("");
+            var box=ElementClick.bounds(row.path("box"));
+            boolean track=id!=null && !id.isBlank() && id.length()<=256 && box!=null
+                    && ("horizontal".equals(axis) && box.width()>1 || "vertical".equals(axis) && box.height()>1);
+            return new Slider(label,row.path("min").asDouble(),row.path("max").asDouble(),
+                    row.path("value").asDouble(),track?id:null,track?axis:null,track?box:null,
+                    row.path("adPlaying").asBoolean());
+        }
         @Override public String toString() { return "[slider reading]"; }
     }
 
@@ -126,9 +144,8 @@ final class WindowsUiaInspector {
         if (root.path("private").asBoolean() || !root.path("sliders").isArray()) return List.of();
         var readings = new ArrayList<Slider>();
         for (JsonNode row : root.path("sliders")) {
-            if (!ToolCatalog.validSliderRange(row)) continue;
-            String label = ToolCatalog.shortPrivateLabel(row.path("name").asText(""));
-            readings.add(new Slider(label, row.path("min").asDouble(),row.path("max").asDouble(),row.path("value").asDouble()));
+            var slider=Slider.from(row);
+            if (slider!=null) readings.add(slider);
             if (readings.size() == 8) break;
         }
         return List.copyOf(readings);
@@ -469,8 +486,11 @@ final class WindowsUiaInspector {
         }
         if (raw.state() == SnapshotState.OK && !raw.sliders().isEmpty()) {
             var ranges = out.putArray("sliders");
-            for (var slider : raw.sliders()) ranges.addObject().put("name", slider.name()).put("min",slider.min())
-                    .put("max",slider.max()).put("value",slider.value());
+            for (var slider : raw.sliders()) {
+                var reading=ranges.addObject().put("name",slider.name()).put("min",slider.min())
+                        .put("max",slider.max()).put("value",slider.value());
+                if (slider.adPlaying()) reading.put("adPlaying",true);
+            }
         }
         out.put("title", titleLabel);
         if(shellRole!=null&&shellRole!=ShellRole.NONE)out.put("surfaceRole",shellRole.name());
@@ -510,9 +530,29 @@ final class WindowsUiaInspector {
                     .filter(p -> p != null && ALLOWED_PATTERNS.contains(p))
                     .distinct()
                     .toList();
+            int trackIndex=-1;
+            if ("slider".equals(ref.kind())) {
+                if (ref.noBounds() || !List.of("range").equals(ref.patterns())) continue;
+                for (int i=0;i<raw.sliders().size();i++) {
+                    var row=raw.sliders().get(i);
+                    if (row.track() && ref.runtimeId().equals(row.runtimeId())) {
+                        if (trackIndex!=-1) { trackIndex=-1; break; }
+                        trackIndex=i;
+                    }
+                }
+                if (trackIndex<0 || out.path("sliders").path(trackIndex).has("ref")) continue;
+                validPatterns=List.of("range");
+            }
             if (validPatterns.isEmpty()) continue;
             String label = ToolCatalog.shortPrivateLabel(ref.name() == null ? "" : ref.name());
             String refId = "u" + (idx + 1);
+            ObjectNode track=null;
+            if (trackIndex>=0) {
+                var row=raw.sliders().get(trackIndex);
+                if (!row.name().equals(label)) continue;
+                track=(ObjectNode)out.path("sliders").path(trackIndex);
+                track.put("ref",refId).put("orientation",row.orientation());
+            }
             ObjectNode item = WindowsTools.JSON.objectNode();
             item.put("r", refId);
             item.put("k", ref.kind());
@@ -557,6 +597,7 @@ final class WindowsUiaInspector {
             }
             packedRefs.add(item);
             if (jsonBytes(out) > ToolCatalog.MAX_UIA_SNAPSHOT_BYTES-256) {
+                if (track!=null) track.remove(List.of("ref","orientation"));
                 consumed--;packedRefs.remove(packedRefs.size() - 1);
                 truncated = true;
                 break;

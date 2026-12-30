@@ -108,6 +108,18 @@ public interface INexaTreeWalker {
 
 // Physical screen pixels. The rectangle suggests candidates, never proof of what a click would hit.
 public static class NexaClickPoint {
+    public static string Axis(int orientation,int[] box) {
+        if (box==null || box.Length!=4 || box[2]<=0 || box[3]<=0) return null;
+        // OrientationType.None is common on web tracks. A square has no inferable axis.
+        if (orientation==0) orientation=box[2]>box[3] ? 1 : (box[3]>box[2] ? 2 : 0);
+        return orientation==1 && box[2]>1 ? "horizontal" : orientation==2 && box[3]>1 ? "vertical" : null;
+    }
+    public static bool AdCue(string label) {
+        if (String.IsNullOrEmpty(label) || label.Length>180) return false;
+        return System.Text.RegularExpressions.Regex.IsMatch(label.Trim(),
+            @"^(?:(?:skip (?:this )?ads?|bỏ qua quảng cáo|ad playing|đang phát quảng cáo|ad ends? in|video ad|advertisement)\b|(?:ad|ads|quảng cáo|sponsored|được tài trợ)(?:$|[\s·•:–-]+(?:\(?[0-9]|[a-z]+ ends?\b)))",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    }
     public static bool Within(int[] box, int x, int y, int inset) {
         return box != null && box.Length == 4 && box[2] > 0 && box[3] > 0
             && x >= (long)box[0] + inset && x < (long)box[0] + box[2] - inset
@@ -277,7 +289,7 @@ public static class NexaUia3 {
     // One cross-process call fetches these for the whole tree; reading them one element at a time took over 8 s on a
     // long web page. Scans use the cache; the element that is acted on is always checked again with current values.
     private static readonly int[] ScanProps = { 30001, 30002, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30028, 30070, 30031, 30036, 30034, 30041, 30043, 30079, 30086 };
-    // Sliders and numeric spinners contribute read-only range evidence, never an input ref.
+    // Only a visible, writable slider with an identifiable axis can acquire a range ref.
     private static readonly int[] ScanKinds = { 50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50030 };
     private static object Seen(INexaUIAutomationElement el, int id) {
         try { object v; el.GetCachedPropertyValue(id, out v); return v; } catch { return null; }
@@ -312,21 +324,66 @@ public static class NexaUia3 {
             if (value is double && (double)value >= 0 && (double)value <= 100) scroll.Add(axis, value);
         } catch (COMException) { }
     }
-    private static void AddSlider(INexaUIAutomationElement el, List<Dictionary<string, object>> readings) {
+    // A RangeValue may outlive a hidden player. Do not even report its value without a fresh, visible hit.
+    private static Dictionary<string,object> ReadRange(INexaUIAutomation uia, INexaUIAutomationElement root,
+            INexaUIAutomationElement el, HashSet<int> owners, long hwnd, string required) {
+        if (el==null || !owners.Contains(IntProp(el,30002)) || !Flag(el,30010) || Flag(el,30019)
+                || Flag(el,30022) || !BoolProp(el,30033)) return null;
+        int kind=IntProp(el,30003);
+        if (kind!=50015 && kind!=50016) return null;
+        string rid=Rid(el);
+        if (String.IsNullOrEmpty(rid)) return null;
+        int[] box=PixelBox(el), client=PixelBox(root);
+        int x,y;
+        string hit=NexaClickPoint.Pick(box,client,0,required,
+            (px,py) => ElementHit(uia,el,owners,hwnd,px,py), () => null, out x, out y);
+        if (hit!="CENTER" && hit!="EXPOSED" && hit!="CONFIRMED") return null;
+        object lo,hi,v,ro;
+        el.GetCurrentPropertyValueEx(30049,true,out lo);
+        el.GetCurrentPropertyValueEx(30050,true,out hi);
+        el.GetCurrentPropertyValueEx(30047,true,out v);
+        el.GetCurrentPropertyValueEx(30048,true,out ro);
+        if (!(lo is double && hi is double && v is double)) return null;
+        double min=(double)lo, max=(double)hi, value=(double)v;
+        if (Double.IsInfinity(max-min) || !(min<max && min<=value && value<=max)) return null;
+        string name=StrProp(el,30005);
+        var data=new Dictionary<string,object> {
+            {"name",name.Length<=120 ? name : ""}, {"min",min}, {"max",max}, {"value",value}
+        };
+        string axis=NexaClickPoint.Axis(IntProp(el,30023),box);
+        if (kind==50015 && Object.Equals(ro,false) && axis!=null) {
+            data["runtimeId"]=rid; data["orientation"]=axis; data["box"]=box;
+        }
+        if (!Object.Equals(Rid(el),rid) || Flag(el,30022) || Flag(el,30019) || !Flag(el,30010)
+            || !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(box,PixelBox(el))
+            || !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(client,PixelBox(root))
+            || ElementHit(uia,el,owners,hwnd,x,y)!=true) return null;
+        return data;
+    }
+
+    // Only playback cues, never a site, a selector or the content of an edit.
+    private static bool PlayingAd(INexaUIAutomation uia, INexaUIAutomationElement root,
+            List<INexaUIAutomationElement> all, HashSet<int> owners, INexaCacheRequest scan) {
+        foreach (var e in all) {
+            int kind=SeenInt(e,30003);
+            if ((kind==50000 || kind==50005 || kind==50015) && owners.Contains(SeenInt(e,30002))
+                && !SeenBool(e,30019) && !SeenBool(e,30022) && NexaClickPoint.AdCue(Seen(e,30005) as string)) return true;
+        }
+        IntPtr text,visible;
+        uia.CreatePropertyCondition(30003,50020,out text);
+        uia.CreatePropertyCondition(30022,false,out visible);
+        uia.CreateAndCondition(visible,text,out visible);
+        foreach (var e in Find(root,visible,scan))
+            if (owners.Contains(SeenInt(e,30002)) && !SeenBool(e,30019)
+                && NexaClickPoint.AdCue(Seen(e,30005) as string)) return true;
+        return false;
+    }
+    private static void AddSlider(INexaUIAutomation uia, INexaUIAutomationElement root, INexaUIAutomationElement el,
+            HashSet<int> owners,long hwnd, List<Dictionary<string,object>> readings) {
         try {
-            if (!BoolProp(el, 30033)) return; // IsRangeValuePatternAvailable
-            object lo, hi, v;
-            el.GetCurrentPropertyValueEx(30049, true, out lo);
-            el.GetCurrentPropertyValueEx(30050, true, out hi);
-            el.GetCurrentPropertyValueEx(30047, true, out v);
-            if (!(lo is double && hi is double && v is double)) return;
-            double min = (double)lo, max = (double)hi, value = (double)v;
-            if (Double.IsInfinity(min) || Double.IsInfinity(max) || !(min < max && min <= value && value <= max)) return;
-            string name = Seen(el, 30005) as string ?? "";
-            readings.Add(new Dictionary<string, object> {
-                { "name", name.Length <= 120 ? name : "" }, { "min", min }, { "max", max }, { "value", value }
-            });
-        } catch (COMException) { } // Unavailable range is missing evidence, never a zero position.
+            var row=ReadRange(uia,root,el,owners,hwnd,"");
+            if (row!=null) readings.Add(row);
+        } catch (COMException) { } catch (InvalidOperationException) { } catch (OverflowException) { }
     }
     private static double[] RectProp(INexaUIAutomationElement el) {
         try { object v; el.GetCurrentPropertyValue(30001, out v); return v as double[]; } catch { return null; }
@@ -630,7 +687,7 @@ public static class NexaUia3 {
 
     public static int Run(long hwnd, int ownerId, string action, string targetRid, string pattern, string val, string dir) {
         if (action != "snapshot" && action != "invoke" && action != "probe_control" && action != "probe_box" && action != "restore_window_focus"
-                && action != "probe_link" && action != "probe_click" && action != "probe_document") return 2;
+                && action != "probe_link" && action != "probe_click" && action != "probe_slider" && action != "probe_document") return 2;
         var json = new JavaScriptSerializer();
         IntPtr previousDpi = IntPtr.Zero;
         bool sent = false; // after this, a failed read-back must not look like "nothing was sent"
@@ -644,7 +701,7 @@ public static class NexaUia3 {
             if (root == null || !ValidRoot(root, hwnd, ownerId)) return Stale(action, "PROBE_ROOT");
             var owners = Owners(hwnd, ownerId);
 
-            // Only password fields, ref candidates and read-only sliders matter; a long web page has thousands of others.
+            // Only password fields, ref candidates and range controls matter; a long web page has thousands of others.
             IntPtr wanted; uia.CreatePropertyCondition(30019, true, out wanted);
             foreach (int kind in ScanKinds) {
                 IntPtr one; uia.CreatePropertyCondition(30003, kind, out one);
@@ -661,7 +718,7 @@ public static class NexaUia3 {
 
             foreach (var el in all) {
                 if (owners.Contains(SeenInt(el, 30002)) && !SeenBool(el, 30022) && SeenBool(el, 30010) && SeenBool(el, 30019)) {
-                    if (action == "probe_control" || action == "probe_box" || action == "probe_link" || action == "probe_click" || action == "probe_document") Console.WriteLine("PRIVATE");
+                    if (action == "probe_control" || action == "probe_box" || action == "probe_link" || action == "probe_click" || action == "probe_slider" || action == "probe_document") Console.WriteLine("PRIVATE");
                     else Console.WriteLine(json.Serialize(new Dictionary<string, object> {
                         { "private", true }, { "truncated", false }, { "refs", new object[0] }
                     }));
@@ -761,16 +818,24 @@ public static class NexaUia3 {
                     break;
                 }
                 var sliders = new List<Dictionary<string, object>>();
-                // Read independently from the paged refs. Never emit coordinates or a control handle.
+                // Regardless of paging collect numeric readings. Runtime IDs and geometry stay on this device.
                 foreach (var el in all) {
                     int typeId = SeenInt(el, 30003);
                     if ((typeId != 50015 && typeId != 50016) || !owners.Contains(SeenInt(el, 30002))
                         || !Object.Equals(Seen(el, 30022), false) || !SeenBool(el, 30010)
                         || !Object.Equals(ExplicitState(el, 30019), false)) continue;
-                    AddSlider(el, sliders);
+                    AddSlider(uia,root,el,owners,hwnd,sliders);
                     if (sliders.Count == 8) break;
                 }
                 var refs = new List<Dictionary<string, object>>();
+                var tracks=new HashSet<string>();
+                if (sliders.Count>0) {
+                    bool ad=PlayingAd(uia,root,all,owners,scan);
+                    foreach (var row in sliders) {
+                        if (ad) row["adPlaying"]=true;
+                        if (row.ContainsKey("runtimeId")) tracks.Add((string)row["runtimeId"]);
+                    }
+                }
                 // Live keyboard focus. Chromium can report HasKeyboardFocus=false on the omnibox edit or put focus
                 // on an inner node without patterns; match by RuntimeId, else by the smallest editable ref containing it.
                 string focusRid = ""; double[] focusRect = null; string focusEvidence = "NONE";
@@ -790,9 +855,16 @@ public static class NexaUia3 {
                 Dictionary<string, object> containing = null; double containingArea = double.MaxValue;
                 int pageOffset=0,pageLimit=256,eligible=0;var page=(val??"0,256").Split(',');
                 if(page.Length!=2||!int.TryParse(page[0],out pageOffset)||!int.TryParse(page[1],out pageLimit)||pageOffset<0||pageLimit<1||pageLimit>4096)return 3;
-                foreach (var el in all) {
+                // Keep the same ordering for every page. Prioritise tracks while the player is visible.
+                var ordered=all;
+                if (tracks.Count>0) {
+                    ordered=all.FindAll(e => SeenInt(e,30003)==50015);
+                    ordered.AddRange(all.FindAll(e => SeenInt(e,30003)!=50015));
+                }
+                foreach (var el in ordered) {
                     if (!owners.Contains(SeenInt(el, 30002)) || SeenBool(el, 30022) || !SeenBool(el, 30010) || SeenBool(el, 30019)) continue;
                     string kind = KindOf(SeenInt(el, 30003));
+                    if (SeenInt(el,30003)==50015 && tracks.Contains(Rid(el))) kind="slider";
                     if (kind == null) continue;
                     string name = Seen(el, 30005) as string ?? "";
                     if (IsChrome(el, kind, name)) continue;
@@ -802,6 +874,7 @@ public static class NexaUia3 {
                     if (SeenBool(el, 30041)) pats.Add("toggle");
                     if (SeenBool(el, 30043)) pats.Add("value");
                     if (SeenBool(el, 30034)) pats.Add("scroll");
+                    if (kind=="slider") { pats.Clear(); pats.Add("range"); }
                     if (pats.Count == 0) continue;
                     string rid = Rid(el);
                     if (string.IsNullOrEmpty(rid)) continue;
@@ -940,7 +1013,17 @@ public static class NexaUia3 {
 
             if (string.IsNullOrEmpty(targetRid)) return 2;
             INexaUIAutomationElement target = null;
-            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard" && pattern!="chain_navigation" && action!="probe_click") break; } }
+            foreach (var el in all) { if (Rid(el) == targetRid) { if (target != null) return 3; target = el; if (pattern!="editor_guard" && pattern!="chain_navigation" && action!="probe_click" && action!="probe_slider") break; } }
+            if (action == "probe_slider") {
+                if (target==null || IntProp(target,30003)!=50015) return 3;
+                bool ad=PlayingAd(uia,root,all,owners,scan);
+                var row=ReadRange(uia,root,target,owners,hwnd,val);
+                if (row==null || !row.ContainsKey("runtimeId") || !Object.Equals(row["runtimeId"],targetRid)
+                    || !ValidRoot(root,hwnd,ownerId)) return 3;
+                if (ad) row["adPlaying"]=true;
+                Console.WriteLine(json.Serialize(row));
+                return 0;
+            }
             if (action == "probe_click") return ClickProbe(uia,root,target,owners,hwnd,ownerId,targetRid,pattern,val,json);
             if (target == null && targetRid[0] != '@') return 3;
             int wheel;

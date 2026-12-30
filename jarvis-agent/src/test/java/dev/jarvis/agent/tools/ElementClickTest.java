@@ -116,6 +116,12 @@ class ElementClickTest {
                 if([NexaClickPoint]::Decoration(50020,[Func[int,bool]]{param($id) $pattern -eq $id})) { 'UNSAFE' }
             }
 
+            [NexaClickPoint]::Axis(0,@(0,0,800,8))
+            [NexaClickPoint]::Axis(2,@(0,0,12,60))
+            [String]::IsNullOrEmpty([NexaClickPoint]::Axis(0,@(0,0,8,8)))
+            [NexaClickPoint]::AdCue('Ad 1 of 2')
+            [NexaClickPoint]::AdCue('Skip ad')
+            [NexaClickPoint]::AdCue('Add a clip')
             'END'
             """;
         var shell=Path.of(System.getenv("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe");
@@ -128,6 +134,7 @@ class ElementClickTest {
                 "OCCLUDED 0 0","UNVERIFIED 0 0","OCCLUDED 0 0","CONFIRMED 50 60","OCCLUDED 0 0",
                 "MOVED 0 0","MOVED 0 0","EXPOSED -150 4","NO_BOUNDS 0 0",
                 "EXPOSED 115 24","CONFIRMED 115 24","OCCLUDED 0 0",
-                "True","True","False","False","False","False","False","False","END"),out.stdout().lines().toList());
+                "True","True","False","False","False","False","False","False",
+                "horizontal","vertical","True","True","True","False","END"),out.stdout().lines().toList());
     }
 }

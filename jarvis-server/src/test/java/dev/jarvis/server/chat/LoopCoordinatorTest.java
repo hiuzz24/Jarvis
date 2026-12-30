@@ -3711,4 +3711,32 @@ class LoopCoordinatorTest {
         data.put("status","STALE_TARGET").put("effectOccurred","false").put("ref","u55");
         assertFalse(RevealReadback.observeMiss(step,ack));
     }
+
+    @Test void sliderClickProjectsOnlyAnExactNamedTrackIntoTheSignedArguments() {
+        var path=adjustmentPath(1,29.8);
+        var before=path.subList(0,1);
+        var tree=facts(path,0);
+        var args=((ObjectNode)path.get(1).arguments()).deepCopy()
+                .put("action","click").put("text","").put("ref","u25").put("effect_class","LOCAL_UI");
+        args.remove(List.of("x","y","link_kind"));
+        var numeric=(ObjectNode)tree.at("/sliders/0");
+        numeric.put("ref","u25").put("orientation","horizontal");
+        tree.withArray("refs").addObject().put("k","slider").put("n","Position").put("r","u25").putArray("p").add("range");
+        for (String bad:List.of("range:1=901","seconds:2=30","vertical:u25=20","clock=31","")) {
+            var invalid=args.deepCopy();
+            assertNotNull(NativeAdjustment.bindTrack(before,invalid,bad));
+            assertFalse(invalid.has("range_target"));
+        }
+        assertNotNull(NativeAdjustment.bindTrack(before,args,null));
+        assertNull(NativeAdjustment.bindTrack(before,args,"seconds:1=30"));
+        assertEquals("seconds:1=30",args.path("range_target").textValue());
+        assertNull(NativeAdjustment.rejection(before,args,"seconds:1=30"));
+        assertNull(dev.jarvis.shared.protocol.ToolCatalog.windowInputError(args));
+        assertNotNull(NativeToolSchema.validationError("window_input_action",args));
+        assertNotNull(dev.jarvis.shared.protocol.ToolCatalog.windowInputError(args.deepCopy().put("x",0).put("y",0)));
+        assertNotNull(dev.jarvis.shared.protocol.ToolCatalog.windowInputError(args.deepCopy().put("action","double_click")));
+        numeric.put("adPlaying",true);
+        assertEquals("$.adjust_to:ad_playing_do_not_seek",NativeAdjustment.rejection(before,args,"seconds:1=30"));
+        assertNotNull(NativeAdjustment.bindTrack(before,args.deepCopy(),"seconds:1=30"));
+    }
 }

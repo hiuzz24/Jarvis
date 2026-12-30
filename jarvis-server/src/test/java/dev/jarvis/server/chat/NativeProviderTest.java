@@ -353,7 +353,7 @@ class NativeProviderTest {
         assertTrue(NativePrompt.SYSTEM.contains("Never omit details or use null"));
     }
     @Test void genericDesktopPrefixPreservesSafetyAndRequiresObservation() {
-        assertEquals("native-v1.87",NativePrompt.VERSION);
+        assertEquals("native-v1.88",NativePrompt.VERSION);
         assertTrue(NativePrompt.SYSTEM.contains("Never click noBounds=true."));
         for (String source : List.of(NativePrompt.SYSTEM,NativeToolSchema.function("window_input_action").toString())) {
             assertEquals(1,source.split("backOnly",-1).length-1);
@@ -418,7 +418,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.72",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.73",NativeToolSchema.VERSION);
         var motion=NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/text/description").asText();
         for (String phrase : List.of("virtual miss","hidden control","slider:name","button:name","foreground","UIA or keys"))

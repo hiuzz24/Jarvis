@@ -79,7 +79,7 @@ public final class ToolCatalog {
         add("uia_snapshot", "Windows", "{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"maxLength\":60},\"read_after_link\":{\"type\":\"string\",\"pattern\":\"^ww_[0-9a-f]{32}[.]uia_[0-9a-f]{16}$\",\"maxLength\":56},\"citation_for\":{\"type\":\"string\",\"maxLength\":96},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4096}},\"required\":[\"app\"],\"additionalProperties\":false}", "{\"status\":\"string\",\"bindingId\":\"string\",\"snapshotId\":\"string\",\"app\":\"string\",\"title\":\"string\",\"refs\":\"array\",\"candidates\":\"array\",\"truncated\":\"boolean\",\"reason\":\"nullableString\"}");
         add("uia_invoke", "Windows", "{\"type\":\"object\",\"properties\":{\"binding_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^win_[0-9a-f]{16}$\"},\"snapshot_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^uia_[0-9a-f]{16}$\"},\"ref\":{\"type\":\"string\",\"maxLength\":8,\"pattern\":\"^u[1-9][0-9]{0,5}$\"},\"pattern\":{\"type\":\"string\",\"enum\":[\"invoke\",\"select\",\"toggle\",\"value\",\"scroll\"]}},\"required\":[\"binding_id\",\"snapshot_id\",\"ref\",\"pattern\"],\"additionalProperties\":false}", "{\"status\":\"string\",\"bindingId\":\"string\",\"snapshotId\":\"string\",\"ref\":\"string\",\"pattern\":\"string\",\"applied\":\"boolean\",\"reason\":\"nullableString\"}");
         add("window_vision_read", "Windows", "{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"maxLength\":60},\"question\":{\"type\":\"string\",\"maxLength\":300},\"observe_ms\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":5000},\"payload_ref\":{\"type\":\"string\",\"maxLength\":40,\"pattern\":\"^pl_[0-9a-f]{32}$\"},\"execution_mode\":{\"type\":\"string\",\"enum\":[\"GUIDE\",\"BACKGROUND\",\"DRIVE\"]}},\"required\":[\"app\",\"question\"],\"additionalProperties\":false}", "{\"status\":\"string\",\"payloadRef\":\"string\",\"sha256\":\"string\",\"sizeBytes\":\"integer\",\"width\":\"integer\",\"height\":\"integer\",\"app\":\"string\",\"title\":\"string\",\"candidates\":\"array\",\"reason\":\"nullableString\"}");
-        add("window_input_action", "Windows", "{\"type\":\"object\",\"properties\":{\"binding_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^win_[0-9a-f]{16}$\"},\"snapshot_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^uia_[0-9a-f]{16}$\"},\"ref\":{\"type\":\"string\",\"maxLength\":8,\"pattern\":\"^u[1-9][0-9]{0,5}$\"},\"action\":{\"type\":\"string\",\"enum\":[\"click\",\"double_click\",\"right_click\",\"hover\",\"type\",\"type_and_submit\",\"hotkey\",\"scroll\",\"drag\"]},\"effect_class\":{\"type\":\"string\",\"enum\":[\"LOCAL_UI\",\"SUBMIT_OR_WRITE\"]},\"text\":{\"type\":\"string\",\"maxLength\":262144},\"permit_id\":{\"type\":\"string\",\"maxLength\":36,\"pattern\":\"^inp_[0-9a-f]{32}$\"},\"execution_mode\":{\"type\":\"string\",\"enum\":[\"GUIDE\",\"BACKGROUND\",\"DRIVE\"]},\"input_policy\":{\"type\":\"string\",\"enum\":[\"ROUTINE\",\"REVIEW\"]},\"link_kind\":{\"type\":\"string\",\"enum\":[\"PUBLIC_READING\",\"RESTRICTED\",\"SENSITIVE\",\"UNKNOWN\"]},\"link_policy\":{\"type\":\"string\",\"enum\":[\"PUBLIC_READING\",\"SEARCH_RESULT\",\"HOST_ONLY\",\"SENSITIVE\",\"UNKNOWN\"]},\"editor_guard\":{\"type\":\"string\",\"enum\":[\"FOCUS\",\"DOCUMENT\",\"FOCUS_DOCUMENT\"]},\"chain_from\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^(FIRST|uia_[0-9a-f]{16})$\"},\"retry_of\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^uia_[0-9a-f]{16}$\"},\"expected_host_hash\":{\"type\":\"string\",\"maxLength\":64,\"pattern\":\"^[a-f0-9]{64}$\"},\"expected_direction\":{\"type\":\"string\",\"enum\":[\"increase\",\"decrease\"]},\"x\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"y\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"x2\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"y2\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"steps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10000},\"consequence\":{\"type\":\"string\",\"enum\":[\"NONE\",\"DESTRUCTIVE\",\"FINANCIAL\",\"EXTERNAL_DISCLOSURE\",\"SENSITIVE_TRANSFER\",\"DANGEROUS_SYSTEM\"]}},\"required\":[\"binding_id\",\"snapshot_id\",\"ref\",\"action\",\"effect_class\",\"text\"],\"additionalProperties\":false}", "{\"status\":\"string\",\"bindingId\":\"string\",\"snapshotId\":\"string\",\"ref\":\"string\",\"action\":\"string\",\"effectClass\":\"string\",\"effectOccurred\":\"string\",\"verification\":\"string\",\"reason\":\"nullableString\"}");
+        add("window_input_action", "Windows", "{\"type\":\"object\",\"properties\":{\"binding_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^win_[0-9a-f]{16}$\"},\"snapshot_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^uia_[0-9a-f]{16}$\"},\"ref\":{\"type\":\"string\",\"maxLength\":8,\"pattern\":\"^u[1-9][0-9]{0,5}$\"},\"action\":{\"type\":\"string\",\"enum\":[\"click\",\"double_click\",\"right_click\",\"hover\",\"type\",\"type_and_submit\",\"hotkey\",\"scroll\",\"drag\"]},\"effect_class\":{\"type\":\"string\",\"enum\":[\"LOCAL_UI\",\"SUBMIT_OR_WRITE\"]},\"text\":{\"type\":\"string\",\"maxLength\":262144},\"permit_id\":{\"type\":\"string\",\"maxLength\":36,\"pattern\":\"^inp_[0-9a-f]{32}$\"},\"execution_mode\":{\"type\":\"string\",\"enum\":[\"GUIDE\",\"BACKGROUND\",\"DRIVE\"]},\"input_policy\":{\"type\":\"string\",\"enum\":[\"ROUTINE\",\"REVIEW\"]},\"link_kind\":{\"type\":\"string\",\"enum\":[\"PUBLIC_READING\",\"RESTRICTED\",\"SENSITIVE\",\"UNKNOWN\"]},\"link_policy\":{\"type\":\"string\",\"enum\":[\"PUBLIC_READING\",\"SEARCH_RESULT\",\"HOST_ONLY\",\"SENSITIVE\",\"UNKNOWN\"]},\"editor_guard\":{\"type\":\"string\",\"enum\":[\"FOCUS\",\"DOCUMENT\",\"FOCUS_DOCUMENT\"]},\"chain_from\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^(FIRST|uia_[0-9a-f]{16})$\"},\"retry_of\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^uia_[0-9a-f]{16}$\"},\"expected_host_hash\":{\"type\":\"string\",\"maxLength\":64,\"pattern\":\"^[a-f0-9]{64}$\"},\"range_target\":{\"type\":\"string\",\"maxLength\":48},\"expected_direction\":{\"type\":\"string\",\"enum\":[\"increase\",\"decrease\"]},\"x\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"y\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"x2\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"y2\":{\"type\":\"integer\",\"minimum\":-1000000,\"maximum\":1000000},\"steps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10000},\"consequence\":{\"type\":\"string\",\"enum\":[\"NONE\",\"DESTRUCTIVE\",\"FINANCIAL\",\"EXTERNAL_DISCLOSURE\",\"SENSITIVE_TRANSFER\",\"DANGEROUS_SYSTEM\"]}},\"required\":[\"binding_id\",\"snapshot_id\",\"ref\",\"action\",\"effect_class\",\"text\"],\"additionalProperties\":false}", "{\"status\":\"string\",\"bindingId\":\"string\",\"snapshotId\":\"string\",\"ref\":\"string\",\"action\":\"string\",\"effectClass\":\"string\",\"effectOccurred\":\"string\",\"verification\":\"string\",\"reason\":\"nullableString\"}");
         add("screen_annotate", "Windows", "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"show\",\"clear\"]},\"binding_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^win_[0-9a-f]{16}$\"},\"snapshot_id\":{\"type\":\"string\",\"maxLength\":24,\"pattern\":\"^uia_[0-9a-f]{16}$\"},\"ref\":{\"type\":\"string\",\"maxLength\":8,\"pattern\":\"^(?:window|u[1-9][0-9]{0,5})$\"},\"style\":{\"type\":\"string\",\"enum\":[\"box\",\"arrow\",\"callout\",\"comment\",\"circle\",\"underline\"]},\"color\":{\"type\":\"string\",\"enum\":[\"cyan\",\"amber\",\"emerald\",\"rose\"]},\"label\":{\"type\":\"string\",\"maxLength\":120},\"step\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":9},\"duration_seconds\":{\"type\":\"integer\",\"minimum\":2,\"maximum\":30}},\"required\":[\"action\",\"binding_id\",\"snapshot_id\",\"ref\",\"style\",\"color\",\"label\",\"step\",\"duration_seconds\"],\"additionalProperties\":false}", "{\"status\":\"string\",\"action\":\"string\",\"bindingId\":\"string\",\"snapshotId\":\"string\",\"ref\":\"string\",\"style\":\"string\",\"color\":\"string\",\"step\":\"integer\",\"durationSeconds\":\"integer\",\"visible\":\"boolean\",\"reason\":\"nullableString\"}");
     }
 
@@ -367,6 +367,10 @@ public final class ToolCatalog {
         String text = args.get("text");
         if (action == null) return "$.action:required";
         if (text == null) return "$.text:required";
+        if (args.containsKey(SliderTarget.FIELD) && (!"click".equals(action)
+                || SliderTarget.parse(args.get(SliderTarget.FIELD))==null
+                || java.util.List.of("x","y","x2","y2","steps","chain_from","link_kind","link_policy","expected_direction")
+                .stream().anyMatch(args::containsKey))) return "$.range_target:slider_click_only";
         if (args.containsKey("editor_guard")) {
             String guard=args.get("editor_guard");
             if (!args.containsKey("permit_id") || args.containsKey("x") || args.containsKey("x2")
@@ -517,7 +521,7 @@ public final class ToolCatalog {
     private static final Pattern UIA_BINDING_ID = Pattern.compile("^win_[0-9a-f]{16}$");
     private static final Pattern UIA_SNAPSHOT_ID = Pattern.compile("^uia_[0-9a-f]{16}$");
     private static final Pattern UIA_REF_ID = Pattern.compile("^u[1-9][0-9]{0,5}$");
-    private static final Set<String> UIA_KINDS = Set.of("button", "tab", "checkbox", "menuitem", "listitem", "treeitem", "radio", "link", "edit", "combo", "document");
+    private static final Set<String> UIA_KINDS = Set.of("button", "tab", "checkbox", "menuitem", "listitem", "treeitem", "radio", "link", "edit", "combo", "document", "slider");
     private static final Set<String> UIA_PATTERNS = Set.of("invoke", "select", "toggle", "value", "scroll");
 
     public static boolean sensitive(String value) { return SENSITIVE.matcher(value).find(); }
@@ -869,7 +873,7 @@ public final class ToolCatalog {
         return true;
     }
 
-    /** Numeric evidence only. No coordinate, ref or implicit unit is part of a range reading. */
+    /** Numeric evidence alone carries no authority. A clickable row must also match a unique slider ref. */
     public static boolean validSliderRange(JsonNode reading) {
         if (!reading.path("min").isNumber() || !reading.path("max").isNumber() || !reading.path("value").isNumber())
             return false;
@@ -947,12 +951,19 @@ public final class ToolCatalog {
                         || !Set.of("FOREGROUND","BACKGROUND","OWNED_MODAL","DIFFERENT","UNKNOWN")
                                 .contains(proof.path("relation").asText())) return false;
             }
+            var rangeRefs=new java.util.HashMap<String,String>();
             if (output.has("sliders")) {
                 JsonNode readings = output.path("sliders");
                 if (!"OK".equals(status) || !readings.isArray() || readings.isEmpty() || readings.size() > 8) return false;
                 for (var reading : readings) {
                     JsonNode name = reading.path("name");
-                    if (!reading.isObject() || reading.size()!=4 || !name.isTextual()
+                    boolean track=reading.has("ref");
+                    if (reading.has("adPlaying") && (!reading.path("adPlaying").isBoolean()
+                            || !reading.path("adPlaying").booleanValue())) return false;
+                    if (track && (!UIA_REF_ID.matcher(reading.path("ref").asText()).matches()
+                            || !Set.of("horizontal","vertical").contains(reading.path("orientation").asText())
+                            || rangeRefs.put(reading.path("ref").textValue(),name.asText())!=null)) return false;
+                    if (!reading.isObject() || reading.size()!=4+(track?2:0)+(reading.has("adPlaying")?1:0) || !name.isTextual()
                             || !validSafeLabel(name.asText(),60) || !validSliderRange(reading)) return false;
                 }
             }
@@ -1025,6 +1036,12 @@ public final class ToolCatalog {
                 if (!UIA_REF_ID.matcher(r).matches() || !seenRefs.add(r) || !UIA_KINDS.contains(k)
                         || !n.isTextual() || !validSafeLabel(n.asText(), 60)
                         || !p.isArray() || p.isEmpty() || p.size() > 5) return false;
+                if ("slider".equals(k)) {
+                    if (!n.textValue().equals(rangeRefs.remove(r)) || p.size()!=1 || !"range".equals(p.get(0).textValue())
+                            || ref.has("noBounds") || ref.has("scroll") || ref.has("expanded")
+                            || ref.has("toggled") || ref.has("selected")) return false;
+                    continue; // range is NOT a pattern accepted by uia_invoke
+                }
                 var seenP = new java.util.HashSet<String>();
                 for (JsonNode pat : p) {
                     if (!pat.isTextual() || !UIA_PATTERNS.contains(pat.asText()) || !seenP.add(pat.asText())) return false;
@@ -1036,6 +1053,7 @@ public final class ToolCatalog {
                 if (ref.has("selected") && (!ref.path("selected").isBoolean() || !seenP.contains("select"))) return false;
                 if (ref.has("toggled") && (!ref.path("toggled").isBoolean() || !seenP.contains("toggle"))) return false;
             }
+            if (!rangeRefs.isEmpty()) return false;
             JsonNode candidates = output.path("candidates");
             if (!candidates.isArray() || candidates.size() > 6) return false;
             if ("AMBIGUOUS".equals(status) ? candidates.size() < 2 : !candidates.isEmpty()) return false;
@@ -1128,7 +1146,19 @@ public final class ToolCatalog {
             if (!output.get("reason").isTextual() || !REASON_CODE.matcher(output.get("reason").asText()).matches()) return false;
         }
         var required = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification");
-        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition",PendingPublicLink.FIELD,"transition","targetState","interruption","entryDifference","buttonScope");
+        var allowed = Set.of("status", "bindingId", "snapshotId", "ref", "action", "effectClass", "effectOccurred", "verification", "reason","cursorVisible","cursorState","cursorSurface","typedStatus","submitStatus","topHwnd","topPid","topTitle","errorDetail","linkTransition",PendingPublicLink.FIELD,"transition","targetState","interruption","entryDifference","buttonScope","rangeReadback");
+        if (output.has("rangeReadback")) {
+            var reading=output.path("rangeReadback");
+            String state=reading.path("state").asText();
+            if (!"SENT_UNVERIFIED".equals(status) || !"click".equals(output.path("action").textValue())
+                    || !reading.isObject() || !Set.of("UNKNOWN","IN_TOLERANCE","OUTSIDE_TOLERANCE").contains(state))
+                return false;
+            if ("UNKNOWN".equals(state)) {
+                if (reading.size()!=1) return false;
+            } else if (reading.size()!=3 || !reading.path("before").isNumber() || !reading.path("after").isNumber()
+                    || !Double.isFinite(reading.path("before").asDouble()) || !Double.isFinite(reading.path("after").asDouble()))
+                return false;
+        }
         if (output.has("buttonScope") && (!"click".equals(output.path("action").textValue())
                 || !Set.of("VERIFIED","SENT_UNVERIFIED").contains(status)
                 || !Set.of("DOCUMENT","BROWSER").contains(output.path("buttonScope").asText()))) return false;

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.jarvis.shared.protocol.KeyboardChord;
 import dev.jarvis.shared.protocol.ToolCatalog;
+import dev.jarvis.shared.protocol.SliderTarget;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -60,6 +61,26 @@ final class NativeAdjustment {
                 ? ((ObjectNode)args.deepCopy()).without(FIELD) : args;
     }
 
+    /** Only project a target onto the exact visible range. The model cannot supply the permit field. */
+    static String bindTrack(List<LoopStore.Call> calls,ObjectNode args,String declaration) {
+        if (args.hasNonNull("x")) return null;
+        var view=source(calls,args);
+        if (view==null) return null;
+        var ref=args.path("ref").textValue();
+        for (var row:view.path("sliders")) {
+            if (!row.hasNonNull("ref") || !row.path("ref").asText().equals(ref)) continue;
+            if ("hotkey".equals(args.path("action").textValue()) || "hover".equals(args.path("action").textValue()))
+                return null;
+            if (row.path("adPlaying").asBoolean()) return "$.adjust_to:ad_playing_do_not_seek";
+            var target=SliderTarget.parse(declaration);
+            if (!"click".equals(args.path("action").textValue()) || target==null
+                    || !target.matches(view.path("sliders").path(target.index()-1),ref))
+                return "$.adjust_to:click_matching_visible_slider_ref_with_range_or_seconds";
+            args.put(SliderTarget.FIELD,declaration);
+            return null;
+        }
+        return null;
+    }
     private static BigDecimal seconds(String value) {
         long n=0;
         for (String part:value.split(":")) n=n*60+Integer.parseInt(part);
@@ -114,7 +135,7 @@ final class NativeAdjustment {
             return new Sample(row.path("n").asText(), row.path("k").asText(),BigDecimal.ZERO,
                     BigDecimal.valueOf(100),pct.decimalValue());
         }
-        if (!ToolCatalog.validSliderRange(row)) return null;
+        if (!ToolCatalog.validSliderRange(row) || row.path("adPlaying").asBoolean()) return null;
         return new Sample(row.path("name").asText(""),"range",row.path("min").decimalValue(),
                 row.path("max").decimalValue(),row.path("value").decimalValue());
     }
@@ -264,6 +285,12 @@ final class NativeAdjustment {
     }
 
     static String rejection(List<LoopStore.Call> calls,JsonNode args,String declaration) {
+        var goal=parse(declaration);
+        var view=source(calls,args);
+        if (view!=null && goal!=null && !goal.scroll()) {
+            for (var row:view.path("sliders")) if (row.path("adPlaying").asBoolean())
+                return "$.adjust_to:ad_playing_do_not_seek";
+        }
         var plan=plan(calls,args,declaration);
         if (plan==null) return "$.adjust_to:read_unique_range_before_adjusting";
         if (plan.progress().exhausted()) return "$.adjust_to:limit_report_remaining";

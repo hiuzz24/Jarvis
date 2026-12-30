@@ -1041,9 +1041,10 @@ import java.util.*;
                 c=new NativeToolCall(c.id(), c.name(), stripped.toString(), stripped, c.validationError());
                 batch.set(index,c);
             }
-            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name()) && c.arguments().has(NativeAdjustment.FIELD)) {
+            if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.name())) {
                 String declaration=c.arguments().path(NativeAdjustment.FIELD).textValue();
-                var stripped=NativeAdjustment.deviceArgs(c.name(),c.arguments());
+                var stripped=(ObjectNode)NativeAdjustment.deviceArgs(c.name(),c.arguments()).deepCopy();
+                if (schemaErr==null) schemaErr=NativeAdjustment.bindTrack(old,stripped,declaration);
                 c=new NativeToolCall(c.id(),c.name(),stripped.toString(),stripped,c.validationError());
                 batch.set(index,c);
                 if (schemaErr==null && declaration!=null)

@@ -212,7 +212,7 @@ class CuaReceiptContractTest {
         }
     }
 
-    @Test void slidersAreSnapshotBoundReadingsNeverInputTargets() {
+    @Test void numericEvidenceWithoutVerifiedGeometryNeverYieldsAnInputTarget() {
         var root=JSON.createObjectNode();
         var inputs=root.putArray("sliders");
         var good=inputs.addObject().put("name","Timeline").put("min",0).put("max",506).put("value",2.5);
@@ -2380,6 +2380,144 @@ class CuaReceiptContractTest {
             assertTrue(port.destinations.isEmpty());
             assertTrue(sdk.calls.isEmpty());
             assertEquals("PERMIT_REPLAYED",backend.windowInputAction(args,()->true,()->true).path("reason").asText());
+        }
+    }
+
+    private static WindowsUiaInspector.Slider position(double value,boolean ad) {
+        return new WindowsUiaInspector.Slider("Position",10,110,value,"42,7","horizontal",
+                new Bounds(100,1050,1200,20),ad);
+    }
+
+    @Test void writableRangeJoinsOnlyItsScopedRefAndKeepsPhysicalGeometryAndRuntimeLocal() {
+        var reading=JSON.createObjectNode().put("name","Position").put("min",10).put("max",110)
+                .put("value",21).put("runtimeId","42,7").put("orientation","horizontal");
+        reading.putArray("box").add(100).add(1050).add(1200).add(20);
+        var track=WindowsUiaInspector.Slider.from(reading);
+        assertEquals(position(21,false),track);
+        var raw=new SnapshotResult(SnapshotState.OK,
+                List.of(new RawRef("42,7","slider","Position",List.of("range"))),false,"",null,null,List.of(track));
+        var rec=taskbarRecord();
+        var view=WindowsUiaInspector.pack(rec.bindingId(),rec.snapshotId(),"Viewer","Media",ShellRole.NONE,
+                raw,0,ref -> true).out();
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",view),view::toString);
+        assertEquals("u1",view.at("/sliders/0/ref").textValue());
+        assertEquals("horizontal",view.at("/sliders/0/orientation").textValue());
+        assertEquals("range",view.at("/refs/0/p/0").textValue());
+        assertFalse(view.toString().matches(".*(42,7|runtimeId|box|1050).*"));
+        var hidden=WindowsUiaInspector.pack(rec.bindingId(),rec.snapshotId(),"Viewer","Media",ShellRole.NONE,
+                raw,0,ref -> false).out();
+        assertFalse(hidden.at("/sliders/0").has("ref"));
+        assertTrue(ToolCatalog.validOutput("uia_snapshot",hidden));
+        for (var bad:List.of("ref","orientation","x")) {
+            var forged=view.deepCopy();
+            ((ObjectNode)forged.at("/sliders/0")).put(bad,"u3");
+            assertFalse(ToolCatalog.validOutput("uia_snapshot",forged));
+        }
+        var changed=view.deepCopy();
+        ((ObjectNode)changed.at("/refs/0")).put("k","button");
+        assertFalse(ToolCatalog.validOutput("uia_snapshot",changed));
+    }
+
+    @Test void sliderPointUsesActualMinimumAndStaysInsideBothEdgesIncludingOnAnotherMonitor() {
+        var track=position(21,false);
+        var vertical=new WindowsUiaInspector.Slider("Gain",-10,40,3,"99","vertical",
+                new Bounds(-57,-176,14,200),false);
+        assertArrayEquals(new int[]{340,1060},SliderAction.point(track,
+                dev.jarvis.shared.protocol.SliderTarget.parse("seconds:1=30")));
+        assertArrayEquals(new int[]{1299,1060},SliderAction.point(track,
+                dev.jarvis.shared.protocol.SliderTarget.parse("range:1=110")));
+        for (var item:Map.of("-10",23,"40",-176,"2.5",-26).entrySet())
+            assertArrayEquals(new int[]{-50,item.getValue()},SliderAction.point(vertical,
+                    dev.jarvis.shared.protocol.SliderTarget.parse("range:2="+item.getKey())));
+        for (String bad:List.of("seconds:1=9","range:1=110.01","range:1=NaN","seconds:1=-5","seconds:9=20"))
+            assertNull(SliderAction.point(track,dev.jarvis.shared.protocol.SliderTarget.parse(bad)));
+    }
+
+    private static final class SliderBench {
+        final ScriptedSdk sdk=new ScriptedSdk();
+        final Bounds box=taskbarRecord().windowBounds();
+        final FakeWindows windows=new FakeWindows() {
+            @Override public Optional<Bounds> windowBounds(WindowCandidate w) { return Optional.of(box); }
+        };
+        final CuaDesktopBackend backend=backend(sdk,windows);
+        final WindowsUiaInspector.Slider track=position(21,false);
+        final List<JsonNode> clicks=new java.util.concurrent.CopyOnWriteArrayList<>();
+        final java.util.concurrent.atomic.AtomicBoolean live=new java.util.concurrent.atomic.AtomicBoolean(true);
+        final Map<String,String> args=new java.util.HashMap<>();
+        SliderBench() throws Exception {
+            var rec=new CuaDesktopBackend.WindowRecord(TASKBAR,EXPLORER_PID,77L,windows.taskbar.exePath(),"",box,
+                    1.0,1920,40,1920,40,"win_0000000000000001","uia_0000000000000001","UIA_REF","",
+                    Instant.now(),List.of("u1"),box,List.of(track));
+            backend.rememberObservationForTest(rec);
+            backend.rememberControlForTest(rec,"u1",track.runtimeId());
+            sdk.replies.put("list_windows",a -> new ScriptedSdk.Reply(0,rows(TASKBAR),""));
+            String photo=frame(960,20);
+            sdk.replies.put("get_window_state",a -> new ScriptedSdk.Reply(0,photo,""));
+            sdk.replies.put("click",a -> { clicks.add(a); return new ScriptedSdk.Reply(0,"{}",""); });
+            args.putAll(Map.of("binding_id",rec.bindingId(),"snapshot_id",rec.snapshotId(),"ref","u1","text","",
+                    "action","click","effect_class","LOCAL_UI","execution_mode","DRIVE","input_policy","ROUTINE",
+                    "range_target","seconds:1=30","permit_id","inp_"+UUID.randomUUID().toString().replace("-","")));
+        }
+        JsonNode send() throws Exception {
+            return backend.windowInputAction(args,live::get,live::get);
+        }
+    }
+
+    @Test void trackClickIsOnlyBackgroundVerifiesTheActualSdkLandingAndReadsTheSameTrackAfterwards() throws Exception {
+        for (double value:new double[]{28,32,32.001,-1}) {
+            var b=new SliderBench();
+            var reads=new java.util.concurrent.atomic.AtomicInteger();
+            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+                assertEquals("42,7",id);
+                if (reads.incrementAndGet()==1) {
+                    assertTrue(b.clicks.isEmpty());
+                    assertEquals(List.of(new java.awt.Point(340,1060)),points);
+                    return b.track;
+                }
+                assertEquals(1,b.clicks.size());
+                assertTrue(points.isEmpty());
+                return value<0 ? null : position(value,false);
+            });
+            var result=b.send();
+            assertEquals(1,b.clicks.size(),result::toString);
+            assertEquals("background",b.clicks.getFirst().path("delivery_mode").asText());
+            assertEquals(170,b.clicks.getFirst().path("x").intValue());
+            assertEquals(10,b.clicks.getFirst().path("y").intValue());
+            assertEquals(2,reads.get());
+            assertEquals("SENT_UNVERIFIED",result.path("status").asText());
+            assertEquals(value<0 ? "UNKNOWN" : value<=32 ? "IN_TOLERANCE" : "OUTSIDE_TOLERANCE",
+                    result.at("/rangeReadback/state").textValue());
+            assertTrue(ToolCatalog.validOutput("window_input_action",result),result::toString);
+            b.send();
+            assertEquals(1,b.clicks.size());
+        }
+    }
+
+    @Test void noBlindClickOnHiddenMovedCoveredAdStoppedOrAmbiguousSliderAndNoForegroundFallback() throws Exception {
+        for (String reason:List.of("hidden","moved","ad","stop","wrong","missing","reached","covered","unavailable")) {
+            var b=new SliderBench();
+            if ("missing".equals(reason)) b.args.remove("range_target");
+            if ("wrong".equals(reason)) b.args.put("range_target","seconds:2=25");
+            if ("covered".equals(reason)) b.windows.hit=8;
+            b.backend.useRangeProbeForTest((w,id,points,active) -> {
+                if ("stop".equals(reason)) b.live.set(false);
+                if ("hidden".equals(reason)) return null;
+                if ("moved".equals(reason)) return new WindowsUiaInspector.Slider("Position",10,110,21,
+                        "42,7","horizontal",new Bounds(101,1050,1200,20),false);
+                return position("reached".equals(reason) ? 31 : 21,"ad".equals(reason));
+            });
+            if ("unavailable".equals(reason)) b.sdk.replies.put("click",a -> {
+                b.clicks.add(a);
+                return new ScriptedSdk.Reply(0,JSON.createObjectNode().put("isError",true)
+                        .set("content",JSON.createArrayNode().add(JSON.createObjectNode().put("type","text")
+                            .put("text","background_unavailable: this window takes no background input; nothing was sent"))).toString(),"");
+            });
+            var result=b.send();
+            assertEquals("unavailable".equals(reason)?1:0,b.clicks.size(),reason);
+            assertTrue(b.clicks.stream().allMatch(a -> "background".equals(a.path("delivery_mode").asText())));
+            assertFalse(b.sdk.calls.stream().anyMatch(s -> s.startsWith("drag") || s.startsWith("press_key")));
+            assertFalse(result.has("rangeReadback"));
+            if ("ad".equals(reason)) assertEquals("AD_PLAYING",result.path("reason").asText());
         }
     }
 }

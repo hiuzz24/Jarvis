@@ -498,6 +498,8 @@ final class WindowsTools implements AutoCloseable {
                 backend.pointerObserver(pointerOverlay.begin(() -> permitted.getAsBoolean() && sessionActive.getAsBoolean()));
             }
         }
+        if (args.containsKey(dev.jarvis.shared.protocol.SliderTarget.FIELD) && !(backend instanceof CuaDesktopBackend))
+            return chainRefusal(args,"SLIDER_BACKGROUND_REQUIRED");
         if (scroll!=null && !args.containsKey("link_policy") && backend instanceof CuaDesktopBackend cua)
             return cua.windowInputAction(args,permitted,sessionActive,scroll);
         if (!args.containsKey("link_policy") || !"DRIVE".equals(mode))

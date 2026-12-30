@@ -582,9 +582,11 @@ Làm chung cho mọi điều khiển có giá trị: thanh trượt, ô số, v�
 
 1. Trước khi chỉnh: đọc giá trị, giới hạn, đơn vị. Nguồn ưu tiên: UIA `RangeValue`, chữ thời gian đọc được qua UIA, cuối cùng là ảnh.
 2. Chỉnh một lần, đọc lại, tính sai số. Lệch thì chỉnh theo hướng còn thiếu, tới 6 lần nếu sai số đang giảm. Hai lần liên tiếp không giảm thì đổi cách, vẫn không giảm thì báo. Mỗi lần dùng quan sát mới. Sửa `NativeAdjustment.MAX_ATTEMPTS` theo luật này. Ngưỡng đạt giữ nguyên.
-3. Với video, xong khi: đúng tiêu đề và kênh Owner yêu cầu; không phải quảng cáo; vị trí lệch ≤ 2 giây (đề xuất); trạng thái tạm dừng được xác nhận bằng hai lần đọc cách nhau ít nhất 2 giây mà vị trí không đổi.
+3. Với video, xong khi: đúng tiêu đề và kênh Owner yêu cầu; không phải quảng cáo; vị trí lệch ≤ 2 giây theo Owner ngày 30/12/2026; trạng thái tạm dừng được xác nhận bằng hai lần đọc cách nhau ít nhất 2 giây mà vị trí không đổi.
 4. Có quảng cáo thì chờ hoặc bấm nút bỏ qua khi nó xuất hiện. Không tính thời gian quảng cáo là vị trí video.
 5. Không thêm tọa độ, selector hay công cụ riêng cho YouTube. Kết quả qua `BROWSER_CDP` báo riêng, không tính cho `DESKTOP_GUI`.
+
+**Bổ sung 30/12/2026 · CHỈ CÓ MÃ.** Nếu thanh đang ẩn, dùng cơ chế rê hiện có và đọc lại. Bấm một lần qua `SDK_BACKGROUND` lên đúng ref thanh trượt đang hiện, với đích `adjust_to`. Agent kiểm lại điểm, cửa sổ và thang đo, không thay bằng kéo hay bấm bằng chuột Windows. Nếu có dấu hiệu quảng cáo, không tua. Chỉ dùng phím để chỉnh nốt vài giây. Đo lại giá trị trên máy và xác minh mục tiêu từ quan sát mới.
 
 Đo: chạy tiếp bộ web 16 ca từ `--submitted 4`, đạt ≥ 70%, 0 báo xong sai. Owner cho phép đo web trước khi hoàn tất A1 và A2 ngày 27/12/2026. Vẫn phải có xác nhận máy yên.
 

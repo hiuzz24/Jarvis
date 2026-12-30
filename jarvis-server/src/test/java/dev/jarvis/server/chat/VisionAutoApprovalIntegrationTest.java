@@ -765,4 +765,38 @@ class VisionAutoApprovalIntegrationTest extends VisionIntegrationSupport {
         answer(step,clickVerified(payload).put("action","type"));
         assertFalse(loop.allows(step,OWNER,device,"window_input_action",payload));
     }
+
+    private ObjectNode visibleTrack(String suffix,String ref,double value) {
+        var view=uiaSnap("win_00000000000000"+suffix,"uia_00000000000000"+suffix,"slider","Position",ref);
+        ((ObjectNode)view.at("/refs/0")).putArray("p").add("range");
+        view.putArray("sliders").addObject().put("name","Position").put("min",0).put("max",600)
+                .put("value",value).put("ref",ref).put("orientation","horizontal");
+        return view;
+    }
+
+    @Test void targetTravelsOnlyOnAValidatedTrackAndItsBackgroundClickStillRequiresAnotherObservation() throws Exception {
+        var first=visibleTrack("c1","u1",14);
+        UUID id=observedRun(first);
+        replyChain(clickArgs(first.path("bindingId").asText(),first.path("snapshotId").asText(),"u1")
+                .put("adjust_to","seconds:1=30"));
+        loop.process(id);
+        UUID click=currentReq(id);
+        runDispatcherTick();
+        var args=history.get(OWNER,click).arguments();
+        assertEquals("seconds:1=30",args.path("range_target").textValue());
+        assertFalse(args.has("adjust_to"));
+        assertTrue(args.hasNonNull("permit_id"));
+        assertEquals("ROUTINE",args.path("input_policy").textValue());
+        var delivered=clickSentUnverified(args).put("targetState","TRACKED").put("transition","UNKNOWN");
+        delivered.putObject("rangeReadback").put("state","IN_TOLERANCE").put("before",14).put("after",28);
+        answer(click,delivered);
+        UUID read=awaitAutoRead(id);
+        runDispatcherTick();
+        var next=visibleTrack("c2","u2",32);
+        next.putObject("reactionTo").put("snapshotId",first.path("snapshotId").asText()).put("relation","FOREGROUND");
+        answer(read,next);
+        var calls=store.calls(id);
+        assertTrue(calls.getLast().result().at("/measurement/inTolerance").asBoolean());
+        assertFalse(loop.projection(OWNER,conversation).goalVerified());
+    }
 }
