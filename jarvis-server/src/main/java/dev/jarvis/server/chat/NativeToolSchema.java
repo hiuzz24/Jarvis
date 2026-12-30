@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Conservative catalog projection. No fallback dispatcher. */
 final class NativeToolSchema {
-    static final String VERSION = "native-tools-v1.70";
+    static final String VERSION = "native-tools-v1.71";
     static final int INTERNAL_FUNCTION_LIMIT = 40;
     static final Set<String> PILOT = Set.of(
         "surface_snapshot", "surface_pointer", "system_info", "media_control", "youtube_find", "youtube_media",
@@ -95,7 +95,7 @@ final class NativeToolSchema {
             props.set("effect_class", original.at("/properties/effect_class").deepCopy());
             props.set("link_kind", original.at("/properties/link_kind").deepCopy());
             for(String key:List.of("x","y","x2","y2","steps","consequence"))props.set(key,original.at("/properties/"+key).deepCopy());
-            props.putObject("text").put("type", "string").put("description", "Empty text for click/right_click/double_click/hover; optional x/y are pixels of the bound image, x2/y2 are drag destination pixels in the same desktop/window observation. Coordinates need no UIA element. Scroll text is up/down/left/right; steps is the number of mouse-wheel notches (default 1, about 100 pixels, far less than one screen), so use the distance given with the heading you want, or else send 5 to 30 steps at once to move through a long page and compare the scroll percent. For ref-only drag text is the destination ref. Plain type accepts multiline drafts. Submit a whole URL only from the Owner in this same task. Otherwise use search words or an observed link. To replace a whole address or search query, first use hotkey ctrl+a on that focused edit, then observe it again. Use type_and_submit for one complete single-line entry in an empty or fully selected field (interruptible typing, exact local readback (ROUTINE also accepts NFC/NFD and trailing CR/LF) and fresh focus/target/permit checks before Enter. On entryDifference Enter was withheld. Only a fresh repairOf with repairSpent=false permits one ROUTINE correction; use LOCAL_UI for routine navigation/search or SUBMIT_OR_WRITE for form/write commits; REVIEW still applies to DESTRUCTIVE, FINANCIAL, EXTERNAL_DISCLOSURE and DANGEROUS_SYSTEM consequences); a Windows keyboard chord for hotkey: optional ctrl/alt/shift/win modifiers plus a key, e.g. win, win+s, ctrl+shift+p, alt+tab, f5; use vk_0xNN for any other Windows virtual key. This is encoding, not authorization: consequential effects still require review; Windows may refuse protected key sequences. Use only fresh controls. With backOnly use only the supplied Alt+Left binding once. No app-specific scripts, selectors or launchers. In DRIVE, pointer and keyboard effects require a server permit and fresh native target/observation validation. BACKGROUND is observation/guidance only; request an explicitly authorized DRIVE mode for physical input, never switch it silently. Observe again after every change.");
+            props.putObject("text").put("type", "string").put("description", "For hotkey use one JSON string, never null, a number or a list. Use the empty string for click/right_click/double_click/hover. Optional x/y are pixels of the bound image, x2/y2 are drag destination pixels in the same desktop/window observation. Coordinates need no UIA element. Scroll text is up/down/left/right; steps is the number of mouse-wheel notches (default 1, about 100 pixels, far less than one screen), so use the distance given with the heading you want, or else send 5 to 30 steps at once to move through a long page and compare the scroll percent. For ref-only drag text is the destination ref. Plain type accepts multiline drafts. Submit a whole URL only from the Owner in this same task. Otherwise use search words or an observed link. To replace a whole address or search query, first use hotkey ctrl+a on that focused edit, then observe it again. Use type_and_submit for one complete single-line entry in an empty or fully selected field (interruptible typing, exact local readback (ROUTINE also accepts NFC/NFD and trailing CR/LF) and fresh focus/target/permit checks before Enter. On entryDifference Enter was withheld. Only a fresh repairOf with repairSpent=false permits one ROUTINE correction; use LOCAL_UI for routine navigation/search or SUBMIT_OR_WRITE for form/write commits; REVIEW still applies to DESTRUCTIVE, FINANCIAL, EXTERNAL_DISCLOSURE and DANGEROUS_SYSTEM consequences); hotkey accepts one key or a chord joined by + with optional ctrl/alt/shift/win modifiers. Use vk_0xNN for other Windows keys. Review still applies. Windows may refuse protected sequences. Use only fresh controls. With backOnly use only the supplied Alt+Left binding once. No app-specific scripts, selectors or launchers. In DRIVE, pointer and keyboard effects require a server permit and fresh native target/observation validation. BACKGROUND is observation/guidance only; request an explicitly authorized DRIVE mode for physical input, never switch it silently. Observe again after every change.");
         } else if (ToolCatalog.SCREEN_ANNOTATE.equals(name)) {
             props.set("action", original.at("/properties/action").deepCopy());
             props.putObject("binding_id").put("type", "string").put("description", "Exact bindingId from the latest verified uia_snapshot, or empty string for clear.");
@@ -322,6 +322,7 @@ final class NativeToolSchema {
                     && args.path("site_name").asText().matches("u[1-9][0-9]{0,5}") ? null : "$.url:exact_snapshot_and_link_ref_required";
         if ("browser_open_in".equals(name)) // server binds the signed executable
             return dev.jarvis.shared.protocol.BrowserDestination.open(args.path("url").asText()) ? null : "$.url:public_http_or_https_required";
+        if (ToolCatalog.WINDOW_INPUT_ACTION.equals(name)) return ToolCatalog.windowInputError(args);
         return ToolCatalog.arguments(name, args) == null ? "$:catalog_rejected" : null;
     }
     static boolean validDisplayName(String name) {
@@ -331,4 +332,45 @@ final class NativeToolSchema {
     }
     private static AiProvider.Failure invalid() { return new AiProvider.Failure("INVALID_SCHEMA", "NATIVE_SCHEMA"); }
     private NativeToolSchema() {}
+
+    /** The proposal is untrusted. Only a declared field and a fixed failure category can leave this boundary. */
+    static void inputRepair(ObjectNode result, String path, JsonNode args) {
+        if (path==null || args==null) return;
+        if ("$:object_required".equals(path) || "$:additional_properties".equals(path)) {
+            inputError(result,"$",path.substring(2),"object","Use only the declared fields of one JSON object.");
+            return;
+        }
+        int colon=path.indexOf(':');
+        if (!path.startsWith("$.") || colon<=2) return;
+        String field=path.substring(2,colon), kind=path.substring(colon+1);
+        if (!Set.of("required","blank","type","range","enum","format","paired","not_applicable",
+                "empty_string_required","chord","empty_chord","destination_ref","direction","invalid_text",
+                "invalid").contains(kind)) return;
+        JsonNode spec=function(ToolCatalog.WINDOW_INPUT_ACTION).at("/function/parameters/properties").get(field);
+        if (spec==null) return;
+        JsonNode type=spec.path("type");
+        String expected=type.isArray() ? type.get(0).textValue()+" or null" : type.textValue();
+        if ("type".equals(kind)) kind="type_"+args.path(field).getNodeType().name().toLowerCase(Locale.ROOT);
+        String next;
+        if ("text".equals(field)) {
+            next=switch(args.path("action").asText("")) {
+                case "hotkey" -> "Use one JSON string for text: a single Windows key or modifiers and one key joined by +. Quote even a digit. No list or null.";
+                case "click","double_click","right_click","hover" -> "Set text to the empty JSON string, not null.";
+                case "scroll" -> "Set text to a single direction string: up, down, left or right.";
+                case "drag" -> "Use the distinct observed destination ref as a string, or an empty string with two complete image points.";
+                default -> "Use a nonempty JSON string for text.";
+            };
+        } else if ("paired".equals(kind)) next="Use both coordinates of the same point, or null for both.";
+        else if ("not_applicable".equals(kind)) next="Use null for this optional field when it does not apply.";
+        else if (Set.of("binding_id","snapshot_id","ref").contains(field))
+            next="Copy this string exactly from the latest matching observation. Do not invent an identifier.";
+        else next="Supply this field in its declared format.";
+        inputError(result,field,kind,expected,next);
+    }
+
+    private static void inputError(ObjectNode result,String field,String kind,String expected,String next) {
+        result.putObject("inputError").put("field",field).put("kind",kind).put("expectedType",expected);
+        result.put("nextStep",next);
+        org.slf4j.LoggerFactory.getLogger(NativeToolSchema.class).info("NEXA invalid input field={} kind={}",field,kind);
+    }
 }

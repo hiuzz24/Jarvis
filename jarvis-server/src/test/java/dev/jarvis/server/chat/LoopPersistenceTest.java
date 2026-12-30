@@ -1506,4 +1506,37 @@ import static org.mockito.Mockito.*;
         assertEquals(1,store.calls(id).stream().filter(c->"window_input_action".equals(c.code())).count());
         assertFalse("COMPLETED".equals(store.find(id).orElseThrow().state()));
     }
+
+    @Test void hotkeyRepairIsTypedInTheNextModelTurnWithoutDispatchingTheBadProposal() throws Exception {
+        var id=run();
+        observeInputFixture(id,"draft-editor");
+        var bad=inputArgs("hotkey","").putNull("text");
+        reply(toolCall("malformed","window_input_action",bad));
+        loop.process(id);
+        var first=store.calls(id).getLast();
+        assertNull(first.request());
+        assertEquals("$.text:type",first.result().path("path").textValue());
+        assertEquals("text",first.result().at("/inputError/field").textValue());
+        assertEquals("string",first.result().at("/inputError/expectedType").textValue());
+        assertEquals("type_null",first.result().at("/inputError/kind").textValue());
+        assertEquals("QUEUED",store.find(id).orElseThrow().state());
+        reply(toolCall("wrong_format","window_input_action",inputArgs("hotkey","hidden-value")));
+        loop.process(id);
+        var second=store.calls(id).getLast();
+        assertNull(second.request());
+        assertEquals("$.text:chord",second.result().path("path").asText());
+        var repair=json.readTree(store.messages(id).getLast().content());
+        assertEquals("text",repair.at("/inputError/field").asText());
+        assertEquals("string",repair.at("/inputError/expectedType").asText());
+        assertEquals("chord",repair.at("/inputError/kind").asText());
+        assertTrue(repair.path("nextStep").asText().contains("one JSON string"));
+        assertFalse(repair.toString().contains("hidden-value"));
+        reply(toolCall("repaired","window_input_action",inputArgs("hotkey","left")));
+        loop.process(id);
+        var sent=history.get(OWNER,current(id));
+        assertEquals(ToolState.QUEUED,sent.status());
+        assertEquals("ROUTINE",sent.arguments().path("input_policy").asText());
+        assertEquals(1L,store.calls(id).stream().filter(c->"window_input_action".equals(c.code()) && c.request()!=null).count());
+        loop.cancel(id);
+    }
 }

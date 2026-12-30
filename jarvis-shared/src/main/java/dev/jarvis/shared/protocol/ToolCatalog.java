@@ -219,6 +219,11 @@ public final class ToolCatalog {
     }
 
     public static Map<String, String> arguments(String code, JsonNode input) {
+        var result=argumentValues(code,input);
+        return result!=null && valid(code,result) ? Map.copyOf(result) : null;
+    }
+
+    private static Map<String,String> argumentValues(String code, JsonNode input) {
         var definition = get(code);
         if (definition == null || input == null || !input.isObject()) return null;
         var result = new LinkedHashMap<String, String>();
@@ -235,7 +240,7 @@ public final class ToolCatalog {
             if (number ? !entry.getValue().isIntegralNumber() : !entry.getValue().isTextual()) return null;
             result.put(entry.getKey(), entry.getValue().asText());
         }
-        return valid(code, result) ? Map.copyOf(result) : null;
+        return result;
     }
 
     public static boolean valid(String code, Map<String, String> args) {
@@ -286,10 +291,25 @@ public final class ToolCatalog {
                 || "DESKTOP_SHELL".equalsIgnoreCase(args.get("app")))))) return false;
         if ("window_vision_read".equals(code)
                 && (containsTypeCredential(args.get("app")) || containsTypeCredential(args.get("question")))) return false;
-        if (WINDOW_INPUT_ACTION.equals(code) && !validWindowInputArgs(args)) return false;
         if (SCREEN_ANNOTATE.equals(code) && !validScreenAnnotateArgs(args)) return false;
-        for (JsonNode key : schema.path("required")) if (!args.containsKey(key.asText())) return false;
+        return fieldError(code,schema,args)==null;
+    }
+
+    /** Same checks as valid(). Error paths use only schema names, never a supplied name or value. */
+    public static String windowInputError(JsonNode input) {
+        var args=argumentValues(WINDOW_INPUT_ACTION,input);
+        return args==null ? "$:catalog_rejected"
+                : fieldError(WINDOW_INPUT_ACTION,get(WINDOW_INPUT_ACTION).inputSchema(),args);
+    }
+
+    private static String fieldError(String code, JsonNode schema, Map<String,String> args) {
+        if (WINDOW_INPUT_ACTION.equals(code)) {
+            String error=windowInputArgsError(args);
+            if (error!=null) return error;
+        }
+        for (JsonNode key : schema.path("required")) if (!args.containsKey(key.asText())) return "$."+key.asText()+":required";
         for (var entry : args.entrySet()) {
+            if (!schema.path("properties").has(entry.getKey())) return "$:additional_properties";
             if (WINDOW_INPUT_ACTION.equals(code) && "text".equals(entry.getKey())
                     && ((Set.of("click","double_click","right_click","hover").contains(args.get("action"))
                             || ("drag".equals(args.get("action")) && args.containsKey("x") && args.containsKey("x2")))
@@ -297,9 +317,10 @@ public final class ToolCatalog {
                         || Set.of("type","type_and_submit").contains(args.get("action"))&&entry.getValue().length()<=262144)) continue;
             if (SCREEN_ANNOTATE.equals(code) && "".equals(entry.getValue())
                     && screenAnnotateAllowsEmpty(args.get("action"), entry.getKey())) continue;
-            if (!validValue(schema.path("properties").path(entry.getKey()), entry.getValue())) return false;
+            if (!validValue(schema.path("properties").path(entry.getKey()), entry.getValue()))
+                return "$."+entry.getKey()+":format";
         }
-        return true;
+        return null;
     }
 
     private static boolean screenAnnotateAllowsEmpty(String action, String key) {
@@ -337,17 +358,18 @@ public final class ToolCatalog {
     private static final java.util.regex.Pattern OTP_OR_PIN_INPUT = java.util.regex.Pattern.compile(
             "(?i)\\b(?:otp|cvv|cvc|pin|m[aÃ£]\\s*x[aÃ¡]c\\s*th[uá»±]c|m[aáº­]t\\s*kh[aáº©]u|password|passcode)\\b\\s*[:=\\-]?\\s*[A-Za-z0-9]{3,}");
 
-    private static boolean validWindowInputArgs(Map<String, String> args) {
+    private static String windowInputArgsError(Map<String, String> args) {
         String action = args.get("action");
         String text = args.get("text");
-        if (action == null || text == null) return false;
+        if (action == null) return "$.action:required";
+        if (text == null) return "$.text:required";
         if (args.containsKey("editor_guard")) {
             String guard=args.get("editor_guard");
             if (!args.containsKey("permit_id") || args.containsKey("x") || args.containsKey("x2")
                     || args.containsKey("retry_of") || !"DRIVE".equals(args.get("execution_mode"))
                     || !Set.of("FOCUS","DOCUMENT","FOCUS_DOCUMENT").contains(guard)
                     || guard.startsWith("FOCUS") && !Set.of("type","type_and_submit").contains(action)
-                    || guard.endsWith("DOCUMENT") && !PublicNavigation.enter(action,text)) return false;
+                    || guard.endsWith("DOCUMENT") && !PublicNavigation.enter(action,text)) return "$.editor_guard:not_applicable";
         }
         if (args.containsKey("chain_from") && (!args.containsKey("permit_id") || args.containsKey("retry_of")
                 || !"DRIVE".equals(args.get("execution_mode")) || !"ROUTINE".equals(args.get("input_policy"))
@@ -356,25 +378,28 @@ public final class ToolCatalog {
                 || "type".equals(action) && (text.isBlank() || containsTypeCredential(text)
                     || text.codePoints().anyMatch(Character::isISOControl))
                 || args.get("chain_from").equals(args.get("snapshot_id")) || args.containsKey("x") || args.containsKey("y")
-                || args.containsKey("x2") || args.containsKey("y2"))) return false;
+                || args.containsKey("x2") || args.containsKey("y2"))) return "$.chain_from:not_applicable";
         if (args.containsKey("retry_of") && (!"type".equals(action) || !args.containsKey("permit_id")
                 || !"DRIVE".equals(args.get("execution_mode")) || !"ROUTINE".equals(args.get("input_policy"))
-                || args.get("retry_of").equals(args.get("snapshot_id")) || args.containsKey("x"))) return false;
+                || args.get("retry_of").equals(args.get("snapshot_id")) || args.containsKey("x"))) return "$.retry_of:not_applicable";
         if (args.containsKey("link_kind") || args.containsKey("link_policy")) {
             if (!"click".equals(action) || args.containsKey("x") || args.containsKey("y")
-                    || args.containsKey("x2") || args.containsKey("y2")) return false;
+                    || args.containsKey("x2") || args.containsKey("y2")) return args.containsKey("link_kind") ? "$.link_kind:not_applicable" : "$.link_policy:not_applicable";
             if (args.containsKey("link_policy") && (!args.containsKey("expected_host_hash")
                     || !args.containsKey("permit_id") || !BrowserLinkPolicy.SCOPES.contains(args.get("link_policy"))
-                    || BrowserLinkPolicy.publicScope(args.get("link_policy")) && !"PUBLIC_READING".equals(args.get("link_kind")))) return false;
+                    || BrowserLinkPolicy.publicScope(args.get("link_policy")) && !"PUBLIC_READING".equals(args.get("link_kind")))) return "$.link_policy:not_applicable";
         }
-        if(args.containsKey("x")!=args.containsKey("y")||args.containsKey("x2")!=args.containsKey("y2"))return false;
+        if (args.containsKey("x")!=args.containsKey("y")) return args.containsKey("x") ? "$.y:paired" : "$.x:paired";
+        if (args.containsKey("x2")!=args.containsKey("y2")) return args.containsKey("x2") ? "$.y2:paired" : "$.x2:paired";
         return switch (action) {
-            case "click","double_click","right_click","hover" -> text.isEmpty();
-            case "drag" -> args.containsKey("x")&&args.containsKey("x2") || text.matches("u[1-9][0-9]{0,5}")&&!text.equals(args.get("ref"));
-            case "scroll" -> Set.of("up","down","left","right").contains(text);
-            case "type","type_and_submit" -> !text.isEmpty()&&text.codePoints().noneMatch(c->c==0||Character.isISOControl(c)&&c!='\n'&&c!='\r'&&c!='\t');
-            case "hotkey" -> KeyboardChord.valid(text);
-            default -> false;
+            case "click","double_click","right_click","hover" -> text.isEmpty() ? null : "$.text:empty_string_required";
+            case "drag" -> args.containsKey("x")&&args.containsKey("x2")
+                    || text.matches("u[1-9][0-9]{0,5}")&&!text.equals(args.get("ref")) ? null : "$.text:destination_ref";
+            case "scroll" -> Set.of("up","down","left","right").contains(text) ? null : "$.text:direction";
+            case "type","type_and_submit" -> !text.isEmpty()&&text.codePoints().noneMatch(
+                    c->c==0||Character.isISOControl(c)&&c!='\n'&&c!='\r'&&c!='\t') ? null : "$.text:invalid_text";
+            case "hotkey" -> text.isBlank() ? "$.text:empty_chord" : KeyboardChord.valid(text) ? null : "$.text:chord";
+            default -> "$.action:enum";
         };
     }
 

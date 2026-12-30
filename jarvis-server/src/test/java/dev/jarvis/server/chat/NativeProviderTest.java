@@ -418,7 +418,7 @@ class NativeProviderTest {
         String description=NativeToolSchema.function("system_info").at("/function/description").asText();
         for(String fact:List.of("uptime", "Windows elapsed time since boot", "seconds", "configuration", "OS", "CPU", "RAM", "system-drive", "slow_check", "read-only", "no process list", "no remediation"))
             assertTrue(description.contains(fact),"Missing system_info semantics: "+fact);
-        assertEquals("native-tools-v1.70",NativeToolSchema.VERSION);
+        assertEquals("native-tools-v1.71",NativeToolSchema.VERSION);
         assertTrue(NativeToolSchema.tools(Set.of("uia_snapshot")).toString().contains("noBounds=true"));
         assertTrue(NativeToolSchema.function("window_input_action")
                 .at("/function/parameters/properties/adjust_to/type").isArray());
@@ -630,5 +630,98 @@ class NativeProviderTest {
         assertTrue(schema.contains("only the proven missing draft suffix"));
         assertFalse(schema.contains("interruptedRequest"));
         assertFalse(schema.contains("retry_of"));
+    }
+
+    private ObjectNode keyProposal() {
+        var args=json.createObjectNode().put("binding_id","win_0123456789abcdef").put("snapshot_id","uia_0123456789abcdef")
+                .put("ref","u1").put("action","hotkey").put("effect_class","LOCAL_UI").put("text","ctrl+l");
+        NativeToolSchema.function("window_input_action").at("/function/parameters/required").forEach(k -> {
+            if (!args.has(k.asText())) args.putNull(k.asText());
+        });
+        return args;
+    }
+
+    @Test void hotkeyWireContractIsAStringAndRejectsEveryNonTextShape() {
+        var input=NativeToolSchema.function("window_input_action").at("/function/parameters/properties/text");
+        assertEquals("string",input.path("type").textValue());
+        assertTrue(input.path("description").asText().contains("one JSON string"));
+        for (String key:List.of("k","3","ctrl+shift+p","vk_0xAF","left","win","f24")) {
+            var valid=keyProposal().put("text",key);
+            assertNull(NativeToolSchema.validationError("window_input_action",valid));
+            assertNotNull(ToolCatalog.arguments("window_input_action",valid.without(List.of("adjust_to","action_label"))));
+        }
+        for (JsonNode value:List.of(NullNode.instance,IntNode.valueOf(3),BooleanNode.TRUE,
+                json.createArrayNode().add("hidden-value"),json.createObjectNode().put("code","hidden-value"))) {
+            var bad=keyProposal();
+            bad.set("text",value);
+            assertEquals("$.text:type",NativeToolSchema.validationError("window_input_action",bad));
+            assertNull(ToolCatalog.arguments("window_input_action",bad));
+        }
+        assertEquals("$.text:required",NativeToolSchema.validationError("window_input_action",keyProposal().without("text")));
+        assertNull(NativeToolSchema.validationError("window_input_action",keyProposal().put("action","click").put("text","")));
+        assertEquals("$.text:type",NativeToolSchema.validationError("window_input_action",keyProposal().put("action","click").putNull("text")));
+        verifyNoInteractions(http);
+    }
+
+    @Test void invalidInputReportsTheActualFieldWithoutEchoingValues() {
+        for (var sample : Map.ofEntries(
+                Map.entry("$.ref:format",keyProposal().put("ref","wrong-ref")),
+                Map.entry("$.binding_id:format",keyProposal().put("binding_id","wrong-binding")),
+                Map.entry("$.snapshot_id:format",keyProposal().put("snapshot_id","wrong-snapshot")),
+                Map.entry("$.link_kind:not_applicable",keyProposal().put("link_kind","PUBLIC_READING")),
+                Map.entry("$.text:chord",keyProposal().put("text","alt+alt+hidden-value")),
+                Map.entry("$.text:empty_chord",keyProposal().put("text","")),
+                Map.entry("$.text:empty_string_required",keyProposal().put("action","click")),
+                Map.entry("$.x:paired",keyProposal().put("y",1)),
+                Map.entry("$.y:paired",keyProposal().put("x",1)),
+                Map.entry("$.y2:paired",keyProposal().put("x2",1)),
+                Map.entry("$.x2:paired",keyProposal().put("y2",1)),
+                Map.entry("$:additional_properties",keyProposal().put("hidden-value","hidden-value"))
+        ).entrySet()) {
+            var bad=sample.getValue();
+            assertEquals(sample.getKey(),NativeToolSchema.validationError("window_input_action",bad));
+            assertNull(ToolCatalog.arguments("window_input_action",bad.without(List.of("adjust_to","action_label"))));
+        }
+        verifyNoInteractions(http);
+    }
+
+    @Test void inputRepairLogsOnlyDeclaredFieldAndFailureCategory() {
+        var logger=(ch.qos.logback.classic.Logger)org.slf4j.LoggerFactory.getLogger(NativeToolSchema.class);
+        var sink=new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        sink.start();
+        logger.addAppender(sink);
+        try {
+            var malformed=keyProposal();
+            malformed.putArray("text").add("hidden-value");
+            var cases=List.of(malformed,keyProposal().put("text",7),keyProposal().putNull("text"),
+                    keyProposal().put("ref","hidden-value"),keyProposal().put("x","hidden-value"),
+                    keyProposal().put("hidden-value","hidden-value"));
+            for (var proposal:cases) {
+                String path=NativeToolSchema.validationError("window_input_action",proposal);
+                var result=json.createObjectNode();
+                NativeToolSchema.inputRepair(result,path,proposal);
+                assertTrue(result.has("inputError"));
+                assertFalse(result.toString().contains("hidden-value"));
+                assertFalse(result.toString().contains("ctrl+l"));
+                assertFalse(result.toString().contains("0123456789abcdef"));
+                assertEquals(switch (result.at("/inputError/field").asText()) {
+                    case "x" -> "integer or null";
+                    case "$" -> "object";
+                    default -> "string";
+                },result.at("/inputError/expectedType").asText());
+            }
+            assertEquals(List.of("text kind=type_array","text kind=type_number","text kind=type_null",
+                            "ref kind=format","x kind=type_string","$ kind=additional_properties").stream()
+                            .map(value->"NEXA invalid input field="+value).toList(),
+                    sink.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList());
+            var unaffected=json.createObjectNode();
+            for (String nonSchema:List.of("$.x:arbitrary","$.hidden-value:type","$.ref:editor_or_focus_required",
+                    "$.binding_id:stale_or_missing",OwnerWebLaunch.ENTRY_REFUSAL))
+                NativeToolSchema.inputRepair(unaffected,nonSchema,malformed);
+            assertTrue(unaffected.isEmpty());
+        } finally {
+            logger.detachAppender(sink);
+            sink.stop();
+        }
     }
 }

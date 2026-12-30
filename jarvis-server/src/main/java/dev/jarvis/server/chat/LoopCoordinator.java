@@ -1239,6 +1239,8 @@ import java.util.*;
                 if(repair&&c.id().equals(invalid)) {
                     result.put("path",Objects.toString(invalidPath,"$:catalog_rejected"));
                     repairHint(result,invalidPath,old,c.arguments());
+                    if (ToolCatalog.WINDOW_INPUT_ACTION.equals(c.code()))
+                        NativeToolSchema.inputRepair(result,invalidPath,c.arguments());
                 }
                 loops.finish(r.id(),c,result);
             }
