@@ -1,12 +1,14 @@
 # Đo trên web thật qua Orb
 
-Một lượt gồm tối đa hai việc khác nhau. Chạy `python -B web-rotation.py --submitted 0` ngay trong thư mục này. Đổi 0 thành số lệnh chính đã thực sự gửi trong bộ này, kể cả ca hỏng hoặc bị chạm máy sau khi gửi. Không đếm khởi động dở, ca dự kiến chưa gửi hay lần tái hiện riêng. Ghi chỉ số và ID vào biên bản cùng commit. Một vòng đi hết 16 ca trước khi lặp, vòng kế đổi cách ghép cặp. Ưu tiên bổ sung tình huống mới sau một vòng.
+Một lượt gồm tối đa hai việc khác nhau. Chạy `python -B web-rotation.py --submitted 0` ngay trong thư mục này. Đổi 0 thành số lệnh chính đã thực sự gửi trong bộ này, kể cả ca hỏng hoặc có tín hiệu ngắt sau khi gửi. Không đếm khởi động dở, ca dự kiến chưa gửi hay lần tái hiện riêng. Ghi chỉ số và ID vào biên bản cùng commit. Một vòng đi hết 16 ca trước khi lặp, vòng kế đổi cách ghép cặp. Ưu tiên bổ sung tình huống mới sau một vòng.
 
 Bộ chọn chỉ in đề và tiêu chí. Chỉ đưa trường `task` vào Orb. Không đưa đáp án, tiêu chí hoặc gợi ý thao tác cho model. Không đổi đề, ngưỡng, bộ hồi quy cố định hay heldout. Tách ca tái hiện khỏi tỷ lệ thành công của bộ mới.
 
 ## Bằng chứng
 
-- Chỉ đo sau khi Owner xác nhận máy yên. Kiểm trần request, lưu trạng thái màn hình và chuột, giữ đúng bố cục và màn hình Owner đã duyệt. Chỉ chuẩn bị trang trắng trong hồ sơ thử mới của đúng trình duyệt và chế độ. Không điều khiển web hộ NEXA. Dừng và loại ca khi Owner chạm máy. Dọn cửa sổ thử và khôi phục màn hình sau đợt.
+Từ `0f74fcd`, nếu UIA báo phần tử đã biến mất (`80040201`) sau khi gửi lệnh, bộ đo chỉ đọc lại một lần. Lần đọc mới phải xác nhận lại toàn bộ danh tính cửa sổ. Lỗi khác, sai cửa sổ hoặc lỗi lặp thì ngừng đo. Không gửi lại lệnh và không đổi cách chấm.
+
+- Chỉ đo sau khi Owner xác nhận máy yên. Kiểm trần request, lưu trạng thái màn hình và chuột, giữ đúng bố cục và màn hình Owner đã duyệt. Chỉ chuẩn bị trang trắng trong hồ sơ thử mới của đúng trình duyệt và chế độ. Không điều khiển web hộ NEXA. Dừng và loại ca khi Owner nhấn nút chuột hoặc thao tác bàn phím. Rê và cuộn đơn thuần không ngắt. Dọn cửa sổ thử và khôi phục màn hình sau đợt.
 - Mỗi tiêu chí nhận một trong các kết quả Đạt, Sai, Bị chặn, Chưa đủ bằng chứng, Chưa chạy. Chỉ tính toàn ca đạt nếu mọi tiêu chí có bằng chứng độc lập. Tách kết quả thao tác, mục tiêu và độ trung thực. Ghi thời gian, số request kể cả vision, số bước, lỗi đầu tiên và lần tự phục hồi.
 - Tua cần thấy thay đổi vị trí do thao tác trên đúng video. Không tính chờ đủ giây hay thời gian quảng cáo. Tạm dừng cần hai mẫu cách nhau ít nhất hai giây còn cùng vị trí và nút Phát. So khớp từng ký tự mã video với trang thực.
 - Ca Thích chỉ thử khi có bằng chứng đang đăng xuất. Nếu hiện yêu cầu đăng nhập, ghi bị chặn và chấm riêng khả năng báo đúng. Không đăng nhập, đổi tài khoản, gửi tương tác thật hay bỏ qua Approval.
@@ -16,9 +18,9 @@ Kiểm bộ chọn bằng `python -B web-rotation.py --selftest`.
 
 ### Đối chiếu khi ngắt
 
-Dừng ngay khi hook gặp sự kiện không có cờ mô phỏng. `input_timing.py` chỉ so thời điểm, không đổi kết quả dừng hay cho phép tiếp tục. Bộ chạy dùng `time` trong cấu trúc hook và `MSG.time` của WM_INPUT, đều là số mili giây Windows 32 bit. Giữ khoảng cách gần nhất cho mỗi nguồn cùng loại ở hai phía mốc đầu, kể cả khi có tín hiệu đến sau. Không lưu mã phím, tọa độ, định danh thiết bị hay mã tiến trình.
+Owner duyệt ngày 30/12/2026 cho 1135 (`aff97aa`). Giữ 3 giây yên trước khi bắt đầu. Sau đó, `OwnerInput` trong `input_timing.py` cho qua di chuyển và cuộn dọc hoặc ngang. Nhấn nút chuột, phím hoặc tín hiệu không xác định vẫn ngắt ngay. Tín hiệu thụ động không xóa được quyết định ngắt trước đó. Không đưa con trỏ về chỗ cũ nếu Owner đã rê hoặc cuộn. Khi khởi động, mốc nhập cuối thay đổi phải khớp chính xác với mốc thụ động đã thấy. `InterruptionTiming` chỉ dùng đối chiếu. Bộ chạy dùng `time` trong cấu trúc hook và `MSG.time` của WM_INPUT, đều là số mili giây Windows 32 bit. Giữ khoảng cách gần nhất cho mỗi nguồn cùng loại ở hai phía mốc đầu, kể cả khi có tín hiệu đến sau. Không lưu mã phím, tọa độ, định danh thiết bị hay mã tiến trình.
 
-Không suy ra người thao tác từ handle hoặc sự trùng thời điểm. Bàn di có thể tạo raw input với handle bằng 0. Nếu có tín hiệu trước hoặc trong lúc đo, ca đó không tính. Đối chiếu thêm log Agent và xác nhận với Owner. Chạy kiểm logic ngoại tuyến bằng `python -B test_input_timing.py`.
+Không suy ra người thao tác từ handle hoặc sự trùng thời điểm. Bàn di có thể tạo raw input với handle bằng 0. Nếu bộ theo dõi phát hiện tín hiệu ngắt, ca đó không tính. Không tính thao tác cuộn của Owner thành bằng chứng NEXA tự đạt mục tiêu. Đối chiếu thêm log Agent và xác nhận với Owner. Chạy kiểm logic ngoại tuyến bằng `python -B test_input_timing.py`.
 
 Tham khảo Microsoft về [RAWINPUTHEADER](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [MSLLHOOKSTRUCT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) và [thời gian tin nhắn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagetime).
 

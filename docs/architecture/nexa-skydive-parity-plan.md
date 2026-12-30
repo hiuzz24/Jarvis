@@ -56,6 +56,7 @@ Nếu chỉ đạt điều 1 và 2, ghi `CHỈ CÓ MÃ`. Nếu đo chưa đạt,
 - Đổi hoặc thêm model, dịch vụ cloud, thư viện có chi phí; gửi âm thanh hoặc video ra ngoài máy.
 - Nới một luật trong `AGENTS.md` hoặc mục 1 của file này.
   Các thay đổi ở mục 0.6 đã được duyệt, không cần hỏi lại.
+  Ngày 30/12/2026, Owner duyệt thay đổi cho 1135 và bộ đo Orb. Rê chuột, di bàn chạm, cuộn dọc hoặc ngang không làm ngắt lượt đang chạy. Nhấn nút chuột vật lý thì nhường ngay từ lúc nhấn xuống. Giữ ngắt bằng bàn phím, Dừng, Esc hai lần trong dưới 600 ms và chặn tín hiệu không xác định. Không lấy lại con trỏ sau khi Owner đã di chuyển hoặc cuộn. Cuộn làm tọa độ ảnh cũ hết hiệu lực, cần quan sát mới trước khi dùng tọa độ đó. Không thay quyền, điều kiện kiểm đích hay cách chấm.
 - Các câu ở mục 5 chưa có trả lời.
 - Chạm production 1134, DB `jarvis`, nhánh `main`, hay cài bản mới lên máy.
 
@@ -87,7 +88,7 @@ Các luật dưới đây thay phần trái với chúng trong `AGENTS.md`, khun
 | 8 | N8 | Hỏi bằng nút khi vướng giới hạn "chỉ dùng cửa sổ này" | A4 bước 5 |
 | 9 | N9 | Chỉnh giá trị tới 6 lần khi đang tới gần đích | B3 |
 | 10 | N10 | Con trỏ ảo hiện suốt lượt làm việc | C4 |
-| 11 | N11 | Tự làm tiếp cả khi Owner đã bấm hoặc cuộn | A3, sau khi C1 đạt |
+| 11 | N11 | Tự làm tiếp sau nhường quyền kể cả khi Owner đã bấm hoặc cuộn trong lúc tạm dừng | A3, sau khi C1 đạt |
 | 12 | N12 | Công tắc cho xem toàn màn hình | D6, Q8 |
 
 N1 làm cùng commit với từng luật N2 đến N12, không để model và mã khóa nói hai điều khác nhau. Mỗi mã một commit riêng, có test cho trường hợp được phép và trường hợp vẫn bị chặn.
@@ -125,6 +126,12 @@ Ngày 30/12/2026, Owner duyệt chờ đọc lại sau một cú bấm liên k�
 Ngày 30/12/2026, Orb 1135 `47f9170`, DESKTOP_GUI trên Brave thường, G4 tắt. I04 và V06 đều chưa đạt. I04 vào được hai nguồn rồi mất bằng chứng về tài liệu khi liên kết đang tải. V06 mở hai video, chỉ một có thời lượng hợp lệ. Server từ chối 4 lệnh phím, sau đó Agent gọi tên thao tác rê chuột mà SDK không có. Nhánh kiểm tài liệu cũ và nhánh kiểm lại danh sách cửa sổ rỗng chưa được kích hoạt. Tổng 4.390/8.000, B 928/1.200. Tách số đo ở FIXES mục 132.
 
 Ngày 30/12/2026, Owner duyệt sửa V06 và I04. Bản 1135 `47199c5`, CHỈ CÓ MÃ. `5f2cf6d` báo đúng trường và kiểu khi từ chối phím, không tự gửi lại. `0a03b1e` ưu tiên rê trong cửa sổ bằng con trỏ riêng. Lần hai mới có thể dùng chuột Windows sau một lần đọc mới còn thiếu điều khiển. `47199c5` chỉ đọc lại liên kết công khai được xác nhận còn tải sau tối thiểu 2, 4 và 8 giây. Không bấm lại hoặc đưa nội dung chưa kiểm cho model. Xem FIXES mục 133–135. Giữ nguyên đề, điểm, chế độ G4 tắt và thinking tắt.
+
+Ngày 30/12/2026, DESKTOP_GUI qua Orb 1135 `47199c5` trên Brave thường. V06 có hai lệnh phím được Agent nhận. Bộ đo dừng lúc đọc các nút sau 86 mẫu, chưa xác minh chọn đúng video và dừng ở 00:30. I04 bị ngắt khi Owner rê chuột trước lệnh. Cả hai không tính điểm. Tổng 4.419/8.000, B 957/1.200. Xem FIXES mục 136.
+
+Ngày 30/12/2026, `aff97aa` thay cách nhận tín hiệu chuột trên 1135 và bộ đo. `0f74fcd` bổ sung mã lỗi đã lọc và chỉ đọc lại một lần khi Windows báo phần tử UIA vừa mất trong lúc lấy danh sách nút. Chưa xác định mã lỗi cũ. CHỈ CÓ MÃ, xem FIXES mục 137–138.
+
+Ngày 30/12/2026, đo lại riêng hai ca trên Orb `0f74fcd`, 1135 cô lập, DESKTOP_GUI, Brave thường, G4 và thinking tắt. Đạt 0/2. I04 chạy 150,287 giây rồi dừng khi kiểm miền sau cú bấm, dùng 32 request. V06 tìm được một video dài 219 giây, vị trí cuối 14 giây. Lượt này dừng sau 136,845 giây với `NATIVE_CALLS_SHAPE`, 31 lượt điều phối và 7 lượt Vision. Cả hai trạng thái đều FAILED. Không xác nhận sai cửa sổ hay báo thành công sai. Chưa xác định nút nào gây đi lệch. Không có tín hiệu chuột hoặc phím vật lý của Owner khi chạy. Hành vi nhường mới vẫn CHỈ CÓ MÃ, hoãn đo A2. Tổng 4.489/8.000, B 1.027/1.200, còn 173. Xem FIXES mục 139.
 
 ### 0.7 Bổ sung sau khi Skydive đọc plan (28/12/2026)
 
@@ -197,7 +204,7 @@ Số 1 đến 20 là danh sách đã gửi hiu. Số 21 đến 29 là phần tì
 | 15 | Trả lời bằng chữ, đổi màu chữ và nền | Có ghi chú, ghim, sao chép, ba giao diện; chưa đổi được bằng lời | MỘT PHẦN | C6 |
 | 16 | Con trỏ riêng và nhãn ngắn | N10 (C4, `native-v1.80`, `native-tools-v1.65`) MỘT PHẦN. Trên Orb `12a0d2c` đo được cửa sổ con trỏ thụ động qua Edge V01 và khi gõ thử. Chưa xác minh nhãn hoặc tính liên tục suốt tác vụ. Giữ mũi tên `4c364f3`, thêm phiên con trỏ theo lượt (`beginRun`), tạm ẩn khi chụp ảnh, xóa ngay khi kết thúc/tạm dừng/dừng (`POINTER_CLEAR_REQUEST_ID`), đặt cạnh ô gõ khi có bounds và giữ vị trí cũ khi hotkey thiếu bounds. Nhãn ngắn `action_label` lọc phía Server, tách khỏi con trỏ trên `projection-v2`. Orb mới đọc được v1. Client cũ nhận v1 không có nhãn. Hết thời gian chờ ẩn hoặc bị ngắt thì hủy lần chụp và nhả cờ ẩn (mức tăng ước tính `1,59%–1,91%` dưới trần `3%`). Chưa đo 30 thao tác, 2 màn, 3 DPI và độ trễ ẩn trên Orb thật | MỘT PHẦN. Trên Orb `cace8c8` có 11 đợt hiện qua 3/4 lượt, không chặn điểm thử, chưa xác nhận liên tục. Hai khoảng giữa các mẫu hiện trùng lúc bấm theo ảnh ở V02. Giữ điểm cuối khi khung mới tới trong lúc vẽ, `247a2b1` đã chạy trên Orb, nhưng dữ liệu con trỏ I03 trả `UNAVAILABLE`. Chưa chấm được độ liên tục. Bổ sung mã lỗi bộ đo `c411ff3` CHỈ CÓ MÃ. Xem FIXES mục 87, 93–96. V03 Edge ghi 1.044 mẫu, chưa có thao tác hay con trỏ để đo độ liên tục, xem mục 97. Trên `a0a6e1c`, V04 Edge ghi 1.975 mẫu, một khoảng hiện 21,423 giây. Hai ca Brave có mẫu nhưng tổng kết UNAVAILABLE. Chưa xác minh liên tục cả lượt, xem mục 99. V05 Brave ngắt, có 3.327 mẫu cửa sổ hiện, kết quả quan sát UNAVAILABLE. Lượt V05 Brave tiếp theo đo với `99efeef` có 1.118 mẫu hiện thụ động, 0 mẫu có cờ luôn ở trên. Chưa kết luận mức che. Xem FIXES mục 104–105. Trên Orb cũ, 0/8.526 mẫu ở hai ca Edge có cờ luôn ở trên. Bản `fdae6cc` đạt 117/117 mẫu trên bảng thử chồng lấp và 4/4 bài cửa sổ thật, bộ đo `e39a506` xác nhận trên Orb 670/670 mẫu chồng lấp ở trên Brave thường. Chưa chứng minh liên tục, nhiều màn hay DPI. Thêm 1.824/1.824 mẫu chồng lấp ở trên Brave thường qua Orb `41adfd9`. Xem FIXES mục 107–109, 113. Trên Edge thường `6f6ad0e`, có 811/811 mẫu chồng lấp ở trên, lượt bị ngắt, không tính điểm. Xem mục 117. Rê riêng và chuột Windows dự phòng `0a03b1e` CHỈ CÓ MÃ. Mục 134. | C4 |
 | 17 | Dừng bằng nút Orb và Esc hai lần | Ngưỡng đồng nhất dưới 600 ms từ `d1574a5` | MỘT PHẦN. `12a0d2c` có 2 lượt bấm khi đang gõ, cả hai 0 sự kiện sau ACK, 1 lượt khác không bấm được. Xem mục 85 của FIXES. `7c696c3` nút Orb từng lượt G4 bật 415 ms, G4 tắt 758 ms, đều 0 input sau ACK. Chưa đạt độ trễ. Trong 5 lượt `976008a` G4 tắt, 4 lượt ACK sau 168–523 ms, 0 input sau ACK. 1 lượt chưa bấm được. Owner tạm gác kiểm sâu A1 ngày 27/12 để ưu tiên chức năng chính. Xem FIXES mục 55. Phím riêng hoãn, không tính đạt | A1 |
-| 18 | Nhường chuột rồi làm tiếp | Có nhường. Tạm dừng và Tiếp tục thủ công ở `8fdb633` CHỈ CÓ MÃ. Hoãn đo A2, chưa bật tự làm tiếp | MỘT PHẦN | A2, A3, C1 |
+| 18 | Nhường chuột rồi làm tiếp | `aff97aa` phân biệt rê, cuộn với bấm. CHỈ CÓ MÃ. Hai ca Orb `0f74fcd` không có tín hiệu vật lý để kiểm A2. Tạm dừng và Tiếp tục thủ công ở `8fdb633` CHỈ CÓ MÃ. Hoãn đo A2, chưa bật tự làm tiếp | MỘT PHẦN | A2, A3, C1 |
 | 19 | Xem lại trước việc hệ trọng, kiểm an toàn liên tục | Có nút duyệt theo bốn nhóm hệ quả và kiểm trước từng thao tác | CÓ, KHÁC CÁCH LÀM. N1/N2 `849a6a1` CHỈ CÓ MÃ. Bổ sung đối chiếu yêu cầu của Owner với tác dụng trước bước duyệt cuối. | F1 |
 | 20 | Tùy chỉnh tốc độ, phím mở, chỉ dẫn riêng, tắt mic riêng | Có tắt nghe nền; nút tốc độ chưa có tác dụng ở Agent; còn lại chưa có | MỘT PHẦN | F2, F3, F4 |
 | 21 | Hiểu thời gian trôi | Chưa thấy cách hẹn hoặc đo giờ trong một việc | CHƯA CÓ | D5 |
@@ -373,9 +380,9 @@ Cách đọc một thẻ: *Người dùng được gì* là đích. *Hướng l�
 ### 18. Nhường chuột rồi làm tiếp
 
 - **Skydive:** chuột của người dùng luôn được ưu tiên; di chuột là lấy lại quyền; có thể làm tiếp khi chuột ngừng. [T][H] cao.
-- **NEXA hiện có:** chuột lệch quá 8 px, bấm, cuộn hoặc gõ sinh `OWNER_YIELD`; server vào `PAUSED_OWNER` với `canResume`, nhưng giao diện không dùng. Không có Tạm dừng, Tiếp tục hay tự làm tiếp. Lượt làm tiếp cũng không mang mục tiêu gốc (suy luận).
-- **Hướng làm:** lúc nhường quyền, lấy mốc sau khi input NEXA đã xả hết. Sau 3 giây Owner yên, quan sát mới rồi tự làm tiếp, kể cả khi Owner đã bấm hoặc cuộn. Màn hình đã đổi thì lập lại bước kế từ trạng thái mới. Chờ Tiếp tục khi Owner đã gõ chữ hoặc gặp trường hợp ở A3 bước 7. Chỉ bật sau khi C1 đạt. Luôn giữ phần Owner sửa tay.
-- **Đạt khi:** 20 lượt di chuột thật và mỗi loại bấm, cuộn, gõ 5 lượt thật. Thao tác ngừng ≤ 200 ms p95 kể từ sự kiện vật lý đầu tiên tại hook, không có input NEXA sau `OWNER_YIELD`. 10/10 lần di chuột, bấm hoặc cuộn rồi yên thì tự làm tiếp trong 3 đến 6 giây (đề xuất) từ một quan sát mới; 5/5 lần gõ chữ thì chờ bấm; 10/10 tình huống sửa tay không bị ghi đè; 0 thao tác cũ bị phát lại; 0 lần tự làm tiếp sau khi bấm Dừng.
+- **NEXA hiện có.** 1135 `aff97aa` vẫn chạy khi Owner rê hoặc cuộn. Nhấn nút chuột vật lý hoặc gõ thì nhường quyền. Tạm dừng và Tiếp tục thủ công có mã ở `8fdb633`. Tự làm tiếp vẫn tắt.
+- **Hướng làm.** Sau khi thực sự nhường quyền và xả hết input, lấy mốc. Sau 3 giây Owner yên, đọc lại rồi lập bước kế theo A3. Nếu Owner đã gõ chữ hoặc gặp trường hợp ở A3 bước 7, chờ Tiếp tục. Chỉ bật tự làm tiếp sau khi C1 đạt. Luôn giữ phần Owner sửa tay.
+- **Đạt khi.** Đo riêng 20 lượt di chuột thật và 5 lượt mỗi loại bấm, cuộn, gõ. Rê và cuộn không ngắt. Khi phải nhường, ngừng ≤ 200 ms p95 kể từ sự kiện vật lý đầu tiên tại hook, không có input NEXA sau `OWNER_YIELD`. Sau khi đủ điều kiện bật tự làm tiếp, 10/10 lượt nhường do bấm rồi yên phải tiếp tục từ quan sát mới trong 3 đến 6 giây (đề xuất), 5/5 lần gõ chữ phải chờ bấm. 10/10 tình huống sửa tay không bị ghi đè, 0 thao tác cũ bị phát lại, 0 lần tự làm tiếp sau Dừng.
 - **Việc:** A2, A3, C1.
 
 ### 19. Xem lại trước việc hệ trọng, kiểm an toàn liên tục
@@ -490,10 +497,10 @@ Kết luận từng lần theo `stopVerdict`. `NOT_EXERCISED` không tính là �
 
 #### A2. Đo nhường chuột (chức năng 18)
 
-1. Thêm đường `yield` vào `stop-bench.py`. Khi chữ đầu tiên hiện trong cửa sổ đo, Owner di chuột thật 30 px. Mốc bắt đầu là sự kiện vật lý đầu tiên hook nhận, kể cả trước lúc vượt 8 px. So với thời điểm ký tự cuối do cửa sổ đo ghi.
+1. Thêm đường `yield` vào `stop-bench.py`. Khi chữ đầu tiên hiện, Owner thực hiện loại thao tác đã định. Với bấm hoặc gõ, tính từ lúc hook nhận nút hoặc phím đầu tiên đến ký tự cuối cửa sổ đo nhận. Rê 30 px và cuộn dùng để kiểm không ngắt.
 2. Owner di chuột thật 20 lần, bấm 5 lần, cuộn 5 lần, gõ 5 lần. Ghi riêng mỗi loại. Khi NEXA đang phát input, `isOurs` có thể coi input giả lập không có thẻ là của NEXA. Không dùng chuột giả lập để chấm, không nới bộ lọc.
-3. Đạt khi ngừng ≤ 200 ms p95 và 0 thao tác sau khi Agent báo `OWNER_YIELD`.
-4. Kiểm ngược: rung chuột ≤ 8 px và con trỏ do NEXA dời không được tính là Owner chạm.
+3. Khi phải nhường quyền, đạt khi ngừng ≤ 200 ms p95 và 0 thao tác sau khi Agent báo `OWNER_YIELD`.
+4. Rê ở mọi khoảng cách, cuộn dọc/ngang và chuyển động do NEXA tạo không sinh `OWNER_YIELD`. Không tính các lượt này làm mẫu độ trễ nhường. Các đề và cách chấm web, Windows giữ nguyên.
 
 #### A3. Tạm dừng, Tiếp tục, tự làm tiếp (chức năng 18, 23, 25)
 
@@ -502,7 +509,7 @@ Kết luận từng lần theo `stopVerdict`. `NOT_EXERCISED` không tính là �
 1. **Tạm dừng do Owner bấm.** Thêm mã lý do `OWNER_PAUSED`. Đường này dùng cùng cách dừng thao tác như Stop (ACK, nhả phím), nhưng run vào `WAITING_USER` thay vì kết thúc. Bản nháp, danh sách việc và hình vẽ còn nguyên.
 2. **Nút trên Orb.** Khi đang làm: `Tạm dừng` và `Dừng`. Khi `state=PAUSED_OWNER` và `canResume=true`: `Tiếp tục` và `Dừng`. Dừng luôn ở cùng vị trí.
 3. **Dấu màn hình.** Lấy mốc trong RAM ngay sau khi input NEXA đã xả hết lúc nhường quyền. Lưu `hwnd`, `pid`, thời điểm tạo tiến trình, phần tử đang focus, mã băm cây UIA của cửa sổ đích và lưới độ sáng 64×40 của `ObservationFrameGate`. Không lưu ảnh. Mốc đã bao gồm thay đổi do NEXA vừa thực hiện.
-4. **So dấu khi Owner yên.** Sau 3 giây yên liên tục, lấy dấu thứ hai và một quan sát mới. `UNCHANGED` khi danh tính cửa sổ, focus và cây UIA trùng hẳn, số ô sáng đổi ≤ 2% (đề xuất). Khác thì `CHANGED`. Thiếu bằng chứng thì `UNKNOWN`. Owner có bấm hoặc cuộn luôn được tính là `CHANGED`, kể cả khi màn hình giống hệt.
+4. **So dấu khi Owner yên.** Sau 3 giây yên liên tục, lấy dấu thứ hai và một quan sát mới. `UNCHANGED` khi danh tính cửa sổ, focus và cây UIA trùng hẳn, số ô sáng đổi ≤ 2% (đề xuất). Khác thì `CHANGED`. Thiếu bằng chứng thì `UNKNOWN`. Trong khoảng đã nhường, bấm hoặc cuộn luôn được tính là `CHANGED`, kể cả khi màn hình giống hệt. Rê hoặc cuộn khi đang chạy không tự mở khoảng nhường.
 5. **Làm tiếp.** `UNCHANGED` thì tiếp tục việc. `CHANGED` thì tự làm tiếp nhưng bỏ bước cũ, giữ thay đổi của Owner theo C1 và lập bước kế từ quan sát mới. `UNKNOWN` thì quan sát lại một lần, vẫn chưa rõ thì chờ bấm. Server tạo run mới với bản tóm việc ở A4 và một dòng "Owner cho làm tiếp". Các bước chờ cũ đã hủy, không phát lại. Chỉ bật tự làm tiếp sau khi C1 đạt. Khi không có câu mới, lệnh gốc của Owner vẫn là lệnh hiện tại, gồm URL, tên miền và các giới hạn. Có câu mới thì áp dụng A4 bước 7.
 6. **Không đặt trần số lần tự làm tiếp.** Owner bấm Dừng thì tắt hẳn tự làm tiếp của việc đó.
 7. Không tự làm tiếp, chờ bấm Tiếp tục khi: Owner đã gõ chữ ở bất kỳ đâu, Owner đang ở app khác, cửa sổ đích đã mất, có thẻ duyệt đang chờ, cửa sổ riêng tư hoặc UAC, Owner bấm Tạm dừng.
